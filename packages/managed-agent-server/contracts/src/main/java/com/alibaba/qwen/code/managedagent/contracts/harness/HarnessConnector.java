@@ -22,6 +22,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
@@ -73,9 +74,16 @@ public interface HarnessConnector extends AutoCloseable {
     /**
      * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
      * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     * {@code placesNew}: whether this poll advertised first-placement/1 with a free slot.
      */
-    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
     }
+
+    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
+    /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
+    public default boolean pullOnly() { return false; }
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
@@ -87,6 +95,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
     }
 
     /**

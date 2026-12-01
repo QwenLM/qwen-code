@@ -9,13 +9,18 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
@@ -28,6 +33,7 @@ import java.util.Objects;
 public class JdbcHarnessRequestStore implements HarnessRequestStore {
     /** Items stay readable this long after their deadline, so a late caller still sees its outcome. */
     static final long RETENTION_MILLIS = 600_000;
+    private static final int BATCH = 500;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<Map<String, String>> HEADERS = new TypeReference<>() {
     };
@@ -126,6 +132,36 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                     return new Outcome(state, row.getObject(2) != null, reply);
                 }, tenant, requestId);
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    @Override
+    public Set<Key> findOpen(Collection<Key> keys) {
+        List<Key> all = List.copyOf(keys);
+        Set<Key> open = new HashSet<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<Key> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2);
+            batch.forEach(key -> {
+                arguments.add(key.tenantId());
+                arguments.add(key.requestId());
+            });
+            // OR equality groups keep the optimizer on the business key; a wide row-constructor IN may not.
+            jdbc.query("SELECT tenant_id, request_id FROM ma_harness_request WHERE (state = 'PENDING' OR state = 'DELIVERED')"
+                    + " AND (" + String.join(" OR ", Collections.nCopies(batch.size(), "(tenant_id = ? AND request_id = ?)"))
+                    + ")", (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
+                    arguments.toArray());
+        }
+        return open;
+    }
+
+    @Override
+    public Set<String> findPendingBoots(Collection<String> bootIds) {
+        if (bootIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbc.queryForList("SELECT DISTINCT holder_boot_id FROM ma_harness_request WHERE holder_boot_id IN ("
+                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW,
+                String.class, bootIds.toArray()));
     }
 
     @Override

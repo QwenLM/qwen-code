@@ -96,8 +96,9 @@ jobs:
     # and each gh step pins GH_HOST plus a private GH_CONFIG_DIR (below) — so
     # it is safe on the persistent ECS pool whenever the trigger cannot carry
     # fork code into it:
-    # - pull_request_target keeps the canonical same-repo guard: a fork head
-    #   stays on hosted (ephemeral), an in-repo head uses ECS.
+    # - pull_request_target routes same-repo PRs and API-verified write-access
+    #   fork PRs (needs.precheck-pr.outputs.verified_write_permission == 'true')
+    #   to ECS; other fork heads stay on hosted.
     # - issue_comment (/triage, /tmux, /verify) and workflow_dispatch carry no
     #   github.event.pull_request payload at all, so the same-repo guard alone
     #   fell through to ubuntu-latest for EVERY command — the gate then sat in
@@ -107,7 +108,7 @@ jobs:
     # The job IS the write-permission check, so it cannot route on its own
     # output; downstream jobs (triage, tmux, verify) route on what it finds
     # instead.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
@@ -3155,7 +3156,9 @@ jobs:
           # code has executed yet, and the diff it reads is data, not code.
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # QWEN_VERIFY_MODEL overrides the model for the verify lane only;
+          # unset falls back to the shared triage chain (triage/tmux unchanged).
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
         run: |-
           set -euo pipefail
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -5342,7 +5345,9 @@ jobs:
           GH_TOKEN: ''
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # Same verify-only override as the risk screen above, so the screen
+          # and the agent always run on the same model.
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
           PR_NUMBER: '${{ steps.pr.outputs.pr_number }}'
           REPOSITORY: '${{ github.repository }}'
           VERIFY_SCRATCH: '${{ steps.verify_scratch.outputs.dir }}'
@@ -6410,76 +6415,25 @@ jobs:
     # inherit the 360-minute default and a hung gh call could hold a hosted
     # runner for six hours.
     timeout-minutes: 10
-    # This job carries OSS credentials, so it must stay isolated from the
-    # persistent runner pool that executes untrusted PR code.
+    # The publisher holds a write token and never executes PR code.
     runs-on: 'ubuntu-latest'
     permissions:
       contents: 'read'
       pull-requests: 'write'
     steps:
-      # Sparse — the uploader, the artifact checker, their helpers, and the
-      # root package.json that marks the uploader's `.js` as ESM (without it
-      # the uploader only parses on the Node versions that infer module
-      # syntax, and this job pins no Node).
-      - name: 'Checkout the OSS publisher scripts'
+      - name: 'Checkout the evidence publisher scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          # Pin the trusted ref explicitly: publish-verify only runs under
-          # issue_comment and pull_request_target events (needs: verify), and
-          # BOTH resolve github.sha to the default-branch head — never a PR
-          # merge ref. The pin makes "never PR code" a property of this step
-          # instead of an inference from the event's default resolution.
+          # Only trusted publisher code receives the write token. On this
+          # lane's events github.sha is the base-repo ref, never the PR head.
           ref: '${{ github.sha }}'
           sparse-checkout: |-
             /package.json
-            scripts/upload-aliyun-oss-assets.js
-            scripts/release-script-utils.js
+            scripts/verify-pr-assets.mjs
             scripts/verify-pr-check.mjs
             scripts/lib/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: 'Install ossutil'
-        id: 'install-ossutil'
-        # Evidence hosting is best-effort; the report still posts as text if
-        # the client cannot be installed.
-        continue-on-error: true
-        env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: |-
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          # Retry, unlike the release syncs: a red run there is simply rerun,
-          # but a CDN blip here costs this PR its evidence images. The
-          # worst-case budget stays inside the 10-minute job cap: 3 attempts
-          # x 120s max-time + 2 x 2s delays ≈ 6.1 minutes (an unreachable
-          # mirror fails the connect-timeout long before that).
-          curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors \
-            --connect-timeout 10 --max-time 120 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
-          echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
-          unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
-          ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-          [ -n "$ossutil_path" ] || { echo '::error::ossutil binary not found'; exit 1; }
-          chmod +x "$ossutil_path"
-          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil"
-          "$RUNNER_TEMP/ossutil" >/dev/null
-
-      - name: 'Configure Aliyun OSS credentials'
-        if: "${{ steps.install-ossutil.outcome == 'success' }}"
-        continue-on-error: true
-        env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
-          ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
-        run: |-
-          set -euo pipefail
-          if [ -z "$ALIYUN_OSS_ACCESS_KEY_ID" ] || [ -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]; then
-            echo '::error::Missing Aliyun OSS credentials.'
-            exit 1
-          fi
-          "$RUNNER_TEMP/ossutil" config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       # Belt-and-braces against a stale download directory. The job moved to
       # an ephemeral hosted runner (and checkout cleans the workspace first),
@@ -6539,25 +6493,8 @@ jobs:
           VERIFY_RESULT: '${{ needs.verify.result }}'
           DOWNLOAD_OUTCOME: '${{ steps.download.outcome }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
-          OSSUTIL_INSTALL_OUTCOME: '${{ steps.install-ossutil.outcome }}'
-          # PR evidence is untrusted, PR-derived content, so it gets its own
-          # bucket knob: set ALIYUN_OSS_PR_ASSETS_BUCKET to move it off the
-          # bucket that also serves release, desktop, and live-host downloads.
-          # Unset, it falls back to the shared bucket — today's behaviour.
-          # The default public URL is derived from the resolved bucket so that
-          # overriding only one of the two vars cannot post comment links
-          # that 404 against (or show stale objects from) the other bucket.
-          # A cross-region ALIYUN_OSS_ENDPOINT override must also override
-          # ALIYUN_OSS_PUBLIC_BASE_URL because the default host pins Hangzhou.
-          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-          ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL || (vars.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars.ALIYUN_OSS_PUBLIC_BASE_URL) || format('https://{0}.oss-cn-hangzhou.aliyuncs.com', vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets') }}"
-          # A stalled upload must not burn this job's 10-minute cap and take
-          # the whole report with it: bound every ossutil attempt so the
-          # uploader exhausts its retries and degrades to a text-only report
-          # instead of hanging one black-hole socket until the job dies.
-          # Worst case is one image's 3 attempts x 120s + backoffs ≈ 6.1 min
-          # (the uploader stops at the first image that fails all attempts).
-          OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'
+          QWEN_VERIFY_ASSETS_REPO: "${{ vars.QWEN_VERIFY_ASSETS_REPO || 'qwen-code-review-bot/qwen-code' }}"
+          QWEN_VERIFY_ASSETS_BRANCH: "${{ vars.QWEN_VERIFY_ASSETS_BRANCH || 'pr-assets' }}"
         # shellcheck disable=SC2016
         run: |-
           set -euo pipefail
@@ -6875,7 +6812,7 @@ jobs:
             printf '\n'
           }
 
-          # Host the agent's evidence images (if any) on Aliyun OSS and build a
+          # Host the agent's evidence images in the external assets repo and build a
           # markdown section referencing them. Image bytes come from a run
           # that executed PR code: inert but untrusted, so filenames pass a
           # strict allowlist, count/size are capped (8 files, <2 MB each; the
@@ -6889,7 +6826,7 @@ jobs:
             local round="${1:-}" imgs=() f base safe seen=' ' hosted=0 total=0 skipped=0
             local prefix="pr-assets/verify/pr${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}"
             local stage_dir="${RUNNER_TEMP:-/tmp}/verify-assets-stage"
-            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/upload-aliyun-oss-assets.js}"
+            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/verify-pr-assets.mjs}"
             [ -n "$round" ] || return 0
             # `|| true` on every find: the artifact download is
             # continue-on-error, so verify-results may not exist at all, and
@@ -6923,12 +6860,7 @@ jobs:
               # second copy would silently overwrite the first and render
               # twice.
               case "$seen" in *" $safe "*) continue ;; esac
-              # Extension is attacker-choosable, and it is the enforcement
-              # point for what OSS serves: ossutil derives the object's
-              # Content-Type from the key's extension, so the .png allowlist
-              # above is what keeps these hosted as an image type. This
-              # magic-byte check then verifies the bytes actually match the
-              # claimed type. PNG only.
+              # Check the PNG signature as well as the untrusted extension.
               [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = '89504e470d0a1a0a' ] || continue
               cp "$f" "$stage_dir/$safe" || continue
               seen="${seen}${safe} "
@@ -6939,53 +6871,30 @@ jobs:
               EVIDENCE_SECTION="_${total} evidence image(s) were produced but none passed the hosting checks (PNG magic, unique sanitized name, ≤2 MB, max 8); see the run artifacts._"$'\n\n'
               return 0
             fi
-            local upload_cmd=()
-            local upload_path="${PATH}"
-            local trusted_bin=''
+            local upload_cmd=() raw_base upload_error
+            upload_error="$(mktemp)"
             if [ -n "${VERIFY_ASSETS_UPLOADER:-}" ]; then
               upload_cmd=("$uploader")
-            elif [ "${OSSUTIL_INSTALL_OUTCOME:-}" = 'success' ] &&
-                 [ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ]; then
-              # Resolve node under the inherited PATH, never through the
-              # shared temp dir, and run ossutil from a fresh job-private
-              # copy of the sha256-verified binary installed above instead
-              # of resolving it through $RUNNER_TEMP (PATH hijack shape).
-              # Not exploitable on today's ephemeral ubuntu-latest runner,
-              # but the shape must not regress if this job ever moves to a
-              # persistent pool.
+            else
               local node_bin
               node_bin="$(command -v node || true)"
               upload_cmd=("$node_bin" "$uploader")
-              trusted_bin="$(mktemp -d || true)"
-              if [ -n "$trusted_bin" ]; then
-                install -m 0755 "${RUNNER_TEMP:-/tmp}/ossutil" "$trusted_bin/ossutil" 2>/dev/null || true
-                upload_path="$trusted_bin"
-              fi
-            else
-              # The install and configure steps are continue-on-error, so a
-              # failure there renders green; say which precondition is missing
-              # instead of burning three retry backoffs per image on an
-              # uploader that cannot possibly authenticate.
-              echo "::warning::OSS publishing unavailable (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
-              return 0
             fi
-            if ! PATH="$upload_path" "${upload_cmd[@]}" \
-              --bucket "$ALIYUN_OSS_BUCKET" \
-              --config "${RUNNER_TEMP:-/tmp}/.ossutilconfig" \
+            if ! raw_base=$("${upload_cmd[@]}" \
+              --reviewed-repo "$GITHUB_REPOSITORY" \
               --prefix "$prefix" \
-              "$stage_dir"/*.png; then
-              if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-              # Report the local preconditions so a tooling/credential gap
-              # (the install/config steps are continue-on-error and render
-              # green when they fail) is distinguishable from a transient
-              # upload blip without trawling three steps of logs.
-              echo "::warning::Failed to upload evidence images (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
+              "$stage_dir"/*.png 2>"$upload_error"); then
+              echo "::warning::Failed to upload evidence images; posting the report with an upload warning." >&2
+              cat "$upload_error" >&2
+              EVIDENCE_SECTION=$'### Screenshot upload failed / 截图上传失败\n\n'
+              EVIDENCE_SECTION+="Images remain in the [run artifacts]($RUN_URL). See the publish-verify log for details."$'\n\n'
+              EVIDENCE_SECTION+='```text'$'\n'
+              EVIDENCE_SECTION+="$(head -c 1000 "$upload_error" | tr '`' "'")"$'\n'
+              EVIDENCE_SECTION+='```'$'\n\n'
+              rm -f "$upload_error"
               return 0
             fi
-            if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-            local raw_base="${ALIYUN_OSS_PUBLIC_BASE_URL%/}/${prefix}"
+            rm -f "$upload_error"
             EVIDENCE_SECTION=$'### Evidence images\n\n'
             for f in "$stage_dir"/*.png; do
               [ -f "$f" ] || continue
@@ -7825,7 +7734,3 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$BODY_FILE" >/dev/null
           fi
           echo "Posted verification result to PR #${PR_NUMBER} (verdict=${VERDICT}, agent=${AGENT_VERDICT:-none})." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 'Cleanup Aliyun OSS credentials'
-        if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'

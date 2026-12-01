@@ -4290,6 +4290,17 @@ export function useComposerCore(
     el.setSelectionRange(caret, caret);
   }, [isTouchComposer, mobileText]);
 
+  const mobileTextareaResizeObserverRef = useRef<{
+    el: HTMLTextAreaElement;
+    observer: ResizeObserver;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      mobileTextareaResizeObserverRef.current?.observer.disconnect();
+      mobileTextareaResizeObserverRef.current = null;
+    };
+  }, []);
+
   // Grow to the content's height and let CSS max-height apply the cap,
   // including percentage bounds and host overrides. Parsing a CSS percentage
   // as pixels would incorrectly constrain the textarea.
@@ -4304,10 +4315,34 @@ export function useComposerCore(
       el.style.height = '';
       return;
     }
-    el.style.height = 'auto';
-    if (el.scrollHeight > 0) {
-      el.style.height = `${el.scrollHeight}px`;
+    const syncHeight = () => {
+      if (el.clientWidth === 0 && el.scrollHeight === 0) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`;
+      }
+    };
+    syncHeight();
+    if (
+      typeof ResizeObserver === 'undefined' ||
+      mobileTextareaResizeObserverRef.current?.el === el
+    ) {
+      return;
     }
+    mobileTextareaResizeObserverRef.current?.observer.disconnect();
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      if (width <= 0) {
+        lastWidth = 0;
+        return;
+      }
+      if (width === lastWidth) return;
+      lastWidth = width;
+      syncHeight();
+    });
+    observer.observe(el);
+    mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
 
   const getFollowupCompletionForSubmit = (text: string) => {

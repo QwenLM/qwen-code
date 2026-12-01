@@ -50,6 +50,9 @@ qwen:
       enabled: '${QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED:false}'
     harness-pull:
       enabled: '${QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED:false}'
+      claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_PULL_CLAIM_DEADLINE:120s}'
+      first-placement:
+        enabled: '${QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED:false}'
     definition-models: '${QWEN_MANAGED_AGENT_DEFINITION_MODELS:}'
     definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-files/1}'
     trusted-actor-header: '${QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER:}'
@@ -89,6 +92,7 @@ qwen:
       enabled: '${QWEN_MANAGED_AGENT_HARNESS_ENABLED:false}'
       workspace-files-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED:false}'
       workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'
+      external-workspace-shell-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED:false}'
       workspace-child-agents-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED:true}'
       base-url: '${QWEN_MANAGED_AGENT_HARNESS_BASE_URL:http://127.0.0.1:4170}'
       token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:}'

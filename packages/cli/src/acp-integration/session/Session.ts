@@ -96,7 +96,9 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import lockfile from 'proper-lockfile';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
@@ -395,6 +397,7 @@ import {
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
+import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import type { SessionAttachmentReference } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -2743,6 +2746,9 @@ export class Session implements SessionContext {
     ) => void,
     /** The Mod row sites the client draws. */
     private readonly modRowSites: readonly ModRenderSite[] = [],
+    private readonly setCommandReasoningEffort?: (
+      effort: ReasoningEffort,
+    ) => Promise<void>,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -3537,10 +3543,8 @@ export class Session implements SessionContext {
         : buildPermissionRequestContent(confirmationDetails);
     // Resolves against the parent session's registry; per-agent MCP tools
     // fall back to the bare tool name (the mcp details still carry serverName).
-    const { title, locations, kind } = this.toolCallEmitter.resolveToolMetadata(
-      approval.name,
-      rawArgs,
-    );
+    const { title, titleIsMachine, locations, kind } =
+      this.toolCallEmitter.resolveToolMetadata(approval.name, rawArgs);
     const params: RequestPermissionRequest = {
       sessionId: this.sessionId,
       options: permissionOptions,
@@ -3557,6 +3561,7 @@ export class Session implements SessionContext {
         rawInput: rawArgs,
         _meta: {
           toolName: approval.name,
+          ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
           workflowApproval: true,
           ...(isBackgrounded ? { backgroundWorkflowApproval: true } : {}),
           ...(isBackgrounded && channelWorkflowOrigin
@@ -7565,6 +7570,9 @@ export class Session implements SessionContext {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
                   },
+                  ...(!channelTurn && this.setCommandReasoningEffort
+                    ? { setReasoningEffort: this.setCommandReasoningEffort }
+                    : {}),
                   ...(!isRetry &&
                   !channelTurn &&
                   modelPrompt === undefined &&
@@ -13819,6 +13827,9 @@ export class Session implements SessionContext {
       }
 
       const entry = monitorRegistry.get(meta.monitorId);
+      const monitorLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13832,10 +13843,11 @@ export class Session implements SessionContext {
             meta.ownerAgentId,
           ),
         toolUseId: meta.toolUseId,
+        label: monitorLabel,
         todoWorkChainId: meta.todoWorkChainId,
         structured: entry
           ? {
-              description: truncateNotificationLabel(entry.description),
+              description: monitorLabel,
               eventCount: meta.eventCount,
               droppedLines: entry.droppedLines || undefined,
             }
@@ -13850,6 +13862,9 @@ export class Session implements SessionContext {
     shellRegistry.setStatusChangeCallback(this.#shellStatusChangeCallback);
     shellRegistry.setNotificationCallback((displayText, modelText, meta) => {
       const entry = shellRegistry.get(meta.shellId);
+      const shellLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13859,10 +13874,10 @@ export class Session implements SessionContext {
         kind: 'shell',
         continuesTodoStopGuardWorkChain:
           !this.todoStopGuardBackgroundBaseline.shells.has(meta.shellId),
+        toolUseId: meta.toolUseId ?? entry?.toolUseId,
+        label: shellLabel,
         todoWorkChainId: meta.todoWorkChainId,
-        structured: entry
-          ? { commandLabel: truncateNotificationLabel(entry.description) }
-          : undefined,
+        structured: shellLabel ? { commandLabel: shellLabel } : undefined,
       });
     });
 
@@ -14622,13 +14637,14 @@ export class Session implements SessionContext {
           // leave the store, as #executePrompt does for every non-Goal turn,
           // or the notification's tool results would be stamped as evidence
           // for a turn that never made those calls.
+          const turnLabel = this.#backgroundNotificationLabel(item);
           const turn: BackgroundNotificationTurn = (item.turn ??= {
             turnId: `${this.sessionId}########notification${randomUUID()}`,
             taskId: item.taskId,
             kind: item.kind,
             ...(item.toolUseId ? { toolUseId: item.toolUseId } : {}),
             ...(item.sourceTurnId ? { sourceTurnId: item.sourceTurnId } : {}),
-            ...(item.label ? { label: item.label } : {}),
+            ...(turnLabel ? { label: turnLabel } : {}),
             startedAt: Date.now(),
           });
           const channelTask = item.todoWorkChainId
@@ -15255,6 +15271,12 @@ export class Session implements SessionContext {
     });
   }
 
+  #backgroundNotificationLabel(
+    item: Pick<QueuedBackgroundNotification, 'label'>,
+  ): string | undefined {
+    return item.label ? truncateNotificationLabel(item.label) : undefined;
+  }
+
   async #emitBackgroundNotificationResponse(
     item: QueuedBackgroundNotification,
     text: string,
@@ -15291,12 +15313,7 @@ export class Session implements SessionContext {
         channelTaskOutput = true;
       }
     }
-    const rawLabel =
-      item.label ??
-      (item.kind === 'agent'
-        ? undefined
-        : (item.structured?.description ?? item.structured?.commandLabel));
-    const label = rawLabel ? truncateNotificationLabel(rawLabel) : undefined;
+    const label = this.#backgroundNotificationLabel(item);
     if (text && !partial && !signal.aborted)
       this.mods?.rememberCompletedReply(text);
     const update: SessionUpdate = {
@@ -15903,6 +15920,54 @@ export class Session implements SessionContext {
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
     return this.sessionReasoningSelection;
+  }
+
+  seedReasoningDefault(effort: ReasoningEffort): boolean {
+    if (
+      this.requiresManagedConversationBinding ||
+      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
+      this.config.getExecutionEnvironment?.()
+    ) {
+      return false;
+    }
+
+    try {
+      const userSettingsPath = this.settings.user.path;
+      mkdirSync(path.dirname(userSettingsPath), { recursive: true });
+      // Workspace daemons may share the same user default across processes.
+      const unlock = lockfile.lockSync(userSettingsPath, { realpath: false });
+      try {
+        if (
+          !this.settings.reloadScopesFromDiskAtomically([
+            SettingScope.User,
+            SettingScope.Workspace,
+          ])
+        ) {
+          return false;
+        }
+        const model = this.settings.merged.model;
+        const modelKey = this.config.getModelPreferenceKey({
+          includeInactive: true,
+        });
+        if (
+          model?.reasoningEffort !== undefined ||
+          (model?.generationConfig && 'reasoning' in model.generationConfig) ||
+          (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
+        ) {
+          return false;
+        }
+        this.writeReasoningSelection(
+          getPersistScopeForModelSelection(this.settings),
+          effort,
+        );
+        return true;
+      } finally {
+        unlock();
+      }
+    } catch (error) {
+      debugLogger.debug('Could not initialize the reasoning default:', error);
+      return false;
+    }
   }
 
   persistReasoningSelection(selection: ReasoningSelection): void {
@@ -19194,6 +19259,9 @@ export class Session implements SessionContext {
                   // frame already ships _meta.toolName; mirror it here.
                   _meta: {
                     toolName,
+                    ...(this.toolCallEmitter.isMachineTitleTool(toolName, args)
+                      ? { titleIsMachine: true }
+                      : {}),
                     ...interactionMetaFields(confirmationDetails),
                     ...(qwenTodoApproval ? { qwenTodoApproval } : {}),
                   },

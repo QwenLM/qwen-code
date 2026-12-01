@@ -43,7 +43,8 @@ const REPLY_HEADERS = [
 interface WorkClaim {
   readonly sessionId: string;
   readonly placementEpoch: number;
-  readonly load: Record<string, unknown>;
+  /** Null for a Session never created: its create arrives as a request. */
+  readonly load: Record<string, unknown> | null;
 }
 
 interface WorkRequest {
@@ -97,9 +98,8 @@ function isClaim(value: unknown): value is WorkClaim {
   return (
     typeof claim?.sessionId === 'string' &&
     Number.isSafeInteger(claim.placementEpoch) &&
-    typeof claim.load === 'object' &&
-    claim.load !== null &&
-    !Array.isArray(claim.load)
+    (claim.load === null ||
+      (typeof claim.load === 'object' && !Array.isArray(claim.load)))
   );
 }
 
@@ -165,9 +165,12 @@ export function startHostedHarnessWorkPoll(options: {
   // proves nothing about the reservations still live.
   let offered = new Set<string>();
   const loading = new Set<string>();
-  // Sessions this process loaded from a claim, so the control plane reaches
-  // them only through this poll.
+  // Sessions this process loaded from a claim or received a request for, so
+  // the control plane reaches them only through this poll.
   const held = new Set<string>();
+  // Whether the last reply with claims carried a placement-only one, whose
+  // create can arrive only through a poll.
+  let awaitingCreate = false;
   let failure: string | undefined;
   let lastPoll = Date.now();
   let stalled = false;
@@ -185,7 +188,11 @@ export function startHostedHarnessWorkPoll(options: {
     failure = next;
   };
 
-  const load = async (claim: WorkClaim, key: string): Promise<void> => {
+  const load = async (
+    claim: WorkClaim,
+    payload: Record<string, unknown>,
+    key: string,
+  ): Promise<void> => {
     loading.add(key);
     try {
       const response = await fetch(
@@ -200,7 +207,7 @@ export function startHostedHarnessWorkPoll(options: {
             ),
             [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
           },
-          body: JSON.stringify(claim.load),
+          body: JSON.stringify(payload),
         },
       );
       const body = (await response.json().catch(() => ({}))) as {
@@ -357,7 +364,7 @@ export function startHostedHarnessWorkPoll(options: {
       // requests.
       if (freeSlots <= 0) {
         for (const id of held) if (!options.owns(id)) held.delete(id);
-        if (held.size === 0) {
+        if (held.size === 0 && !awaitingCreate) {
           await pause(pauseMs);
           continue;
         }
@@ -380,22 +387,29 @@ export function startHostedHarnessWorkPoll(options: {
       lastPoll = Date.now();
       stalled = false;
       retryMs = pauseMs;
-      for (const request of outcome.requests) void execute(request);
+      for (const request of outcome.requests) {
+        held.add(request.sessionId);
+        void execute(request);
+      }
       const keys = new Set<string>();
       let fresh = 0;
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
         keys.add(key);
+        if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        void load(claim, key);
+        void load(claim, claim.load, key);
       }
       if (outcome.claims.length === 0) continue;
+      awaitingCreate = outcome.claims.some((claim) => claim.load === null);
       // Re-offers seen without a slot stay unloaded, so they stay new.
       if (freeSlots > 0) offered = keys;
-      // A pending reservation is answered at once on every poll, so pace the
-      // polls instead of spinning on it until its load acquires the writer.
-      if (fresh === 0) await pause(pauseMs);
+      // A pending reservation with a load is answered at once on every poll,
+      // so pace the polls instead of spinning on it until its load acquires
+      // the writer. A placement-only one does not end a poll by itself.
+      if (fresh === 0 && outcome.claims.some((claim) => claim.load !== null))
+        await pause(pauseMs);
     }
   };
 

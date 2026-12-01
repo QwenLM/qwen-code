@@ -6125,6 +6125,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       storage: {
         getProjectRoot: vi.fn().mockReturnValue('/tmp'),
         getProjectDir: vi.fn().mockReturnValue('/tmp'),
+        getProjectTempDir: vi
+          .fn()
+          .mockReturnValue('/tmp/qwen-test-project-tmp'),
         getWorkflowRunsDir: vi.fn().mockReturnValue('/tmp/workflows'),
       },
       getProjectRoot: vi.fn().mockReturnValue('/tmp'),
@@ -19183,6 +19186,112 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockConnectionState.resolve();
       await agentPromise;
       await realFsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers evicted terminal shell tasks and output tails from on-disk sidecars', async () => {
+    const sessionId = '11111111-1111-1111-1111-111111111111';
+    const tempDir = await realFsPromises.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-evicted-shell-'),
+    );
+    const shellsDir = path.join(tempDir, 'background-shells', sessionId);
+    await realFsPromises.mkdir(shellsDir, { recursive: true });
+    const outputFile = path.join(shellsDir, 'shell-bg_evicted1.output');
+    const output = '{"conclusion":"","status":"in_progress"}\n';
+    await realFsPromises.writeFile(outputFile, output, 'utf8');
+    await realFsPromises.writeFile(
+      path.join(shellsDir, 'shell-bg_evicted1.status'),
+      JSON.stringify({
+        id: 'bg_evicted1',
+        status: 'completed',
+        command: 'sleep 590 && gh run view',
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_stage1',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+        endTime: '2026-11-29T05:30:00.000Z',
+        exitCode: 0,
+      }),
+      'utf8',
+    );
+    await realFsPromises.writeFile(
+      path.join(shellsDir, 'shell-bg_orphan.status'),
+      JSON.stringify({
+        id: 'bg_orphan',
+        status: 'running',
+        command: 'sleep 590',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+      'utf8',
+    );
+
+    const innerConfig = await setupSessionMocks(sessionId);
+    Object.assign(innerConfig, {
+      storage: {
+        ...innerConfig.storage,
+        getProjectTempDir: () => tempDir,
+      },
+      getBackgroundShellRegistry: vi.fn().mockReturnValue({
+        get: vi.fn().mockReturnValue(undefined),
+      }),
+    });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+      const recovered = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+        { sessionId, taskId: 'bg_evicted1' },
+      );
+      expect(recovered).toMatchObject({
+        v: 1,
+        sessionId,
+        taskId: 'bg_evicted1',
+        task: {
+          kind: 'shell',
+          id: 'bg_evicted1',
+          label: 'Capture review-pr completion (stage 1)',
+          description: 'Capture review-pr completion (stage 1)',
+          command: 'sleep 590 && gh run view',
+          toolUseId: 'call_stage1',
+          status: 'completed',
+          exitCode: 0,
+          outputFile,
+        },
+        runtime: {
+          outputBytes: Buffer.byteLength(output),
+          outputTail: output.trimEnd(),
+        },
+      });
+      expect(recovered['runtime']).not.toHaveProperty('memoryBytes');
+
+      // Orphaned `running` sidecars on disk are refused.
+      const orphan = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+        { sessionId, taskId: 'bg_orphan' },
+      );
+      expect(orphan).toEqual({
+        v: 1,
+        sessionId,
+        taskId: 'bg_orphan',
+        runtime: null,
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await realFsPromises.rm(tempDir, { recursive: true, force: true });
     }
   });
 

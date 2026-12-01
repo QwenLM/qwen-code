@@ -20,7 +20,8 @@
     "start": "node dist/main.js",
     "test": "vitest run",
     "test:ci": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "test:e2e": "vitest run --config e2e/vitest.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p e2e"
   },
   "dependencies": {
     "@commander-js/extra-typings": "^14.0.0",

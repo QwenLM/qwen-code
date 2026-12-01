@@ -257,7 +257,10 @@ import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import { readBackgroundShellOutputTail } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import {
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
+} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { sampleProcessTreeRssBytes } from '@qwen-code/qwen-code-core/utils/process-resources.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
@@ -383,6 +386,7 @@ import {
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
   REASONING_SELECTION_PERSISTED_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
@@ -397,6 +401,7 @@ import {
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
+  serializeShellTask,
 } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -7405,7 +7410,9 @@ class QwenAgent implements Agent {
             );
           }
           if (
-            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !== undefined
+            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !==
+              undefined ||
+            params._meta?.[SEED_REASONING_DEFAULT_META_KEY] !== undefined
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -7538,9 +7545,14 @@ class QwenAgent implements Agent {
             session.setSessionReasoningSelection(
               persist ? undefined : selected,
             );
+            const persisted =
+              persist ||
+              (tierSelected &&
+                params._meta?.[SEED_REASONING_DEFAULT_META_KEY] === true &&
+                session.seedReasoningDefault(selected));
             return {
               configOptions,
-              ...(persist
+              ...(persisted
                 ? { _meta: { [REASONING_SELECTION_PERSISTED_META_KEY]: true } }
                 : {}),
             };
@@ -9894,7 +9906,19 @@ class QwenAgent implements Agent {
     taskId: string,
   ): Promise<ServeSessionTaskRuntimeStatus> {
     const session = this.sessionOrThrow(sessionId);
-    const entry = session.getConfig().getBackgroundShellRegistry().get(taskId);
+    const config = session.getConfig();
+    const liveEntry = config.getBackgroundShellRegistry().get(taskId);
+    const evictedEntry = liveEntry
+      ? null
+      : readEvictedShellTaskFromDisk(
+          path.join(
+            config.storage.getProjectTempDir(),
+            'background-shells',
+            config.getSessionId(),
+          ),
+          taskId,
+        );
+    const entry = liveEntry ?? evictedEntry;
     if (!entry) {
       return {
         v: STATUS_SCHEMA_VERSION,
@@ -9905,8 +9929,12 @@ class QwenAgent implements Agent {
     }
 
     const runtime: ServeSessionShellTaskRuntime = {};
-    if (entry.status === 'running' && entry.pid !== undefined) {
-      const memoryBytes = await sampleProcessTreeRssBytes(entry.pid);
+    if (
+      liveEntry &&
+      liveEntry.status === 'running' &&
+      liveEntry.pid !== undefined
+    ) {
+      const memoryBytes = await sampleProcessTreeRssBytes(liveEntry.pid);
       if (memoryBytes !== undefined) runtime.memoryBytes = memoryBytes;
     }
 
@@ -9940,6 +9968,9 @@ class QwenAgent implements Agent {
       sessionId,
       taskId,
       runtime,
+      ...(evictedEntry
+        ? { task: serializeShellTask(evictedEntry, Date.now()) }
+        : {}),
     };
   }
 
@@ -18633,7 +18664,7 @@ class QwenAgent implements Agent {
     options.signal?.throwIfAborted();
     this.assertManagedSessionAdmission(this.hostExecutionEngine);
     this.assertHostedSessionIdAvailable(sessionId);
-    const session = new Session(
+    const session: Session = new Session(
       sessionId,
       config,
       this.connection,
@@ -18644,6 +18675,24 @@ class QwenAgent implements Agent {
       (runId) => this.isWorkflowRunLiveOutsideSession(sessionId, runId),
       (deliveries) => this.expireHostedPeerDeliveries(deliveries),
       acpModRowSites(this.clientCapabilities),
+      process.env[QWEN_CODE_SERVE_ENV] === '1'
+        ? async (effort) => {
+            if (this.sessions.get(sessionId) !== session) {
+              throw RequestError.invalidParams(undefined, 'Session changed');
+            }
+            const { configOptions, _meta } = await this.setSessionConfigOption({
+              sessionId,
+              configId: 'reasoning_effort',
+              value: effort,
+              _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+            });
+            await session.sendUpdate({
+              sessionUpdate: 'config_option_update',
+              configOptions,
+              ...(_meta ? { _meta } : {}),
+            });
+          }
+        : undefined,
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
