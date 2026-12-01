@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,6 +28,10 @@ public interface HarnessPlacementStore {
      * still counts as live: inside its claim reservation, or holding a live writer lease once it acquired.
      */
     public record Holder(Placement placement, boolean pullHeld, boolean live) {
+    }
+
+    /** Claim demand no live reservation covers: how many Sessions have it, and when the latest was recorded. */
+    public record DemandMark(long count, long latest) {
     }
 
     public Placement get(String tenant, String session);
@@ -74,6 +80,11 @@ public interface HarnessPlacementStore {
 
     /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);
+
+    /** Those of the given Sessions that {@link #holder} would report as pull-held and live. */
+    public Set<SessionKey> findLivePullHeld(Collection<SessionKey> sessions);
+
+    public DemandMark unreservedDemand();
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;

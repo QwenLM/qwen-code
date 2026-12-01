@@ -16206,6 +16206,17 @@ export function createSessionControlPlane(
       return await entry.attachments.list();
     },
 
+    async hasSessionAttachments(sessionId) {
+      const store =
+        byId.get(sessionId)?.attachments ??
+        new SessionAttachmentStore(
+          opts.sessionAttachmentsRoot,
+          sessionId,
+          opts.sessionAttachmentsFallbackRoot,
+        );
+      return await store.hasAttachments();
+    },
+
     async removeSessionAttachment(sessionId, attachmentId, context) {
       retirementLedger?.assertOpen(sessionId);
       const entry = byId.get(sessionId);

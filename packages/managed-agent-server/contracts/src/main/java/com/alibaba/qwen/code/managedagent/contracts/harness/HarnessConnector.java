@@ -78,6 +78,9 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
     }
 
+    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
 
@@ -88,6 +91,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
     }
 
     /**
