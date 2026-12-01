@@ -79,10 +79,12 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
  * return and the compression service's route gate; a caller that resolves
  * the selector itself keeps its own unresolvable-selector fallback
  * (`resolveForModel` falls back to the main generator, the compression side
- * to the cold path). One semantic delta versus the raw gate this replaces:
- * the selector is split with `splitModelBaseUrl`, so a trailing empty pin
- * segment (`"model\0"`) counts as unpinned — the compression gate's own
- * `split('\0')` produced `''` there and classified such selectors cold.
+ * to the cold path). The selector is split with `splitModelBaseUrl`, which
+ * changes three selector shapes versus the raw gate this replaces — a
+ * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
+ * model part drops the pin entirely, and only the first NUL splits the
+ * pin — all three pinned in the `isMainRouteSelector` describe block of
+ * `baseLlmClient.test.ts`.
  */
 export function isMainRouteSelector(selector: string, config: Config): boolean {
   const { model, baseUrl: pin } = splitModelBaseUrl(selector);
