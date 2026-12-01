@@ -711,27 +711,28 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             detachOwed.remove(detachKey(context));
             return CompletableFuture.completedFuture(true);
         }
-        if (com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.isLocalProcessCgroup(context.runtime().getResourceHandle())) {
-            boolean released = binding != null && binding.getDrainReceipt() != null
-                    && binding.getDrainReceipt().matches(binding) && !ownership.hasHolder(binding);
-            if (released) {
-                detachOwed.remove(detachKey(context));
-            }
-            return CompletableFuture.completedFuture(released);
-        }
-        if (binding != null && binding.getState() == RuntimeBindingRecord.State.LOST) {
-            // The LOST family owns this holder; its evidence gate is stricter.
-            return CompletableFuture.completedFuture(true);
-        }
-        boolean proven = binding != null
+        boolean cgroup = RuntimeProviderKinds.isLocalProcessCgroup(context.runtime().getResourceHandle());
+        boolean receiptMatches = binding != null
                 && binding.getGeneration() == context.runtime().getGeneration()
-                && binding.getState() == RuntimeBindingRecord.State.DRAINING
                 && binding.getDrainReceipt() != null
                 && binding.getDrainReceipt().matches(binding);
-        if (!proven) {
+        if (cgroup && (context.session().isActive() || !receiptMatches
+                || !Objects.equals(context.runtime().getResourceHandle(), binding.getResourceHandle()))) {
+            return CompletableFuture.completedFuture(false);
+        }
+        if (binding != null && binding.getState() == RuntimeBindingRecord.State.LOST) {
+            // LOST cgroup ownership is cleared by the stopped-writer recovery path.
+            if (cgroup && ownership.hasHolder(binding)) {
+                return CompletableFuture.completedFuture(false);
+            }
+            if (cgroup) {
+                detachOwed.remove(detachKey(context));
+            }
+            return CompletableFuture.completedFuture(true);
+        }
+        if (!receiptMatches || binding.getState() != RuntimeBindingRecord.State.DRAINING) {
             // Held without proof is a refusal; nothing held is already settled.
-            return CompletableFuture.completedFuture(
-                    !isHeld(context));
+            return CompletableFuture.completedFuture(!cgroup && !isHeld(context));
         }
         releaseMember(context);
         detachOwed.remove(detachKey(context));

@@ -114,23 +114,23 @@ import {
   MANAGED_MONITOR_WORKER_ROUTE,
   registerManagedMonitorRoutes,
 } from './managed-monitor-routes.js';
-
-/**
- * The routes of a worker booted with v2. Attestation v2 is not among them,
- * so it answers 404 and the Runtime never presents two identities.
- */
 import {
   CONFINEMENT_DENIED,
   CONFINEMENT_UNAVAILABLE,
   runPrivateRootShell,
 } from './managed-private-root.js';
 
+/** Routes registered for a confined foreground-Shell worker. */
 export const CONFINED_CONTEXT_WORKER_ROUTES = Object.freeze([
   ...MANAGED_CONTEXT_ROUTES,
   WORKSPACE_ACTIVATION_ROUTE,
   ...OWNED_MANAGED_RUNTIME_ROUTES.filter((route) => route.key !== 'attest'),
 ]);
 
+/**
+ * The routes of a worker booted with v2. Attestation v2 is not among them,
+ * so it answers 404 and the Runtime never presents two identities.
+ */
 export const MANAGED_CONTEXT_WORKER_ROUTES = Object.freeze([
   ...MANAGED_CONTEXT_ROUTES,
   WORKSPACE_ACTIVATION_ROUTE,

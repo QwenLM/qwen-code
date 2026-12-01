@@ -288,6 +288,45 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership()).release(any(), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cgroupRetirementClearsTheSessionMemberOnlyWithItsStopReceipt(boolean confined) throws Exception {
+        var fixture = sshAcquisitionFixture(confined ? WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+        var runtime = fixture.runtime();
+        var request = new RuntimeProvisionRequest(runtime.getRequest().getScope(), fixture.session().getHarnessSessionId(),
+                "local-process", runtime.getRequest().getStorageId());
+        var handle = new RuntimeResourceHandle("local-process", 3, Map.of("fixture", "cgroup"));
+        var draining = new RuntimeBindingRecord(runtime.getBindingId(), request, runtime.getProvisionSeed(),
+                runtime.getGeneration(), RuntimeBindingRecord.State.DRAINING, fixture.lease(), handle,
+                3, true, null, null, 0, 1, null, Instant.now(), Instant.now());
+        var retired = fixture.record().withState(RuntimeSessionRecord.State.RELEASED, Instant.now());
+        var binding = fixture.resolver().savedBinding(fixture.session().getHarnessSessionId());
+        when(fixture.sessions().findById(fixture.session().getScope(), fixture.session().getRuntimeSessionId()))
+                .thenReturn(retired);
+        when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(draining);
+
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isFalse();
+        verify(fixture.ownership(), never()).release(any(), any());
+
+        var receipt = new RuntimeDrainReceipt(runtime.getBindingId(), runtime.getGeneration(),
+                runtime.getProvisionSeed().getProvisionRequestId(), handle, Instant.now());
+        var stopped = draining.withDrainReceipt(receipt);
+        when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(stopped);
+        when(fixture.sessions().findById(fixture.session().getScope(), fixture.session().getRuntimeSessionId()))
+                .thenReturn(fixture.record(), retired);
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isFalse();
+        verify(fixture.ownership(), never()).release(any(), any());
+
+        when(fixture.ownership().hasHolder(stopped)).thenReturn(true);
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isTrue();
+        verify(fixture.ownership()).release(binding, retired);
+        verifyNoInteractions(fixture.http());
+    }
+
     @Test
     void releaseRetiredRefusesWithoutAPersistedReceipt() throws Exception {
         var fixture = sshAcquisitionFixture();
