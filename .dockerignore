@@ -15,3 +15,6 @@ target
 # `.git` is root-anchored under Docker's pattern syntax.
 .git
 **/.git
+
+# Local agent state and verification evidence
+.qwen

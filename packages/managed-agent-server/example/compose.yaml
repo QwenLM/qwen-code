@@ -1,0 +1,109 @@
+x-example-defaults: &example-defaults
+  image: qwen-managed-agent-example:local
+  build:
+    context: ../../..
+    dockerfile: packages/managed-agent-server/example/Dockerfile
+    args:
+      NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+  environment: &example-environment
+    QWEN_MANAGED_AGENT_SERVER_ADDRESS: 0.0.0.0
+    QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND: 'true'
+    QWEN_MANAGED_AGENT_DATASOURCE_URL: jdbc:mysql://mysql:3306/qwen_managed_example?useSSL=false&allowPublicKeyRetrieval=true
+    QWEN_MANAGED_AGENT_HARNESS_BASE_URL: http://127.0.0.1:4170
+    QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: http://127.0.0.1:4181
+    QWEN_MANAGED_MCP_CONFIG: /app/source-archives/mcp-definitions.json
+    QWEN_MANAGED_AGENT_NODE_EXECUTABLE: /usr/local/bin/node
+    QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY: /app/dist/cli.js
+    QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY: /var/lib/qwen-managed-agent/runtime
+    QWEN_MANAGED_AGENT_WORKSPACE_CWD: /var/lib/qwen-managed-agent/legacy
+    EXAMPLE_WORKSPACE_ROOT: /var/lib/qwen-managed-agent/workspace
+    EXAMPLE_EXTENSIONS_ENABLED: 'false'
+
+services:
+  mysql:
+    image: mysql:8.4.7
+    environment:
+      MYSQL_DATABASE: qwen_managed_example
+      MYSQL_USER: qwen
+      MYSQL_PASSWORD: qwen
+      MYSQL_ROOT_PASSWORD: example-root-local-only
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uqwen -pqwen --silent']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 10s
+    volumes:
+      - example-mysql:/var/lib/mysql
+      - ./mysql-init.sql:/docker-entrypoint-initdb.d/01-grants.sql:ro
+
+  example:
+    <<: *example-defaults
+    init: true
+    environment: *example-environment
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      [
+        'mkdir -p /var/lib/qwen-managed-agent/legacy /var/lib/qwen-managed-agent/extension-cache /var/lib/qwen-managed-agent/extension-archives && chmod 0700 /var/lib/qwen-managed-agent/runtime /var/lib/qwen-managed-agent/legacy /var/lib/qwen-managed-agent/workspace /var/lib/qwen-managed-agent/extension-cache /var/lib/qwen-managed-agent/extension-archives && exec java -jar /app/example.jar',
+      ]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      model:
+        condition: service_started
+    ports:
+      - '127.0.0.1:18080:8080'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'curl',
+          '--fail',
+          '--silent',
+          'http://127.0.0.1:8080/actuator/health',
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+    volumes:
+      - example-runtime:/var/lib/qwen-managed-agent
+      - ${EXAMPLE_JAR:-./target/qwen-managed-agent-example-0.1.0-alpha-exec.jar}:/app/example.jar:ro
+      - /etc/machine-id:/etc/machine-id:ro
+  harness:
+    <<: *example-defaults
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      [
+        'mkdir -p /var/lib/qwen-managed-agent/legacy && exec node /app/dist/cli.js serve --profile hosted-harness --http-bridge --hostname 127.0.0.1 --port 4170 --require-auth --no-web --workspace /var/lib/qwen-managed-agent/legacy --managed-runtime-broker-url ${QWEN_MANAGED_RUNTIME_BROKER_URL:-http://127.0.0.1:4181} --managed-runtime-broker-require-tls=${QWEN_MANAGED_RUNTIME_BROKER_REQUIRE_TLS:-true}',
+      ]
+    network_mode: service:example
+    environment:
+      OPENAI_API_KEY: example-local-fixture
+      QWEN_MANAGED_RUNTIME_BROKER_TOKEN: example-broker-token
+      QWEN_SERVER_TOKEN: example-harness-token
+      QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      QWEN_HOSTED_LIFECYCLE_V2_PROFILES: hosted-workspace-shell/1
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: /var/lib/qwen-managed-agent/harness-runtime/system-settings.json
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH: /var/lib/qwen-managed-agent/harness-runtime/system-defaults.json
+      QWEN_CODE_TRUSTED_FOLDERS_PATH: /var/lib/qwen-managed-agent/harness-runtime/trusted-folders.json
+    volumes:
+      - example-harness:/var/lib/qwen-managed-agent
+    depends_on:
+      mysql:
+        condition: service_healthy
+      model:
+        condition: service_started
+      example:
+        condition: service_started
+
+  model:
+    <<: *example-defaults
+    command: ['node', '/app/example-model.mjs']
+    ports:
+      - '127.0.0.1:3191:3191'
+
+volumes:
+  example-mysql:
+  example-runtime:
+  example-harness:
