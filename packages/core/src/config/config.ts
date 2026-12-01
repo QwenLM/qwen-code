@@ -3048,6 +3048,8 @@ export class Config {
   private skillManager: SkillManager | null = null;
   private readonly bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private bundledGeneratedUiActive = false;
+  // The live `experimental.generatedUi` value; a settings reload can change it.
+  private bundledGeneratedUiSetting: boolean;
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
   private mcpAppHostSupported = false;
@@ -3672,6 +3674,7 @@ export class Config {
       ...params.bundledGeneratedUi,
       enabled: params.bundledGeneratedUi?.enabled === true,
     });
+    this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
     this.lspEnabled = params.lsp?.enabled ?? false;
     this.lspClient = params.lspClient;
     this.allowedMcpServers = params.allowedMcpServers;
@@ -9452,7 +9455,7 @@ export class Config {
   }
 
   private generatedUiUnavailableReason(): BundledGeneratedUiStatus['reason'] {
-    if (!this.bundledGeneratedUi.enabled) return 'setting-disabled';
+    if (!this.bundledGeneratedUiSetting) return 'setting-disabled';
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
       this.getBareMode() ||
@@ -9537,6 +9540,40 @@ export class Config {
     return reason
       ? { version: 1, enabled: false, reason }
       : { version: 1, enabled: true };
+  }
+
+  /**
+   * Applies a reloaded `experimental.generatedUi`. Only a session that started
+   * with the feature active can change its status, reconnecting or
+   * disconnecting the bundled server; one that started with the setting off
+   * never prepared the server or skill, so turning it on needs a new session.
+   */
+  async applyGeneratedUiSetting(
+    enabled: boolean,
+  ): Promise<{ changed: boolean; restartRequired: boolean }> {
+    if (!this.bundledGeneratedUiActive) {
+      return {
+        changed: false,
+        restartRequired:
+          enabled &&
+          this.bundledGeneratedUiStatus.reason === 'setting-disabled',
+      };
+    }
+    const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
+    this.bundledGeneratedUiSetting = enabled;
+    const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
+    if (changed) {
+      // The status already follows the setting; a server that fails to
+      // reconnect leaves its tool missing, as at startup.
+      try {
+        await this.refreshMcpServers();
+      } catch (error) {
+        this.debugLogger.warn(
+          `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { changed, restartRequired: false };
   }
 
   getBundledGeneratedUiSkillsDir(): string | undefined {

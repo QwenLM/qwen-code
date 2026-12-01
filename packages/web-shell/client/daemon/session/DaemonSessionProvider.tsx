@@ -4420,7 +4420,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       item.key === 'mcpServers' ||
                       item.key.startsWith('mcpServers.') ||
                       item.key === 'tools' ||
-                      item.key.startsWith('tools.'))),
+                      item.key.startsWith('tools.') ||
+                      item.key === 'experimental.generatedUi')),
               );
               if (
                 generatedUiPolicyChanged ||

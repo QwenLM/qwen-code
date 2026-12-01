@@ -7961,6 +7961,67 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('applies a reloaded Generated UI setting to live sessions', async () => {
+    const innerConfig = Object.assign(
+      await setupSessionMocks('session-generated-ui-reload'),
+      {
+        applyGeneratedUiSetting: vi
+          .fn()
+          .mockResolvedValueOnce({ changed: true, restartRequired: false })
+          .mockResolvedValueOnce({ changed: false, restartRequired: true }),
+      },
+    );
+    vi.mocked(loadSettings).mockReturnValue(
+      makeSessionSettings({
+        mcpServers: {},
+        experimental: { generatedUi: false },
+      }),
+    );
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const extNotification = vi.fn().mockResolvedValue(undefined);
+    const agent = capturedAgentFactory!({
+      extNotification,
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const session = lastSessionMock as unknown as {
+        refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
+      };
+      session.refreshSkillsFromSettings = vi.fn().mockResolvedValue(undefined);
+      const reload = () =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          generatedUiOnly: true,
+        });
+
+      await expect(reload()).resolves.toEqual({ restartRequired: false });
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledWith(false);
+      expect(innerConfig.getLlmClient().setTools).toHaveBeenCalled();
+      expect(session.refreshSkillsFromSettings).toHaveBeenCalledWith({
+        reloadSettings: false,
+      });
+      expect(extNotification).toHaveBeenCalledWith(
+        'qwen/notify/session/mcp-changed',
+        { sessionId: 'session-generated-ui-reload' },
+      );
+
+      extNotification.mockClear();
+      await expect(reload()).resolves.toEqual({ restartRequired: true });
+      expect(extNotification).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('publishes with current provider settings when the final atomic reload fails without a concurrent provider reload', async () => {
     const innerConfig = await setupSessionMocks(
       'session-provider-reload-failed',

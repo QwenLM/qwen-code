@@ -252,6 +252,7 @@ import {
 import { observeAcpToolResultWire } from '../nonInteractive/tool-result-boundary-diagnostics.js';
 import { Readable } from 'node:stream';
 import { normalizeDisabledToolList } from '../config/normalizeDisabledTools.js';
+import { isGeneratedUiSettingEnabled } from '../config/generated-ui-settings.js';
 import {
   SESSION_EXECUTION_ENGINE_META_KEY,
   SessionExecutionEngineError,
@@ -7909,6 +7910,56 @@ class QwenAgent implements Agent {
       }
     }
     return { sessionsRefreshed, sessionsSkipped };
+  }
+
+  /**
+   * Applies each live session's `experimental.generatedUi` from the settings
+   * of its own workspace, busy sessions included: the bundled tool refuses
+   * calls once the status is disabled, so a running turn cannot show a card.
+   * A session whose status changes gets fresh tool declarations, skills and
+   * an MCP change notice.
+   */
+  private async reloadGeneratedUiSetting(): Promise<{
+    restartRequired: boolean;
+  }> {
+    const settingByWorkspace = new Map<string, boolean>();
+    let restartRequired = false;
+    const sessions = [...this.sessions.entries()];
+    const results = await Promise.allSettled(
+      sessions.map(async ([id, session]) => {
+        const config = session.getConfig();
+        const workspace = this.sessionWorkspaceRoot(config);
+        let enabled = settingByWorkspace.get(workspace);
+        if (enabled === undefined) {
+          enabled = isGeneratedUiSettingEnabled(
+            this.loadRequestSettings(workspace).merged.experimental
+              ?.generatedUi,
+          );
+          settingByWorkspace.set(workspace, enabled);
+        }
+        const result = await config.applyGeneratedUiSetting(enabled);
+        restartRequired ||= result.restartRequired;
+        if (!result.changed) return;
+        try {
+          await config.getLlmClient?.()?.setTools?.();
+          await session.refreshSkillsFromSettings({ reloadSettings: false });
+        } finally {
+          // The status changed even if a refresh failed.
+          await this.connection.extNotification(
+            'qwen/notify/session/mcp-changed',
+            { sessionId: id },
+          );
+        }
+      }),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        debugLogger.warn(
+          `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
+        );
+      }
+    });
+    return { restartRequired };
   }
 
   /**
@@ -16584,6 +16635,9 @@ class QwenAgent implements Agent {
         if (params['modelPreferencesOnly'] === true) {
           return this.reloadWorkspaceModelPreferences();
         }
+        if (params['generatedUiOnly'] === true) {
+          return this.reloadGeneratedUiSetting();
+        }
         const oldMerged = structuredClone(this.settings.merged);
 
         this.settings.reloadScopeFromDisk(SettingScope.User);
@@ -16861,6 +16915,8 @@ class QwenAgent implements Agent {
             skipped.push(sessions[i]![0]);
           }
         }
+
+        await this.reloadGeneratedUiSetting();
 
         return {
           env: envResult,

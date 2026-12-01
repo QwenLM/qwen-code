@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import express from 'express';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import request from 'supertest';
 import {
   getAllowedKeys,
@@ -141,6 +142,10 @@ function makeApp(
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
+    generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
+      bridge: { invokeWorkspaceCommand: <T>() => Promise<T> };
+      workspaceCwd: string;
+    }>;
   } = {},
 ) {
   const app = express();
@@ -210,6 +215,7 @@ function makeApp(
     broadcastSettingsChanged,
     parseAndValidateClientId: () => undefined,
     captureGenerationAssertion: overrides.captureGenerationAssertion,
+    generatedUiRuntimes: overrides.generatedUiRuntimes,
     includeLiveVoice: true,
   });
 
@@ -329,6 +335,59 @@ describe('Mods settings', () => {
 });
 
 describe('POST /workspace/settings', () => {
+  it('applies Generated UI to live sessions before announcing the change', async () => {
+    const order: string[] = [];
+    const runtime = (workspaceCwd: string, restartRequired: unknown) => ({
+      workspaceCwd,
+      bridge: {
+        invokeWorkspaceCommand: vi.fn(async (...args: unknown[]) => {
+          order.push(`reload ${workspaceCwd}`);
+          if (restartRequired instanceof Error) throw restartRequired;
+          expect(args).toEqual([
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            { cwd: workspaceCwd, generatedUiOnly: true },
+          ]);
+          return { restartRequired };
+        }),
+      },
+    });
+    const primary = runtime('/workspace', false);
+    const sibling = runtime('/sibling', new Error('channel closed'));
+    const generatedUiRuntimes = vi.fn((userScope: boolean) =>
+      userScope ? [primary, sibling] : [primary],
+    );
+    const { app, broadcastSettingsChanged } = makeApp({
+      generatedUiRuntimes: generatedUiRuntimes as never,
+    });
+    broadcastSettingsChanged.mockImplementation(() => order.push('broadcast'));
+
+    const off = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'experimental.generatedUi',
+      value: false,
+    });
+    expect(off.status).toBe(200);
+    expect(off.body.requiresRestart).toBe(false);
+    expect(generatedUiRuntimes).toHaveBeenLastCalledWith(true);
+    expect(order).toEqual([
+      'reload /workspace',
+      'reload /sibling',
+      'broadcast',
+    ]);
+
+    primary.bridge.invokeWorkspaceCommand.mockResolvedValueOnce({
+      restartRequired: true,
+    } as never);
+    const on = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: true,
+    });
+    expect(on.status).toBe(200);
+    expect(on.body.requiresRestart).toBe(true);
+    expect(generatedUiRuntimes).toHaveBeenLastCalledWith(false);
+  });
+
   it('updates live sessions when Session Workflow changes', async () => {
     // Seeded as the post-write state: the route reads back the effective value.
     const { app, updateSessionWorkflow } = makeApp({
