@@ -4,7 +4,7 @@ set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/apt-mirror-probe.sh"
-# shellcheck source=.github/scripts/docker-build-network.sh
+# shellcheck source=.github/scripts/docker-build-network.sh disable=SC1091
 source "$(dirname "${BASH_SOURCE[0]}")/docker-build-network.sh"
 
 sandbox="${1:?usage: run-e2e-tests.sh <sandbox> <shard>}"

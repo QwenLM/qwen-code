@@ -1421,24 +1421,24 @@ describe('e2e workflow', () => {
             delete env[key];
           }
           Object.assign(env, extraEnv);
-          const { stdout } = await execFileAsync(
+          const { stdout, stderr } = await execFileAsync(
             'bash',
             [
               '-euo',
               'pipefail',
               '-c',
-              'source .github/scripts/docker-build-network.sh; apply_docker_build_network >/dev/null; printf "%s" "${BUILD_SANDBOX_FLAGS:-}"',
+              'source .github/scripts/docker-build-network.sh; apply_docker_build_network >&2; printf "%s" "${BUILD_SANDBOX_FLAGS:-}"',
             ],
             { env, encoding: 'utf8', timeout: 15_000 },
           );
-          return stdout;
+          return { flags: stdout, log: stderr };
         };
 
         // Reuses npm_config_registry for corepack when COREPACK_NPM_REGISTRY is unset.
         const reused = await runHelper({
           npm_config_registry: 'https://registry.npmmirror.com',
         });
-        expect(reused).toBe(
+        expect(reused.flags).toBe(
           '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
         );
 
@@ -1447,37 +1447,83 @@ describe('e2e workflow', () => {
           npm_config_registry: 'https://registry.npmmirror.com',
           COREPACK_NPM_REGISTRY: 'https://registry.npmjs.org',
         });
-        expect(explicitDefaultCorepack).toBe(
+        expect(explicitDefaultCorepack.flags).toBe(
           '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
         );
 
-        // Normalizes NO_PROXY wildcards, case, and bracketed IPv6, drops bare `*`
-        // and unsafe entries, and rejects non-HTTP(S), loopback (including
-        // integer/octal IPv4 forms), credentialed, or invalid-port URLs.
+        // Respects explicit high-precedence default NPM_CONFIG_REGISTRY over lower-case alias.
+        const explicitDefaultNpm = await runHelper({
+          NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org',
+          npm_config_registry: 'https://registry.npmmirror.com',
+        });
+        expect(explicitDefaultNpm.flags).toBe('');
+
+        // Accepts scheme-less proxy, uppercase scheme, and bracketed IPv6 proxy/registry;
+        // keeps non-loopback IPv6 literals quoted in flags and unbracketed in NO_PROXY.
+        const extendedForms = await runHelper({
+          HTTP_PROXY: '172.17.0.1:7890',
+          HTTPS_PROXY: 'HTTP://[fd00::10]:3128/',
+          NPM_CONFIG_REGISTRY: 'HTTPS://[fd00::1]:4873/npm/',
+          NO_PROXY: '[2001:db8::1], LOCALHOST, *.Aliyuncs.com, .aliyuncs.com',
+        });
+        expect(extendedForms.flags).toBe(
+          "--build-arg 'NPM_CONFIG_REGISTRY=https://[fd00::1]:4873/npm/'" +
+            " --build-arg 'COREPACK_NPM_REGISTRY=https://[fd00::1]:4873/npm/'" +
+            ' --build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
+            " --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128' --build-arg 'https_proxy=http://[fd00::10]:3128'" +
+            ' --build-arg NO_PROXY=localhost,127.0.0.1,::1,2001:db8::1,.aliyuncs.com,fd00::1' +
+            ' --build-arg no_proxy=localhost,127.0.0.1,::1,2001:db8::1,.aliyuncs.com,fd00::1',
+        );
+
+        // Treats NO_PROXY='*' as bypass-all (does not forward proxy flags, keeps mirror).
+        const bypassAll = await runHelper({
+          npm_config_registry: 'https://registry.npmmirror.com',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+          NO_PROXY: 'localhost, *',
+        });
+        expect(bypassAll.flags).toBe(
+          '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
+        );
+        expect(bypassAll.log).toContain('bypass-all');
+
+        // Rejects non-HTTP(S), port > 65535, path-bearing proxy, IPv6/octal/integer loopbacks,
+        // and unsafe NO_PROXY tokens, falling back to valid lower-case proxy aliases.
         const sanitized = await runHelper({
           HTTP_PROXY: 'socks5://172.17.0.1:7890',
           http_proxy: 'http://172.17.0.1:7890/',
-          HTTPS_PROXY: 'http://0177.0.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:99999',
           https_proxy: 'http://172.17.0.1:7890',
-          NO_PROXY:
-            '*, [::1], LOCALHOST, *.Aliyuncs.com, .aliyuncs.com, bad;host, 10.0.0.0/8',
+          NO_PROXY: '[::1], *.Aliyuncs.com, bad;host, 10.0.0.0/8',
           NPM_CONFIG_REGISTRY: 'http://2130706433:4873',
         });
-        expect(sanitized).toBe(
+        expect(sanitized.flags).toBe(
           '--build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
             ' --build-arg HTTPS_PROXY=http://172.17.0.1:7890 --build-arg https_proxy=http://172.17.0.1:7890' +
             ' --build-arg NO_PROXY=localhost,127.0.0.1,::1,.aliyuncs.com,10.0.0.0/8' +
             ' --build-arg no_proxy=localhost,127.0.0.1,::1,.aliyuncs.com,10.0.0.0/8',
         );
+
+        // Rejects IPv6 loopback proxies, octal IPv4, and path-bearing proxies with reason logs.
+        const rejectedProxies = await runHelper({
+          HTTP_PROXY: 'http://[::1]:7890',
+          http_proxy: 'http://[::ffff:127.0.0.1]:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890/some/path',
+          https_proxy: 'http://0177.0.0.1:7890',
+        });
+        expect(rejectedProxies.flags).toBe('');
+        expect(rejectedProxies.log).toContain(
+          'skipped host proxy (reason: loopback,unsupported)',
+        );
       },
     );
 
     it.skipIf(process.platform === 'win32')(
-      'executes Dockerfile mirror-to-default fallback cleanly under POSIX /bin/sh',
+      'executes Dockerfile apt direct-path and mirror fallback cleanly under POSIX /bin/sh',
       () => {
         const dockerfile = readFileSync('Dockerfile', 'utf8');
-        const extractRunBody = (marker) => {
-          const idx = dockerfile.indexOf(marker);
+        const extractRunBody = (marker, fromIndex = 0) => {
+          const idx = dockerfile.indexOf(marker, fromIndex);
           expect(idx, marker).toBeGreaterThan(-1);
           const runStart = dockerfile.lastIndexOf('\nRUN ', idx);
           expect(runStart, marker).toBeGreaterThan(-1);
@@ -1490,11 +1536,21 @@ describe('e2e workflow', () => {
               break;
             }
           }
-          return collected.join('\n').replace(/\\\n/g, '');
+          return {
+            body: collected.join('\n').replace(/\\\n/g, ''),
+            nextIndex: idx + marker.length,
+          };
         };
 
-        const builderRun = extractRunBody('corepack pnpm --config.registry=');
-        const runtimeRun = extractRunBody('npm install -g --registry=');
+        const builderApt = extractRunBody('apt-get update');
+        const runtimeApt = extractRunBody(
+          'apt-get update',
+          builderApt.nextIndex,
+        );
+        const builderRun = extractRunBody(
+          'corepack pnpm --config.registry=',
+        ).body;
+        const runtimeRun = extractRunBody('npm install -g --registry=').body;
 
         const dir = mkdtempSync(join(tmpdir(), 'dockerfile-fallback-'));
         const bin = join(dir, 'bin');
@@ -1507,12 +1563,23 @@ describe('e2e workflow', () => {
         writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
 
         writeFileSync(
+          join(bin, 'apt-get'),
+          [
+            '#!/bin/sh',
+            'printf "apt-get args=[%s] hp=[%s] hsp=[%s] lhp=[%s] lhsp=[%s] ap=[%s] lap=[%s]\\n" "$*" "${HTTP_PROXY:-UNSET}" "${HTTPS_PROXY:-UNSET}" "${http_proxy:-UNSET}" "${https_proxy:-UNSET}" "${ALL_PROXY:-UNSET}" "${all_proxy:-UNSET}" >> "$CALLS_LOG"',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        writeFileSync(
           join(bin, 'corepack'),
           [
             '#!/bin/sh',
-            'printf "corepack args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" >> "$CALLS_LOG"',
-            'if [ "$FAIL_MIRROR" = "1" ] && printf "%s" "$*" | grep -q -- "--config.registry="; then exit 1; fi',
-            'if [ "$FAIL_FALLBACK" = "1" ] && ! printf "%s" "$*" | grep -q -- "--config.registry="; then exit 1; fi',
+            'printf "corepack args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s] qsp=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" "${QWEN_SKIP_PREPARE:-UNSET}" >> "$CALLS_LOG"',
+            'if [ "$FAIL_COREPACK" = "1" ] && [ "$1" = "pnpm" ] && [ "$2" = "--version" ] && [ -n "${COREPACK_NPM_REGISTRY:-}" ]; then echo "corepack download failed" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "fetch" ] && printf "%s" "$*" | grep -q -- "--config.registry="; then echo "ERR_PNPM_FETCH_404 GET https://registry.npmmirror.com/pkg: Not Found - 404" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q -- "--config.registry="; then echo "prebuild-install warn install ETIMEDOUT"; echo "ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL ELIFECYCLE" >&2; exit 1; fi',
+            'if [ "$FAIL_FALLBACK" = "1" ] && [ "$2" = "install" ]; then echo "ERR_PNPM_META_FETCH_FAIL" >&2; exit 1; fi',
             'exit 0',
           ].join('\n'),
           { mode: 0o755 },
@@ -1521,9 +1588,10 @@ describe('e2e workflow', () => {
           join(bin, 'npm'),
           [
             '#!/bin/sh',
-            'printf "npm args=[%s] reg=[%s] lc=[%s] proxy=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${HTTPS_PROXY:-UNSET}" >> "$CALLS_LOG"',
-            'if [ "$FAIL_MIRROR" = "1" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then exit 1; fi',
-            'if [ "$FAIL_FALLBACK" = "1" ] && printf "%s" "$*" | grep -q "registry.npmjs.org"; then exit 1; fi',
+            'printf "npm args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" >> "$CALLS_LOG"',
+            'if [ "$FAIL_MIRROR" = "fetch" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code E404" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code ELIFECYCLE" >&2; exit 1; fi',
+            'if [ "$FAIL_FALLBACK" = "1" ] && printf "%s" "$*" | grep -q "registry.npmjs.org"; then echo "npm error code ETIMEDOUT" >&2; exit 1; fi',
             'exit 0',
           ].join('\n'),
           { mode: 0o755 },
@@ -1540,7 +1608,13 @@ describe('e2e workflow', () => {
               NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
               npm_config_registry: 'https://registry.npmmirror.com',
               COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+              HTTP_PROXY: 'http://172.17.0.1:7890',
               HTTPS_PROXY: 'http://172.17.0.1:7890',
+              http_proxy: 'http://172.17.0.1:7890',
+              https_proxy: 'http://172.17.0.1:7890',
+              ALL_PROXY: 'http://172.17.0.1:7890',
+              all_proxy: 'http://172.17.0.1:7890',
+              FAIL_COREPACK: '0',
               FAIL_MIRROR: '0',
               FAIL_FALLBACK: '0',
               ...extraEnv,
@@ -1550,19 +1624,38 @@ describe('e2e workflow', () => {
         };
 
         try {
-          // Builder stage: mirror succeeds -> single corepack invocation, no fallback.
+          // Both apt RUN blocks must clear all proxy vars so apt uses the direct path graded by apt-mirror-probe.sh.
+          for (const aptBody of [builderApt.body, runtimeApt.body]) {
+            const isolatedApt = aptBody.replaceAll(
+              '/var/lib/apt/lists/*',
+              join(dir, 'apt-lists-none'),
+            );
+            const aptRes = runSh(isolatedApt, { APT_MIRROR: '' });
+            expect(aptRes.res.status, aptRes.res.stderr).toBe(0);
+            expect(aptRes.calls).toContain(
+              'apt-get args=[update] hp=[UNSET] hsp=[UNSET] lhp=[UNSET] lhsp=[UNSET] ap=[UNSET] lap=[UNSET]',
+            );
+          }
+
+          // Builder stage: mirror succeeds -> warm corepack once + single mirror install with QWEN_SKIP_PREPARE=1,
+          // and mirror vars are cleared before `npm run build`.
           const builderMirrorOk = runSh(builderRun, {});
           expect(builderMirrorOk.res.status, builderMirrorOk.res.stderr).toBe(
             0,
           );
           expect(builderMirrorOk.res.stderr).not.toContain('falling back');
-          expect(builderMirrorOk.calls.match(/^corepack /gm)).toHaveLength(1);
+          expect(
+            builderMirrorOk.calls.match(/corepack args=\[pnpm .*install/g),
+          ).toHaveLength(1);
           expect(builderMirrorOk.calls).toContain(
-            'corepack args=[pnpm --config.registry=https://registry.npmmirror.com install --frozen-lockfile --reporter=append-only]',
+            'corepack args=[pnpm --config.registry=https://registry.npmmirror.com install --frozen-lockfile --reporter=append-only] reg=[https://registry.npmmirror.com] lc=[https://registry.npmmirror.com] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+          expect(builderMirrorOk.calls).toContain(
+            'npm args=[run build] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
           );
 
-          // Builder stage: mirror failure clears mirror env vars and falls back via proxy.
-          const builderFallback = runSh(builderRun, { FAIL_MIRROR: '1' });
+          // Builder stage: registry fetch error clears mirror env vars and falls back via proxy with qsp=[1].
+          const builderFallback = runSh(builderRun, { FAIL_MIRROR: 'fetch' });
           expect(builderFallback.res.status, builderFallback.res.stderr).toBe(
             0,
           );
@@ -1570,20 +1663,72 @@ describe('e2e workflow', () => {
             'falling back to default registry',
           );
           expect(builderFallback.calls).toContain(
-            'corepack args=[pnpm --config.registry=https://registry.npmmirror.com install --frozen-lockfile --reporter=append-only]',
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
           );
           expect(builderFallback.calls).toContain(
-            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890]',
+            'npm args=[run build] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
           );
-          expect(builderFallback.calls).toContain('npm args=[run build]');
+
+          // Builder stage: non-registry failure (postinstall/ELIFECYCLE) aborts without re-running install.
+          const builderPostinstallFail = runSh(builderRun, {
+            FAIL_MIRROR: 'postinstall',
+          });
+          expect(builderPostinstallFail.res.status).not.toBe(0);
+          expect(
+            builderPostinstallFail.calls.match(
+              /corepack args=\[pnpm .*install/g,
+            ),
+          ).toHaveLength(1);
+          expect(builderPostinstallFail.calls).not.toContain(
+            'npm args=[run build]',
+          );
 
           // Builder stage: both mirror and fallback fail -> aborts before `npm run build`.
           const builderBothFail = runSh(builderRun, {
-            FAIL_MIRROR: '1',
+            FAIL_MIRROR: 'fetch',
             FAIL_FALLBACK: '1',
           });
           expect(builderBothFail.res.status).not.toBe(0);
           expect(builderBothFail.calls).not.toContain('npm args=[run build]');
+
+          // Builder stage: corepack-only mirror warms/falls back on `--version` only, then runs plain install once.
+          const builderCorepackOnly = runSh(builderRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+            COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+            FAIL_COREPACK: '1',
+          });
+          expect(
+            builderCorepackOnly.res.status,
+            builderCorepackOnly.res.stderr,
+          ).toBe(0);
+          expect(builderCorepackOnly.res.stderr).toContain(
+            'corepack via configured mirror failed',
+          );
+          expect(builderCorepackOnly.calls).toContain(
+            'corepack args=[pnpm --version] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
+          );
+          expect(
+            builderCorepackOnly.calls.match(/corepack args=\[pnpm .*install/g),
+          ).toHaveLength(1);
+          expect(builderCorepackOnly.calls).toContain(
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+
+          // Builder stage: no mirror configured -> plain `else` install with qsp=[1], no `--version` warmup.
+          const builderNoMirror = runSh(builderRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+            COREPACK_NPM_REGISTRY: '',
+          });
+          expect(builderNoMirror.res.status, builderNoMirror.res.stderr).toBe(
+            0,
+          );
+          expect(builderNoMirror.calls).not.toContain('--version');
+          expect(builderNoMirror.calls).not.toContain('--config.registry=');
+          expect(builderNoMirror.calls).toContain(
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
 
           // Runtime stage: isolate `/tmp/*.tgz` to our scratch directory.
           expect(runtimeRun).toContain('/tmp/*.tgz');
@@ -1592,8 +1737,9 @@ describe('e2e workflow', () => {
             `${tgzDir}/*.tgz`,
           );
 
+          // Runtime stage: registry fetch error falls back to npmjs.org via proxy.
           const runtimeFallback = runSh(isolatedRuntimeRun, {
-            FAIL_MIRROR: '1',
+            FAIL_MIRROR: 'fetch',
           });
           expect(runtimeFallback.res.status, runtimeFallback.res.stderr).toBe(
             0,
@@ -1602,20 +1748,45 @@ describe('e2e workflow', () => {
             `npm args=[install -g --registry=https://registry.npmmirror.com ${tgzDir}/pkg.tgz]`,
           );
           expect(runtimeFallback.calls).toContain(
-            `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] proxy=[http://172.17.0.1:7890]`,
+            `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890]`,
           );
           expect(runtimeFallback.calls).toContain(
-            'npm args=[cache clean --force]',
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
           );
+
+          // Runtime stage: non-registry failure (ELIFECYCLE) aborts without re-running install.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimePostinstallFail = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'postinstall',
+          });
+          expect(runtimePostinstallFail.res.status).not.toBe(0);
+          expect(
+            runtimePostinstallFail.calls.match(/npm args=\[install -g/g),
+          ).toHaveLength(1);
+          expect(runtimePostinstallFail.calls).not.toContain('cache clean');
 
           // Runtime stage: both fail -> aborts before `npm cache clean`.
           writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
           const runtimeBothFail = runSh(isolatedRuntimeRun, {
-            FAIL_MIRROR: '1',
+            FAIL_MIRROR: 'fetch',
             FAIL_FALLBACK: '1',
           });
           expect(runtimeBothFail.res.status).not.toBe(0);
           expect(runtimeBothFail.calls).not.toContain('cache clean');
+
+          // Runtime stage: no mirror configured -> plain `npm install -g`.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeNoMirror = runSh(isolatedRuntimeRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+          });
+          expect(runtimeNoMirror.res.status, runtimeNoMirror.res.stderr).toBe(
+            0,
+          );
+          expect(runtimeNoMirror.calls).toContain(
+            `npm args=[install -g ${tgzDir}/pkg.tgz]`,
+          );
+          expect(runtimeNoMirror.calls).not.toContain('--registry=');
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }

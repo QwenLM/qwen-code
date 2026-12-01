@@ -3458,6 +3458,32 @@ esac`,
   );
 
   it.skipIf(process.platform === 'win32')(
+    'adds any selected non-npmmirror registry host to NO_PROXY when forwarding host proxy',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptMirror: 'mirrors.cloud.aliyuncs.com',
+        extraEnv: {
+          npm_config_registry: 'https://mirrors.example-npm.internal/npm/',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toContain(
+        '--build-arg NPM_CONFIG_REGISTRY=https://mirrors.example-npm.internal/npm/',
+      );
+      expect(buildLine).toContain(
+        '--build-arg NO_PROXY=localhost,127.0.0.1,::1,mirrors.cloud.aliyuncs.com,mirrors.example-npm.internal',
+      );
+      expect(buildLine).not.toContain('.npmmirror.com');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'skips default registry, loopback proxies, and credentialed/unsafe URLs',
     () => {
       const { result, calls } = runDockerIntegrationScript({
@@ -3485,7 +3511,12 @@ esac`,
       expect(`${result.stdout}${result.stderr}${calls}`).not.toContain(
         's3cr3t',
       );
-      expect(result.stdout).toContain('skipped host proxy');
+      expect(result.stdout).toContain(
+        'skipped host proxy (reason: userinfo,loopback)',
+      );
+      expect(result.stdout).toContain(
+        'corepack build registry: skipped configured registry (reason: unsupported)',
+      );
     },
   );
 
