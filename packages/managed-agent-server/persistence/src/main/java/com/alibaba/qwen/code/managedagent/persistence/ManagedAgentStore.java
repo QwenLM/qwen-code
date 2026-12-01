@@ -18,16 +18,13 @@ import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
@@ -125,7 +122,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal());
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -670,25 +668,9 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.findMessagePage(tenantId, sessionId, cursor, limit, backward, afterSequence);
     }
 
-    public Map<String, Long> findMessageCoveredSequences(String tenantId, List<String> sessionIds) {
-        return messageProjection.findMessageCoveredSequences(tenantId, sessionIds);
-    }
-
-    public ReplayWindow findReplayWindow(String tenantId, String sessionId) {
-        return messageProjection.findReplayWindow(tenantId, sessionId);
-    }
-
-    public List<ReplayFloorTarget> findReplayFloorTargets(int limit) {
-        return messageProjection.findReplayFloorTargets(limit);
-    }
-
     @Transactional
     public ReplayWindow advanceReplayFloor(String tenantId, String sessionId, long floorSequence) {
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
-    }
-
-    public List<MaterializationTarget> findMaterializationTargets(int limit) {
-        return messageProjection.findMaterializationTargets(limit);
     }
 
     @Transactional
@@ -700,14 +682,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public void deferMaterializationTarget(String tenantId, String sessionId) {
         messageProjection.deferMaterializationTarget(tenantId, sessionId);
-    }
-
-    public List<DispatchTarget> findDispatchable(long now, int limit) {
-        return turnExecution.findDispatchable(now, limit);
-    }
-
-    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
-        return turnExecution.findRuntimeRecoveryParked(now, limit);
     }
 
     @Transactional
@@ -814,6 +788,21 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String harnessOwner, Duration leaseDuration) {
         return turnHandOff.recordAdmissionHandOff(tenantId, sessionId, turnId, owner,
                 eventEpoch, lastEventId, harnessOwner, leaseDuration);
+    }
+
+    @Override
+    @Transactional
+    public boolean recordStreamHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, String harnessOwner,
+            Duration leaseDuration) {
+        return turnHandOff.recordStreamHandOff(tenantId, sessionId, turnId, owner, eventEpoch,
+                harnessOwner, leaseDuration);
+    }
+
+    @Override
+    @Transactional
+    public boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace) {
+        return turnHandOff.paceHeldCancel(tenantId, sessionId, turnId, pace);
     }
 
     @Transactional

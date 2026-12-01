@@ -43,12 +43,12 @@ Phase 3B wires these existing host components into a single fail-closed local wo
 ### 3.2 `discoverLocalVmDefaults()` in `scripts/verify-pr-vm-host.mjs`
 
 - Discovers local VM binaries in strict precedence order:
-  - Explicit env override (`QWEN_VERIFY_FIRECRACKER_BIN`, `QWEN_VERIFY_JAILER_BIN`, `QWEN_VERIFY_VFKIT_BIN`) → `PATH` → standard regular-file install dirs (Linux: `/usr/local/bin`, `/opt/qwen-verify/bin`; macOS: `/opt/homebrew/bin`, `/usr/local/bin`).
+  - Explicit env override (`QWEN_VERIFY_FIRECRACKER_BIN`, `QWEN_VERIFY_JAILER_BIN`, `QWEN_VERIFY_VFKIT_BIN`) → `PATH` → standard regular-file install dirs (Linux: `/usr/local/bin`, `/opt/qwen-verify/bin`; macOS: `/opt/homebrew/bin`, `/usr/local/bin`). On macOS, both `discoverLocalVmDefaults()` and `probeHostCapabilities()` resolve auto-discovered standard Homebrew wrapper symlinks (`/opt/homebrew/bin/vfkit` or `/usr/local/bin/vfkit`) to their regular executable inside the matching `Cellar/vfkit/` directory with identical basename, while keeping explicit symlink overrides and all other symlinks refused fail-closed.
 - Derives Linux non-root VMM UID/GID:
   - Explicit env `QWEN_VERIFY_VMM_UID` / `QWEN_VERIFY_VMM_GID` take precedence (positive integers).
   - Defaults `vmmUid = 65534`; for `vmmGid`, inspects `/dev/kvm` via `lstatSync` and uses its non-zero group ID when group read/write (`0o060`) is set (e.g. Debian/Ubuntu `kvm` group `104`), otherwise `65534`.
 - Discovers golden assets across `QWEN_VERIFY_VM_ASSETS_DIR`, `~/.local/share/qwen-verify/vm`, and `/var/lib/qwen-verify/vm` (overridable via `QWEN_VERIFY_VM_KERNEL`, `QWEN_VERIFY_VM_ROOTFS`, `QWEN_VERIFY_VM_INITRAMFS`, `QWEN_VERIFY_VM_MANIFEST`):
-  - Kernel names: `golden-vmlinuz`, `golden-vmlinuz-virt`.
+  - Kernel names: `golden-vmlinuz`, `golden-vmlinuz-virt`, `golden-Image`.
   - Rootfs names: `golden-node22.ext4`, `golden-rootfs.ext4`.
   - Optional manifest JSON (`<rootfs-stem>.manifest.json` or `golden-manifest.json`): if readable and valid JSON with a 64-hex `imageSha256`, supplies `expectedRootfsSha256` automatically.
 

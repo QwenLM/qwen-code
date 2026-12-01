@@ -7,8 +7,12 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -22,17 +26,27 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/** Read-only Session, Turn, Workspace, and event delegates. Transactional entries stay on the facade. */
+/**
+ * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates. Transactional
+ * entries stay on the facade.
+ */
 class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentEventJournal eventJournal;
+    private final AgentMessageProjection messageProjection;
+    private final AgentTurnExecution turnExecution;
+    private final AgentTurnHandOff turnHandOff;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
-            AgentEventJournal eventJournal) {
+            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
+        this.messageProjection = messageProjection;
+        this.turnExecution = turnExecution;
+        this.turnHandOff = turnHandOff;
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -171,5 +185,33 @@ class ManagedAgentReadEntries {
 
     public EventPage findTranscriptEvents(String tenantId, String sessionId, Long beforeSequence, int limit) {
         return eventJournal.findTranscriptEvents(tenantId, sessionId, beforeSequence, limit);
+    }
+
+    public Map<String, Long> findMessageCoveredSequences(String tenantId, List<String> sessionIds) {
+        return messageProjection.findMessageCoveredSequences(tenantId, sessionIds);
+    }
+
+    public ReplayWindow findReplayWindow(String tenantId, String sessionId) {
+        return messageProjection.findReplayWindow(tenantId, sessionId);
+    }
+
+    public List<ReplayFloorTarget> findReplayFloorTargets(int limit) {
+        return messageProjection.findReplayFloorTargets(limit);
+    }
+
+    public List<MaterializationTarget> findMaterializationTargets(int limit) {
+        return messageProjection.findMaterializationTargets(limit);
+    }
+
+    public List<DispatchTarget> findDispatchable(long now, int limit) {
+        return turnExecution.findDispatchable(now, limit);
+    }
+
+    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
+        return turnExecution.findRuntimeRecoveryParked(now, limit);
+    }
+
+    public List<DispatchTarget> findPullHeldCancels(long now, int limit) {
+        return turnHandOff.findPullHeldCancels(now, limit);
     }
 }

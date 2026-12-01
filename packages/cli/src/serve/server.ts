@@ -238,7 +238,10 @@ import {
   HOSTED_HARNESS_WORK_URL_ENV,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import {
+  hostedHarnessMaxSessions,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import {
   resolveHostedHarnessWorkUrl,
@@ -272,6 +275,7 @@ import {
   type WorkspaceVoiceRouteDeps,
 } from './routes/workspace-voice.js';
 import { registerWorkspaceModelsRoutes } from './routes/workspace-models.js';
+import { registerWorkspaceModelPreferencesRoutes } from './routes/workspace-model-preferences.js';
 import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.js';
 import { registerA2uiActionRoutes } from './routes/a2ui-action.js';
 import {
@@ -768,6 +772,7 @@ export interface ServeAppDeps {
     workspace: string,
     writes: import('./workspace-service/types.js').WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
   updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -1257,6 +1262,10 @@ export function createServeApp(
       opts,
       boundWorkspace,
       persistSettingAvailable: deps.persistSetting !== undefined,
+      modelPreferencesAvailable:
+        deps.persistSettings !== undefined &&
+        opts.profile !== 'hosted-harness' &&
+        !opts.experimentalPairedEngines,
       sessionRetireIfIdleAvailable: () =>
         workspaceRegistry
           .listAll()
@@ -2772,7 +2781,7 @@ export function createServeApp(
       hostedHarness,
       primaryBoundWorkspace,
       broker,
-      { sseAdmissionCaps, daemonLog },
+      { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
     );
     stopHostedPackagePreparation = registerHostedPackagePreparation(
       app,
@@ -2789,7 +2798,9 @@ export function createServeApp(
         selfUrl: () => `http://${host}:${getPort()}`,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
-        freeSlots: ordinary.freeColdOpenSlots,
+        freeSlots: ordinary.freeClaimSlots,
+        owns: ordinary.owns,
+        stopWriterRenewal: ordinary.stopWriterRenewal,
       });
       stopHostedWorkPoll = stop;
       // A runtime app disposed without its app drain stops here.
@@ -3733,6 +3744,20 @@ export function createServeApp(
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
       syncModelProvidersRuntime: (writeScope, method) =>
         syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+    });
+  }
+
+  if (
+    deps.persistSettings &&
+    opts.profile !== 'hosted-harness' &&
+    !opts.experimentalPairedEngines
+  ) {
+    registerWorkspaceModelPreferencesRoutes(app, {
+      workspaceRegistry,
+      mutate,
+      getEnv: (runtime) =>
+        getRuntimeEffectiveEnv(runtime.env) ?? daemonEnvAtBoot,
+      persistSettings: deps.persistSettings,
     });
   }
 

@@ -93,8 +93,14 @@ export function createHostedHarnessContract(
             'harness-pool-owner/1',
             'harness-instance-lifecycle/1',
             // Advertised only where the work poll runs: the control plane
-            // stops placing released Sessions by push once a pool has it.
-            ...(workPull ? ['work-pull/1'] : []),
+            // stops placing released Sessions by push once a pool has it,
+            // and reaches the Sessions a poller claimed through its poll,
+            // asking it to push their Turns' events (events/push). With
+            // first placement it also takes claims of Sessions never created,
+            // whose create then arrives through its poll.
+            ...(workPull
+              ? ['work-pull/1', 'holder-channel/1', 'first-placement/1']
+              : []),
           ]),
       'hosted_approval_resume_v1',
       'hosted_model_round_recovery_v1',

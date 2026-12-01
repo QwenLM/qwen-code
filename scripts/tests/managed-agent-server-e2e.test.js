@@ -48,6 +48,13 @@ import {
 } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeToolCall } from '../../integration-tests/fake-openai-server.js';
+import { ApprovalMode } from '../../packages/core/src/config/approval-mode.js';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+  wrapSystemReminder,
+} from '../../packages/core/src/core/environmentContext.js';
+import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
 import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
@@ -2874,40 +2881,52 @@ describe('managed-agent-server e2e runner', () => {
     }
   });
 
-  // With the server defaults flipped on, dropping these pins would make the
-  // runner start the durable path off Linux and fail at server startup while
-  // `npm run test:scripts` stayed green: trusted recovery is pinned off at
-  // both Spring launch sites, and durable local process only ever follows the
-  // runtimeTakeover modes.
   it('pins the runtime recovery flags for every runner mode', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toContain(
       'const runtimeTakeover = inflightFailover || continuationFailover;',
     );
+    // Every pin here tolerates a formatter reflow: the contract is the
+    // predicate, not the line break the printer chose.
     expect(
       source.match(
-        /if \(runtimeTakeover && !harnessOnly && process\.platform !== 'linux'\)/,
+        /if \(\s*runtimeTakeover &&\s*!harnessOnly &&\s*process\.platform !== 'linux'\s*\)/,
       ),
       'only orphaned Runtime takeover modes must require Linux',
     ).not.toBeNull();
+    expect(source, 'off-Linux --big-output must stay runnable').not.toContain(
+      '--big-output requires Linux',
+    );
     expect(
       source.match(
         /QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:\s*'false'/g,
       ),
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
+    // Every Workspace-turn mode registers durably where the provisioner can
+    // build a host identity; Windows alone stays off.
+    expect(
+      source.match(/=\s*workspaceTurns &&\s*process\.platform !== 'win32';/),
+      'long-answer failover must durably register its Workspace Runtime',
+    ).not.toBeNull();
     expect(
       source.match(
-        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*'false'/g,
+        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(\s*durableLocalProcess,?\s*\),/g,
       ),
-      'both non-runtimeTakeover branches must pin durable local process off',
+      'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);
     expect(
-      source.match(
-        /\.\.\.\(runtimeTakeover\s*\?\s*\{\s*QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*process\.platform === 'linux' \? 'true' : 'false'/g,
-      ),
-      'both durable local process branches must follow runtimeTakeover, Linux-gated',
-    ).toHaveLength(2);
+      source,
+      'durable failover must preserve the Runtime worker during Broker replacement',
+    ).toMatch(
+      /(?<![!\w])durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,[\s\S]{0,160}?:\s*crashChild\(\s*spring\.child,/,
+    );
+    expect(
+      source,
+      'the adopted worker must keep the home it runs with',
+    ).toMatch(
+      /if \(!harnessOnly && !frozenControlPlane && !durableLocalProcess\) \{[\s\S]{0,300}?rmSync\(runtimeHome/,
+    );
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the
@@ -3603,6 +3622,67 @@ describe('managed-agent-server e2e runner', () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  // The failover crash must leave the Runtime worker alive: the Broker spawned
+  // it as a separate process and the replacement adopts it. A group kill would
+  // take the worker down with the JVM while the call-site pin stayed green, so
+  // pin the kill's scope on a real process group.
+  it.skipIf(process.platform === 'win32')(
+    'crashProcess kills only its target, not the target group',
+    async () => {
+      const { crashProcess, childExited } = load(
+        ['crashProcess', 'childExited'],
+        'crashProcess, childExited',
+        'process',
+      )(process);
+      // Detach the target so it leads its own process group; the worker
+      // inherits that group, exactly like the Runtime worker under the Broker.
+      const target = spawn(
+        process.execPath,
+        [
+          '-e',
+          'const { spawn } = require("node:child_process");' +
+            'const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });' +
+            'console.log(worker.pid);' +
+            'setInterval(() => {}, 1000);',
+        ],
+        { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      let workerPid;
+      try {
+        workerPid = await new Promise((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('the probe never reported its worker')),
+            10_000,
+          );
+          let buffered = '';
+          target.stdout.on('data', (chunk) => {
+            buffered += chunk;
+            const [line] = buffered.split('\n');
+            if (!line) return;
+            clearTimeout(timer);
+            resolve(Number(line));
+          });
+          target.once('error', (error) => {
+            clearTimeout(timer);
+            reject(error);
+          });
+        });
+        await expect(crashProcess(target, 'probe')).resolves.toBeUndefined();
+        expect(childExited(target)).toBe(true);
+        expect(() => process.kill(workerPid, 0)).not.toThrow();
+      } finally {
+        if (!childExited(target)) target.kill('SIGKILL');
+        if (workerPid !== undefined) {
+          try {
+            process.kill(workerPid, 'SIGKILL');
+          } catch {
+            // A group-scoped kill already took the worker down.
+          }
+        }
+      }
+    },
+  );
+
   // The success document must not reach stdout for a run the operator
   // stopped: every payload is assembled inside the try and printed only
   // after both post-finally throws, so the guard decides before the record
@@ -3762,6 +3842,16 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toMatch(/const unionMarker = 'LoopWakeup';/);
     expect(source).toMatch(/managed-loop-skill-\$\{variant\}\.json/);
     expect(source).toMatch(/Loop sidecar discriminators drifted/);
+    // The client-input predicate is only useful if the round classifiers
+    // actually call it. Restoring an inline "last user message" loop inside
+    // any of the three sites would bring the regression back with every
+    // executed test still green, so the wiring is pinned here too.
+    expect(
+      source.match(/const text = latestClientUserText\(messages\);/g),
+    ).toHaveLength(2);
+    expect(source).toMatch(
+      /const latestUserText = \(request: \{ body: Record<string, unknown> \}\) =>\s*latestClientUserText\(request\.body\['messages'\]\);/,
+    );
     // The classifier decision is executed, not inventoried: the whole
     // lookup → narrowing → gate → answer lives in loopClassifierResponse and
     // is driven against hostile bodies below. What remains structural is the
@@ -4010,6 +4100,104 @@ describe('managed-agent-server e2e runner', () => {
         'loop-classifier',
       ),
     ).toBeUndefined();
+  });
+
+  // The fake model's client-input predicate is executed against hostile
+  // histories. The runtime appends its effective-permission snapshot as a
+  // trailing user message, so "the last user message" stopped being the
+  // client's turn: reading it made every /loop branch fall through to the
+  // fake's default, and both packaged arms failed while cron_create alone ran.
+  // The markers come from production, so a change there is felt here.
+  it('executes the client-input predicate against hostile histories', () => {
+    const { latestClientUserText } = load(
+      ['messageText', 'latestClientUserText'],
+      'latestClientUserText',
+      'SYSTEM_REMINDER_OPEN',
+      'SYSTEM_REMINDER_CLOSE',
+    )(SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE);
+    const reminder = (body) => wrapSystemReminder(body);
+    // The real snapshot, from the producer that appends it: a change to the
+    // envelope or the body is felt here instead of drifting past a copy.
+    const permissions = getPermissionContextSnapshot(
+      [],
+      ApprovalMode.DEFAULT,
+    ).text;
+    const user = (content) => ({ role: 'user', content });
+    const parts = (text) => [{ type: 'text', text }];
+    const CLIENT = '/loop list';
+    // The regression itself: the client turn, then the injected snapshot.
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(parts(permissions))]),
+    ).toBe(CLIENT);
+    // Every spelling of the same two messages, and several snapshots.
+    expect(latestClientUserText([user(CLIENT), user(permissions)])).toBe(
+      CLIENT,
+    );
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+        user(parts(reminder('another context block'))),
+      ]),
+    ).toBe(CLIENT);
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(`  ${permissions}  `)]),
+    ).toBe(CLIENT);
+    // A trailing message with no text is not a turn either.
+    expect(latestClientUserText([user(parts(CLIENT)), user(parts(''))])).toBe(
+      CLIENT,
+    );
+    // Later assistant and tool traffic does not hide the client turn.
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        { role: 'assistant', content: null },
+        { role: 'tool', content: parts('Cron schedule asch_x created.') },
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Multi-part content joins, so a split input is still one turn.
+    expect(
+      latestClientUserText([
+        user([
+          { type: 'text', text: '/loop ' },
+          { type: 'text', text: 'list' },
+        ]),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // The fire arm discriminates on the automation framing, which is plain
+    // prompt text rather than an injected block: it must still be returned.
+    const framing =
+      'Scheduled automation: check the deploy\nTrigger: scheduled';
+    expect(latestClientUserText([user(parts(framing))])).toBe(framing);
+    // Each half of the whole-block test excludes its own shape: an opener
+    // with no closer, and a closer with no opener, are both the client's text.
+    const openOnly = `${SYSTEM_REMINDER_OPEN}\nnot a closed block`;
+    expect(latestClientUserText([user(parts(openOnly))])).toBe(openOnly);
+    const closeOnly = `${CLIENT}\n${SYSTEM_REMINDER_CLOSE}`;
+    expect(latestClientUserText([user(parts(closeOnly))])).toBe(closeOnly);
+    // Only a whole block is injected context. Client text that merely mentions
+    // the tag is the client's own input.
+    const mentions = `why does ${SYSTEM_REMINDER_OPEN} appear in my prompt?`;
+    expect(latestClientUserText([user(parts(mentions))])).toBe(mentions);
+    // The newest client turn wins, not the first one in the history.
+    expect(
+      latestClientUserText([
+        user(parts('/loop 5m check the deploy')),
+        user(parts(permissions)),
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Nothing to read.
+    expect(latestClientUserText([user(parts(permissions))])).toBe('');
+    expect(latestClientUserText([{ role: 'assistant', content: 'hi' }])).toBe(
+      '',
+    );
+    expect(latestClientUserText([])).toBe('');
+    expect(latestClientUserText(undefined)).toBe('');
+    expect(latestClientUserText({ role: 'user', content: CLIENT })).toBe('');
   });
 
   // The delegation predicate is executed against hostile sources, so each of

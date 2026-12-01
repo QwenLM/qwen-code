@@ -68,6 +68,7 @@ function makeContext(
     reload: vi.fn().mockResolvedValue(undefined),
     canStartInWorkspace: vi.fn(() => true),
     startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
     openWatch: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
@@ -245,6 +246,7 @@ describe('AutofixPrActionButton', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: vi.fn((cwd) => cwd === '/w/b'),
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     const btn = renderButton(ctx, { workspaceCwd: '/w/a' });
@@ -325,6 +327,7 @@ describe('AutofixPrActionButton', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     const btn = renderButton(crossCloneCtx);

@@ -41,7 +41,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { sanitizeDisplayText } from '../../hooks/useAtMentionMenu';
 import {
-  isScheduledTaskCancellation,
+  isTaggedAbortError,
   runScheduledTaskManually,
 } from '../../utils/scheduledTaskManualRun';
 import { useI18n } from '../../i18n';
@@ -1555,10 +1555,14 @@ export function ScheduledTasksDialog({
       try {
         await onRunPrompt(stopCommand(watch), sessionId, ...inWorkspace(task));
       } catch (err) {
+        // Nothing tagged ever reached the daemon — a dropped, replaced or
+        // refused stop leaves the watch firing, so all of them are reported.
+        // Only an untagged abort (a cleared session) stays silent.
+        const tagged = isTaggedAbortError(err);
         if (
-          isScheduledTaskCancellation(err) ||
-          (err instanceof DOMException && err.name === 'AbortError') ||
-          (err instanceof Error && err.name === 'AbortError')
+          !tagged &&
+          ((err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError'))
         ) {
           return;
         }

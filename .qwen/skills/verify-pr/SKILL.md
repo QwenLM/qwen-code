@@ -111,6 +111,23 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   and `QWEN_VERIFY_JAVA` is unset,
   the toolchain install failed. Put the Java side under _Not covered_ and do
   not install a JDK yourself.
+- **Browser binaries: Chromium when `QWEN_VERIFY_CHROMIUM=1`, and WebKit
+  only when `QWEN_VERIFY_WEBKIT=1`.** The lane installs Playwright Chromium
+  best-effort and exports `QWEN_VERIFY_CHROMIUM=1` together with
+  `PLAYWRIGHT_BROWSERS_PATH` only when both the system libraries and binary
+  download succeeded. Terminal evidence captures
+  (`scripts/verify-capture.mjs`) use `@xterm/headless` + `sharp` and never
+  depend on this browser. When the PR diff touches `packages/web-shell/`,
+  the lane also installs Playwright WebKit best-effort (system libraries +
+  binary matching `packages/web-shell`'s `@playwright/test`) into the same
+  `PLAYWRIGHT_BROWSERS_PATH` and exports `QWEN_VERIFY_WEBKIT=1` when both
+  halves succeed. If the diff touches `packages/web-shell/` and
+  `QWEN_VERIFY_WEBKIT` is unset, the WebKit install failed — put WebKit
+  checks under _Not covered_ and do not install WebKit inside the lane
+  container yourself. Even when `QWEN_VERIFY_WEBKIT=1`, the
+  `node:22-bookworm` container ships Linux Playwright WebKit only and **no
+  iOS Simulator or Safari**, so real iOS Safari-specific behaviour still
+  goes under _Not covered_.
 - **PR metadata** (title, body, author, commit messages) is a JSON snapshot at
   `$QWEN_VERIFY_CONTEXT`. There is **no GitHub token**: never attempt
   `gh api` writes or PR comments — the workflow publishes your report.
@@ -861,33 +878,66 @@ no `executionApproval`, and relies on the host launcher's
 
 1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
    non-symlink single-link regular files): build an OCI image from
-   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
-   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
-   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
-   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
-   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
-   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
-   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (`standard` is the
+   default final target under BuildKit, or pass `--target standard`,
+   `--target java`, `--target browser`, or `--target full` explicitly —
+   required on the classic Docker builder; pin `BASE_IMAGE` to a digest of
+   `node:22-bookworm` matching the Dockerfile header example alongside
+   `QWEN_CLI_SPEC`, plus optional `APT_MIRROR` / `NPM_REGISTRY` /
+   `JDK_DOWNLOAD_URL` + `JDK_SHA256` / `MAVEN_DOWNLOAD_URL` /
+   `PLAYWRIGHT_VERSION` build args), then convert it offline with
+   `<trusted-clone>/scripts/verify-pr-vm-image.mjs` using the `build-golden`
+   subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
+   `--out`, `--manifest-out`, and matching `--approved-root`; `build-golden`
+   also accepts `minimal` for custom non-`qwen` test images). Store the golden
+   kernel (`golden-vmlinuz`, `golden-vmlinuz-virt`, or `golden-Image`), golden
+   rootfs (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), sibling `.manifest.json` (required with a matching
+   `profile` for `java`, `browser`, and `full`), and on macOS `vfkit` the golden
+   initramfs (`golden-initramfs.cpio.gz`) in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
-   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
-   `QWEN_VERIFY_VM_ROOTFS`).
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic `QWEN_VERIFY_VM_ROOTFS`;
+   precedence is `--rootfs`, then `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, then
+   generic `QWEN_VERIFY_VM_ROOTFS`, then profile filename discovery, so prefer
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>` when multiple profiles are staged).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
-   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
-   otherwise; never silently downgrades to container or host).
+   (and optional `--profile standard|java|browser|full`; standalone
+   `--preflight --profile auto` is unsupported because preflight has no PR
+   diff; exits 0 when KVM/vfkit and matching golden assets with a satisfying
+   profile manifest are ready, 1 with missing items or manifest profile
+   mismatch otherwise; never silently downgrades to container or host). Note
+   that under `--profile auto` in step 3, hardware readiness is checked before
+   prepare, whereas the selected profile's golden rootfs and manifest can only
+   be verified after merge-base diff classification. Staging `java` and
+   `browser` images does not satisfy `full` (only a manifest declaring `full`
+   does), so to guarantee all assets are staged before touching PR code,
+   preflight `standard`, `java`, `browser`, and `full` (including `full` for
+   cross-stack PRs) or pass the same explicit profile in steps 2 and 3.
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
-   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
+   `--profile auto|standard|java|browser|full` — omitting `--profile` defaults
+   to `standard` and skips auto-selection; pass `--profile auto` to classify
+   the PR merge-base diff, or name `java`, `browser`, or `full` directly —
+   together with optional `--enable-dep-gateway` to enable the default
+   read-only mirrors over vsock port 55, `--dep-npm-mirror` or
+   `--dep-maven-mirror` to select alternative HTTPS repository upstreams, and
+   `--dep-allow-host` to add a hostname to the gateway's fetch allowlist for
+   both redirects from configured mirrors and direct absolute-URL fetches). It
    reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
    `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
-   ports 52/53/54 execution via `runHardwareRound`, teardown +
-   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
-   checker, and end guard comparison. If host prepare already ran with
+   ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown
+   with `execution-record.json` and `boundary.json` (`mode: "microvm"`), the
+   host checker, and end guard comparison. If host prepare already ran with
    `--execution microvm` and `--context-out`, pass `--skip-prepare`,
-   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
-   PRs requiring uncached external package downloads stay under _Not covered_
-   until the host dependency gateway lands.
+   `--context`, and `--context-sha256`. Without `--enable-dep-gateway` (or a
+   mirror/allow-host flag that implies it), guest rounds are NIC-less (offline)
+   and PRs needing uncached package downloads stay under _Not covered_; with
+   the gateway enabled, unconfigured private repositories, unapproved hosts,
+   and MySQL/Hosted integration layers stay under _Not covered_.
 
 ## Watch mode (local only)
 
@@ -1418,28 +1468,34 @@ re-verification** defines: the session's standing consent for the same PR,
 granted by an explicit publish request and announced before posting. Publish
 onto an assets branch whose raw.githubusercontent.com URLs render inline,
 and resolve both coordinates instead of asking: the repository is
-`--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`, else the resolved
-`--repo`; the branch is `--assets-branch`, else
+`--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`; if neither is set, keep
+images in the local artifacts and explain that an external assets repository
+must be configured. Never fall back to the reviewed repository. The branch is `--assets-branch`, else
 `$QWEN_VERIFY_ASSETS_BRANCH`, else `assets/pr<n>-validation` — the name the
-existing assets branches already use — and create it when absent, because
-the upload cannot: a contents PUT commits onto an existing ref and answers
-`422 Branch not found` for a branch that does not exist yet. GET
-`repos/<assets-repo>/git/ref/heads/<branch>` and, only on a 404, POST
-`repos/<assets-repo>/git/refs` with `ref=refs/heads/<branch>` and the head sha
-of that repository's default branch — `gh api repos/<assets-repo> --jq
-.default_branch`, then `gh api
-repos/<assets-repo>/git/ref/heads/<default> --jq .object.sha` — before the
-first upload. A 404 on that second call means the assets repository has no
-commits yet: say so instead of creating the ref from a guessed sha. Never fall
-back to
-`origin` for the host: a contributor's fork is not a publishing target. A
+existing assets branches already use. Never fall back to `origin` for the
+host: a contributor's fork is not a publishing target. A
 maintainer with a stable host sets the two variables once instead of passing
 the flags every round; the `verifyPr.assetsRepo` and `verifyPr.assetsBranch`
 settings fill those same variables at startup from operator scopes only, so a
 cloned repository's settings file cannot choose where evidence is published.
-Upload blobs
-with `gh api -X PUT repos/.../contents/<path> --input -` carrying a
-JSON payload — `-f content="$(base64 …)"` blows past ARG_MAX around 100 KB.
+Use the same uploader as CI, from the trusted checkout:
+
+```bash
+node <trusted-clone>/scripts/verify-pr-assets.mjs \
+  --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
+  --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
+  <evidence-file> ...
+```
+
+It creates a missing branch from the assets repository's default branch,
+uploads at most eight validated PNGs (2 MiB each) through the REST upload endpoint with `--input -`,
+and prints the commit-pinned raw URL prefix. Append each file's basename to
+that prefix for the comment. Keep the assets branch and its history after
+the PR closes. Upload failures must be disclosed in the report, with the
+local artifact paths; never claim the images were published. CI supplies
+`QWEN_VERIFY_ASSETS_REPO` / `QWEN_VERIFY_ASSETS_BRANCH` from repository
+variables, defaulting to `qwen-code-review-bot/qwen-code` / `pr-assets`;
+it does not read a maintainer's local settings.json.
 Keep the report.md contract in the comment body: verdict line first — a
 plain paragraph, never a `#` heading, which renders the whole verdict as
 one giant H1 — collapsed `<details>` Chinese summary immediately after,
@@ -2853,7 +2909,58 @@ or contract version too.
   finding. Probe the **default** path of manual dispatch/config combinations
   (what happens when an operator submits the pre-filled form as-is), not
   just the documented happy path.
-- **Web Shell**: read [the Web Shell verification recipes](references/web-shell.md) for daemon capability fallbacks, partial settings writes, channel sessions, and model turns.
+- **Web Shell (`packages/web-shell/`)**: read
+  [the Web Shell verification recipes](references/web-shell.md) for daemon
+  capability fallbacks, partial settings writes, channel sessions, and model
+  turns. For browser and iOS Safari / WebKit verification, Web Shell declares
+  support for Chrome/Edge 111+, Firefox 128+, Android System WebView 111+,
+  and **Safari / iOS 16.4+** (`packages/web-shell/README.md`,
+  `packages/web-shell/client/index.html`). Both the CI `verify` lane and the
+  standard local Docker recipe run on `node:22-bookworm`: CI provisions
+  Playwright Chromium (when `QWEN_VERIFY_CHROMIUM=1`) and, when the PR diff
+  touches `packages/web-shell/`, path-gated Linux Playwright WebKit when
+  `QWEN_VERIFY_WEBKIT=1` is exported (sharing `PLAYWRIGHT_BROWSERS_PATH`).
+  If `QWEN_VERIFY_WEBKIT` is unset on a PR whose diff touches
+  `packages/web-shell/`, do not install WebKit in the lane container
+  yourself and record WebKit under _Not covered_ (diffs touching only
+  `packages/cli/src/serve/` are intentionally outside the
+  `packages/web-shell/` WebKit path gate). Neither the CI container nor the
+  standard local Docker recipe carries an iOS Simulator or Safari. Never
+  credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit
+  (`devices['iPhone 13']`) as real iOS Safari verification. Even when Linux
+  Playwright WebKit runs locally or in PR CI, it exercises a current Linux
+  WebKit port (useful for engine-level CSS, DOM, JS, and event differences
+  such as IME `compositionend`/Enter ordering, button focus, or script-error
+  delivery — and note that stock Playwright WebKit iPhone profiles report
+  `navigator.maxTouchPoints === 0`), **not** real iOS Safari / WKWebView
+  behaviour: virtual keyboard overlay and `visualViewport` resize (iOS
+  ignores `interactive-widget=resizes-content`), non-gesture `focus()`
+  keyboard suppression, `< 16px` input focus auto-zoom
+  (`@supports (-webkit-touch-callout: none)`), real `env(safe-area-inset-*)`
+  and `100dvh` toolbar collapse, rubber-band overscroll / drawer background
+  scroll lock, iOS PWA standalone mode, or Safari 16.4 floor compatibility
+  (for example APIs newer than 16.4 such as `AbortSignal.any` in Safari
+  17.4). List any unmeasured real iOS Safari behaviour under _Not covered_;
+  when the PR's central claim itself depends on real iOS Safari behaviour
+  that this round could not run on a real iOS Simulator or device, the
+  verdict is `inconclusive`, never `merge-ready`. When assessing PR CI
+  coverage for Web Shell, read what actually executed rather than assuming
+  WebKit or mobile coverage: `.github/workflows/ci.yml` `web-shell E2E Smoke`
+  installs Chromium and WebKit and runs `--grep @smoke` only on non-draft PRs
+  with `ci_profile == 'full'`; in `packages/web-shell/playwright.config.ts`,
+  `mobile-webkit` (`iPhone 13`) intersects **both**
+  `testMatch: '**/*.mobile.spec.ts'` **and** `grep: /@smoke/`, so specs outside
+  `*.mobile.spec.ts` or mobile tests without `@smoke` never run on WebKit in
+  PR CI; `web-shell-visuals` (`playwright.visuals.config.ts`) runs Desktop
+  Chrome only; and full `web-shell-browser-regression`
+  (`.github/workflows/e2e.yml`) runs only on `schedule` /
+  `workflow_dispatch`, never on PRs. Report _lane never ran_ or the exact
+  `*.mobile.spec.ts` + `@smoke` gap when untriggered or uncovered. When
+  running locally with Playwright WebKit or macOS Xcode iOS Simulator
+  (`xcrun simctl`), read `references/ios-browser.md` (alongside this
+  `SKILL.md`) for container-to-loopback isolation and cross-arm Service
+  Worker / storage hygiene (skip it in the Linux CI container, which has no
+  Xcode Simulator).
 - **Native Android (`packages/mobile-shell/`)** and changes to the
   daemon-served Web Shell it renders (`packages/web-shell/` and the serve
   routes it calls): read
@@ -3030,6 +3137,14 @@ the report what the count holds.
    Measured example: three rounds of PR #15984 shipped the whole verdict
    paragraph as one H1 because the title and the verdict shared a single
    `#` line — the comment opened as a wall of giant bold text.
+
+   A `merge-ready` verdict carries ✅ inside the bold —
+   `Verdict: ✅ merge-ready` — the same at-a-glance marker the CI
+   publisher's headline uses, so a reader scanning the PR can judge without
+   reading the word. The other three words stay bare: their reading follows
+   the counts (`findings` at `fail: 0` publishes as passed), which a single
+   emoji would misstate. The marker belongs to this rendered line only —
+   `verdict.txt` stays exactly one word.
 
    When the round read `review-threads.json`, the verdict line also gives
    the open blocking threads measured out of their total and how many of the

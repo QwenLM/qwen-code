@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { statSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,11 @@ vi.mock('node:child_process', async () => {
     spawn: mockSpawn,
     execFile: mockExecFile,
   };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
 });
 
 vi.mock('../utils/debugLogger.js', async (importOriginal) => ({
@@ -431,40 +437,61 @@ describe('HookRunner', () => {
       expect(result.output?.hookSpecificOutput).toBeUndefined();
     });
 
-    describe.each([HookEventName.Stop, HookEventName.SubagentStop])(
-      '%s command hook exits',
-      (eventName) => {
-        it('preserves the exit code 2 block and structured stderr feedback', async () => {
-          const feedback = { continue: false, stopReason: 'Run checks again' };
-          const result = await runHook(
-            'exit 2',
-            2,
-            '',
-            JSON.stringify(feedback),
-            eventName,
-          );
+    describe.each([
+      HookEventName.Stop,
+      HookEventName.SubagentStop,
+      HookEventName.PreCompact,
+    ])('%s command hook exits', (eventName) => {
+      it('preserves the exit code 2 block and structured stderr feedback', async () => {
+        const feedback = { continue: false, stopReason: 'Run checks again' };
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          JSON.stringify(feedback),
+          eventName,
+        );
 
-          expect(result.output).toEqual({ ...feedback, decision: 'deny' });
-        });
+        expect(result.output).toEqual({ ...feedback, decision: 'deny' });
+      });
 
-        it('blocks on exit code 2 with empty stderr', async () => {
-          const result = await runHook('exit 2', 2, '', '', eventName);
+      it('blocks on exit code 2 with empty stderr', async () => {
+        const result = await runHook('exit 2', 2, '', '', eventName);
 
-          expect(result.output).toEqual({ decision: 'deny' });
-        });
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
 
-        it('leaves a successful stop request non-blocking', async () => {
-          const feedback = { continue: false, stopReason: 'Done' };
-          const result = await runHook(
-            'echo json',
-            0,
-            JSON.stringify(feedback),
-            '',
-            eventName,
-          );
+      it('leaves a successful stop request non-blocking', async () => {
+        const feedback = { continue: false, stopReason: 'Done' };
+        const result = await runHook(
+          'echo json',
+          0,
+          JSON.stringify(feedback),
+          '',
+          eventName,
+        );
 
-          expect(result.output).toEqual(feedback);
-        });
+        expect(result.output).toEqual(feedback);
+      });
+    });
+
+    it.each([
+      { level: 'error', msg: 'archive pending' },
+      { decision: 'block', reason: '  ', msg: 'archive pending' },
+    ])(
+      'uses JSON stderr when a PreCompact exit code 2 provides no reason',
+      async (feedback) => {
+        const stderr = JSON.stringify(feedback);
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          stderr,
+          HookEventName.PreCompact,
+        );
+
+        expect(result.output?.decision).toBe(feedback.decision ?? 'deny');
+        expect(result.output?.reason).toBe(stderr);
       },
     );
 
@@ -955,6 +982,110 @@ describe('HookRunner', () => {
     });
   });
 
+  describe('exec form', () => {
+    const runExecForm = async (hookConfig: CommandHookConfig, cwd: string) => {
+      scriptSpawn(0, '');
+      const result = await hookRunner.executeHook(
+        hookConfig,
+        HookEventName.PreToolUse,
+        createMockInput({ cwd }),
+      );
+      return { result, call: mockSpawn.mock.calls[0] };
+    };
+
+    it('spawns the command directly with its args, ignoring shell', async () => {
+      const cwd = '/home/u/my proj';
+      const { result, call } = await runExecForm(
+        cmd('${CLAUDE_PROJECT_DIR}/bin/check', {
+          args: [
+            '${QWEN_PROJECT_DIR}/a b.js',
+            '--root=${GEMINI_PROJECT_DIR}',
+            '$QWEN_PROJECT_DIR',
+            "it's `x`",
+          ],
+          shell: 'powershell',
+        }),
+        cwd,
+      );
+
+      expect(result.success).toBe(true);
+      expect(call[0]).toBe(`${cwd}/bin/check`);
+      expect(call[1]).toEqual([
+        `${cwd}/a b.js`,
+        `--root=${cwd}`,
+        '$QWEN_PROJECT_DIR',
+        "it's `x`",
+      ]);
+      expect(call[2].shell).toBe(false);
+      expect(call[2].env['QWEN_PROJECT_DIR']).toBe(cwd);
+    });
+
+    it('runs the command alone when args is empty', async () => {
+      const { call } = await runExecForm(
+        cmd('${QWEN_PROJECT_DIR}/.qwen/hooks/check.sh', { args: [] }),
+        '/p',
+      );
+
+      expect(call[0]).toBe('/p/.qwen/hooks/check.sh');
+      expect(call[1]).toEqual([]);
+    });
+
+    it('does not fall back to the working directory for a bare command on Windows', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const { result } = await runExecForm(
+        cmd('guard', { args: [], env: { PATH: '' } }),
+        'C:\\workspace',
+      );
+
+      expect(mockSpawn.mock.calls.length).toBe(0);
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain('not found on PATH');
+    });
+
+    it.each([
+      [
+        "C:\\Users\\O'Connor\\bin;C:\\Users\\O'Connor\\tools",
+        "C:\\Users\\O'Connor\\tools",
+      ],
+      [';"C:\\hook; programs";C:\\other', 'C:\\hook; programs'],
+    ])('resolves Windows PATH entries in %s', (path, directory) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const executable = directory + '\\guard.exe';
+      const file = statSync(new URL(import.meta.url));
+      const stat = vi.mocked(statSync);
+      stat.mockImplementation((candidate) =>
+        candidate === executable ? file : undefined,
+      );
+      try {
+        const invocation = hookRunner.commandInvocation(
+          cmd('guard', { args: [] }),
+          createMockInput({ cwd: 'C:\\workspace' }),
+          { PATH: path },
+        );
+        expect(invocation.executable).toBe(executable);
+      } finally {
+        stat.mockReset();
+      }
+    });
+
+    it('fails a .cmd command on Windows without spawning it', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const result = await hookRunner.executeHook(
+        cmd('eslint.CMD', { args: ['--fix'] }),
+        HookEventName.PreToolUse,
+        createMockInput(),
+      );
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain(
+        '"eslint.CMD" is a .cmd or .bat file, which cannot run without a shell.',
+      );
+    });
+  });
+
   describe('convertPlainTextToHookOutput', () => {
     it('should convert plain text to allow output on success', async () => {
       const result = await runHook('echo text', 0, 'plain text response');
@@ -968,6 +1099,7 @@ describe('HookRunner', () => {
       HookEventName.SessionStart,
       HookEventName.UserPromptSubmit,
       HookEventName.UserPromptExpansion,
+      HookEventName.PreCompact,
     ])(
       'should route plain-text stdout to additionalContext on %s',
       async (eventName) => {
@@ -1788,8 +1920,8 @@ describe('HookRunner', () => {
         );
 
         const args = mockSpawn.mock.calls[0]?.[1] as string[];
-        // --eval, supervisor source, input path, then the deadline.
-        expect(args[args.indexOf('--eval') + 3]).toBe(expectedArg);
+        // --eval, supervisor source, input and invocation paths, then the deadline.
+        expect(args[args.indexOf('--eval') + 4]).toBe(expectedArg);
       },
     );
 
