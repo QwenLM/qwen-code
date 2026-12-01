@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
@@ -16,6 +16,16 @@ interface StreamingStatusProps {
    */
   hasActivePrompt?: boolean;
   showResponseTokensPerSecond?: boolean;
+  /**
+   * Cancels the in-flight turn. When provided, the cancel hint renders as a
+   * stop button instead of plain text; without it the button stays disabled.
+   */
+  onCancel?: () => void;
+  /**
+   * The two-press Esc cancel is armed. The hint switches to the confirm copy
+   * so the status line reflects what the next Esc will do.
+   */
+  cancelArmed?: boolean;
   /** Optional control rendered after the status metadata, e.g. the minigame. */
   trailing?: ReactNode;
 }
@@ -27,15 +37,22 @@ export function StreamingStatus({
   backgroundLabel,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
+  onCancel,
+  cancelArmed = false,
   trailing,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
   const { estimatedOutputTokens, isReceivingContent } =
     useStreamingLoadingMetrics();
   const { t } = useI18n();
+  const estimateDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
+  // A finger emits touchstart before the compatibility mousedown, which tells
+  // us not to dismiss the software keyboard mid-tap: the viewport resize
+  // would move this button before its click arrives (#12462).
+  const pressWasTouchRef = useRef(false);
   const isActive = streamingState !== 'idle' || hasActivePrompt === true;
   // Tracks whether the previous effect run was active, so a silent gap (active
   // via hasActivePrompt while the host's startedAt goes undefined) keeps the
@@ -72,11 +89,26 @@ export function StreamingStatus({
 
   const spinnerChar = SPINNER_FRAMES[dotFrame % SPINNER_FRAMES.length];
   const arrow = isReceivingContent ? '↓' : '↑';
-  const timeStr = elapsed < 60 ? `${elapsed}s` : formatDuration(elapsed * 1000);
+  const timeStr = t('stream.duration', {
+    hours: Math.floor(elapsed / 3600),
+    minutes: Math.floor((elapsed % 3600) / 60),
+    seconds: elapsed % 60,
+  });
+  // The counter is a chars/4 estimate, not API usage — explain the derivation
+  // on hover, and via a screen-reader description for non-hover users.
   const tokenStr =
-    estimatedOutputTokens > 0
-      ? ` · ${arrow} ${t('stream.tokens', { count: formatTokenCount(estimatedOutputTokens) })}`
-      : '';
+    estimatedOutputTokens > 0 ? (
+      <span
+        title={t('stream.tokensEstimate')}
+        aria-describedby={estimateDescriptionId}
+      >
+        {' · '}
+        {arrow}{' '}
+        {t('stream.tokens', {
+          count: formatTokenCount(estimatedOutputTokens),
+        })}
+      </span>
+    ) : null;
   const tokenRateStr =
     showResponseTokensPerSecond &&
     streamingState === 'responding' &&
@@ -84,46 +116,61 @@ export function StreamingStatus({
     elapsed > 0
       ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
       : '';
+  // Same copy on every pointer: touch devices may still have a hardware Esc
+  // (iPad + keyboard), and the hint is a tappable button for those that don't.
+  const cancelLabel = cancelArmed
+    ? t('stream.cancelArmed')
+    : t('stream.cancel');
 
   return (
-    <div className={styles.status}>
-      <span className={styles.spinner}>{spinnerChar}</span>
-      {backgroundLabel && (
-        <span className={styles.label}>
-          {t('background.processing', { label: backgroundLabel })}
+    <>
+      <div className={styles.status}>
+        <span className={styles.spinner}>{spinnerChar}</span>
+        {backgroundLabel && (
+          <span className={styles.label}>
+            {t('background.processing', { label: backgroundLabel })}
+          </span>
+        )}
+        <span className={`${styles.meta} ${styles.streamingMeta}`}>
+          {timeStr}
+          {tokenStr}
+          {tokenRateStr}
+          {' · '}
+          <button
+            type="button"
+            className={styles.cancelHint}
+            data-web-shell-streaming-cancel
+            onTouchStart={() => {
+              pressWasTouchRef.current = true;
+            }}
+            onPointerDown={(event) => {
+              pressWasTouchRef.current = event.pointerType !== 'mouse';
+            }}
+            onMouseDown={(event) => {
+              if (pressWasTouchRef.current) event.preventDefault();
+            }}
+            onClick={onCancel}
+            disabled={!onCancel}
+          >
+            {cancelLabel}
+          </button>
+        </span>
+        {trailing}
+      </div>
+      {/* Outside the status div so the visible line's text stays exact for
+          assistive tech and text assertions alike. */}
+      {estimatedOutputTokens > 0 && (
+        <span id={estimateDescriptionId} className={styles.srOnly}>
+          {t('stream.tokensEstimate')}
         </span>
       )}
-      <span className={`${styles.meta} ${styles.streamingMeta}`}>
-        {timeStr}
-        {tokenStr}
-        {tokenRateStr} · {t('stream.cancel')}
-      </span>
-      {trailing}
-    </div>
+    </>
   );
 }
 
 function formatTokensPerSecond(rate: number): string {
   if (!Number.isFinite(rate) || rate <= 0) return '0 t/s';
   return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} t/s`;
-}
-
-function formatDuration(milliseconds: number): string {
-  if (milliseconds <= 0) return '0s';
-
-  const totalSeconds = Math.floor(milliseconds / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const parts: string[] = [];
-
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (seconds > 0) parts.push(`${seconds}s`);
-
-  return parts.length > 0 ? parts.join(' ') : '0s';
 }
 
 function elapsedSeconds(startedAt: number): number {

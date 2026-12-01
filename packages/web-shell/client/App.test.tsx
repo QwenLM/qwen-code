@@ -2755,10 +2755,14 @@ vi.doMock('./components/StreamingStatus', async () => {
       startedAt,
       hasActivePrompt,
       trailing,
+      onCancel,
+      cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
       trailing?: import('react').ReactNode;
+      onCancel?: () => void;
+      cancelArmed?: boolean;
     }) =>
       React.createElement(
         'div',
@@ -2766,7 +2770,14 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-has-cancel': String(typeof onCancel === 'function'),
+          'data-cancel-armed': String(cancelArmed === true),
         },
+        React.createElement('button', {
+          'data-testid': 'streaming-cancel-click',
+          onClick: onCancel,
+          disabled: !onCancel,
+        }),
         testState.renderStreamingTrailing ? trailing : null,
       ),
   };
@@ -12017,6 +12028,57 @@ describe('task activity key', () => {
     expect(contextShell?.className).not.toContain('chatViewHidden');
   });
 
+  it('labels the fullscreen right panel dialog in Chinese under zh-CN', async () => {
+    const task: DaemonSessionMonitorTaskStatus = {
+      kind: 'monitor',
+      id: 'monitor-zh-1',
+      label: 'monitor-label',
+      description: 'watch server log',
+      status: 'running',
+      startTime: 1_000,
+      runtimeMs: 5_000,
+      command: 'tail -f server.log',
+      eventCount: 3,
+      lastEventTime: 5_000,
+      droppedLines: 0,
+      toolUseId: 'monitor-call',
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 6_000,
+      tasks: [task],
+    });
+    mockConnection.capabilities.features = ['session_monitor_tool_correlation'];
+    const { container } = renderApp({ language: 'zh-CN' });
+    await flush();
+
+    await act(async () => {
+      await testState.latestMonitorDetailsOnOpen?.({
+        callId: 'monitor-call',
+        toolName: 'monitor',
+        status: 'completed',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    const enterFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="全屏"]',
+    );
+    expect(enterFullscreen).not.toBeNull();
+    await act(async () => {
+      enterFullscreen?.click();
+      await Promise.resolve();
+    });
+
+    const fullscreenOverlay = document.querySelector(
+      '[class*="artifactPanelFullscreen"]',
+    );
+    expect(fullscreenOverlay?.getAttribute('role')).toBe('dialog');
+    expect(fullscreenOverlay?.getAttribute('aria-label')).toBe('右侧面板');
+  });
+
   it('merges a reopened monitor into its existing tab', async () => {
     const stopped: DaemonSessionMonitorTaskStatus = {
       kind: 'monitor',
@@ -19103,9 +19165,35 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     rerender();
     await flush();
 
+    // The status line carries the same cancel affordance as the composer.
+    const status = () =>
+      document.querySelector('[data-testid="streaming-status"]');
+    expect(status()?.getAttribute('data-has-cancel')).toBe('true');
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('false');
+
     pressEscape(); // arm the two-press cancel
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     pressEscape(); // confirm it
     expect(mockSessionActions.cancel).toHaveBeenCalled();
+  });
+
+  it('cancels the turn when the status-line stop is clicked', async () => {
+    testState.streamingState = 'responding';
+    renderApp();
+    await flush();
+
+    const button = document.querySelector(
+      '[data-testid="streaming-cancel-click"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.hasAttribute('disabled')).toBe(false);
+    editorFocus.mockClear();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalled();
+    // The status line unmounts on settle; focus returns to the editor.
+    expect(editorFocus).toHaveBeenCalled();
   });
 });
 
