@@ -368,13 +368,16 @@ export function isMachineToolDescription(
   // daemon title carries a prefix and a resolved path this browser's formatter
   // does not reproduce. Accept the payload under a producer framing only:
   // prose that merely ends with the same path is not machine text.
-  const shown = collapseDotSegments(description);
+  // The producer always frames the title as `${displayName}: ${description}`.
+  const comparable =
+    stripToolTitlePrefix(tool.toolName, description.trim()) ?? description;
+  const shown = collapseDotSegments(comparable);
   const matches = (candidate: string) => {
     const text = truncateText(candidate, MAX_DESCRIPTION_LENGTH);
     const target = collapseDotSegments(text);
     return (
       shown === target ||
-      description === truncateText(text, 120) ||
+      comparable === truncateText(text, 120) ||
       MACHINE_PATH_FRAMINGS.some((framing) => shown.endsWith(framing + target))
     );
   };
@@ -722,20 +725,22 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  const prefixes = [displayName, tool.toolName];
+  return formatDescriptionPaths(
+    stripToolTitlePrefix(tool.toolName, title) ?? title,
+    workspaceCwd,
+  );
+}
+
+function stripToolTitlePrefix(toolName: string, title: string): string | null {
+  const prefixes = [formatToolDisplayName(toolName), toolName];
   for (const prefix of prefixes) {
-    if (title.startsWith(prefix)) {
-      const suffix = title.slice(prefix.length);
-      if (/^(:\s*|\s+)/.test(suffix)) {
-        return formatDescriptionPaths(
-          suffix.replace(/^:\s*|\s+/, ''),
-          workspaceCwd,
-        );
-      }
+    if (!title.startsWith(prefix)) continue;
+    const suffix = title.slice(prefix.length);
+    if (/^(:\s*|\s+)/.test(suffix)) {
+      return suffix.replace(/^:\s*|\s+/, '');
     }
   }
-
-  return formatDescriptionPaths(title, workspaceCwd);
+  return null;
 }
 
 function parseGrepSummary(text: string): string | null {

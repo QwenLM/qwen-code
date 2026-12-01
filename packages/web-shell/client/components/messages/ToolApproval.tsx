@@ -12,6 +12,7 @@ import { ChevronDown } from 'lucide-react';
 import { isAgentTool } from '../../constants/toolNames.js';
 import type { PermissionRequest, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { GoalApprovalContent } from './GoalApprovalContent';
 import { PlanExecutionView } from './PlanExecutionView';
 import { isExitPlanApprovalRequest } from '../../utils/todos';
@@ -76,6 +77,8 @@ interface ToolApprovalProps {
   planTodos?: readonly TodoItem[];
   planExecutionMode?: string;
   generateContent?: SessionContentGenerator;
+  /** Workspace the tool ran in, so a cwd-relative daemon title can match. */
+  workspaceCwd?: string;
 }
 
 export function parseTitle(title?: string): {
@@ -278,8 +281,11 @@ export function ToolApproval({
   planTodos = [],
   planExecutionMode,
   generateContent,
+  workspaceCwd: workspaceCwdProp,
 }: ToolApprovalProps) {
   const { t } = useI18n();
+  const runtimeWorkspaceCwd = useOptionalWorkspaceRuntime()?.workspaceCwd;
+  const workspaceCwd = workspaceCwdProp ?? runtimeWorkspaceCwd;
   const isAgent = isAgentTool(request.toolName);
   const isGoal = request.toolName === 'propose_goal';
   const isProjectHooks = request.toolName === 'project_hooks';
@@ -464,6 +470,7 @@ export function ToolApproval({
           args: request.rawInput,
         },
         descriptionText,
+        workspaceCwd,
       ));
   const contentText = extractContentText(request);
   const goalObjective =

@@ -62,6 +62,7 @@ describe('narrow drawer session actions in RTL', () => {
     );
     expect(overlay?.decls.get('inset-block')).toBe('2px');
     expect(overlay?.decls.get('inset-inline-end')).toBe('0');
+    expect(overlay?.decls.get('inset-inline-start')).toBe('auto');
     expect(overlay?.decls.has('inset')).toBe(false);
 
     const wrapped = rules.find(

@@ -86,6 +86,7 @@ function rerender(
   generateContent?: SessionContentGenerator,
   planExecutionMode?: string,
   disabled?: boolean,
+  workspaceCwd?: string,
 ): void {
   act(() =>
     root!.render(
@@ -98,6 +99,7 @@ function rerender(
           generateContent={generateContent}
           planExecutionMode={planExecutionMode}
           disabled={disabled}
+          workspaceCwd={workspaceCwd}
         />
       </I18nProvider>,
     ),
@@ -112,6 +114,7 @@ function render(
   generateContent?: SessionContentGenerator,
   planExecutionMode?: string,
   disabled?: boolean,
+  workspaceCwd?: string,
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -124,6 +127,7 @@ function render(
     generateContent,
     planExecutionMode,
     disabled,
+    workspaceCwd,
   );
 }
 
@@ -2400,25 +2404,25 @@ describe('ToolApproval RTL description isolation', () => {
     {
       name: 'timeout',
       toolName: 'run_shell_command',
-      title: 'npm test [timeout: 60000ms]',
+      title: 'Shell: npm test [timeout: 60000ms]',
       rawInput: { command: 'npm test', timeout: 60000 },
     },
     {
       name: 'raw directory',
       toolName: 'run_shell_command',
-      title: 'ls [in /workspace/مجلد]',
+      title: 'Shell: ls [in /workspace/مجلد]',
       rawInput: { command: 'ls', directory: '/workspace/مجلد' },
     },
     {
       name: 'shell alias directory',
       toolName: 'shell',
-      title: 'ls [in /workspace/مجلد]',
+      title: 'Shell Command: ls [in /workspace/مجلد]',
       rawInput: { command: 'ls', directory: '/workspace/مجلد' },
     },
     {
       name: 'directory and timeout',
       toolName: 'run_shell_command',
-      title: 'ls [in /workspace/مجلد] [timeout: 5000ms]',
+      title: 'Shell: ls [in /workspace/مجلد] [timeout: 5000ms]',
       rawInput: {
         command: 'ls',
         directory: '/workspace/مجلد',
@@ -2434,6 +2438,29 @@ describe('ToolApproval RTL description isolation', () => {
       expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(title);
     },
   );
+
+  it('isolates a cwd-relative path title when the workspace is known', () => {
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'WriteFile: مجلد/ملف.ts',
+        rawInput: { file_path: '/workspace/مجلد/ملف.ts', content: 'x' },
+      },
+      [],
+      'ar',
+      undefined,
+      undefined,
+      undefined,
+      '/workspace',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+      'WriteFile: مجلد/ملف.ts',
+    );
+  });
 
   it('keeps the description unisolated when the producer says it is prose', () => {
     render(

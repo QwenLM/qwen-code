@@ -1772,6 +1772,7 @@ button.livePendingSession:hover {
     position: absolute;
     inset-block: 2px;
     inset-inline-end: 0;
+    inset-inline-start: auto;
     width: var(--session-actions-width, 26px);
   }
 
