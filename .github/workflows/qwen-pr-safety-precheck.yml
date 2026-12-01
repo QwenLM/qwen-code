@@ -76,8 +76,8 @@ jobs:
           GIT_WORK_TREE: '${{ github.workspace }}'
         with:
           ref: '${{ github.event.repository.default_branch }}'
-          sparse-checkout: '/.github/scripts/pr-safety-precheck.mjs'
-          sparse-checkout-cone-mode: false
+          sparse-checkout: '.github/scripts'
+          sparse-checkout-cone-mode: true
           persist-credentials: false
           set-safe-directory: false
 
