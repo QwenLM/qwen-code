@@ -222,6 +222,7 @@ const baseRegistry = () => ({
   queueExternalInput: vi.fn(),
   wakeExternalInputWaiters: vi.fn(),
   appendActivity: vi.fn(),
+  clearPendingToolActivity: vi.fn(),
   registerResidentAgent: vi.fn(),
   // Boolean; the GOAL completion path calls it right before complete().
   unregisterResidentAgent: vi.fn().mockReturnValue(true),
@@ -4747,7 +4748,7 @@ describe('AgentTool', () => {
       return capturedInvocation;
     }
 
-    it('shows a pending timeout in task activity before the tool settles', async () => {
+    it('clears task timeout activity when its tool settles', async () => {
       const message = 'Tool write_file timed out. Waiting for it to stop.';
       const invocation = createInvocationWithEventDrivenAgent((emitter) => {
         emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
@@ -4758,6 +4759,7 @@ describe('AgentTool', () => {
           pendingTimeout: { toolName: 'write_file', message },
           timestamp: 42,
         });
+        emitResult(emitter, 'pending-write', 'write_file', { success: false });
       });
 
       await invocation.execute(new AbortController().signal);
@@ -4768,7 +4770,11 @@ describe('AgentTool', () => {
         name: 'write_file',
         description: message,
         at: 42,
+        pendingToolCallId: 'pending-write',
       });
+      expect(
+        config.getBackgroundTaskRegistry().clearPendingToolActivity,
+      ).toHaveBeenCalledWith(expect.any(String), 'pending-write');
     });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.

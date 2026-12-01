@@ -864,16 +864,32 @@ function trackPendingToolTimeouts(
   agentId: string,
   emitter: AgentEventEmitter,
 ): () => void {
+  const pendingCalls = new Set<string>();
   const onOutputUpdate = (event: AgentToolOutputUpdateEvent) => {
     if (!event.pendingTimeout) return;
+    if (pendingCalls.has(event.callId)) return;
+    pendingCalls.add(event.callId);
     registry.appendActivity(agentId, {
       name: event.pendingTimeout.toolName,
       description: event.pendingTimeout.message,
       at: event.timestamp,
+      pendingToolCallId: event.callId,
     });
   };
+  const onResult = ({ callId }: AgentToolResultEvent) => {
+    if (pendingCalls.delete(callId)) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
+  };
   emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
-  return () => emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+  emitter.on(AgentEventType.TOOL_RESULT, onResult);
+  return () => {
+    emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+    emitter.off(AgentEventType.TOOL_RESULT, onResult);
+    for (const callId of pendingCalls) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
+  };
 }
 
 /**
