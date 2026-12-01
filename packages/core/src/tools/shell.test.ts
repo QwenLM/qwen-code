@@ -4357,6 +4357,12 @@ describe('ShellTool', () => {
       'test -f missing',
       '[ -f missing ]',
       '[[ -f missing ]]',
+      // #11882: splitCompoundCommand over-splits `$()`/backtick bodies (it
+      // models neither), which the pipeline check below would then reject —
+      // reporting a benign no-match as a tool error. These keep the legacy
+      // single-segment treatment (see getExitStatusSegment).
+      'grep -q foo $(cat list | head -1)',
+      'grep -q foo `cat list | head -1`',
       '"C:\\\\tools\\\\grep.exe" pattern file',
     ])('does not report exit 1 from %s as a tool error', async (command) => {
       const result = await runFg(command, {
@@ -4371,6 +4377,20 @@ describe('ShellTool', () => {
         exitCode: 1,
         error: null,
       });
+    });
+
+    // #11882: pins the splitter migration for this consumer — `&>` merges
+    // stay one segment under splitCompoundCommand, while the legacy
+    // splitter over-split them and the non-pipeline bail reported the
+    // benign no-match as a tool error.
+    it('does not report exit 1 from a grep with an &> merge as a tool error', async () => {
+      const result = await runFg('grep pattern file &> /dev/null', {
+        output: '',
+        exitCode: 1,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toContain('Exit Code: 1');
     });
 
     it('does not report exit 1 from a pipeline ending in grep as a tool error', async () => {
