@@ -30,7 +30,7 @@ Hooks are user-defined scripts or programs that are automatically executed by Qw
 
 ### Browsing your hooks
 
-Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, HTTP `if` condition and whether it runs once or in the background. Ink marks command hooks with unsupported `args` as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
+Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, HTTP `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
 
 The browser never edits your configuration: to add, change or remove a hook, edit `settings.json`. It does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
 
@@ -76,12 +76,13 @@ Command hooks execute commands via child processes. Input JSON is passed through
 | :-------------- | :----------------------- | :------- | :------------------------------------------ |
 | `type`          | `"command"`              | Yes      | Hook type                                   |
 | `command`       | `string`                 | Yes      | Command to execute                          |
+| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form      |
 | `name`          | `string`                 | No       | Hook name (for logging)                     |
 | `description`   | `string`                 | No       | Hook description                            |
 | `timeout`       | `number`                 | No       | Timeout in seconds, default 60              |
 | `async`         | `boolean`                | No       | Whether to run asynchronously in background |
 | `env`           | `Record<string, string>` | No       | Environment variables                       |
-| `shell`         | `"bash" \| "powershell"` | No       | Shell to use                                |
+| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
 | `statusMessage` | `string`                 | No       | Status message displayed during execution   |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
@@ -111,6 +112,24 @@ Command hooks execute commands via child processes. Input JSON is passed through
 `QWEN_PROJECT_DIR`, `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR` are set to the project directory in the environment of every command hook. Bash hooks read them from the environment, so double-quote them like any other shell variable, as in `"$QWEN_PROJECT_DIR/.qwen/hooks/security-check.sh"`. For cmd hooks, and for a bare `$QWEN_PROJECT_DIR` in PowerShell hooks, the variable is replaced with the quoted project directory before the command runs; `$env:QWEN_PROJECT_DIR` also works in PowerShell.
 
 Migration: bash hooks used to have these variables replaced in the command text before the shell ran, and that replacement has been removed. A bash hook that leaves the variable unquoted in a project path containing spaces, or writes it inside single quotes such as `'$QWEN_PROJECT_DIR/hook.sh'`, must now double-quote it: `"$QWEN_PROJECT_DIR/hook.sh"`.
+
+#### Exec form
+
+When `args` is set, the hook runs in exec form: `command` is the executable, looked up on `PATH` unless it is a path, and it is started directly with `args` as its argument list. No shell is involved, so each element of `args` reaches the program as one argument, with spaces, quotes, `$` and backticks kept as written, and `shell` is ignored. `args: []` runs `command` in exec form with no arguments. Without `args`, `command` is a shell command line as described above.
+
+```json
+{
+  "type": "command",
+  "command": "node",
+  "args": ["${QWEN_PROJECT_DIR}/.qwen/hooks/check.js", "--strict"]
+}
+```
+
+In exec form, `${QWEN_PROJECT_DIR}`, `${CLAUDE_PROJECT_DIR}` and `${GEMINI_PROJECT_DIR}` in `command` and in each element of `args` are replaced with the project directory as plain text, so a path with spaces needs no quoting. Other text is passed on unchanged, except that `${VAR}` and `$VAR` references to variables set in the environment Qwen Code was started with, or in the user-level `.env` file, are already resolved when the settings are loaded, as in every settings value. The project directory variables are exported to the hook's environment in both forms.
+
+`command` must be the executable alone. A hook with `args` whose `command` is a bare name containing a space, such as `node check.js`, cannot be found, and Qwen Code warns about it when the hooks are loaded; move the extra words into `args`. A hook whose `args` is not a list of strings is skipped with a warning.
+
+On Windows, exec form can only start real executables such as `.exe` files. The `.cmd` and `.bat` shims that npm installs, for example in `node_modules/.bin`, need a shell: a hook whose `command` names one fails with an error. Run the script behind the shim with its interpreter instead, for example `"command": "node", "args": ["${QWEN_PROJECT_DIR}/node_modules/eslint/bin/eslint.js"]`, or drop `args` to use the shell.
 
 ### HTTP Hooks
 
@@ -1962,7 +1981,7 @@ Configure it for every tool:
 ### A hook does not fire
 
 1. **Event name.** The key must be one of the events in [Hook Events](#hook-events), spelled exactly, including case. An unknown event name is skipped with a warning that names it.
-2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks that set `args` other than an empty list. Fields that are not supported yet, `onFailure`, `asyncRewake`, `if` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently.
+2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks whose `args` is not a list of strings. A command hook with `args` whose `command` is a bare name containing a space is loaded with a warning, because it cannot be found. Fields that are not supported yet, `onFailure`, `asyncRewake`, `if` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently.
 3. **Matcher.** Tool events match the runtime tool id, such as `run_shell_command` or `write_file`, or an accepted alias such as Claude Code's `Bash` or `Write` (see [Matcher Patterns](#matcher-patterns)). On events without matcher support, `matcher` is ignored.
 4. **Folder trust or approval.** Hooks in a project's `.qwen/settings.json` run when you have approved the exact configuration (see [Approving project hooks](#approving-project-hooks)) or the folder is explicitly trusted: enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE (see [Trusted Folders](../configuration/trusted-folders.md)). With neither authority they stay withheld in every mode, headless included; with the trust feature on and the folder untrusted, workspace settings do not load at all — trust the folder first. User hooks load regardless of folder trust.
 5. **Hooks disabled.** `"disableAllHooks": true`, `--safe-mode` (or `QWEN_CODE_SAFE_MODE`) and `--bare` (or `QWEN_CODE_SIMPLE`) turn off all hooks, including user hooks.

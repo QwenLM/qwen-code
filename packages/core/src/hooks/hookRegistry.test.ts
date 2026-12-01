@@ -434,10 +434,13 @@ describe('HookRegistry', () => {
         ]);
       });
 
-      it('only skips command hooks with args other than an empty list', async () => {
+      it('runs exec-form command hooks and skips ones whose args is not a list of strings', async () => {
         const registry = await register([
           { type: HookType.Command, command: 'node', args: ['check.js'] },
+          { type: HookType.Command, command: 'node', args: ['other.js'] },
           { type: HookType.Command, command: '/hooks/check.sh', args: [] },
+          { type: HookType.Command, command: 'node', args: 'check.js' },
+          { type: HookType.Command, command: 'node', args: [1] },
           {
             type: HookType.Http,
             url: 'https://audit.example',
@@ -446,12 +449,31 @@ describe('HookRegistry', () => {
           { type: HookType.Prompt, prompt: 'Review', args: ['extra'] },
         ]);
         expect(registry.getAllHooks().map((e) => e.config)).toMatchObject([
-          { command: '/hooks/check.sh' },
+          { command: 'node', args: ['check.js'] },
+          { command: 'node', args: ['other.js'] },
+          { command: '/hooks/check.sh', args: [] },
           { url: 'https://audit.example' },
           { prompt: 'Review' },
         ]);
         expect(warnings()).toEqual([
-          'Hook #1 in entry #1 for PreToolUse from user config uses "args", which Qwen Code does not support yet, and was skipped.',
+          'Hook #4 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
+          'Hook #5 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
+        ]);
+      });
+
+      it('warns when an exec-form command is a bare name with a space', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'node check.js', args: [] },
+          {
+            type: HookType.Command,
+            command: '/opt/my hooks/check',
+            args: [],
+          },
+          { type: HookType.Command, command: 'node check.js' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(3);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".',
         ]);
       });
 

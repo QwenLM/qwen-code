@@ -247,6 +247,13 @@ timeoutHandle = setTimeout(() => {
 }, timeout);
 `;
 
+/**
+ * The project directory placeholders an exec-form hook may use. They are
+ * replaced as plain strings, since no shell reads the arguments.
+ */
+const EXEC_FORM_PROJECT_DIR_PLACEHOLDER =
+  /\$\{(?:QWEN|CLAUDE|GEMINI)_PROJECT_DIR\}/g;
+
 const activePosixHookProcesses = new Set<ChildProcess>();
 let parentExitCleanupRegistered = false;
 
@@ -1208,7 +1215,7 @@ export class HookRunner {
         }
       };
 
-      const { shellConfig, command, env } = this.commandInvocation(
+      const { executable, args, env } = this.commandInvocation(
         hookConfig,
         input,
         options?.environment,
@@ -1254,8 +1261,8 @@ export class HookRunner {
               parentIndependentInputPath,
               String(timeout),
               String(HOOK_TERMINATE_GRACE_MS),
-              shellConfig.executable,
-              JSON.stringify([...shellConfig.argsPrefix, command]),
+              executable,
+              JSON.stringify(args),
               JSON.stringify(env['NODE_OPTIONS'] ?? null),
             ],
             {
@@ -1284,29 +1291,22 @@ export class HookRunner {
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(
-          shellConfig.executable,
-          [...shellConfig.argsPrefix, command],
-          env,
-          { reapOnParentExit: true },
-        );
-        child = spawn(
-          launch?.executable ?? shellConfig.executable,
-          launch?.args ?? [...shellConfig.argsPrefix, command],
-          {
-            env: launch?.env ?? env,
-            cwd: input.cwd,
-            stdio: processUnit
-              ? ['pipe', 'pipe', 'pipe', 'pipe']
-              : ['pipe', 'pipe', 'pipe'],
-            shell: false,
-            // Own a process group for legacy cancellation.
-            detached: process.platform !== 'win32',
-            // Give the child a windowless console, so a hook command that hides
-            // its own window cannot minimize the terminal hosting the session.
-            windowsHide: process.platform === 'win32',
-          },
-        );
+        const launch = processUnit?.launch(executable, args, env, {
+          reapOnParentExit: true,
+        });
+        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
+          env: launch?.env ?? env,
+          cwd: input.cwd,
+          stdio: processUnit
+            ? ['pipe', 'pipe', 'pipe', 'pipe']
+            : ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          // Own a process group for legacy cancellation.
+          detached: process.platform !== 'win32',
+          // Give the child a windowless console, so a hook command that hides
+          // its own window cannot minimize the terminal hosting the session.
+          windowsHide: process.platform === 'win32',
+        });
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {
@@ -1617,15 +1617,39 @@ export class HookRunner {
     });
   }
 
+  /**
+   * The process a command hook runs. In exec form (`args` set) `command` is
+   * spawned directly with `args`, and `shell` is ignored; otherwise the
+   * command line runs through the hook's shell.
+   */
   commandInvocation(
     hookConfig: CommandHookConfig,
     input: HookInput,
     environment?: NodeJS.ProcessEnv,
   ) {
-    const shellConfig = this.getShellConfigForHook(hookConfig);
+    let executable: string;
+    let args: string[];
+    if (hookConfig.args !== undefined) {
+      const substitute = (value: string) =>
+        value.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, () => input.cwd);
+      executable = substitute(hookConfig.command);
+      args = hookConfig.args.map(substitute);
+      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
+        throw new Error(
+          `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
+        );
+      }
+    } else {
+      const shellConfig = this.getShellConfigForHook(hookConfig);
+      executable = shellConfig.executable;
+      args = [
+        ...shellConfig.argsPrefix,
+        this.expandCommand(hookConfig.command, input, shellConfig.shell),
+      ];
+    }
     return {
-      shellConfig,
-      command: this.expandCommand(hookConfig.command, input, shellConfig.shell),
+      executable,
+      args,
       env: {
         // Hook commands are child processes launched on the agent's behalf,
         // so they must not inherit Qwen-internal daemon secrets.

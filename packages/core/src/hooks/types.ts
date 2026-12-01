@@ -91,6 +91,11 @@ export const HOOKS_CONFIG_FIELDS = ['enabled', 'disabled', 'notifications'];
 export interface CommandHookConfig {
   type: HookType.Command;
   command: string;
+  /**
+   * Exec form: when set, `command` is the executable, spawned directly with
+   * these arguments and no shell.
+   */
+  args?: string[];
   name?: string;
   description?: string;
   timeout?: number;
@@ -231,13 +236,33 @@ export enum HookType {
 }
 
 /**
+ * What a command hook runs, exactly: the command, plus its `args` in exec
+ * form, so two exec-form hooks with the same executable stay distinct.
+ */
+export function commandHookIdentity(hook: CommandHookConfig): string {
+  return hook.args === undefined
+    ? hook.command
+    : JSON.stringify([hook.command, hook.args]);
+}
+
+/** A command hook as one readable line, with exec-form `args` appended. */
+export function formatCommandHook(hook: CommandHookConfig): string {
+  if (!Array.isArray(hook.args)) return hook.command;
+  return [hook.command, ...hook.args]
+    .map((part) => (/^[^\s"']+$/.test(part) ? part : JSON.stringify(part)))
+    .join(' ');
+}
+
+/**
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(hook: HookConfig): string {
   const name = hook.name ?? '';
   switch (hook.type) {
-    case HookType.Command:
-      return name ? `${name}:${hook.command}` : hook.command;
+    case HookType.Command: {
+      const identity = commandHookIdentity(hook);
+      return name ? `${name}:${identity}` : identity;
+    }
     case HookType.Http:
       return name ? `${name}:${hook.url}` : hook.url;
     case HookType.Function:

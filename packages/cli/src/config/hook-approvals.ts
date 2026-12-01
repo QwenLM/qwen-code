@@ -9,8 +9,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
-import { hasUnsupportedCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
-import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { hasInvalidCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
+import {
+  formatCommandHook,
+  HookEventName,
+  type CommandHookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
@@ -242,13 +246,15 @@ function describeHook(
   let head: string;
   switch (hook['type']) {
     case 'command':
-      head = displayText(raw['command']);
+      head = displayText(
+        formatCommandHook({
+          command: String(raw['command'] ?? ''),
+          args: raw['args'],
+        } as CommandHookConfig),
+      );
       // The approval hash binds the project env, but the row shows the
       // unresolved text; say so when a variable decides what actually runs.
-      if (
-        typeof raw['command'] === 'string' &&
-        /\$\{?\w/.test(raw['command'])
-      ) {
+      if (/\$\{?\w/.test(head)) {
         details.push(
           'resolves ${VAR} from the environment (project .env/settings.env or shell)',
         );
@@ -287,7 +293,7 @@ function isRunnableHook(hook: unknown): hook is Record<string, unknown> {
   return (
     field !== undefined &&
     Boolean(hook[field]) &&
-    !hasUnsupportedCommandHookArgs(hook)
+    !hasInvalidCommandHookArgs(hook)
   );
 }
 

@@ -6,8 +6,10 @@
 
 import type { HookDefinition, HookConfig } from './types.js';
 import {
+  commandHookIdentity,
   HookEventName,
   HooksConfigSource,
+  HookType,
   HOOKS_CONFIG_FIELDS,
 } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -15,14 +17,19 @@ import { stripAnsiAndControl } from '../utils/textUtils.js';
 
 const debugLogger = createDebugLogger('HOOK_REGISTRY');
 
-export function hasUnsupportedCommandHookArgs(
+/**
+ * A command hook whose `args` is set but is not a list of strings. It is
+ * skipped rather than run through the shell, which would split and expand
+ * what its author wrote to be passed verbatim.
+ */
+export function hasInvalidCommandHookArgs(
   config: Record<string, unknown>,
 ): boolean {
   const args = config['args'];
   return (
     config['type'] === 'command' &&
     args !== undefined &&
-    !(Array.isArray(args) && args.length === 0)
+    !(Array.isArray(args) && args.every((arg) => typeof arg === 'string'))
   );
 }
 
@@ -35,8 +42,8 @@ export function hasUnsupportedCommandHookArgs(
  */
 export function hookRegistryIdentity(config: HookConfig): string {
   if (config.name) return config.name;
-  if (config.type === 'command')
-    return (config as { command?: string }).command || 'unknown-command';
+  if (config.type === HookType.Command)
+    return config.command ? commandHookIdentity(config) : 'unknown-command';
   if (config.type === 'http')
     return (config as { url?: string }).url || 'unknown-url';
   if (config.type === 'function')
@@ -479,11 +486,22 @@ export class HookRegistry {
       return false;
     }
 
-    if (hasUnsupportedCommandHookArgs(raw)) {
+    if (hasInvalidCommandHookArgs(raw)) {
       this.warn(
-        `${where} uses "args", which Qwen Code does not support yet, and was skipped.`,
+        `${where} has an "args" that is not a list of strings and was skipped.`,
       );
       return false;
+    }
+    if (
+      config.type === HookType.Command &&
+      config.args !== undefined &&
+      typeof config.command === 'string' &&
+      /\s/.test(config.command) &&
+      !/[\\/]/.test(config.command)
+    ) {
+      this.warn(
+        `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
+      );
     }
 
     const ignored = Object.entries({

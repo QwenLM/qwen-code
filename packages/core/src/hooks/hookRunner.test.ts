@@ -976,6 +976,71 @@ describe('HookRunner', () => {
     });
   });
 
+  describe('exec form', () => {
+    const runExecForm = async (hookConfig: CommandHookConfig, cwd: string) => {
+      scriptSpawn(0, '');
+      const result = await hookRunner.executeHook(
+        hookConfig,
+        HookEventName.PreToolUse,
+        createMockInput({ cwd }),
+      );
+      return { result, call: mockSpawn.mock.calls[0] };
+    };
+
+    it('spawns the command directly with its args, ignoring shell', async () => {
+      const cwd = '/home/u/my proj';
+      const { result, call } = await runExecForm(
+        cmd('${CLAUDE_PROJECT_DIR}/bin/check', {
+          args: [
+            '${QWEN_PROJECT_DIR}/a b.js',
+            '--root=${GEMINI_PROJECT_DIR}',
+            '$QWEN_PROJECT_DIR',
+            "it's `x`",
+          ],
+          shell: 'powershell',
+        }),
+        cwd,
+      );
+
+      expect(result.success).toBe(true);
+      expect(call[0]).toBe(`${cwd}/bin/check`);
+      expect(call[1]).toEqual([
+        `${cwd}/a b.js`,
+        `--root=${cwd}`,
+        '$QWEN_PROJECT_DIR',
+        "it's `x`",
+      ]);
+      expect(call[2].shell).toBe(false);
+      expect(call[2].env['QWEN_PROJECT_DIR']).toBe(cwd);
+    });
+
+    it('runs the command alone when args is empty', async () => {
+      const { call } = await runExecForm(
+        cmd('${QWEN_PROJECT_DIR}/.qwen/hooks/check.sh', { args: [] }),
+        '/p',
+      );
+
+      expect(call[0]).toBe('/p/.qwen/hooks/check.sh');
+      expect(call[1]).toEqual([]);
+    });
+
+    it('fails a .cmd command on Windows without spawning it', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const result = await hookRunner.executeHook(
+        cmd('eslint.CMD', { args: ['--fix'] }),
+        HookEventName.PreToolUse,
+        createMockInput(),
+      );
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain(
+        '"eslint.CMD" is a .cmd or .bat file, which cannot run without a shell.',
+      );
+    });
+  });
+
   describe('convertPlainTextToHookOutput', () => {
     it('should convert plain text to allow output on success', async () => {
       const result = await runHook('echo text', 0, 'plain text response');

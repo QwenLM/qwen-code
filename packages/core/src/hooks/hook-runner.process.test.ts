@@ -132,6 +132,71 @@ describe.skipIf(process.platform === 'win32')(
   },
 );
 
+describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
+  const inputFor = (cwd: string, event: HookEventName): HookInput => ({
+    session_id: 'exec-form-test',
+    transcript_path: join(cwd, 'transcript.jsonl'),
+    cwd,
+    hook_event_name: event,
+    timestamp: new Date().toISOString(),
+  });
+
+  it('passes each argument to the program verbatim', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'qwen exec project-'));
+    try {
+      const result = await new HookRunner().executeHook(
+        {
+          type: HookType.Command,
+          command: process.execPath,
+          args: [
+            '-e',
+            'process.stdout.write("argv=" + JSON.stringify(process.argv.slice(1)))',
+            '${QWEN_PROJECT_DIR}/a b',
+            '$HOME',
+            "it's",
+          ],
+          source: HooksConfigSource.Project,
+        },
+        HookEventName.PreToolUse,
+        inputFor(projectDir, HookEventName.PreToolUse),
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.stdout).toBe(
+        'argv=' + JSON.stringify([`${projectDir}/a b`, '$HOME', "it's"]),
+      );
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each([HookEventName.PreToolUse, HookEventName.SessionDelete])(
+    'fails promptly on %s when the executable does not exist',
+    async (event) => {
+      const tempDir = await mkdtemp(join(tmpdir(), 'qwen-exec-missing-'));
+      try {
+        const startedAt = Date.now();
+        const result = await new HookRunner().executeHook(
+          {
+            type: HookType.Command,
+            command: join(tempDir, 'missing-hook'),
+            args: [],
+            source: HooksConfigSource.Project,
+          },
+          event,
+          inputFor(tempDir, event),
+        );
+
+        expect(result.success).toBe(false);
+        expect(Date.now() - startedAt).toBeLessThan(PROCESS_REAP_TIMEOUT_MS);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
 describe.skipIf(process.platform === 'win32')(
   'HookRunner process tree cancellation',
   () => {

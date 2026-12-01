@@ -425,6 +425,26 @@ describe('summarizeProjectHooks', () => {
     ]);
   });
 
+  it('shows the args of an exec-form command hook', () => {
+    expect(
+      summarizeProjectHooks({
+        Stop: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: 'node',
+                args: ['${QWEN_PROJECT_DIR}/my hooks/audit.js', '--strict'],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      'Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict [resolves ${VAR} from the environment (project .env/settings.env or shell)]',
+    ]);
+  });
+
   it('words each row as written, never with resolved env values', () => {
     const hook = (command: string, auth: string) => ({
       Stop: [
@@ -450,10 +470,10 @@ describe('summarizeProjectHooks', () => {
       { Stop: [{ hooks: [{ type: 'command' }] }] },
     ],
     [
-      'a command hook with exec arguments',
+      'a command hook whose args is not a list of strings',
       {
         Stop: [
-          { hooks: [{ type: 'command', command: 'node', args: ['audit.js'] }] },
+          { hooks: [{ type: 'command', command: 'node', args: 'audit.js' }] },
         ],
       },
     ],
