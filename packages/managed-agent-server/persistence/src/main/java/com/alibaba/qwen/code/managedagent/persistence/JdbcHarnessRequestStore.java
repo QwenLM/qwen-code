@@ -40,6 +40,9 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     private static final String NOW = ManagedSchemaTime.SQL_NOW;
     private final JdbcTemplate jdbc;
 
+    private record LockedPlacement(Placement placement, Long reservedUntil, long now) {
+    }
+
     public JdbcHarnessRequestStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
@@ -49,21 +52,26 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         if (timeoutMillis < 1) {
             throw new IllegalArgumentException("Request timeout must be positive");
         }
-        // A takeover holds this lock while it expires the older epochs, so no item can land behind it.
+        // Takeover and abandon hold this lock while expiring items, so no item can land behind either.
         var current = jdbc.query("SELECT harness_instance_id, harness_owner_boot_id, harness_placement_epoch,"
-                + " harness_placement_state FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                (row, index) -> new Placement(expected.tenantId(), expected.sessionId(), expected.workspaceId(),
-                        row.getString(1), row.getString(2), row.getLong(3), row.getString(4)),
+                + " harness_placement_state, harness_claim_reserved_until, " + NOW + " FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                (row, index) -> new LockedPlacement(
+                        new Placement(expected.tenantId(), expected.sessionId(), expected.workspaceId(),
+                                row.getString(1), row.getString(2), row.getLong(3), row.getString(4)),
+                        row.getObject(5, Long.class), row.getLong(6)),
                 expected.tenantId(), expected.sessionId());
-        if (current.isEmpty() || current.getFirst().epoch() != expected.epoch()
-                || !Objects.equals(current.getFirst().instanceId(), expected.instanceId())
-                || !Objects.equals(current.getFirst().bootId(), expected.bootId())) {
+        if (current.isEmpty() || current.getFirst().placement().epoch() != expected.epoch()
+                || !Objects.equals(current.getFirst().placement().instanceId(), expected.instanceId())
+                || !Objects.equals(current.getFirst().placement().bootId(), expected.bootId())) {
             throw JdbcHarnessPlacementStore.blocked("harness_placement_changed");
         }
-        if ("RELEASED".equals(current.getFirst().state())) {
+        LockedPlacement locked = current.getFirst();
+        if ("RELEASED".equals(locked.placement().state())
+                || locked.reservedUntil() != null && locked.reservedUntil() <= locked.now()) {
             throw JdbcHarnessPlacementStore.blocked("harness_placement_released");
         }
-        long now = JdbcHarnessPlacementStore.now(jdbc);
+        long now = locked.now();
         long deadline = now + timeoutMillis;
         jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
                 + " holder_boot_id, method, path, headers_json, body, state, deadline, gmt_create, gmt_modified)"

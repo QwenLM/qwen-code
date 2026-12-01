@@ -477,6 +477,55 @@ public class HarnessCoordinator {
         }
     }
 
+    /**
+     * In pull-only mode a Turn not yet submitted waits for its claim in this
+     * drive, pass after pass, until the claim deadline: a claim that lands
+     * while it waits reaches it within a tick, before the claimer suspends
+     * the Session at idle. Only a virtual thread waits in the gate, so only
+     * there does another pass wait rather than spin. Null when the Turn
+     * changed state meanwhile; the next drive handles it.
+     */
+    private Attachment attach(SessionRecord session, TurnRecord claimed,
+            boolean recoveringCancellation, AtomicBoolean leaseLost) {
+        while (true) {
+            try {
+                if (session.harnessBootId() == null) {
+                    return harness.createOrLoad(session.tenantId(),
+                            session.sessionId(), false);
+                }
+                // A previously attached Session may hold a parked Turn; the
+                // takeover load settles or reports it. Plain loads stay inert.
+                return recoveringCancellation && session.workspace() != null
+                        ? harness.recoverManagedRuntime(session.tenantId(), session.sessionId(),
+                                true, claimed.promptId())
+                        : harness.recoverManagedRuntime(session.tenantId(),
+                                session.sessionId(), recoveringCancellation);
+            } catch (HarnessClaimWait wait) {
+                Thread thread = Thread.currentThread();
+                if (claimed.submissionAttempted() || !thread.isVirtual()
+                        || thread.isInterrupted()
+                        || claimWaitLeft(claimed, wait) <= 0) {
+                    throw wait;
+                }
+                requireLease(leaseLost);
+                TurnRecord current = store.findTurn(claimed.tenantId(),
+                        claimed.sessionId(), claimed.turnId()).orElse(null);
+                if (current == null
+                        || !claimed.status().equals(current.status())) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    // A Turn's claim wait starts at the later of its acceptance and the
+    // Session's current demand.
+    private long claimWaitLeft(TurnRecord turn, HarnessClaimWait wait) {
+        long now = clock.millis();
+        return Math.max(turn.createdAt(), now - wait.demandAgeMillis())
+                + claimDeadline.toMillis() - now;
+    }
+
     private boolean runClaimed(TurnRecord claimed,
             AtomicBoolean leaseLost, AtomicBoolean submissionAttempted,
             AtomicBoolean recoveryPath) {
@@ -544,18 +593,10 @@ public class HarnessCoordinator {
             return false;
         }
         requireLease(leaseLost);
-        Attachment attachment;
-        if (session.harnessBootId() != null) {
-            // A previously attached Session may hold a parked Turn; the
-            // takeover load settles or reports it. Plain loads stay inert.
-            attachment = recoveringCancellation && session.workspace() != null
-                    ? harness.recoverManagedRuntime(session.tenantId(), session.sessionId(),
-                            true, claimed.promptId())
-                    : harness.recoverManagedRuntime(session.tenantId(),
-                            session.sessionId(), recoveringCancellation);
-        } else {
-            attachment = harness.createOrLoad(session.tenantId(),
-                    session.sessionId(), false);
+        Attachment attachment = attach(session, claimed,
+                recoveringCancellation, leaseLost);
+        if (attachment == null) {
+            return false;
         }
         HarnessRuntimeRecovery runtimeRecovery = attachment.runtimeRecovery();
         if (runtimeRecovery != null
@@ -1733,9 +1774,7 @@ public class HarnessCoordinator {
         // demand left by an earlier failed Turn does not shorten its wait.
         long claimWaitLeft = Long.MAX_VALUE;
         if (!submissionAttempted && error instanceof HarnessClaimWait wait) {
-            long now = clock.millis();
-            claimWaitLeft = Math.max(turn.createdAt(), now - wait.demandAgeMillis())
-                    + claimDeadline.toMillis() - now;
+            claimWaitLeft = claimWaitLeft(turn, wait);
             if (claimWaitLeft <= 0) {
                 LOG.error("Managed Turn found no Hosted Harness claim in time"
                                 + " tenant={} session={} turn={}",

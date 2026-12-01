@@ -771,7 +771,18 @@ default), counted from the later of its acceptance and the Session's demand.
 Lifecycle operations, side queries and client-files registration still select
 a member, so they are unavailable in pull-only mode until later P5 slices move
 them onto claims and the holder channel; package preparation stays
-unavailable. See the
+unavailable.
+
+With work pull enabled, two Micrometer gauges report the demand waiting for a
+claim, so a deployment can scale on it: `managed.harness.claim.demand` counts
+active Sessions with recorded demand and no live claim reservation, and
+`managed.harness.claim.oldest_age` is the age of the oldest such demand in
+database time, 0 when there is none. One database-wide query serves both and is
+cached for 5 seconds, so every Java instance reports the same values; aggregate
+them across instances with `max`, not `sum` (`sum` multiplies the signal by the
+replica count). They need Micrometer, which the actuator brings. The default web
+exposure (`health,info`) does not publish them; expose them through a management
+endpoint that is not public. See the
 [English design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md)
 and [Chinese design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md).
 
@@ -2237,17 +2248,21 @@ Broker and Workspace ownership. Cross-host takeover, physical-ownership
 handoff between hosts, real providers, and mixed-version clusters also need
 their own acceptance.
 
-The `--big-output` long-answer mode is also Workspace-bound:
+The Linux Hosted failover job runs the Workspace-bound `--big-output`
+long-answer scenario:
 
 ```bash
 npm run test:e2e:managed-big-output
 ```
 
 It streams a long answer, verifies the complete public text and stored record,
-deletes the original Harness and Runtime homes, and checks the complete answer
-in a cold replacement's model context. A short answer remains inline. This
-mode executes no tools and does not test Runtime takeover, so it keeps
-`durable-local-process` disabled and does not require Linux.
+deletes the original Harness home, and checks the complete answer in a cold
+replacement's model context. A short answer remains inline, and the scenario
+executes no tools. The worker survives the Broker crash with its Runtime home
+intact, so the replacement Broker can adopt it through its durable registration
+before admitting the second text-only Turn; durable local-process is supported
+on Linux and macOS, and the Hosted job runs the arm on Linux. Teardown stops the
+original process group.
 
 A zero-delay run checks the real-model path as shown above; a controlled
 cold-start delay additionally tests serial preparation before model output:

@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
@@ -753,6 +754,101 @@ public class HarnessPlacementStoreTest {
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("writer_credential_invalid");
     }
 
+    // P5.4: a poller that refused its claim before acquiring a writer lets it lapse at once.
+    @Test
+    void aRefusedClaimLapsesAtOnceAndKeepsItsDemandForASuccessor() {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        Long requestedAt = jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class);
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        var claimed = claim.placement();
+        var requests = new JdbcHarnessRequestStore(jdbc);
+        tx.executeWithoutResult(status -> requests.enqueue(claimed, "routed",
+                new Exchange("POST", "/session/" + SESSION + "/load", Map.of(), null), 60_000));
+        // Only the exact live claim: another boot, instance or epoch changes nothing.
+        for (var other : List.of(new String[] {"pod-b", "boot-c"}, new String[] {"pod-c", "boot-b"})) {
+            assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, other[0], other[1],
+                    claimed.epoch()))).isFalse();
+        }
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                released.epoch()))).isFalse();
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).containsExactly(claim);
+
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isTrue();
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class))
+                .isEqualTo(requestedAt);
+        assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new HarnessPlacementStore.Holder(claimed, true, false));
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(1, requestedAt));
+        assertThat(placements.findClaimCandidates(10)).containsExactly(claimed);
+        assertThat(requests.find(TENANT, "routed")).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(claimed, "after-abandon",
+                new Exchange("POST", "/session/" + SESSION + "/load", Map.of(), null), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "after-abandon")).isNull();
+
+        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, claimed, "pod-c", "boot-c", true));
+        assertThat(successor.placement().epoch()).isEqualTo(claimed.epoch() + 1);
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isFalse();
+        assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).containsExactly(successor);
+        assertThatThrownBy(() -> tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(claimed),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("writer_credential_invalid");
+    }
+
+    @Test
+    void aRefusalAfterTheWriterAcquiredChangesNothing() {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claim.placement().epoch()))).isFalse();
+        assertThat(placements.holder(TENANT, SESSION))
+                .isEqualTo(new HarnessPlacementStore.Holder(claim.placement(), true, true));
+        assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
+                .containsEntry("harness_claim_requested_at", null)
+                .containsEntry("harness_claim_reserved_until", null);
+    }
+
+    // Both serialize on the Session row. Whichever commits first, the claim ends with one writer at its epoch.
+    @Test
+    void anAbandonRacingWriterAcquisitionLeavesOneWriterAtTheClaimsEpoch() throws Exception {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> abandon = pool.submit(() -> {
+                start.await();
+                return tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                        claim.placement().epoch()));
+            });
+            Future<?> acquire = pool.submit(() -> {
+                start.await();
+                tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
+                        new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+                return null;
+            });
+            start.countDown();
+            abandon.get(30, TimeUnit.SECONDS);
+            acquire.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(placements.get(TENANT, SESSION)).isEqualTo(claim.placement());
+        assertThat(placements.holder(TENANT, SESSION).live()).isTrue();
+        assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
+                .containsEntry("harness_claim_requested_at", null)
+                .containsEntry("harness_claim_reserved_until", null);
+    }
+
     @Test
     void pushTakeoverAnswersTheDemandWithoutAReservation() {
         var released = released();
@@ -764,6 +860,27 @@ public class HarnessPlacementStoreTest {
                 .containsEntry("harness_claim_reserved_until", null);
         assertThat(placements.findClaimCandidates(10)).isEmpty();
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+    }
+
+    @Test
+    void demandBacklogCountsUnreservedDemandAndAgesItsOldestInDatabaseTime() {
+        assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, harness_claim_requested_at,"
+                + " harness_claim_reserved_until, gmt_create, gmt_modified) VALUES"
+                + " (?, 'reserved', 'qwen-code', ?, ?, 1, 1), (?, 'older', 'qwen-code', ?, NULL, 1, 1),"
+                + " (?, 'lapsed', 'qwen-code', ?, ?, 1, 1)",
+                TENANT, now - 60_000, now + 60_000, TENANT, now - 5_000, TENANT, now - 1_000, now - 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, session_kind, deleted_at,"
+                + " retired_at, harness_claim_requested_at, gmt_create, gmt_modified) VALUES"
+                + " (?, 'closed', 'qwen-code', 'CLOSED', 'PUBLIC', NULL, NULL, ?, 1, 1),"
+                + " (?, 'deleted', 'qwen-code', 'ACTIVE', 'PUBLIC', 1, NULL, ?, 1, 1),"
+                + " (?, 'retired', 'qwen-code', 'ACTIVE', 'PUBLIC', NULL, 1, ?, 1, 1),"
+                + " (?, 'unbound-control', NULL, 'ACTIVE', 'CONTROL', NULL, NULL, ?, 1, 1)",
+                TENANT, now - 60_000, TENANT, now - 60_000, TENANT, now - 60_000, TENANT, now - 60_000);
+        var backlog = placements.demandBacklog();
+        assertThat(backlog.count()).isEqualTo(2);
+        assertThat(backlog.oldestAgeMillis()).isBetween(5_000L, 55_000L);
     }
 
     @Test

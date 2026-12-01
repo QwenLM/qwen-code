@@ -37,6 +37,7 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { UserTurnInput } from '@qwen-code/qwen-code-core/core/client.js';
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
@@ -19732,7 +19733,11 @@ describe('Session', () => {
                     : { blob: 'AP8B' }),
                 },
               };
-        attachment._meta = { 'qwen.daemon.attachmentContext': context };
+        const absolutePath = path.join(os.tmpdir(), 'attached-file');
+        attachment._meta = {
+          'qwen.daemon.attachmentContext': context,
+          'qwen.daemon.attachmentPath': absolutePath,
+        };
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -19749,13 +19754,37 @@ describe('Session', () => {
         });
 
         expect(firstSentMessage()).toContainEqual({ text: context });
+        expect(
+          firstSentMessage().filter(
+            (part) => part.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+          ),
+        ).toEqual(
+          kind === 'text'
+            ? [
+                {
+                  text: 'File: attachment:///file.txt\ncontents',
+                  partMetadata: {
+                    [TEXT_ATTACHMENT_METADATA]: {
+                      uri: 'attachment:///file.txt',
+                      absolutePath,
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
         if (kind === 'image') {
           expect(firstSentMessage()).toContainEqual({
             inlineData: { data: 'AQID', mimeType: 'image/png' },
           });
         }
         expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-          userText,
+          kind === 'text'
+            ? [
+                { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+                { text: userText },
+              ]
+            : userText,
           undefined,
           expect.objectContaining({
             displayText: userText,
@@ -26409,6 +26438,7 @@ describe('Session', () => {
         message: Array<Record<string, unknown>>;
       };
       const parts = request.message;
+      expect(parts.every((part) => !part['partMetadata'])).toBe(true);
       expect(
         parts.some(
           (p) =>
@@ -26425,6 +26455,57 @@ describe('Session', () => {
             (p['text'] as string).includes('@attachment:///app.log'),
         ),
       ).toBe(true);
+    });
+
+    it('preserves stored text attachment metadata through custom commands', async () => {
+      const absolutePath = path.join(os.tmpdir(), 'report.txt');
+      vi.mocked(
+        nonInteractiveCliCommands.handleSlashCommand,
+      ).mockResolvedValueOnce({
+        type: 'submit_prompt',
+        content: [{ text: 'Inspect the attached report.' }],
+        resolvedCommand: { name: 'inspect', kind: CommandKind.FILE },
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [
+          { type: 'text', text: '/inspect' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'attachment:///report.txt',
+              mimeType: 'text/plain',
+              text: 'report contents',
+            },
+            _meta: { 'qwen.daemon.attachmentPath': absolutePath },
+          },
+        ],
+      });
+      expect(firstSentMessage()).toContainEqual({
+        text: 'File: attachment:///report.txt\nreport contents',
+        partMetadata: {
+          [TEXT_ATTACHMENT_METADATA]: {
+            uri: 'attachment:///report.txt',
+            absolutePath,
+          },
+        },
+      });
+      expect(textParts(firstSentMessage())).toContain(
+        'Inspect the attached report.',
+      );
+      expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+        [
+          { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+          { text: '/inspect' },
+        ],
+        undefined,
+        expect.objectContaining({ displayText: '/inspect' }),
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('degrades an oversized inline image to a text placeholder before sending to the model', async () => {
@@ -30521,6 +30602,12 @@ describe('Session', () => {
                     mimeType: 'text/plain',
                     text: 'private attachment contents',
                   },
+                  _meta: {
+                    'qwen.daemon.attachmentPath': path.join(
+                      os.tmpdir(),
+                      'notes.txt',
+                    ),
+                  },
                 },
               ],
               displayText: 'inspect notes',
@@ -30604,6 +30691,15 @@ describe('Session', () => {
         );
         expect(secondCall?.[1].message).toContainEqual({
           text: 'Attachment absolutePath: /tmp/image-2.png',
+        });
+        expect(secondCall?.[1].message).toContainEqual({
+          text: 'File: attachment:///notes.txt\nprivate attachment contents',
+          partMetadata: {
+            [TEXT_ATTACHMENT_METADATA]: {
+              uri: 'attachment:///notes.txt',
+              absolutePath: path.join(os.tmpdir(), 'notes.txt'),
+            },
+          },
         });
         expect(runVisionBridgeSpy).not.toHaveBeenCalled();
         expect(secondCall?.[1].message).not.toEqual(
@@ -30694,6 +30790,11 @@ describe('Session', () => {
           mockChatRecordingService.recordMidTurnUserMessage,
         ).toHaveBeenCalledWith(
           [
+            {
+              text: expect.stringContaining(
+                JSON.stringify(path.join(os.tmpdir(), 'notes.txt')),
+              ),
+            },
             {
               text: '\n[User message received during tool execution]: inspect notes@attachment:///notes.txt',
             },
@@ -55060,6 +55161,89 @@ describe('Session', () => {
           .mockReturnValue(core.ToolMode.CodeModeOnly);
       });
 
+      it.each(['success', 'error'] as const)(
+        'records the union of overlapping Code Mode tool durations on %s',
+        async (status) => {
+          let now = Date.now();
+          vi.spyOn(Date, 'now').mockImplementation(() => now);
+          const log = vi
+            .spyOn(core, 'logToolCall')
+            .mockImplementation(() => {});
+          const started = [deferred(), deferred()];
+          const release = [deferred(), deferred()];
+          const tools = ['read_a', 'read_b'].map((name, index) =>
+            nestedTool(name, core.Kind.Read, async () => {
+              started[index].resolve();
+              await release[index].promise;
+              if (index === 1) throw new Error('nested failure');
+              return output(name);
+            }),
+          );
+          await runCode(tools, async (runtime, signal) => {
+            now += 10;
+            const first = runtime.dispatch(tools[0].name, {}, signal);
+            await started[0].promise;
+            now += 10;
+            const second = runtime.dispatch(tools[1].name, {}, signal);
+            const finished = Promise.allSettled([first, second]);
+            await started[1].promise;
+            now += 20;
+            release[0].resolve();
+            await first;
+            now += 10;
+            release[1].resolve();
+            await finished;
+            now += 5;
+            if (status === 'error') throw new Error('exec failure');
+            return 'done';
+          });
+
+          const events = log.mock.calls.map(([, event]) => event);
+          expect(events).toHaveLength(3);
+          expect(events).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                call_id: 'exec-parent:code:1',
+                status: 'success',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent:code:2',
+                status: 'error',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent',
+                status,
+                duration_ms: 55,
+                duration_overlap_ms: 40,
+                duration_attributed_ms: 15,
+              }),
+            ]),
+          );
+        },
+      );
+
+      it('records zero overlap when Code Mode calls no tools', async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const log = vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+        await runCode([], async () => {
+          now += 5_000;
+          return 'done';
+        });
+
+        expect(log).toHaveBeenCalledWith(
+          mockConfig,
+          expect.objectContaining({
+            call_id: 'exec-parent',
+            status: 'success',
+            duration_overlap_ms: 0,
+            duration_attributed_ms: 5_000,
+          }),
+        );
+      });
+
       it('overlaps safe calls and keeps reversed results and persistence with their call IDs', async () => {
         const started = [deferred(), deferred()];
         const release = [deferred(), deferred()];
@@ -56194,6 +56378,7 @@ describe('Session', () => {
       expect(timing?.started_at_ms).toBeGreaterThanOrEqual(before);
       expect(timing?.started_at_ms).toBeLessThanOrEqual(Date.now());
       expect(timing?.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(timing).not.toHaveProperty('duration_overlap_ms');
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({

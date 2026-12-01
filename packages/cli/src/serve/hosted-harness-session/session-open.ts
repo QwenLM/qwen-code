@@ -860,6 +860,8 @@ export function registerHostedSessionOpenRoutes({
       const definition = resident.definition;
       if (
         ![
+          HOSTED_WORKSPACE_FILE_PROFILE,
+          HOSTED_WORKSPACE_FILE_PROFILE_V3,
           'hosted-workspace-shell/1',
           HOSTED_WORKSPACE_SHELL_PROFILE_V3,
           'hosted-workspace-shell/4',

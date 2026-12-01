@@ -47,6 +47,13 @@ public class JdbcHarnessPlacementStore
             + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
             + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
             + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
+    private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
+            + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
+    // Narrower than UNRESERVED_DEMAND: the wake tick only watches for changes, while the gauges must exclude
+    // Sessions no poller can claim again (closed, deleted, retired, or unbound CONTROL rows).
+    private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
+            + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
+            + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
     private final JdbcTemplate jdbc;
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -234,6 +241,20 @@ public class JdbcHarnessPlacementStore
         return takeover(expected.tenantId(), expected.sessionId(), expected, instance, boot, lifecycle, true, true);
     }
 
+    @Transactional
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
+        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
+                + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
+                + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
+                tenant, session, instance, boot, epoch) == 1;
+        if (abandoned) {
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+        return abandoned;
+    }
+
     public List<Placement> findClaimCandidates(int limit) {
         return candidates(limit, false, false).stream().map(Candidate::placement).toList();
     }
@@ -314,9 +335,13 @@ public class JdbcHarnessPlacementStore
 
     public DemandMark unreservedDemand() {
         return jdbc.queryForObject("SELECT COUNT(*), COALESCE(MAX(harness_claim_requested_at), 0) FROM ma_session"
-                + " WHERE harness_claim_requested_at IS NOT NULL AND (harness_claim_reserved_until IS NULL"
-                + " OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")",
-                (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+                + UNRESERVED_DEMAND, (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+    }
+
+    public DemandBacklog demandBacklog() {
+        return jdbc.queryForObject("SELECT COUNT(*), MIN(harness_claim_requested_at), " + ManagedSchemaTime.SQL_NOW
+                + " FROM ma_session" + CLAIMABLE_DEMAND, (row, index) -> new DemandBacklog(row.getLong(1),
+                        row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
