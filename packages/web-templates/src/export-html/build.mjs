@@ -102,10 +102,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // main tables including spinner.label plus 2 files.* keys — and 29 localized
 // artifact.value.* protocol-value keys: 19 kind + 4 storage + 3 source + 3
 // status) plus 11 zh-CN and 7 zh-TW value fixes; none of its component code
-// reaches the document entry beyond the inlined catalog. Re-measured on the
-// merged tree with main a1903ea1e4f: 2,228,352 JS bytes (+6,297 over main's
-// 2,222,055; CSS 1,928,350 bytes). House margins stay 713 / 1,713
-// (2,229,065 / 2,230,065).
+// reaches the document entry beyond the inlined catalog. Same-environment
+// full builds measure main a1903ea1e4f at 2,222,432 JS bytes and this merged
+// tree at 2,228,352 (+5,920; component CSS is 1,928,350 on both sides). The
+// 2,222,055 recorded above was measured at deed9f31837 and sits 377 bytes
+// below main's own tip, so the delta against that recorded figure is +6,297.
+// House margins stay 713 / 1,713 (2,229,065 / 2,230,065).
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_228_352;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

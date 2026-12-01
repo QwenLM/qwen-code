@@ -208,15 +208,19 @@ Reused existing keys:
 ### B2. Export renderer size budget
 
 The export renderer bundles the whole i18n table, so the new keys grow it.
-Merged with `origin/main` through `a1903ea1e4f` (whose baseline is
-`2,222,055` bytes after #17437's Arabic catalog and #18702's direct `/pr`
-command entries), adding all **71** catalog keys across EN, zh-CN, and
-zh-TW (42 UI-string keys — 40 in the main tables including `spinner.label`
-plus 2 `files.*` keys — and **29** `artifact.value.*` protocol-value keys:
-19 kind + 4 storage + 3 source + 3 status) plus the 11 zh-CN and 7 zh-TW
-value fixes measures **2,228,352 injected JS bytes** (+6,297 over main's
-2,222,055; component CSS 1,928,350 bytes). Following the single-source
-convention in `packages/web-templates/src/export-html/build.mjs`,
+Merged with `origin/main` through `a1903ea1e4f`, adding all **71** catalog
+keys across EN, zh-CN, and zh-TW (42 UI-string keys — 40 in the main tables
+including `spinner.label` plus 2 `files.*` keys — and **29**
+`artifact.value.*` protocol-value keys: 19 kind + 4 storage + 3 source + 3
+status) plus the 11 zh-CN and 7 zh-TW value fixes measures **2,228,352
+injected JS bytes**. Two same-environment full builds (separate worktrees,
+each with its own install) put the base `a1903ea1e4f` at **2,222,432**
+bytes, so this change adds **+5,920**; component CSS is **1,928,350** on
+both sides, i.e. the sweep adds no CSS. Main's own recorded constant is
+`2,222,055`, measured earlier at `deed9f31837` and therefore 377 bytes
+below main's tip — against that recorded figure the delta reads +6,297.
+Following the single-source convention in
+`packages/web-templates/src/export-html/build.mjs`,
 `MEASURED_DOCUMENT_RUNTIME_BYTES` moves to `2_228_352` with the cause
 commented; the derived warning/ceiling are `2,229,065` / `2,230,065`
 (+713 / +1,713 house margins).
