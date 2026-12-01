@@ -86,17 +86,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // scheduled-task branch transcript renderer at 2,160,446 bytes locally;
 // merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
 // catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
-// (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
-// point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
-// 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
-// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
-// margins of 713 and 1,713 bytes.
-// The Arabic catalog is inlined into this same document entry. A clean
-// Node 22.23.5 build of the merged tree measures 2,218,051 JS bytes
-// (CSS 1,924,721, unbudgeted), so the constant below follows that figure
-// instead of main's pre-Arabic 2,165,146. House margins stay 713 / 1,713
-// (2,218,764 / 2,219,764).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_218_051;
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The Arabic catalog is inlined into this same document entry, and #18756's
+// artifact-card actions land in the same bundle. A clean build of that merged
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted), so the
+// constant below follows that figure instead of either side's pre-merge
+// number. House margins stay 713 / 1,713 (2,220,682 / 2,221,682).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_219_969;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -266,8 +265,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,219,764,
-// which is 1,713 bytes above its 2,218,051-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 1,713 bytes above
+// MEASURED_DOCUMENT_RUNTIME_BYTES, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

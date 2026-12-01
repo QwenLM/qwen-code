@@ -10,6 +10,7 @@ import {
   type ReactElement,
 } from 'react';
 import type {
+  DaemonSessionArtifact,
   DaemonTranscriptBlock,
   SessionSource,
   DaemonSessionAttachmentReference,
@@ -45,6 +46,7 @@ import {
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { computeTodoDetails, computeTodoTimeline } from '../utils/todos';
+import { useShallowMemo } from '../hooks/useShallowMemo';
 import {
   ThemeProvider,
   WebShellThemeId,
@@ -102,6 +104,11 @@ export interface WebShellTranscriptProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
   artifact?: WebShellArtifactCustomization;
+  /**
+   * Artifacts keyed by the ID of the transcript block that starts each turn.
+   * Reuse the map while its contents are unchanged and pass a new map for updates.
+   */
+  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
   parseUserMessageContent?: UserMessageContentParser;
   renderUserMessageContent?: UserMessageContentRenderer;
   renderComposerTag?: ComposerTagRenderer;
@@ -165,7 +172,8 @@ function WebShellTranscriptContent({
   getAssistantSourcesIcon,
   onSourceOpen,
   composerTagIcons,
-  artifact,
+  artifact: artifactProp,
+  turnArtifacts,
   renderToolHeaderExtra,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -179,6 +187,7 @@ function WebShellTranscriptContent({
     !documentMode && (collapseCompletedTurns ?? true);
   const effectiveMarkdownTableMode = documentMode ? 'basic' : markdownTableMode;
   const resolvedLanguage = resolveLanguage(language);
+  const artifact = useShallowMemo(artifactProp);
   const t = useTranslator(resolvedLanguage);
   const messages = useMemo(
     () => transcriptBlocksToLocalizedMessages(blocks, t, documentMode),
@@ -341,6 +350,9 @@ function WebShellTranscriptContent({
                             <MessageList
                               messages={messages}
                               sourceSessionId={sourceSessionId}
+                              turnArtifacts={
+                                documentMode ? undefined : turnArtifacts
+                              }
                               sourceEntries={
                                 documentMode ? undefined : sourceEntries
                               }

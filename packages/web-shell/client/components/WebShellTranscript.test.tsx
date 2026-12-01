@@ -225,6 +225,29 @@ describe('WebShellTranscript contract', () => {
     ).toBe('min(720px, clamp(440px, 85cqw, calc(100cqw - 128px)))');
   });
 
+  it('shallow-memoizes the artifact customization object across parent rerenders', () => {
+    const renderImage = vi.fn();
+    const renderActions = vi.fn();
+    const { render } = mount(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const firstCustomization = latestObservation().customization;
+    const firstArtifact = firstCustomization.artifact;
+
+    render(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const secondCustomization = latestObservation().customization;
+    expect(secondCustomization.artifact).toBe(firstArtifact);
+    expect(secondCustomization).toBe(firstCustomization);
+  });
+
   it('uses the non-virtualized, expanded document boundary', () => {
     mount(
       <WebShellTranscript
