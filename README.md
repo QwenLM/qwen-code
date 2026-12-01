@@ -106,6 +106,20 @@ Choose the interface that fits your workflow:
 | **Editor**   | Set up [VS Code](https://qwenlm.github.io/qwen-code-docs/en/users/integration-vscode/), [Zed](https://qwenlm.github.io/qwen-code-docs/en/users/integration-zed/), or [JetBrains](https://qwenlm.github.io/qwen-code-docs/en/users/integration-jetbrains/).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | **Chat**     | Connect [Telegram](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/telegram/), [DingTalk](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/dingtalk/), [WeChat](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/weixin/), [WeCom](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/wecom/), [Feishu](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/feishu/), [QQ Bot](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/qqbot/), [Email](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/email/), or [GitHub](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/github/), then run `qwen channel start`. See the [Channels overview](https://qwenlm.github.io/qwen-code-docs/en/users/features/channels/overview/) for webhook senders and plugin adapters. |
 
+<details>
+<summary>See the desktop app</summary>
+
+![Qwen Code Desktop with the notes-app workspace selected and a question ready to send](./.github/assets/readme-interfaces/desktop.png)
+
+</details>
+
+<details>
+<summary>See the Web Shell on a narrow screen</summary>
+
+![Web Shell in a mobile layout showing an example conversation about how a notes app saves data](./.github/assets/readme-interfaces/web-shell.png)
+
+</details>
+
 For automation and custom integrations:
 
 - **Headless** — Run `qwen -p "..."` in scripts, CI/CD, or batch jobs.
