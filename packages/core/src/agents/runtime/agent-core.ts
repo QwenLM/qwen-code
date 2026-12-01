@@ -338,7 +338,7 @@ interface SharedToolStep {
     | 'keepCancelledResults'
     | 'deferRecording'
     | 'executor'
-    | 'getPendingToolSettlement'
+    | 'waitForCancelledToolBatch'
   >;
   host: Pick<AgentLoopHost, 'endsOnTerminateTurn' | 'onToolResult'>;
   finish(batch: AgentLoopResult): ToolStepResult;
@@ -2043,7 +2043,6 @@ export class AgentCore {
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
     const durations = new Map<string, number>();
-    let pendingToolSettlement: Promise<void> | undefined;
     let replayIndex = 0;
     return {
       request: (fc) => {
@@ -2097,9 +2096,8 @@ export class AgentCore {
         keepCancelledResults: true,
         // Results are left unrecorded: they belong to the agent's chat.
         deferRecording: true,
-        ...(this.runtimeContext.requiresAgentToolSettlement?.() && {
-          getPendingToolSettlement: () => pendingToolSettlement,
-        }),
+        waitForCancelledToolBatch:
+          this.runtimeContext.requiresAgentToolSettlement?.(),
         executor: {
           run: async (calls, _signal, hooks) => {
             const settled = new Map<string, AgentLoopSettledCall>();
@@ -2144,7 +2142,7 @@ export class AgentCore {
               durations.set(callId, 0);
             }
             if (launched.length > 0) {
-              pendingToolSettlement = this.scheduleToolCalls({
+              await this.scheduleToolCalls({
                 requests: launched,
                 abortController,
                 currentRound: round,
@@ -2155,11 +2153,6 @@ export class AgentCore {
                   durations.set(call.response.callId, call.durationMs);
                 },
               });
-              try {
-                await pendingToolSettlement;
-              } finally {
-                pendingToolSettlement = undefined;
-              }
             }
             return calls.flatMap(({ callId }) => settled.get(callId) ?? []);
           },
@@ -2926,6 +2919,10 @@ export class AgentCore {
     } = params;
     // Build scheduler
     let resolveBatch: (() => void) | null = null;
+    let resolveRunningTools: (() => void) | undefined;
+    const runningTools = this.runtimeContext.requiresAgentToolSettlement?.()
+      ? new Set<string>()
+      : undefined;
     const emittedCallIds = new Set<string>();
     const toolLifecycles = new Map<
       string,
@@ -3080,6 +3077,7 @@ export class AgentCore {
       isFinished,
       onToolExecutionStarted: (callId, epoch) => {
         if (isFinished?.()) return;
+        runningTools?.add(callId);
         startedLifecycles.add(callId);
         publishLifecycle(
           callId,
@@ -3089,6 +3087,9 @@ export class AgentCore {
         );
       },
       onToolExecutionSettled: (callId, status, durationMs) => {
+        if (runningTools?.delete(callId) && runningTools.size === 0) {
+          resolveRunningTools?.();
+        }
         executionResults.set(callId, { status, durationMs });
         if (emittedCallIds.has(callId)) {
           publishLifecycle(
@@ -3470,6 +3471,12 @@ export class AgentCore {
 
         await scheduler.schedule(requests, abortController.signal);
         await batchDone;
+        // Confirmations can launch tools after schedule() has returned.
+        if (runningTools?.size) {
+          await new Promise<void>((resolve) => {
+            resolveRunningTools = resolve;
+          });
+        }
       } finally {
         // Always remove `onAbort` — otherwise a throw from scheduler.schedule
         // or batchDone would leak it on the round controller, and the round's

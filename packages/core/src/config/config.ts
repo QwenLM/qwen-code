@@ -2696,6 +2696,7 @@ export interface DerivedAgentConfigHandle {
 
 export interface DerivedWorktreeConfigOptions {
   customIgnoreFiles?: string[];
+  inheritAgentToolSettlement?: boolean;
 }
 
 /**
@@ -2866,7 +2867,7 @@ function getTrustedDerivedApprovalMode(
 }
 
 /**
- * Derives a Config whose workspace-bound state resolves to one worktree.
+ * Derives a Config whose workspace-bound state resolves to one directory.
  * Public getter overrides and Config's private field reads are rebound as a
  * single operation so callers cannot accidentally mix parent and child paths.
  */
@@ -2886,7 +2887,9 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
-    requiresAgentToolSettlement: () => true,
+    ...(!options.inheritAgentToolSettlement && {
+      requiresAgentToolSettlement: () => true,
+    }),
     getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,

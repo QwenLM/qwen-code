@@ -704,6 +704,15 @@ describe('AgentTool', () => {
       expect(childConfig().getExecutionEnvironment?.()).toBeUndefined();
     });
 
+    it.each([false, true])(
+      'inherits tool settlement=%s when rebasing an ordinary workspace',
+      async (required) => {
+        config.requiresAgentToolSettlement = () => required;
+        expect((await run()).error).toBeUndefined();
+        expect(childConfig().requiresAgentToolSettlement()).toBe(required);
+      },
+    );
+
     it('bounds the composition when a cleanup failure reports a long message', async () => {
       // `formatExecutionCleanupFailure` interpolates the child-process message
       // verbatim into `suffix`, which is the one operand the composition does
@@ -1035,6 +1044,7 @@ describe('AgentTool', () => {
               expect(text).toContain(`[worktree preserved: ${childPath}`);
             }
             if (mode === 'normal') {
+              expect(childConfig().requiresAgentToolSettlement()).toBe(true);
               expect(
                 fs.readFileSync(path.join(childPath, 'result.txt'), 'utf8'),
               ).toBe('last container write');

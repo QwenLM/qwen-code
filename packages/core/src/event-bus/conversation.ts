@@ -73,6 +73,7 @@ export class ConversationHandler {
         // The handlers stop at the cancelled signal; a run they have not
         // settled within the cap ends here, and its late work is dropped.
         state.settleTimer ??= setTimeout(() => {
+          if (state.input.waitForCancelledToolBatch && state.batch) return;
           const finish = () =>
             this.finish(state, {
               reason: 'cancelled',
@@ -125,7 +126,7 @@ export class ConversationHandler {
       case 'tool.settled': {
         const round = currentRound(state, event.round);
         const batch = state.batch;
-        if (round === undefined || !batch) return;
+        if (round === undefined || !batch || batch === 'running') return;
         const rounds = round + 1;
         const turn = state.model?.turn;
         const { parts, responses, hookStopReason } = batch;

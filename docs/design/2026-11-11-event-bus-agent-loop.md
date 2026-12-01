@@ -143,9 +143,9 @@ When the signal aborts, the adapter publishes `loop.cancelled` once. Conversatio
 
 Managed ACP waits at the cap only for outstanding Runtime executions to settle. An unsettled call can still be running, so reporting cancellation before its outcome is known could admit a new prompt too early. Once the Runtime outcomes are known, the deadline can end the turn without waiting for host-side hooks or output finalization. ACP preserves the known results; if an outcome cannot be learned, the turn fails and the session stays blocked.
 
-AgentCore runs bound to worktrees wait at the cap for the active tool batch. Their owners use agent completion to decide when to inspect, remove, or hand off the worktree. Nested agents inherit the same requirement from the worktree config. Background task cancellation notifications use the registry's own grace period.
+AgentCore runs bound to Git worktrees wait past the cap for the active tool batch and retain its finalized cancellation responses. Their owners use agent completion to decide when to inspect, remove, or hand off the worktree. Nested agents inherit the same requirement from the worktree config. Binding a container to the current directory preserves the inherited policy. Background task cancellation notifications use the registry's own grace period.
 
-In-process interactive agents also wait for the active batch at the cap. They show the cancellation notice immediately and start the next queued message after the current round settles. Their foreground child agents inherit the same requirement.
+In-process interactive agents also wait for the active batch at the cap. They show the cancellation notice immediately and start the next queued message after the current round settles. This includes tools already running after manual approval. Unanswered approvals are cancelled immediately. Their foreground child agents inherit the same requirement.
 
 `runAgentLoop` returns a promise. A surface that exposes an event stream can abort its own run when the consumer stops reading. OpenTUI uses a round-local signal for the model stream and keeps the parent turn's signal for tool batches, so their per-turn resource budgets span multiple rounds. The deadline also covers a provider that stalls while closing its stream. A handler failure rejects with the original error if the run has not finished.
 

@@ -48,7 +48,10 @@ import {
 import { executeToolCall } from '../../core/nonInteractiveToolExecutor.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
-import { type AnyDeclarativeTool } from '../../tools/tools.js';
+import {
+  ToolConfirmationOutcome,
+  type AnyDeclarativeTool,
+} from '../../tools/tools.js';
 import {
   ContextState,
   AgentHeadless,
@@ -3010,95 +3013,122 @@ describe('subagent.ts', () => {
       const writeCall = (id: string, args: Record<string, unknown>) =>
         callsChunk([call(WriteFileTool.Name, args, id)]);
 
-      it('keeps an interactive follow-up queued until a cancelled write finishes', async () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        const { config, toolConfig } = await setupWriteFile();
-        const directory = await mkdtemp(path.resolve('.agent-write-'));
-        const filePath = path.join(directory, 'pending.txt');
-        const runtime = deriveApprovalModeConfig(config, ApprovalMode.YOLO);
-        const agentConfig = deriveAgentConfig(
-          runtime.config,
-          path.resolve(config.getTargetDir()),
-        ).config;
-        const scope = await createAgent(agentConfig, { tools: toolConfig });
-        const agent = new AgentInteractive(
-          {
-            agentId: 'writer',
-            agentName: 'writer',
-            initialTask: 'write the file',
-          },
-          scope.getCore(),
-        );
-        let startWrite!: () => void;
-        const writeStarted = new Promise<void>((resolve) => {
-          startWrite = resolve;
-        });
-        let releaseWrite!: () => void;
-        const writePending = new Promise<void>((resolve) => {
-          releaseWrite = resolve;
-        });
-        let finishWrite!: () => void;
-        const writeDone = new Promise<void>((resolve) => {
-          finishWrite = resolve;
-        });
-        const fileSystem = config.getFileSystemService();
-        const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
-        vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
-          async (request) => {
-            startWrite();
-            await writePending;
-            try {
-              return await writeTextFile(request);
-            } finally {
-              finishWrite();
-            }
-          },
-        );
-        let contentsAtFollowUp: string | undefined;
-        mockSendMessageStream
-          .mockResolvedValueOnce(
-            streamOf(
-              writeCall('pending-write', {
-                file_path: filePath,
-                content: 'written',
-              }),
-            ),
-          )
-          .mockImplementationOnce(async () => {
-            contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
-              () => undefined,
-            );
-            return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
-          });
-        try {
-          await agent.start(new ContextState());
-          await Promise.race([writeStarted, agent.waitForCompletion()]);
-          expect(agent.getLastRoundError()).toBeUndefined();
-          expect(fileSystem.writeTextFile).toHaveBeenCalledOnce();
-          vi.useFakeTimers();
-          agent.enqueueMessage('inspect the file');
-          agent.cancelCurrentRound();
-          expect(agent.getMessages()).toContainEqual(
-            expect.objectContaining({ content: 'Agent round cancelled.' }),
+      it.each([
+        { approvalMode: ApprovalMode.YOLO, loop: 'kernel' },
+        { approvalMode: ApprovalMode.DEFAULT, loop: 'kernel' },
+        { approvalMode: ApprovalMode.DEFAULT, loop: 'procedural' },
+      ])(
+        'keeps an interactive follow-up queued until a cancelled write finishes ($loop, $approvalMode)',
+        async ({ approvalMode, loop }) => {
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+          vi.stubEnv(
+            'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+            loop === 'procedural' ? 'agent-core=0' : undefined,
           );
-          await vi.advanceTimersByTimeAsync(10_000);
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-          releaseWrite();
-          await agent.waitForCompletion();
-          expect(contentsAtFollowUp).toBe('written');
-        } finally {
-          releaseWrite();
-          vi.useRealTimers();
-          if (vi.mocked(fileSystem.writeTextFile).mock.calls.length > 0) {
-            await writeDone;
+          const { config, toolConfig } = await setupWriteFile();
+          vi.spyOn(config, 'isInteractive').mockReturnValue(true);
+          const directory = await mkdtemp(path.resolve('.agent-write-'));
+          const filePath = path.join(directory, 'pending.txt');
+          const runtime = deriveApprovalModeConfig(config, approvalMode);
+          const agentConfig = deriveAgentConfig(
+            runtime.config,
+            path.resolve(config.getTargetDir()),
+          ).config;
+          const scope = await createAgent(agentConfig, { tools: toolConfig });
+          const agent = new AgentInteractive(
+            {
+              agentId: 'writer',
+              agentName: 'writer',
+              initialTask: 'write the file',
+            },
+            scope.getCore(),
+          );
+          let startWrite!: () => void;
+          const writeStarted = new Promise<void>((resolve) => {
+            startWrite = resolve;
+          });
+          let releaseWrite!: () => void;
+          const writePending = new Promise<void>((resolve) => {
+            releaseWrite = resolve;
+          });
+          let finishWrite!: () => void;
+          const writeDone = new Promise<void>((resolve) => {
+            finishWrite = resolve;
+          });
+          const fileSystem = config.getFileSystemService();
+          const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
+          vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
+            async (request) => {
+              startWrite();
+              await writePending;
+              try {
+                return await writeTextFile(request);
+              } finally {
+                finishWrite();
+              }
+            },
+          );
+          let contentsAtFollowUp: string | undefined;
+          mockSendMessageStream
+            .mockResolvedValueOnce(
+              streamOf(
+                writeCall('pending-write', {
+                  file_path: filePath,
+                  content: 'written',
+                }),
+              ),
+            )
+            .mockImplementationOnce(async () => {
+              contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
+                () => undefined,
+              );
+              return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
+            });
+          let approval: Promise<void> | undefined;
+          try {
+            await agent.start(new ContextState());
+            if (approvalMode === ApprovalMode.DEFAULT) {
+              await vi.waitFor(() => {
+                expect(agent.getPendingApprovals().has('pending-write')).toBe(
+                  true,
+                );
+              });
+              approval = agent
+                .getPendingApprovals()
+                .get('pending-write')!
+                .onConfirm(ToolConfirmationOutcome.ProceedOnce);
+            }
+            await Promise.race([writeStarted, agent.waitForCompletion()]);
+            expect(agent.getLastRoundError()).toBeUndefined();
+            expect(fileSystem.writeTextFile).toHaveBeenCalledOnce();
+            vi.useFakeTimers();
+            agent.enqueueMessage('inspect the file');
+            agent.cancelCurrentRound();
+            expect(agent.getMessages()).toContainEqual(
+              expect.objectContaining({ content: 'Agent round cancelled.' }),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            releaseWrite();
+            await agent.waitForCompletion();
+            expect(contentsAtFollowUp).toBe('written');
+          } finally {
+            releaseWrite();
+            vi.useRealTimers();
+            if (agent.getPendingApprovals().size > 0) {
+              agent.cancelCurrentRound();
+            }
+            await approval;
+            if (vi.mocked(fileSystem.writeTextFile).mock.calls.length > 0) {
+              await writeDone;
+            }
+            await agent.waitForCompletion();
+            vi.unstubAllEnvs();
+            runtime.cleanup();
+            await rm(directory, { recursive: true, force: true });
           }
-          await agent.waitForCompletion();
-          vi.unstubAllEnvs();
-          runtime.cleanup();
-          await rm(directory, { recursive: true, force: true });
-        }
-      });
+        },
+      );
 
       it.each([false, true])(
         'waits for a cancelled write past the kernel cap only with a worktree owner (%s)',
@@ -3149,8 +3179,12 @@ describe('subagent.ts', () => {
               }),
             ),
           );
+          const [emitter, finalized] = eventLog(
+            AgentEventType.TOOL_RESPONSES_FINALIZED,
+          );
           const scope = await createAgent(runtimeConfig.config, {
             tools: toolConfig,
+            emitter,
           });
           vi.useFakeTimers();
           const finished = vi.fn();
@@ -3175,6 +3209,23 @@ describe('subagent.ts', () => {
             await rm(directory, { recursive: true, force: true });
           }
           expect(scope.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
+          expect(finalized).toHaveLength(worktreeScoped ? 1 : 0);
+          if (worktreeScoped) {
+            expect(finalized[0].responses).toEqual([
+              expect.objectContaining({
+                callId: 'pending-write',
+                responseParts: [
+                  {
+                    functionResponse: {
+                      id: 'pending-write',
+                      name: WriteFileTool.Name,
+                      response: { error: expect.stringContaining('cancelled') },
+                    },
+                  },
+                ],
+              }),
+            ]);
+          }
         },
       );
 

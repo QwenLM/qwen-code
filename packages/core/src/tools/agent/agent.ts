@@ -3736,6 +3736,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           {
             customIgnoreFiles:
               this.config.getFileFilteringOptions().customIgnoreFiles,
+            inheritAgentToolSettlement: true,
           },
         );
         installSessionWorkflowRevisionWriteThrough(
