@@ -289,7 +289,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('Medium');
@@ -299,7 +299,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(medium).toBeDisabled();
@@ -314,7 +314,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Extra High');
@@ -362,7 +362,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
 
   await page.keyboard.press('Escape');
@@ -377,7 +377,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(modelButton).toContainText('Low');
 });
@@ -554,7 +554,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await daemon.sendEvent(
@@ -676,7 +676,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -800,7 +800,7 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -951,7 +951,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(modelButton).toContainText('Thinking Off');
@@ -961,7 +961,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Thinking');
@@ -1029,7 +1029,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });

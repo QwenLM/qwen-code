@@ -219,3 +219,9 @@ cgroup root. Its receipt proves registered process groups only. It does not prov
 that detached descendants were reclaimed and is not a production process-tree
 profile. Recovery retains holds when the durable owner journal or stop proof is
 missing or uncertain.
+
+No other mode exists: content-only extension execution, which serves package
+content without running anything on the worker, is not wired yet (#17424). An
+external-workspace files-only deployment manages packages with
+`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` alone; the cache directory
+is required only for extension execution.
