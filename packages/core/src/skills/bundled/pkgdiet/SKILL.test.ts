@@ -154,8 +154,9 @@ describe('bundled pkgdiet skill', () => {
       "Run the probe without shell interpolation: run `npm config ls -l --json` with the shell tool's directory set to that evaluator `cwd`",
     );
     expect(normalizedBody).toContain(
-      '`npm config get registry` reports the default registry only and must not be substituted',
+      'do not substitute `npm config get registry`: a single-key lookup omits `@<scope>:registry` mappings, `cafile`/`ca`, and `strict-ssl`',
     );
+    expect(normalizedBody).not.toContain('reports the default registry only');
     expect(normalizedBody).toContain(
       "cd -- '<cwd>' && npm config ls -l --json",
     );
@@ -178,11 +179,15 @@ describe('bundled pkgdiet skill', () => {
     );
     expect(normalizedBody).toContain('NODE_EXTRA_CA_CERTS');
     expect(normalizedBody).toContain('NODE_TLS_REJECT_UNAUTHORIZED');
+    expect(normalizedBody).toContain('SSL_CERT_FILE');
+    expect(normalizedBody).toContain('SSL_CERT_DIR');
+    expect(normalizedBody).toContain('NODE_OPTIONS');
+    expect(normalizedBody).toContain('--use-openssl-ca');
     expect(normalizedBody).toContain(
-      'neither `NODE_EXTRA_CA_CERTS` nor `NODE_TLS_REJECT_UNAUTHORIZED` is configured in the session environment',
+      'none of `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, or `SSL_CERT_DIR` is configured, and that `NODE_OPTIONS` does not contain `--use-openssl-ca`',
     );
     expect(normalizedBody).toContain(
-      'If any mirror, non-default scoped mapping, CA override, non-true `strict-ssl`, or TLS environment variable (`NODE_EXTRA_CA_CERTS` or `NODE_TLS_REJECT_UNAUTHORIZED`) is present',
+      'If any mirror, non-default scoped mapping, CA override, non-true `strict-ssl`, or TLS environment override (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, or `NODE_OPTIONS` containing `--use-openssl-ca`) is present',
     );
     expect(normalizedBody).toContain(
       'identity mismatch rather than a residual risk',
@@ -236,6 +241,9 @@ describe('bundled pkgdiet skill', () => {
     expect(registryCheck).toBeGreaterThan(provenanceHalt);
     expect(fastPath).toBeGreaterThan(registryCheck);
     expect(sandboxCheck).toBeGreaterThan(fastPath);
+    expect(normalizedBody).toContain(
+      'applies to container sandboxes; sessions using `tools.executionSandbox` are refused by `BundledSkillLoader` before `/pkgdiet` reaches Bootstrap',
+    );
 
     const confirmation = normalizedBody.indexOf(
       'Use `ask_user_question` to ask whether to continue',
