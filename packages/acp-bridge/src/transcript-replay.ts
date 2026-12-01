@@ -940,7 +940,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&

@@ -2900,6 +2900,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
+  'sidebar.moveToWorkspace': 'Move to workspace…',
+  'sidebar.moveToWorkspaceHint':
+    "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  'sidebar.moveToWorkspaceFailed': 'Could not move the session',
+  'sidebar.moveRunningDisabled':
+    'Wait for the session to finish before moving it',
   'sidebar.groupFilter': 'Session group',
   'sidebar.groupAll': 'All',
   'sidebar.groupPinned': 'Pinned',
@@ -3016,6 +3022,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} background workflow rounds`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} background rounds`,
+  'background.rounds.expand': 'Expand background rounds',
+  'background.rounds.collapse': 'Collapse background rounds',
   'system.taskCompleted': 'Background task completed',
   'system.taskFailed': 'Background task failed',
   'system.taskCancelled': 'Background task cancelled',

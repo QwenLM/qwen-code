@@ -64,7 +64,7 @@ public class HarnessWorkPoll {
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
-            "harness_session_scope_ambiguous");
+            "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced");
     private static final Logger LOG = LoggerFactory.getLogger(HarnessWorkPoll.class);
 
     private final HarnessPlacementStore placements;
@@ -95,7 +95,10 @@ public class HarnessWorkPoll {
         }
     }
 
-    /** A null {@code load} is a placement-only claim of a Session without a managed head. */
+    /**
+     * A null {@code load} is a placement-only claim of a Session without a managed head, or of one pending close,
+     * archive or delete, which its lifecycle operation loads through the claimer's poll.
+     */
     public record ClaimOffer(String tenantId, String sessionId, long placementEpoch, long reservedUntil,
             Map<String, Object> load) {
     }
@@ -115,6 +118,11 @@ public class HarnessWorkPoll {
 
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
             Map<String, String> headers, byte[] body) {
+    }
+
+    /** A claim the poller's own load refused before it acquired a writer. */
+    public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
+            String bootId) {
     }
 
     private record ProcessKey(String instanceId, String bootId) {
@@ -192,6 +200,19 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+    }
+
+    /**
+     * Lapses a claim its poller refused, so another poller can claim the Session at once; a refusal of a claim
+     * already consumed, lapsed or superseded changes nothing. Each instance's tick then sees the demand unreserved.
+     */
+    public void abandon(String token, ClaimRefusal refusal) {
+        authenticate(token, refusal.instanceId(), refusal.bootId(), true);
+        if (placements.abandonClaim(refusal.tenantId(), refusal.sessionId(), refusal.instanceId(), refusal.bootId(),
+                refusal.placementEpoch())) {
+            LOG.info("work poll abandoned a refused claim tenant={} session={} epoch={} instance={}",
+                    refusal.tenantId(), refusal.sessionId(), refusal.placementEpoch(), refusal.instanceId());
+        }
     }
 
     private void authenticate(String token, Poll poll) {
@@ -355,7 +376,7 @@ public class HarnessWorkPoll {
         if (harness.acceptsWorkPullReoffers(poll.instanceId(), poll.bootId())) {
             List<Claim> held = placements.findReservedClaims(poll.instanceId(), poll.bootId(), MAX_SLOTS);
             for (Claim claim : held) {
-                if (!claim.hasHead()) {
+                if (!claim.loads()) {
                     // The claimer has nothing to do until the caller's create arrives through this poll.
                     if (placesNew) {
                         offers.add(offer(claim, null));
@@ -373,7 +394,7 @@ public class HarnessWorkPoll {
         if (!acceptsNew || remaining <= 0) {
             return new Offers(offers, answer);
         }
-        List<Candidate> candidates = placesNew ? placements.findFirstPlacementCandidates(MAX_SLOTS)
+        List<Candidate> candidates = placesNew ? placements.findFirstPlacementCandidates(MAX_SLOTS, harness.pullOnly())
                 : placements.findClaimCandidates(MAX_SLOTS).stream().map(each -> new Candidate(each, true)).toList();
         for (Candidate candidate : candidates) {
             if (offers.size() >= poll.freeSlots()) {
@@ -388,28 +409,30 @@ public class HarnessWorkPoll {
         return new Offers(offers, answer);
     }
 
-    /** Claims one candidate, or null when it is skipped. A candidate without a managed head is claimed with no load. */
+    /** Claims one candidate, or null when it is skipped. A candidate the claimer does not load is claimed with no load. */
     private ClaimOffer claim(Poll poll, boolean holder, Candidate candidate) {
         Placement current = candidate.placement();
         // The load is built for the placement the claim will create, so a Session that cannot
         // be loaded is never claimed; the takeover always advances the epoch by one.
         Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
                 poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
-        Map<String, Object> load = candidate.hasHead() ? load(next) : null;
-        if (candidate.hasHead() && load == null) {
+        Map<String, Object> load = candidate.loads() ? load(next) : null;
+        if (candidate.loads() && load == null) {
             return null;
         }
         Claim claim;
         try {
-            claim = placements.claim(current.tenantId(), current.sessionId(), current,
-                    poll.instanceId(), poll.bootId(), holder);
+            claim = candidate.lifecycle() == null
+                    ? placements.claim(current.tenantId(), current.sessionId(), current,
+                            poll.instanceId(), poll.bootId(), holder)
+                    : placements.claimForLifecycle(current, candidate.lifecycle(), poll.instanceId(), poll.bootId());
         } catch (ManagedAgentException refused) {
             if (!SKIPPED_CLAIMS.contains(refused.getCode())) {
                 throw refused;
             }
             return null;
         }
-        if (claim.hasHead() && (load == null || !claim.placement().equals(next))) {
+        if (claim.loads() && (load == null || !claim.placement().equals(next))) {
             load = load(claim.placement());
             if (load == null) {
                 return null;

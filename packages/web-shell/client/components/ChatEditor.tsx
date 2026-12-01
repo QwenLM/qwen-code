@@ -396,6 +396,11 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
@@ -2191,6 +2196,7 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
       workspaceFeaturesEnabled = true,
@@ -3999,7 +4005,11 @@ export const ChatEditor = memo(
           onOpenChange={(open) => {
             if (open) core.closeSlashMenu();
           }}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={

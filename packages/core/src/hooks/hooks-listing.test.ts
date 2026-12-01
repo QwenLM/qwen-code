@@ -636,7 +636,8 @@ describe('buildHooksListing', () => {
             {
               hooks: [
                 { type: 'command', command: {} },
-                { type: 'command', command: 'node', args: ['audit.js'] },
+                { type: 'command', command: 'node', args: ['my audit.js'] },
+                { type: 'command', command: 'node', args: 'audit.js' },
                 { type: 'unknown', command: './x.sh' },
                 { type: 'function', id: 'no-callback' },
                 'not-an-object',
@@ -651,6 +652,7 @@ describe('buildHooksListing', () => {
       ).toEqual([
         ['./null-matcher.sh', undefined, '42'],
         ['./array-matcher.sh', undefined, undefined],
+        ['node "my audit.js"', undefined, undefined],
       ]);
     });
 

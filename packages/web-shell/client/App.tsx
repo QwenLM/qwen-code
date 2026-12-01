@@ -600,6 +600,7 @@ import {
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { mapSupportedCommands } from './daemon/session/mappers';
 import {
   copyFromLastAssistantMessage,
   COPY_MESSAGES,
@@ -1921,6 +1922,8 @@ export interface WebShellProps {
   composerRef?: React.Ref<WebShellComposerApi>;
   /** Called once the real composer API is mounted and safe to call. */
   onComposerReady?: (api: WebShellComposerApi) => void;
+  /** Read Skills from a real session, creating it on first menu access. */
+  skillsRequireSession?: boolean;
   /** Declarative composer input value. Increment composerInputVersion to replay the same value. */
   composerInput?: WebShellComposerInput;
   /** Replay key for composerInput. */
@@ -4102,6 +4105,7 @@ export function App({
   onToast,
   composerRef,
   onComposerReady,
+  skillsRequireSession = false,
   composerInput,
   composerInputVersion,
   onSessionChange,
@@ -5526,6 +5530,38 @@ export function App({
         ? connection.workspaceCwd
         : resolveWorkspaceMaintenanceTargetCwd()))
     : undefined;
+  // The add menu remounts when its composer scope changes, which closes an open
+  // submenu. A draft's first session allocation must keep the menu in place, so
+  // remember the scope the draft used before that allocation.
+  const composerMaterializedSessionRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuScopeKeyRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuEpochRef = useRef(0);
+  const composerPreviousSessionForMenuRef = useRef(connection.sessionId);
+  if (
+    connection.sessionId === undefined &&
+    composerPreviousSessionForMenuRef.current !== undefined
+  ) {
+    composerDraftMenuEpochRef.current += 1;
+  }
+  composerPreviousSessionForMenuRef.current = connection.sessionId;
+  const composerDraftMenuScopeKey = JSON.stringify([
+    null,
+    composerWorkspaceCwd ?? null,
+    composerDraftMenuEpochRef.current,
+  ]);
+  if (connection.sessionId === undefined) {
+    composerDraftMenuScopeKeyRef.current = composerDraftMenuScopeKey;
+    composerMaterializedSessionRef.current = undefined;
+  } else if (connection.sessionId !== composerMaterializedSessionRef.current) {
+    composerMaterializedSessionRef.current = undefined;
+  }
+  const composerMenuScopeKey =
+    connection.sessionId !== undefined &&
+    connection.sessionId === composerMaterializedSessionRef.current
+      ? (composerDraftMenuScopeKeyRef.current ?? 'draft')
+      : connection.sessionId === undefined
+        ? composerDraftMenuScopeKey
+        : JSON.stringify([connection.sessionId, composerWorkspaceCwd ?? null]);
   const modelPickerScope = useMemo(
     () => ({
       sessionId: connection.sessionId,
@@ -7995,9 +8031,24 @@ export function App({
           if (snapshot.sessionId !== tab.sourceSessionId) {
             throw new Error(t('rightPanel.savedContentUnavailable'));
           }
-          const task = snapshot.tasks.find(
+          let task = snapshot.tasks.find(
             (item) => item.kind === tab.targetKind && item.id === tab.taskId,
           );
+          if (!task && tab.targetKind === 'shell' && tab.taskId) {
+            // Terminal shells older than the 32-entry in-memory cap are
+            // evicted from /tasks, but /tasks/:taskId/runtime still recovers
+            // them from the session's on-disk status sidecar.
+            const runtimeStatus = await workspace.client.sessionTaskRuntime(
+              tab.sourceSessionId,
+              tab.taskId,
+            );
+            if (
+              runtimeStatus.task?.kind === 'shell' &&
+              runtimeStatus.task.id === tab.taskId
+            ) {
+              task = runtimeStatus.task;
+            }
+          }
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
@@ -8028,7 +8079,7 @@ export function App({
                 : {
                     id: tab.id,
                     kind: 'shell',
-                    title: shellTaskPanelTitle(task.command),
+                    title: shellTaskPanelTitle(task.command, task.description),
                     task,
                     sessionId: tab.sourceSessionId,
                     sessionActions: crossSessionActions,
@@ -8805,7 +8856,10 @@ export function App({
                   const task = taskSnapshot?.tasks.find(
                     (item) => item.kind === tab.kind && item.id === tab.taskId,
                   );
-                  if (taskSnapshot === null) {
+                  if (
+                    taskSnapshot === null ||
+                    (!task && tab.kind === 'shell' && tab.taskId)
+                  ) {
                     return {
                       id: tab.id,
                       kind: 'pending',
@@ -8821,7 +8875,7 @@ export function App({
                     ...rest,
                     title:
                       task.kind === 'shell'
-                        ? shellTaskPanelTitle(task.command)
+                        ? shellTaskPanelTitle(task.command, task.description)
                         : tab.title,
                     task,
                     sessionActions,
@@ -9079,7 +9133,7 @@ export function App({
           ? `shell:${sourceSessionId}:${task.id}`
           : `shell:${task.id}`,
         kind: 'shell',
-        title: shellTaskPanelTitle(task.command),
+        title: shellTaskPanelTitle(task.command, task.description),
         task,
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
         ...(sourceSessionActions
@@ -9093,7 +9147,10 @@ export function App({
               const mergedTask = mergeShellTaskSnapshot(item.task, task);
               return {
                 ...tab,
-                title: shellTaskPanelTitle(mergedTask.command),
+                title: shellTaskPanelTitle(
+                  mergedTask.command,
+                  mergedTask.description,
+                ),
                 task: mergedTask,
               };
             })
@@ -10430,7 +10487,10 @@ export function App({
         changed = true;
         return {
           ...tab,
-          title: shellTaskPanelTitle(mergedTask.command),
+          title: shellTaskPanelTitle(
+            mergedTask.command,
+            mergedTask.description,
+          ),
           task: mergedTask,
         };
       });
@@ -10473,7 +10533,11 @@ export function App({
   const restoreConversationSearchFocus = useCallback(() => {
     editorRef.current?.focus();
   }, []);
-  const notifiedComposerReadyRef = useRef<EditorHandle | null>(null);
+  const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
+  const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
+  const ensureComposerSessionRef = useRef<() => Promise<string>>(async () => {
+    throw new Error('The composer is not ready');
+  });
   const [canScrollMessageListToBottom, setCanScrollMessageListToBottom] =
     useState(false);
   const previousFooterRectRef = useRef<DOMRect | null>(null);
@@ -10492,16 +10556,31 @@ export function App({
   const setEditorHandle = useCallback(
     (handle: EditorHandle | null) => {
       editorRef.current = handle;
-      assignComposerRef(composerRef, handle ?? emptyComposerApi);
-      if (handle && notifiedComposerReadyRef.current !== handle) {
-        notifiedComposerReadyRef.current = handle;
-        onComposerReady?.(handle);
+      if (!handle) {
+        publicComposerApiRef.current = emptyComposerApi;
+      } else {
+        const publicHandle: WebShellComposerApi = {
+          ...handle,
+          ensureSession: () => ensureComposerSessionRef.current(),
+        };
+        publicComposerApiRef.current = publicHandle;
+        // A changing callback identity detaches and reattaches the same handle;
+        // notify once per handle so a host storing the API in state converges.
+        const notifiedHandles = (notifiedComposerReadyRef.current ??=
+          new WeakSet<EditorHandle>());
+        // Latch only a real notification, so a host that supplies the callback
+        // after mount is notified on the next attach.
+        if (onComposerReady && !notifiedHandles.has(handle)) {
+          notifiedHandles.add(handle);
+          onComposerReady(publicHandle);
+        }
       }
+      assignComposerRef(composerRef, publicComposerApiRef.current);
     },
     [composerRef, onComposerReady],
   );
   useEffect(() => {
-    assignComposerRef(composerRef, editorRef.current ?? emptyComposerApi);
+    assignComposerRef(composerRef, publicComposerApiRef.current);
   }, [composerRef]);
   const [goalSnapshot, setGoalSnapshot] = useState<GoalSnapshotV2 | null>(null);
   const goalSnapshotRef = useRef<GoalSnapshotV2 | null>(null);
@@ -10967,8 +11046,15 @@ export function App({
   const [showHelpDialog, setShowHelpDialog] = useState(false);
   const [composerSkillsOpen, setComposerSkillsOpen] = useState(false);
   const skillsCatalogActive =
-    composerSkillsOpen || showHelpDialog || Boolean(renderFooter);
+    composerSkillsOpen ||
+    showHelpDialog ||
+    (!skillsRequireSession && Boolean(renderFooter));
   const skillsCatalogForNewSession = connection.sessionId === undefined;
+  // Only a session-scoped catalog follows the session; the workspace catalog
+  // must not reload just because a prompt materialized one.
+  const skillsCatalogSessionId = skillsRequireSession
+    ? connection.sessionId
+    : undefined;
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const skillsLoadRef = useRef<
@@ -10992,6 +11078,7 @@ export function App({
   const skillsCatalogKey = useMemo(
     () => ({
       cwd: connection.workspaceCwd,
+      sessionId: skillsCatalogSessionId,
       forNewSession: skillsCatalogForNewSession,
       client: workspace.client,
       settings: workspaceEventSignals?.settingsVersion,
@@ -11000,6 +11087,7 @@ export function App({
     }),
     [
       connection.workspaceCwd,
+      skillsCatalogSessionId,
       skillsCatalogForNewSession,
       workspace.client,
       workspaceEventSignals?.settingsVersion,
@@ -11056,6 +11144,43 @@ export function App({
           setSkillsLoadError(false);
         }
         try {
+          if (skillsRequireSession) {
+            const sessionId = await ensureComposerSessionRef.current();
+            const status =
+              await workspace.client.sessionSupportedCommands(sessionId);
+            if (
+              request !== loadedSkillsRequestRef.current ||
+              (connectionRef.current.sessionId !== undefined &&
+                connectionRef.current.sessionId !== sessionId)
+            )
+              return;
+            if (status.sessionId !== sessionId)
+              throw new Error('Skills belong to another session');
+            const sessionSkills = availableSessionSkillInfos(
+              status.availableSkills,
+              mapSupportedCommands(status).commands,
+            );
+            setLoadedSkills(sessionSkills);
+            setLoadedSkillsFallback({ sessionId, workspaceCwd });
+            setLoadedSkillsReady(true);
+            // The mutation reconciler reads this return value as a status
+            // gateway: without one it never marks a session-scoped toggle
+            // handled and replays it on the next menu open.
+            const skillsStatus: DaemonWorkspaceSkillsStatus = {
+              v: 1,
+              workspaceCwd: workspaceCwd ?? '',
+              initialized: true,
+              skills: sessionSkills.map((skill) => ({
+                kind: 'skill',
+                name: skill.name,
+                description: skill.description,
+                level: 'user',
+                modelInvocable: true,
+                status: 'ok',
+              })),
+            };
+            return skillsStatus;
+          }
           if (
             forNewSession &&
             workspaceCwd &&
@@ -11122,6 +11247,7 @@ export function App({
           }
           return status;
         } catch (error) {
+          if (isAbortError(error)) return false as const;
           if (request === loadedSkillsRequestRef.current)
             setSkillsLoadError(true);
           if (recovering) throw error;
@@ -11172,6 +11298,7 @@ export function App({
       pushToast,
       skillsConfigRuntimeSupported,
       skillsAcpPreheatSupported,
+      skillsRequireSession,
       workspace.capabilities?.workspaceCwd,
       workspace.client,
       workspaceActions,
@@ -11185,11 +11312,17 @@ export function App({
     setSkillsLoading(false);
     setSkillsLoadError(false);
     setLoadedSkillsFallback(undefined);
-  }, [connection.workspaceCwd, workspaceContextActive, reloadLoadedSkills]);
+  }, [
+    skillsCatalogSessionId,
+    connection.workspaceCwd,
+    workspaceContextActive,
+    reloadLoadedSkills,
+  ]);
   useEffect(() => {
     if (!connected || !workspaceContextActive || !skillsCatalogActive) return;
     // Attached sessions already supply their authoritative Skill commands.
     if (
+      !skillsRequireSession &&
       connectionSkillSnapshotRef.current.sessionId &&
       connectionSkillSnapshotRef.current.skills !== undefined
     )
@@ -11216,6 +11349,7 @@ export function App({
     skillsCatalogActive,
     skillsCatalogForNewSession,
     skillsCatalogKey,
+    skillsRequireSession,
     workspaceContextActive,
   ]);
   const handledSkillMutationKeysRef = useRef(new Set<string>());
@@ -13821,8 +13955,15 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
+  const sessionPreparationOwnersRef = useRef(
+    new WeakMap<object, { retainOnNavigation: boolean }>(),
+  );
   const ensureSessionForPrompt = useCallback(
-    (notify?: (id: string) => void, initialTitle?: string) => {
+    (
+      notify?: (id: string) => void,
+      initialTitle?: string,
+      retainOnNavigation = true,
+    ) => {
       const currentSessionId = connectionRef.current.sessionId;
       if (createSessionPromiseRef.current) {
         if (
@@ -13831,6 +13972,10 @@ export function App({
           composerSourceVersionRef.current ===
             preparingSessionSourceVersionRef.current
         ) {
+          const owner = sessionPreparationOwnersRef.current.get(
+            createSessionPromiseRef.current,
+          );
+          if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           return createSessionPromiseRef.current;
         }
         if (currentSessionId) return Promise.resolve(undefined);
@@ -13851,7 +13996,14 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const promise = (async () => {
+      const preparationOwner = { retainOnNavigation };
+      const promise: Promise<
+        | {
+            sessionId: string;
+            detachedSession?: DaemonSessionClient;
+          }
+        | undefined
+      > = (async () => {
         let allocatedSessionId: string | undefined;
         let detachedSessionResult: DaemonSessionClient | undefined;
         const draftSelection = subscriptionDraftModelRef.current;
@@ -14010,6 +14162,7 @@ export function App({
             },
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
+              composerMaterializedSessionRef.current = sessionId;
               // A still-armed /clear carry wins over the fresh prompt title;
               // do not register a provisional title it would have to undo.
               const carryWillApply =
@@ -14090,6 +14243,12 @@ export function App({
           setSelectedWorkspaceCwd(undefined);
         }
         if (!allocatedSessionId) return undefined;
+        // A menu alone does not own background work after navigation. A prompt
+        // sharing this preparation keeps the detached client for admission.
+        if (detachedSessionResult && !preparationOwner.retainOnNavigation) {
+          await detachedSessionResult.detach();
+          throw new DOMException('The composer changed', 'AbortError');
+        }
         return {
           sessionId: allocatedSessionId,
           ...(detachedSessionResult
@@ -14098,6 +14257,7 @@ export function App({
         };
       })();
       createSessionPromiseRef.current = promise;
+      sessionPreparationOwnersRef.current.set(promise, preparationOwner);
       preparingSessionSourceVersionRef.current =
         composerSourceVersionRef.current;
       const clearPreparation = () => {
@@ -14121,6 +14281,29 @@ export function App({
       t,
     ],
   );
+  ensureComposerSessionRef.current = async () => {
+    if (!appMountedRef.current)
+      throw new DOMException('The composer is closed', 'AbortError');
+    const sourceVersion = composerSourceVersionRef.current;
+    const existing = connectionRef.current.sessionId;
+    const editor = editorRef.current;
+    if (!editor) throw new Error('The composer is not ready');
+    const allocation = await editor.retainDraftDuringSessionCreation(
+      (onSessionAllocated) =>
+        ensureSessionForPrompt(onSessionAllocated, undefined, false),
+    );
+    const sessionId = allocation?.sessionId ?? existing;
+    if (
+      !appMountedRef.current ||
+      allocation?.detachedSession ||
+      sourceVersion !== composerSourceVersionRef.current ||
+      !sessionId ||
+      (connectionRef.current.sessionId !== undefined &&
+        connectionRef.current.sessionId !== sessionId)
+    )
+      throw new DOMException('The composer changed', 'AbortError');
+    return sessionId;
+  };
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -19736,6 +19919,7 @@ export function App({
       sessionContext?: DaemonProductSessionContext,
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
+      historyMode?: 'replace',
     ) => {
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
@@ -19788,6 +19972,7 @@ export function App({
           ? selectedWorkspace.id
           : undefined,
         targetContext,
+        historyMode,
       );
       const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
       if (targetContext?.kind !== 'workspace') {
@@ -27553,13 +27738,20 @@ export function App({
                     createNewSession({ kind: 'global' })
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
-                  onLoadSession={(sessionId, workspaceCwd, artifactCount) => {
+                  onLoadSession={(
+                    sessionId,
+                    workspaceCwd,
+                    artifactCount,
+                    historyMode,
+                  ) => {
                     showChat();
                     return loadSidebarSession(
                       sessionId,
                       workspaceCwd,
                       undefined,
                       artifactCount,
+                      undefined,
+                      historyMode,
                     );
                   }}
                   onOpenHostSession={handleOpenHostSession}
@@ -30080,6 +30272,7 @@ export function App({
                         workspaceFeaturesEnabled={workspaceContextActive}
                         visibleToolbarActions={visibleComposerToolbarActions}
                         composerProps={{
+                          addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
                             liveVoiceSlot ?? liveVoicePageSlot,
                           compactOverlays: compactComposerOverlays,
