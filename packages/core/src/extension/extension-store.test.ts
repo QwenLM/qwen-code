@@ -1361,45 +1361,6 @@ describe('ExtensionStore', () => {
     ).toBe('enabled');
   });
 
-  it('restores the primary policy from a preview snapshot with a disabled slot selection', async () => {
-    const store = makeStore();
-    const primary = { id: 'a'.repeat(64), name: 'demo' };
-    const selected = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
-    const stale = { id: 'c'.repeat(64), name: 'demo', versionSlot: '3.0.0' };
-    const workspace = workspacePath('a');
-    const preview = await store.ensureInitialized([primary, selected, stale]);
-    delete preview.slotSelectionVersion;
-    Object.assign(preview.extensions[primary.id]!, {
-      workspaceOverrides: { [workspace]: 'disabled' },
-      workspaceReplacements: {
-        [workspace]: { versionId: selected.id, previous: 'enabled' },
-      },
-    });
-    for (const slot of [selected, stale]) {
-      preview.extensions[slot.id]!.workspaceOverrides[workspace] = 'disabled';
-    }
-    await fsp.writeFile(statePath, JSON.stringify(preview));
-
-    const snapshot = await store.readSnapshot();
-    expect(snapshot.extensions[primary.id]?.workspaceOverrides[workspace]).toBe(
-      'enabled',
-    );
-    expect(snapshot.extensions[stale.id]?.workspaceOverrides).toEqual({});
-    expect(
-      store.getWorkspaceExtensionId(snapshot, primary.name, workspace),
-    ).toBe(selected.id);
-    expect(
-      store.getActivation(snapshot, primary.id, primary.name, workspace)
-        .effective,
-    ).toBe('disabled');
-
-    const cleared = await store.clearWorkspaceActivation(selected, workspace);
-    expect(
-      store.getActivation(cleared, primary.id, primary.name, workspace)
-        .effective,
-    ).toBe('enabled');
-  });
-
   it('deletes a stored Git credential only after reclaiming its slot', async () => {
     const store = makeStore();
     const slot = { id: 'a'.repeat(64), name: 'demo', versionSlot: '2.0.0' };

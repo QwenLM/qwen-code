@@ -55,16 +55,8 @@ export interface ExtensionPolicy {
   legacyPathRules?: string[];
 }
 
-type StoredExtensionPolicy = ExtensionPolicy & {
-  workspaceReplacements?: Record<
-    string,
-    { versionId: string; previous: 'enabled' | 'inherit' | null }
-  >;
-};
-
 export interface ExtensionStoreSnapshot {
   version: 2;
-  slotSelectionVersion?: 1;
   generation: number;
   legacyProjectionHash: string;
   legacyProjectionRemainder?: AllExtensionsEnablementConfig;
@@ -591,64 +583,6 @@ function getPolicyActivation(
   };
 }
 
-// Earlier PR snapshots mirrored slot selection into the primary's policy.
-function normalizeSlotSelections(snapshot: ExtensionStoreSnapshot): void {
-  if (snapshot.slotSelectionVersion === 1) return;
-  const policies = Object.entries(snapshot.extensions);
-  const slots = policies.filter(([, policy]) => policy.versionSlot);
-  if (slots.length === 0) return;
-  const primaries = new Map(
-    policies
-      .filter(([, policy]) => !policy.versionSlot && !policy.declarationOnly)
-      .map(([, policy]) => [
-        policy.name.toLowerCase(),
-        policy as StoredExtensionPolicy,
-      ]),
-  );
-  const selections = new Map<string, ExtensionPolicy>();
-  for (const [id, slot] of slots) {
-    const name = slot.name.toLowerCase();
-    const primary = primaries.get(name);
-    for (const [workspace, activation] of Object.entries(
-      slot.workspaceOverrides,
-    )) {
-      const key = `${name}\0${workspace}`;
-      const previous = selections.get(key);
-      const replacement = primary?.workspaceReplacements?.[workspace];
-      if (
-        activation === 'inherit' ||
-        (activation === 'disabled' &&
-          (previous?.workspaceOverrides[workspace] === 'enabled' ||
-            (replacement
-              ? replacement.versionId !== id
-              : primary &&
-                getPolicyActivation(primary, workspace, workspace).effective ===
-                  'enabled')))
-      ) {
-        delete slot.workspaceOverrides[workspace];
-        continue;
-      }
-      if (previous) delete previous.workspaceOverrides[workspace];
-      selections.set(key, slot);
-    }
-  }
-  for (const primary of primaries.values()) {
-    for (const [workspace, replacement] of Object.entries(
-      primary.workspaceReplacements ?? {},
-    )) {
-      if (primary.workspaceOverrides[workspace] === 'disabled') {
-        setWorkspaceOverride(
-          primary,
-          workspace,
-          replacement.previous ?? undefined,
-        );
-      }
-    }
-    delete primary.workspaceReplacements;
-  }
-  snapshot.slotSelectionVersion = 1;
-}
-
 function parseState(
   content: string,
   statePath: string,
@@ -671,7 +605,7 @@ function parseState(
     ) {
       return false;
     }
-    const parsed = policy as Partial<StoredExtensionPolicy>;
+    const parsed = policy as Partial<ExtensionPolicy>;
     return (
       typeof parsed.name === 'string' &&
       /^[a-zA-Z0-9-_.]+$/.test(parsed.name) &&
@@ -700,19 +634,6 @@ function parseState(
           activation === 'disabled' ||
           activation === 'inherit',
       ) &&
-      (parsed.workspaceReplacements === undefined ||
-        (parsed.workspaceReplacements !== null &&
-          typeof parsed.workspaceReplacements === 'object' &&
-          !Array.isArray(parsed.workspaceReplacements) &&
-          Object.values(parsed.workspaceReplacements).every(
-            (replacement) =>
-              replacement &&
-              typeof replacement.versionId === 'string' &&
-              /^[a-f0-9]{64}$/.test(replacement.versionId) &&
-              (replacement.previous === null ||
-                replacement.previous === 'enabled' ||
-                replacement.previous === 'inherit'),
-          ))) &&
       (parsed.skillWorkspaceOverrides === undefined ||
         (parsed.skillWorkspaceOverrides !== null &&
           typeof parsed.skillWorkspaceOverrides === 'object' &&
@@ -735,8 +656,6 @@ function parseState(
     !candidate ||
     typeof candidate !== 'object' ||
     candidate.version !== 2 ||
-    (candidate.slotSelectionVersion !== undefined &&
-      candidate.slotSelectionVersion !== 1) ||
     !Number.isSafeInteger(candidate.generation) ||
     candidate.generation! < 0 ||
     typeof candidate.legacyProjectionHash !== 'string' ||
@@ -754,9 +673,7 @@ function parseState(
       `Extension store state has an invalid schema at ${statePath}.`,
     );
   }
-  const snapshot = value as ExtensionStoreSnapshot;
-  normalizeSlotSelections(snapshot);
-  return snapshot;
+  return value as ExtensionStoreSnapshot;
 }
 
 export class ExtensionStore {
@@ -2547,11 +2464,6 @@ export class ExtensionStore {
   ): Promise<void> {
     await assertNoExtensionTurnReaders(this.storeDir);
     await this.prepareDirectories();
-    if (
-      Object.values(snapshot.extensions).some((policy) => policy.versionSlot)
-    ) {
-      snapshot.slotSelectionVersion = 1;
-    }
     const projection = this.buildLegacyProjection(snapshot);
     snapshot.legacyProjectionHash = projectionHash(projection);
     try {
