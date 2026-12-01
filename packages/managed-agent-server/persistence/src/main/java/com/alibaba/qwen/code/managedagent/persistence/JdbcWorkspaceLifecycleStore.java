@@ -214,6 +214,7 @@ public class JdbcWorkspaceLifecycleStore
         var cleanup = new HashMap<String, String>();
         var settled = new HashSet<String>();
         var accepted = new HashSet<String>();
+        var queuedAutomations = new HashSet<String>();
         jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
                 + " ORDER BY journal_revision" + (locking ? " FOR UPDATE" : ""), row -> {
                 long revision = row.getLong("journal_revision");
@@ -238,6 +239,8 @@ public class JdbcWorkspaceLifecycleStore
                             String source = event.path("payload").path("source").asText();
                             if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop").contains(source)) {
                                 pending.add(turn);
+                            } else if ("automation".equals(source)) {
+                                queuedAutomations.add(turn);
                             }
                         } else if (v2 && "activation.changed".equals(event.path("kind").asText())
                                 && "turn".equals(event.path("payload").path("subject").path("type").asText())) {
@@ -245,7 +248,21 @@ public class JdbcWorkspaceLifecycleStore
                             if (!settled.contains(active)) {
                                 pending.add(active);
                             }
+                        } else if (!queuedAutomations.isEmpty() && "model.attempt".equals(event.path("kind").asText())
+                                && "started".equals(event.path("payload").path("state").asText())
+                                && "managed-hosted-model-route".equals(event.path("payload").path("routeRef").path("kind").asText())) {
+                            // Resident automation turns share the Session activation. Their main
+                            // attempt is committed under the journal fence before calling the model.
+                            String attempt = event.path("payload").path("attemptId").asText();
+                            int suffix = attempt.lastIndexOf(":main:");
+                            if (suffix > 0) {
+                                String active = attempt.substring(0, suffix);
+                                if (queuedAutomations.remove(active)) {
+                                    pending.add(active);
+                                }
+                            }
                         } else if ("turn.settled".equals(event.path("kind").asText())) {
+                            queuedAutomations.remove(turn);
                             pending.remove(turn);
                             settled.add(turn);
                         }

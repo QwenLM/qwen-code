@@ -59,6 +59,10 @@ import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/
 import { codeModeToolResultStamp } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import {
+  createTextAttachmentReference,
+  TEXT_ATTACHMENT_METADATA,
+} from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
+import {
   buildSessionHistoryFromConversation,
   cloneApiHistory,
   findApiHistoryPromptIndex,
@@ -384,6 +388,7 @@ import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
@@ -1540,6 +1545,21 @@ function truncateTurnText(text: string): {
       ? TURN_RESULT_TEXT_MAX_CHARS - 1
       : TURN_RESULT_TEXT_MAX_CHARS;
   return { text: text.slice(0, end), truncated: true };
+}
+
+function storedTextAttachmentReferences(content: ContentBlock[]): Part[] {
+  return content.flatMap((block) => {
+    const absolutePath = block._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+    if (
+      block.type !== 'resource' ||
+      !('text' in block.resource) ||
+      typeof absolutePath !== 'string' ||
+      !path.isAbsolute(absolutePath)
+    ) {
+      return [];
+    }
+    return [createTextAttachmentReference(block.resource.uri, absolutePath)];
+  });
 }
 
 function stripReferencedAttachmentDataParts(
@@ -7502,14 +7522,19 @@ export class Session implements SessionContext {
               const resourceLinks = params.prompt
                 .filter((block) => block.type === 'resource_link')
                 .map((block) => structuredClone(block));
+              const storedReferences =
+                storedTextAttachmentReferences(modelPromptBlocks);
               recordUserTurn(this.config, {
                 kind: 'user',
-                message: promptText,
+                message: storedReferences.length
+                  ? [...storedReferences, { text: promptText }]
+                  : promptText,
                 goalPermit: goalTurn?.permit,
                 payload:
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
                   attachmentReferences ||
+                  storedReferences.length > 0 ||
                   resourceLinks.length > 0
                     ? {
                         displayText: promptDisplayText ?? promptText,
@@ -7624,12 +7649,18 @@ export class Session implements SessionContext {
                 goalTurn?.origin !== 'runtime' &&
                 !isRetry
               ) {
+                const storedReferences =
+                  storedTextAttachmentReferences(modelPromptBlocks);
                 recordUserTurn(this.config, {
                   kind: 'user',
-                  message: promptText,
+                  message: storedReferences.length
+                    ? [...storedReferences, { text: promptText }]
+                    : promptText,
                   goalPermit: goalTurn?.permit,
                   payload:
-                    promptDisplayText !== undefined || inputAnnotations
+                    promptDisplayText !== undefined ||
+                    inputAnnotations ||
+                    storedReferences.length > 0
                       ? {
                           displayText: promptDisplayText ?? promptText,
                           hookContext: '',
@@ -12769,7 +12800,10 @@ export class Session implements SessionContext {
           ).length;
         if (everyAttachmentBlockHasAReference) {
           recorder?.recordMidTurnUserMessage(
-            stripReferencedAttachmentDataParts(built, message.content),
+            [
+              ...storedTextAttachmentReferences(message.content),
+              ...stripReferencedAttachmentDataParts(built, message.content),
+            ],
             displayText,
             undefined,
             message.attachmentReferences,
@@ -20932,7 +20966,10 @@ export class Session implements SessionContext {
     const FILE_URI_SCHEME = 'file://';
     const sshWorkspace = Boolean(this.config.getExecutionEnvironment?.());
 
-    const embeddedContext: EmbeddedResourceResource[] = [];
+    const embeddedContext: Array<{
+      resource: EmbeddedResourceResource;
+      absolutePath?: string;
+    }> = [];
     const attachmentParts: Part[] = [];
     const extensionMentions = new Map<string, string>();
     const mcpServerMentions = new Map<string, string>();
@@ -21032,7 +21069,14 @@ export class Session implements SessionContext {
           }
         }
         case 'resource': {
-          embeddedContext.push(part.resource);
+          const absolutePath = part._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+          embeddedContext.push({
+            resource: part.resource,
+            ...(typeof absolutePath === 'string' &&
+            path.isAbsolute(absolutePath)
+              ? { absolutePath }
+              : {}),
+          });
           return { text: `@${part.resource.uri}` };
         }
         default: {
@@ -21190,11 +21234,21 @@ export class Session implements SessionContext {
     }
 
     // Process embedded context from resource blocks
-    for (const contextPart of embeddedContext) {
+    for (const { resource: contextPart, absolutePath } of embeddedContext) {
       // Type guard for text resources
       if ('text' in contextPart && contextPart.text) {
         referenceParts.push({
           text: `File: ${contextPart.uri}\n${contextPart.text}`,
+          ...(absolutePath
+            ? {
+                partMetadata: {
+                  [TEXT_ATTACHMENT_METADATA]: {
+                    uri: contextPart.uri,
+                    absolutePath,
+                  },
+                },
+              }
+            : {}),
         });
       }
       // Type guard for blob resources
