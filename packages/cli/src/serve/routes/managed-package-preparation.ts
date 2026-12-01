@@ -205,6 +205,7 @@ export function registerManagedPackagePreparation(
       } catch {
         res.destroy();
       }
+      return;
     }),
   );
 
