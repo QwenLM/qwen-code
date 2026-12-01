@@ -7,6 +7,12 @@ import type { ChildProcess } from 'child_process';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+
+export {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  isCommandHookArgs,
+} from '../utils/exec-hook-config.js';
 
 const debugLogger = createDebugLogger('TRUSTED_HOOKS');
 
@@ -96,6 +102,8 @@ export interface CommandHookConfig {
    * these arguments and no shell.
    */
   args?: string[];
+  /** Args as configured, before settings environment expansion, for display. */
+  argsForDisplay?: string[];
   name?: string;
   description?: string;
   timeout?: number;
@@ -246,9 +254,14 @@ export function commandHookIdentity(hook: CommandHookConfig): string {
 }
 
 /** A command hook as one readable line, with exec-form `args` appended. */
-export function formatCommandHook(hook: CommandHookConfig): string {
-  if (!Array.isArray(hook.args)) return hook.command;
-  return [hook.command, ...hook.args]
+export function formatCommandHook(
+  hook: Pick<CommandHookConfig, 'command' | 'args' | 'argsForDisplay'>,
+): string {
+  if (!isCommandHookArgs(hook.args)) return hook.command;
+  const args = isCommandHookArgs(hook.argsForDisplay)
+    ? hook.argsForDisplay
+    : hook.args;
+  return [hook.command, ...args]
     .map((part) => (/^[^\s"']+$/.test(part) ? part : JSON.stringify(part)))
     .join(' ');
 }

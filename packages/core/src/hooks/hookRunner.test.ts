@@ -1875,8 +1875,8 @@ describe('HookRunner', () => {
         );
 
         const args = mockSpawn.mock.calls[0]?.[1] as string[];
-        // --eval, supervisor source, input path, then the deadline.
-        expect(args[args.indexOf('--eval') + 3]).toBe(expectedArg);
+        // --eval, supervisor source, input and invocation paths, then the deadline.
+        expect(args[args.indexOf('--eval') + 4]).toBe(expectedArg);
       },
     );
 

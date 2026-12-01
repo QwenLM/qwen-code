@@ -12155,6 +12155,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             config: {
               type: 'command',
               command: './guard.sh',
+              args: ['fixture-token-value', 'check this'],
+              argsForDisplay: ['${HOOK_TOKEN}', 'check this'],
               timeout: 10,
               env: { TOKEN: 'from-settings' },
             },
@@ -12211,6 +12213,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           config: {
             type: 'command',
             command: './guard.sh',
+            commandText: './guard.sh ${HOOK_TOKEN} "check this"',
             timeout: 10,
             env: { TOKEN: 'from-settings' },
           },

@@ -125,7 +125,9 @@ When `args` is set, the hook runs in exec form: `command` is the executable, loo
 }
 ```
 
-In exec form, `${QWEN_PROJECT_DIR}`, `${CLAUDE_PROJECT_DIR}` and `${GEMINI_PROJECT_DIR}` in `command` and in each element of `args` are replaced with the project directory as plain text, so a path with spaces needs no quoting. Other text is passed on unchanged, except that `${VAR}` and `$VAR` references to variables set in the environment Qwen Code was started with, or in the user-level `.env` file, are already resolved when the settings are loaded, as in every settings value. The project directory variables are exported to the hook's environment in both forms.
+In exec form, `${QWEN_PROJECT_DIR}`, `${CLAUDE_PROJECT_DIR}` and `${GEMINI_PROJECT_DIR}` in `command` and in each element of `args` are replaced with the current project directory as plain text, even when Qwen Code inherited the same variables from another process. A path with spaces needs no quoting. Settings still resolve other `${VAR}` and `$VAR` references from the startup environment or the user-level `.env` file. The project directory variables are exported to the hook's environment in both forms.
+
+To keep shell execution for an existing hook that uses `args: []`, remove the `args` field.
 
 `command` must be the executable alone. A hook with `args` whose `command` is a bare name containing a space, such as `node check.js`, cannot be found, and Qwen Code warns about it when the hooks are loaded; move the extra words into `args`. A hook whose `args` is not a list of strings is skipped with a warning.
 

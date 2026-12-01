@@ -367,6 +367,11 @@ describe('HooksManagementDialog', () => {
         '[command] skipped (invalid args) · python3',
       );
     });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hook details');
+      expect(lastFrame()).toContain('node check.js');
+    });
   });
 
   it('should navigate from matcher detail to config detail', async () => {

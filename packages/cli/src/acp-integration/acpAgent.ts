@@ -589,6 +589,7 @@ import {
 } from '../ui/commands/contextCommand.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
+import { formatCommandHook } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
   executeGeneration,
@@ -10171,6 +10172,9 @@ class QwenAgent implements Agent {
         return {
           type: 'command',
           command: config.command,
+          ...(config.args !== undefined
+            ? { commandText: formatCommandHook(config) }
+            : {}),
           ...(config.name !== undefined ? { name: config.name } : {}),
           ...(config.description !== undefined
             ? { description: config.description }

@@ -7,10 +7,14 @@
 import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HookEventName, HookType } from './types.js';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  HookEventName,
+  HookType,
+} from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import type {
@@ -67,21 +71,12 @@ const SURVIVING_HOOK_SUPERVISOR_SOURCE = String.raw`
 'use strict';
 
 const { execFile, spawn } = require('node:child_process');
-const { closeSync, openSync, rmSync, writeSync } = require('node:fs');
+const { closeSync, openSync, readFileSync, rmSync, writeSync } = require('node:fs');
 
-const [
-  inputPath,
-  timeoutValue,
-  graceValue,
-  executable,
-  argsValue,
-  nodeOptionsValue,
-] =
+const [inputPath, invocationPath, timeoutValue, graceValue] =
   process.argv.slice(1);
 const timeout = Number(timeoutValue);
 const grace = Number(graceValue);
-const args = JSON.parse(argsValue);
-const originalNodeOptions = JSON.parse(nodeOptionsValue);
 const pollInterval = ${HOOK_PROCESS_GROUP_POLL_MS};
 const timeoutExitCode = ${SURVIVING_HOOK_TIMEOUT_EXIT_CODE};
 const signalExitCode = 143;
@@ -104,6 +99,12 @@ const sendStatus = (status) => {
 const removeInput = () => {
   try {
     rmSync(inputPath, { force: true });
+  } catch {}
+};
+
+const removeInvocation = () => {
+  try {
+    rmSync(invocationPath, { force: true });
   } catch {}
 };
 
@@ -180,6 +181,7 @@ const exit = (code, outcome) => {
   clearTimeout(timeoutHandle);
   clearInterval(pollHandle);
   removeInput();
+  removeInvocation();
   sendStatus('outcome:' + outcome);
   process.exit(code);
 };
@@ -195,6 +197,10 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
 
 let inputFd;
 try {
+  const { executable, args, originalNodeOptions } = JSON.parse(
+    readFileSync(invocationPath, 'utf8'),
+  );
+  removeInvocation();
   inputFd = openSync(inputPath, 'r');
   const hookEnv = { ...process.env };
   if (originalNodeOptions === null) {
@@ -246,13 +252,6 @@ timeoutHandle = setTimeout(() => {
   void terminate().then(() => exit(terminationExitCode, 'timed_out'));
 }, timeout);
 `;
-
-/**
- * The project directory placeholders an exec-form hook may use. They are
- * replaced as plain strings, since no shell reads the arguments.
- */
-const EXEC_FORM_PROJECT_DIR_PLACEHOLDER =
-  /\$\{(?:QWEN|CLAUDE|GEMINI)_PROJECT_DIR\}/g;
 
 const activePosixHookProcesses = new Set<ChildProcess>();
 let parentExitCleanupRegistered = false;
@@ -642,16 +641,23 @@ function isolatedHookInput(
     : input;
 }
 
-function createSurvivingHookInputFile(input: HookInput): string {
+function createSurvivingHookFile(kind: 'input' | 'invocation', data: unknown) {
   const path = join(
     tmpdir(),
-    `qwen-hook-input-${process.pid}-${randomUUID()}.json`,
+    `qwen-hook-${kind}-${process.pid}-${randomUUID()}.json`,
   );
-  writeFileSync(path, JSON.stringify(input), {
-    encoding: 'utf8',
-    flag: 'wx',
-    mode: 0o600,
-  });
+  const json = JSON.stringify(data);
+  const fd = openSync(path, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, json, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    rmSync(path, { force: true });
+    throw error;
+  }
   return path;
 }
 
@@ -1246,12 +1252,31 @@ export class HookRunner {
           eventName === HookEventName.StopFailure ||
           eventName === HookEventName.SessionDelete);
       let parentIndependentInputPath: string | undefined;
+      let parentIndependentInvocationPath: string | undefined;
+      const removeParentIndependentFiles = () => {
+        if (parentIndependentInputPath) {
+          rmSync(parentIndependentInputPath, { force: true });
+          parentIndependentInputPath = undefined;
+        }
+        if (parentIndependentInvocationPath) {
+          rmSync(parentIndependentInvocationPath, { force: true });
+          parentIndependentInvocationPath = undefined;
+        }
+      };
       let child: ChildProcess;
       if (survivesParentExit) {
-        parentIndependentInputPath = createSurvivingHookInputFile(input);
         const supervisorEnv = { ...env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
+          parentIndependentInputPath = createSurvivingHookFile('input', input);
+          parentIndependentInvocationPath = createSurvivingHookFile(
+            'invocation',
+            {
+              executable,
+              args,
+              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
+            },
+          );
           child = spawn(
             getJsInterpreterCommand(import.meta.url).command,
             [
@@ -1259,11 +1284,9 @@ export class HookRunner {
               '--eval',
               SURVIVING_HOOK_SUPERVISOR_SOURCE,
               parentIndependentInputPath,
+              parentIndependentInvocationPath,
               String(timeout),
               String(HOOK_TERMINATE_GRACE_MS),
-              executable,
-              JSON.stringify(args),
-              JSON.stringify(env['NODE_OPTIONS'] ?? null),
             ],
             {
               env: supervisorEnv,
@@ -1286,7 +1309,7 @@ export class HookRunner {
           }
           child.unref();
         } catch (error) {
-          rmSync(parentIndependentInputPath, { force: true });
+          removeParentIndependentFiles();
           throw error;
         }
       } else {
@@ -1327,10 +1350,7 @@ export class HookRunner {
         if (timeoutHandle) {
           clearTimeout(timeoutHandle);
         }
-        if (parentIndependentInputPath) {
-          rmSync(parentIndependentInputPath, { force: true });
-          parentIndependentInputPath = undefined;
-        }
+        removeParentIndependentFiles();
         if (
           !survivesParentExit &&
           (!options?.waitForProcessTree || processTreeDrained)

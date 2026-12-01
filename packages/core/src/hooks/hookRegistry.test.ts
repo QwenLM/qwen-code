@@ -557,6 +557,17 @@ describe('HookRegistry', () => {
   });
 
   describe('duplicate detection', () => {
+    it('keeps distinct exec invocations with the same name', async () => {
+      const first = { ...cmd('node', 'check'), args: ['first.js'] };
+      const second = { ...cmd('node', 'check'), args: ['second.js'] };
+      const registry = await init({ user: pre([first, second, { ...first }]) });
+
+      expect(registry.getAllHooks().map((entry) => entry.config)).toEqual([
+        first,
+        second,
+      ]);
+    });
+
     itCounts([
       [
         'should skip duplicate hooks with same name+source+event+matcher+sequential',

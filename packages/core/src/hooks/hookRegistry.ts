@@ -6,11 +6,12 @@
 
 import type { HookDefinition, HookConfig } from './types.js';
 import {
-  commandHookIdentity,
+  getHookKey,
   HookEventName,
   HooksConfigSource,
   HookType,
   HOOKS_CONFIG_FIELDS,
+  isCommandHookArgs,
 } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
@@ -29,21 +30,25 @@ export function hasInvalidCommandHookArgs(
   return (
     config['type'] === 'command' &&
     args !== undefined &&
-    !(Array.isArray(args) && args.every((arg) => typeof arg === 'string'))
+    !isCommandHookArgs(args)
   );
 }
 
 /**
  * The identity the registry uses to spot a duplicate hook within one source,
- * event, matcher and `sequential` setting: the hook's name when it has one,
+ * event, matcher and `sequential` setting: the invocation for exec-form
+ * commands (including the name when set), otherwise the hook's name,
  * otherwise its full command, URL, function id or prompt. Exported so a
  * listing read straight from settings collapses the same entries the registry
  * would.
  */
 export function hookRegistryIdentity(config: HookConfig): string {
+  if (config.type === HookType.Command && isCommandHookArgs(config.args)) {
+    return getHookKey(config);
+  }
   if (config.name) return config.name;
   if (config.type === HookType.Command)
-    return config.command ? commandHookIdentity(config) : 'unknown-command';
+    return config.command || 'unknown-command';
   if (config.type === 'http')
     return (config as { url?: string }).url || 'unknown-url';
   if (config.type === 'function')
@@ -286,9 +291,12 @@ export class HookRegistry {
   private getHookName(
     entry: HookRegistryEntry | { config: HookConfig },
   ): string {
+    const config = entry.config;
+    if (config.type === HookType.Command) {
+      return config.name || config.command || 'unknown-command';
+    }
     const identity = this.getHookIdentity(entry);
     // Truncate prompt identities for display
-    const config = entry.config;
     if (!config.name && config.type === 'prompt') {
       return identity.length > 30 ? identity.slice(0, 30) + '...' : identity;
     }

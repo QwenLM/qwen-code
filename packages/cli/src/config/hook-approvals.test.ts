@@ -98,19 +98,46 @@ describe('hook-approvals (hash-bound approval store)', () => {
           ),
         )
         .digest('hex');
-    const execHooks = {
+    const execHooks = (type: string, args: unknown) => ({
       PreToolUse: [
         {
           matcher: 'run_shell_command',
-          hooks: [{ type: 'command', command: 'node', args: ['guard.js'] }],
+          hooks: [{ type, command: 'node', args }],
         },
       ],
-    };
+    });
 
     expect(hashProjectHooks(subject())).toBe(earlierHash(subject()));
-    expect(hashProjectHooks(subject(execHooks))).not.toBe(
-      earlierHash(subject(execHooks)),
-    );
+    const invalid = subject(execHooks('command', 'guard.js'));
+    expect(hashProjectHooks(invalid)).toBe(earlierHash(invalid));
+    const file = path.join(dir, HOOK_APPROVALS_FILENAME);
+    for (const type of ['command', '${HOOK_TYPE}']) {
+      const approval = {
+        ...subject(execHooks(type, ['guard.js'])),
+        resolved: execHooks('command', ['guard.js']),
+      };
+      const hash = earlierHash(approval);
+      expect(hashProjectHooks(approval)).not.toBe(hash);
+      for (const status of ['approved', 'rejected']) {
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            [normalizeProjectRoot(projectRoot)]: { hash, status },
+          }),
+        );
+        const config = {
+          setProjectHooksPendingApproval: vi.fn(),
+          isExplicitlyTrustedFolder: () => status === 'rejected',
+        };
+        expect(applyProjectHooksApproval(config, approval)).toBe(
+          status === 'approved' ? 'pending' : 'rejected',
+        );
+        expect(config.setProjectHooksPendingApproval).toHaveBeenCalledWith(
+          true,
+          status === 'rejected',
+        );
+      }
+    }
   });
 
   it('hashes independently of key order', () => {
@@ -470,14 +497,22 @@ describe('summarizeProjectHooks', () => {
                 type: 'command',
                 command: 'node',
                 args: ['${QWEN_PROJECT_DIR}/my hooks/audit.js', '--strict'],
+                shell: 'powershell',
               },
             ],
           },
         ],
       }),
-    ).toEqual([
-      'Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict [resolves ${VAR} from the environment (project .env/settings.env or shell)]',
-    ]);
+    ).toEqual(['Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict']);
+  });
+
+  it('identifies variables beyond the truncated command display', () => {
+    const command = `printf '${'x'.repeat(200)}' "${'$'}{ARG_FROM_ENV}"`;
+    expect(
+      summarizeProjectHooks({
+        Stop: [{ hooks: [{ type: 'command', command }] }],
+      })[0],
+    ).toContain('resolves ${VAR} from the environment');
   });
 
   it('words each row as written, never with resolved env values', () => {

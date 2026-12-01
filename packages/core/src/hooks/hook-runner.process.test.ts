@@ -12,6 +12,7 @@ import {
   readFile,
   readdir,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -144,10 +145,12 @@ describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
   it('passes each argument to the program verbatim', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'qwen exec project-'));
     try {
+      await symlink(process.execPath, join(projectDir, 'qwen-test-hook'));
       const result = await new HookRunner().executeHook(
         {
           type: HookType.Command,
-          command: process.execPath,
+          command: 'qwen-test-hook',
+          env: { PATH: projectDir },
           args: [
             '-e',
             'process.stdout.write("argv=" + JSON.stringify(process.argv.slice(1)))',
@@ -165,6 +168,38 @@ describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
       expect(result.stdout).toBe(
         'argv=' + JSON.stringify([`${projectDir}/a b`, '$HOME', "it's"]),
       );
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('passes large exec argv through the surviving hook supervisor', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'qwen exec supervisor-'));
+    const event = HookEventName.SessionDelete;
+    try {
+      await symlink(process.execPath, join(projectDir, 'qwen-test-hook'));
+      const argv = Array.from({ length: 40 }, (_, index) =>
+        String(index).padEnd(15_000, '\\'),
+      );
+      const result = await new HookRunner().executeHook(
+        {
+          type: HookType.Command,
+          command: 'qwen-test-hook',
+          args: [
+            '-e',
+            "require('node:fs').writeFileSync('argv.json', JSON.stringify(process.argv.slice(1)))",
+            ...argv,
+          ],
+          env: { PATH: projectDir },
+        },
+        event,
+        inputFor(projectDir, event),
+      );
+
+      expect(result.success).toBe(true);
+      expect(
+        JSON.parse(await readFile(join(projectDir, 'argv.json'), 'utf8')),
+      ).toEqual(argv);
     } finally {
       await rm(projectDir, { recursive: true, force: true });
     }
