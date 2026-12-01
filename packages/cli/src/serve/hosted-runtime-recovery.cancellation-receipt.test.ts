@@ -402,6 +402,11 @@ it.each([
         response: { executionStatus },
       },
     });
+    if (executionStatus !== 'cancelled') {
+      expect(outcome.functionResponse.response.error).toBe(
+        `The Runtime execution settled as ${executionStatus} before cancellation; its Shell output was not recovered.`,
+      );
+    }
     expect(JSON.stringify(outcome)).not.toContain(
       'output before the original publisher was lost',
     );

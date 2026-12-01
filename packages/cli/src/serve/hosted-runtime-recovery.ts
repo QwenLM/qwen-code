@@ -780,34 +780,35 @@ export async function stopParkedRuntimeExecutions(input: {
     }
   }
   const deadline = Date.now() + 30_000;
-  while (pending.size > 0) {
-    for (const id of pending) {
+  await Promise.all(
+    [...pending].map(async (id) => {
       try {
-        const state = await observe(id);
-        // A post-cancel disappearance is not a witness: the Broker knew the
-        // execution when this attempt asked it to stop.
-        if (state === undefined) unobserved.add(id);
-        if (state === 'unknown')
-          throw new Error('Runtime execution outcome is unknown.');
-        if (state === undefined || state === 'abandoned' || state === 'settled')
-          pending.delete(id);
+        for (;;) {
+          const state = await observe(id);
+          // A post-cancel disappearance is not a witness: the Broker knew the
+          // execution when this attempt asked it to stop.
+          if (state === undefined) unobserved.add(id);
+          if (state === 'unknown')
+            throw new Error('Runtime execution outcome is unknown.');
+          if (
+            state === undefined ||
+            state === 'abandoned' ||
+            state === 'settled'
+          )
+            return;
+          if (Date.now() >= deadline) {
+            unobserved.add(id);
+            throw new Error(
+              'Runtime execution did not reach a terminal state after cancellation.',
+            );
+          }
+          await delay(250);
+        }
       } catch (cause) {
         errors.push(cause);
-        pending.delete(id);
       }
-    }
-    if (pending.size === 0) break;
-    if (Date.now() >= deadline) {
-      for (const id of pending) unobserved.add(id);
-      errors.push(
-        new Error(
-          'Runtime execution did not reach a terminal state after cancellation.',
-        ),
-      );
-      break;
-    }
-    await delay(250);
-  }
+    }),
+  );
   if (errors.length > 0) throw errors[0];
   return { broker, unobserved, settledResults };
 }

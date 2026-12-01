@@ -3664,14 +3664,22 @@ describe('recoverHostedRuntimeTurn', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => currentTime);
     const cancellations: string[] = [];
     let polls = 0;
+    let siblingPolls = 0;
+    let releaseSlowRead!: () => void;
+    const slowRead = new Promise<void>((resolve) => {
+      releaseSlowRead = resolve;
+    });
     let recordReclaimed = false;
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockImplementation(
       async (id) => {
-        if (id === sibling && cancellations.includes(sibling))
-          return { state: 'settled' };
+        if (id === sibling && cancellations.includes(sibling)) {
+          siblingPolls++;
+          return { state: siblingPolls === 1 ? 'executing' : 'settled' };
+        }
         if (recordReclaimed) return undefined;
         if (id === EXECUTION_ID && cancellations.includes(id)) {
           expect(cancellations).toEqual([EXECUTION_ID, sibling]);
+          await slowRead;
           currentTime += 15_000;
           polls++;
         }
@@ -3686,7 +3694,7 @@ describe('recoverHostedRuntimeTurn', () => {
     const replacement = await open('boot-2', false);
     try {
       const carried = new Set<string>();
-      await expect(
+      const stopped = expect(
         stopParkedRuntimeExecutions({
           session: replacement,
           promptId: PROMPT_ID,
@@ -3696,6 +3704,12 @@ describe('recoverHostedRuntimeTurn', () => {
       ).rejects.toThrow(
         'Runtime execution did not reach a terminal state after cancellation.',
       );
+      try {
+        await vi.waitFor(() => expect(siblingPolls).toBe(2));
+      } finally {
+        releaseSlowRead();
+        await stopped;
+      }
       expect([...carried]).toEqual([EXECUTION_ID]);
       expect(polls).toBe(2);
       recordReclaimed = true;
@@ -4140,7 +4154,10 @@ describe('recoverHostedRuntimeTurn', () => {
     const settled = {
       state: 'settled' as const,
       executionStatus: 'success',
-      responseParts: [{ text: 'private tool output' }],
+      settled: {
+        executionStatus: 'success' as const,
+        responseParts: [{ text: 'private tool output' }],
+      },
     };
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue(
       settled,
