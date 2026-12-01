@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { InvalidStreamError } from '../core/invalid-stream-error.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -2046,6 +2047,14 @@ describe('ChatRecordingService', () => {
           }),
         ),
       ).toEqual({ message: 'Unknown error' });
+    });
+
+    it('persists the empty stream discriminator for session recovery', () => {
+      expect(
+        normalizeTurnResultError(
+          new InvalidStreamError('empty stream', 'NO_RESPONSE_TEXT'),
+        ),
+      ).toEqual({ message: 'empty stream', code: 'NO_RESPONSE_TEXT' });
     });
 
     it('preserves the RPC code of session writer errors', () => {

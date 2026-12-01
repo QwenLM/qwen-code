@@ -5871,6 +5871,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       recovery !== autoContinueLoadRecoveryRef.current ||
       recovery.kind !== 'interrupted_prompt' ||
       !recovery.canContinue ||
+      recovery.canAutoContinue !== true ||
       recovery.cancellationConfirmationId !== undefined ||
       connection.loadingTranscript ||
       connection.catchingUp

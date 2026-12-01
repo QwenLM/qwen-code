@@ -65,7 +65,7 @@ import {
   findApiHistoryPromptIndex,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
-  getLastApiPromptCancellation,
+  getLastApiPromptRecoveryBlock,
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -6925,21 +6925,21 @@ export class Session implements SessionContext {
     }
   }
 
-  async #getTurnCancellation() {
+  async #getTurnRecoveryBlock(kind = this.#getRecoveryPlan(false)?.kind) {
     const recorder = this.config.getChatRecordingService();
     if (!recorder) throw new Error('Recovery requires a session transcript');
-    return getLastApiPromptCancellation(
+    return getLastApiPromptRecoveryBlock(
       this.#getCurrentChat().getHistoryShallow(),
       await recorder.readActiveTranscriptChain(),
+      { checkSettledPrompt: kind === 'interrupted_prompt' },
     );
   }
 
   async #isContinueBlocked(confirmCancellation?: unknown): Promise<boolean> {
-    const cancellation = await this.#getTurnCancellation();
+    const block = await this.#getTurnRecoveryBlock();
     return (
-      (cancellation !== undefined &&
-        cancellation.confirmationId === undefined) ||
-      confirmCancellation !== cancellation?.confirmationId
+      (block !== undefined && block.confirmationId === undefined) ||
+      confirmCancellation !== block?.confirmationId
     );
   }
 
@@ -7015,15 +7015,18 @@ export class Session implements SessionContext {
     const initial = this.getRecoveryStatus();
     if (!initial.canContinue) return initial;
     try {
-      const cancellation = await this.#getTurnCancellation();
+      const block = await this.#getTurnRecoveryBlock(initial.kind);
       const status = this.getRecoveryStatus();
-      if (cancellation && !cancellation.confirmationId) {
+      if (block && !block.confirmationId) {
         return { ...status, canContinue: false };
       }
       return {
         ...status,
-        ...(status.canContinue && cancellation?.confirmationId
-          ? { cancellationConfirmationId: cancellation.confirmationId }
+        ...(status.canContinue && status.kind === 'interrupted_prompt' && !block
+          ? { canAutoContinue: true }
+          : {}),
+        ...(status.canContinue && block?.confirmationId
+          ? { cancellationConfirmationId: block.confirmationId }
           : {}),
       };
     } catch {

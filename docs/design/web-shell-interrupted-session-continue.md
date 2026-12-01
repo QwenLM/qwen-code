@@ -32,6 +32,11 @@ finalized. Loading may already replace missing tool results with interruption
 errors; the existing classifier then identifies the pending model response as
 an interrupted prompt.
 
+The daemon checks the active transcript for a settled result before authorizing
+automatic recovery. A completed or refused prompt stays settled. An empty
+provider response remains eligible on the next load. Older daemons that omit
+`canAutoContinue` require an explicit Continue action.
+
 The context route remains live-session-owner scoped. The existing continue
 mutation also targets the live session owner and retains its workspace and
 standalone working-directory checks. No primary-runtime fallback is added.

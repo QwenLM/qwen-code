@@ -10898,6 +10898,71 @@ describe('Session', () => {
       expect(getHistoryForRecovery).toHaveBeenCalledWith(50);
     });
 
+    it.each([
+      [
+        'provider refused the request',
+        'error',
+        { message: 'Bad Request', code: '400' },
+        false,
+      ],
+      ['session limit stopped the turn', 'completed', undefined, false],
+      [
+        'model returned an empty stream',
+        'error',
+        { message: 'Model stream ended with empty response text.' },
+        true,
+      ],
+      [
+        'recorder marked an empty stream',
+        'error',
+        { message: 'no output', code: 'NO_RESPONSE_TEXT' },
+        true,
+      ],
+      ['worker stopped before a result', undefined, undefined, true],
+    ] as const)(
+      'checks the persisted prompt outcome when %s',
+      async (_, state, error, resumable) => {
+        const input: Content = { role: 'user', parts: [{ text: 'pending' }] };
+        markApiHistoryPrompt(input, 'client-turn');
+        vi.mocked(mockChat.getHistory).mockReturnValue([input]);
+        vi.mocked(mockChat.getHistoryShallow).mockReturnValue([input]);
+        const records = [
+          chatRecord({
+            uuid: 'input',
+            promptId: 'client-turn',
+            daemonPromptId: 'daemon-turn',
+            message: input,
+          }),
+        ];
+        if (state) {
+          records.push(
+            chatRecord({
+              uuid: 'result',
+              parentUuid: 'input',
+              type: 'system',
+              subtype: 'turn_result',
+              promptId: 'client-turn',
+              systemPayload: {
+                promptId: 'daemon-turn',
+                state,
+                endedAt: 2500,
+                ...(error ? { error } : { stopReason: 'end_turn' }),
+              },
+            }),
+          );
+        }
+        mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue(
+          records,
+        );
+
+        const status = await session.getRecoveryStatusForClient();
+        expect(status.kind).toBe('interrupted_prompt');
+        expect(status.canContinue).toBe(resumable);
+        expect(status.canAutoContinue === true).toBe(resumable);
+        expect((await session.continueLastTurn()).accepted).toBe(resumable);
+      },
+    );
+
     it.each(['user', 'unknown', 'interrupted'] as const)(
       'checks raw transcript cancellation before admission (%s)',
       async (reason) => {

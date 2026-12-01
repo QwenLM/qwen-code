@@ -120,9 +120,27 @@ export function getLastApiPromptCancellation(
 ):
   | { reason: 'user' | 'unknown'; promptId: string; confirmationId?: string }
   | undefined {
+  const block = getLastApiPromptRecoveryBlock(history, records, {
+    trailingSystemNotifications,
+  });
+  return block?.reason === 'settled' ? undefined : block;
+}
+
+/** Raw outcomes are absent from model history, even when it ends in a user message. */
+export function getLastApiPromptRecoveryBlock(
+  history: readonly Content[],
+  records: readonly ChatRecord[],
+  options: {
+    checkSettledPrompt?: boolean;
+    trailingSystemNotifications?: number;
+  },
+):
+  | { reason: 'user' | 'unknown'; promptId: string; confirmationId?: string }
+  | { reason: 'settled'; confirmationId?: never }
+  | undefined {
   const promptId = getLastApiHistoryPromptId(
     history,
-    trailingSystemNotifications,
+    options.trailingSystemNotifications,
   );
   const isOwner = (record: ChatRecord) =>
     (record.type === 'user' && record.subtype === undefined) ||
@@ -151,7 +169,30 @@ export function getLastApiPromptCancellation(
     records.findLast(
       (record) => isOwner(record) && record.promptId === promptId,
     );
-  if (!owner) return cancellation(latest, false);
+  const settled = (record: ChatRecord | undefined) => {
+    if (!options.checkSettledPrompt || !record || !isResult(record))
+      return undefined;
+    const result = record.systemPayload;
+    if (!isTurnResultRecordPayload(result)) return undefined;
+    // An empty provider stream is recoverable on the next explicit load.
+    // Older recorders persisted only the canonical InvalidStreamError message.
+    const emptyStream =
+      result.error?.code === 'NO_RESPONSE_TEXT' ||
+      (result.error?.code === undefined &&
+        result.error?.message ===
+          'Model stream ended with empty response text.');
+    return result.state === 'completed' ||
+      (result.state === 'error' && !emptyStream)
+      ? { reason: 'settled' as const }
+      : undefined;
+  };
+  if (!owner) {
+    const unrelated =
+      promptId && latest?.promptId && latest.promptId !== promptId;
+    return (
+      cancellation(latest, false) ?? (unrelated ? undefined : settled(latest))
+    );
+  }
   const results = records
     .slice(records.indexOf(owner) + 1)
     .filter(
@@ -165,7 +206,12 @@ export function getLastApiPromptCancellation(
     );
   const result = results.findLast((record) => cancellation(record, false));
   if (!result)
-    return results.length > 0 ? undefined : cancellation(latest, false);
+    return results.length > 0
+      ? settled(results.at(-1))
+      : (cancellation(latest, false) ??
+          (owner.daemonPromptId === undefined && latest?.promptId === undefined
+            ? settled(latest)
+            : undefined));
   const uniqueOwner =
     records.filter(
       (record) =>

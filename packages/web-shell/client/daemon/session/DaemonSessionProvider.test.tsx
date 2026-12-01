@@ -18215,10 +18215,24 @@ describe('DaemonSessionProvider', () => {
       notices = [];
     });
 
+    it('requires explicit automatic recovery eligibility from the daemon', async () => {
+      const { continued } = setup({
+        kind: 'interrupted_prompt',
+        canContinue: true,
+      });
+      await renderWithProvider(<Harness />, {
+        autoConnect: true,
+        sessionId: 'session-1',
+        autoContinueInterruptedTurn: true,
+      });
+      expect(continued).not.toHaveBeenCalled();
+    });
+
     it('continues an interrupted prompt once, without a user click', async () => {
       const { session, continued } = setup({
         kind: 'interrupted_prompt',
         canContinue: true,
+        canAutoContinue: true,
       });
 
       await renderWithProvider(<Harness />, {
@@ -18247,6 +18261,7 @@ describe('DaemonSessionProvider', () => {
       const { session, continued } = setup({
         kind: 'interrupted_prompt',
         canContinue: true,
+        canAutoContinue: true,
       });
       continued.mockRejectedValueOnce(
         new Error('Session has no resumable interrupted turn'),
@@ -18269,6 +18284,7 @@ describe('DaemonSessionProvider', () => {
       const { continued } = setup({
         kind: 'interrupted_turn',
         canContinue: true,
+        canAutoContinue: true,
       });
 
       await renderWithProvider(<Harness />, {
@@ -18285,6 +18301,7 @@ describe('DaemonSessionProvider', () => {
       const { continued } = setup({
         kind: 'interrupted_prompt',
         canContinue: true,
+        canAutoContinue: true,
         cancellationConfirmationId: 'confirm-1',
       });
 
@@ -18315,6 +18332,7 @@ describe('DaemonSessionProvider', () => {
       const { continued } = setup({
         kind: 'interrupted_prompt',
         canContinue: true,
+        canAutoContinue: true,
       });
 
       await renderWithProvider(<Harness />, {
@@ -18336,7 +18354,11 @@ describe('DaemonSessionProvider', () => {
         (call) =>
           call === 1
             ? { kind: 'clean', canContinue: false }
-            : { kind: 'interrupted_prompt', canContinue: true },
+            : {
+                kind: 'interrupted_prompt',
+                canContinue: true,
+                canAutoContinue: true,
+              },
         {
           async *events(opts) {
             yield {
@@ -18381,7 +18403,11 @@ describe('DaemonSessionProvider', () => {
       // before the action's own refusal would leave the turn unresumable.
       const finish = createDeferred<void>();
       const { continued } = setup(
-        { kind: 'interrupted_prompt', canContinue: true },
+        {
+          kind: 'interrupted_prompt',
+          canContinue: true,
+          canAutoContinue: true,
+        },
         {
           async *events(opts) {
             await finish.promise;
@@ -18417,7 +18443,11 @@ describe('DaemonSessionProvider', () => {
         (call) =>
           call === 1
             ? { kind: 'clean', canContinue: false }
-            : { kind: 'interrupted_prompt', canContinue: true },
+            : {
+                kind: 'interrupted_prompt',
+                canContinue: true,
+                canAutoContinue: true,
+              },
         {
           events(opts) {
             subscription += 1;
