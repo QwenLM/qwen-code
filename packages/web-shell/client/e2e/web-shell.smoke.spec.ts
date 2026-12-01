@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import {
   expect,
   test,
@@ -288,7 +289,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('Medium');
@@ -298,7 +299,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(medium).toBeDisabled();
@@ -313,7 +314,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Extra High');
@@ -361,7 +362,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
 
   await page.keyboard.press('Escape');
@@ -376,7 +377,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(modelButton).toContainText('Low');
 });
@@ -553,7 +554,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await daemon.sendEvent(
@@ -675,7 +676,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -799,7 +800,7 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -950,7 +951,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(modelButton).toContainText('Thinking Off');
@@ -960,7 +961,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Thinking');
@@ -1028,7 +1029,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -1247,6 +1248,47 @@ test('pastes long plain text as editable composer content @smoke', async ({
   );
 });
 
+test('allows drafting while session history loads and sends after replay @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  const loadPath = `/session/${encodeURIComponent(scenario.sessionId)}/load`;
+  const loadGate = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === loadPath,
+    async (route) => {
+      await loadGate.promise;
+      await route.fallback();
+    },
+  );
+  const loadStarted = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === loadPath,
+  );
+  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+  await loadStarted;
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const send = page.locator('[data-web-shell-composer-submit]');
+  const draft = 'Draft written while history is loading';
+  await expect(editor).toBeEditable();
+  await fillComposer(page, draft);
+  await expect(send).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(editor).toHaveText(draft);
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  loadGate.resolve();
+  await completeReplay(page, daemon, scenario.sessionId);
+  await expect(editor).toHaveText(draft);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const request = firstRequest(daemon.promptRequests());
+  expect(request.path).toBe(`/session/${scenario.sessionId}/prompt`);
+  expectPromptBodyToContainText(requestBodyRecord(request), draft);
+});
+
 test('keeps later SSE connections alive when an earlier one is cancelled @smoke', async ({
   page,
 }, testInfo) => {
@@ -1337,6 +1379,9 @@ for (const width of [1280, 375]) {
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 800 });
+    await page.addInitScript(() => {
+      localStorage.setItem('qwen-code-web-shell-theme', 'light');
+    });
     const scenario = createWebShellDaemonScenario({
       events: [
         {
@@ -1396,22 +1441,19 @@ for (const width of [1280, 375]) {
     });
     const trigger = panel.getByRole('button', { name: 'Approval options' });
     await expect(panel.locator('[data-option-id]')).toHaveCount(2);
-    await expect(reject).toHaveCSS('border-top-style', 'solid');
-    await expect(allow).toHaveCSS(
-      'background-color',
-      await trigger.evaluate(
-        (element) => getComputedStyle(element).backgroundColor,
-      ),
-    );
-    expect(
-      await reject.evaluate(
-        (element) => getComputedStyle(element).backgroundColor,
-      ),
-    ).not.toBe(
-      await allow.evaluate(
-        (element) => getComputedStyle(element).backgroundColor,
-      ),
-    );
+    // Reproduce the embedded cascade with preflight after the component CSS.
+    await page.addStyleTag({
+      path: fileURLToPath(new URL('../styles/preflight.css', import.meta.url)),
+    });
+    await expect(reject).toHaveCSS('border-top-width', '1px');
+    await expect(reject).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(reject).toHaveCSS('padding', '6px 12px');
+    for (const button of [allow, trigger]) {
+      await expect(button).toHaveCSS('background-color', 'rgb(21, 21, 23)');
+      await expect(button).toHaveCSS('color', 'rgb(250, 250, 250)');
+    }
+    await expect(allow).toHaveCSS('padding', '6px 12px');
+    await expect(trigger).toHaveCSS('padding', '6px 8px');
     const rejectBox = (await reject.boundingBox())!;
     const allowBox = (await allow.boundingBox())!;
     const triggerBox = (await trigger.boundingBox())!;

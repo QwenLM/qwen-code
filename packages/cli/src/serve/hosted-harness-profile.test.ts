@@ -3,8 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { describe, expect, it } from 'vitest';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  hostedHarnessMaxSessions,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 
 const options = {
   port: 0,
@@ -35,7 +38,7 @@ describe('Hosted Harness profile', () => {
     ).not.toThrow();
   });
 
-  it('pins the private store only with an authenticated Hosted Broker', () => {
+  it('accepts the Hosted Broker credential pair', () => {
     const privateOptions = {
       ...options,
       profile: 'hosted-harness' as const,
@@ -44,36 +47,8 @@ describe('Hosted Harness profile', () => {
       hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
       managedRuntimeBrokerUrl: 'http://127.0.0.1:8080',
       managedRuntimeBrokerToken: 'broker-secret',
-      hostedCsiSessionStoreUrl: 'http://127.0.0.1:8081',
     };
     expect(() => validateHostedHarnessProfile(privateOptions)).not.toThrow();
-    for (const url of [
-      'http://store.example/v1',
-      'https://u:p@store.example/v1',
-      'https://store.example/v1?q=1',
-      'https://store.example/v1#f',
-      'file:///store',
-    ]) {
-      expect(() =>
-        validateHostedHarnessProfile({
-          ...privateOptions,
-          hostedCsiSessionStoreUrl: url,
-        }),
-      ).toThrow();
-    }
-    expect(() =>
-      validateHostedHarnessProfile({
-        ...privateOptions,
-        managedRuntimeBrokerUrl: undefined,
-        managedRuntimeBrokerToken: undefined,
-      }),
-    ).toThrow('requires the original Runtime Broker');
-    expect(() =>
-      validateHostedHarnessProfile({
-        ...options,
-        hostedCsiSessionStoreUrl: privateOptions.hostedCsiSessionStoreUrl,
-      }),
-    ).toThrow('require --profile hosted-harness');
   });
 
   it.each([
@@ -117,6 +92,63 @@ describe('Hosted Harness profile', () => {
     expect(() =>
       validateHostedHarnessProfile({ ...options, ...option }),
     ).toThrow('not implemented');
+  });
+
+  describe('work pull', () => {
+    const hosted = {
+      ...options,
+      profile: 'hosted-harness' as const,
+      token: 'harness-secret',
+      serveWebShell: false,
+      hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+    };
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('accepts a pool member with a work URL', () => {
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_URL', 'http://127.0.0.1:8081');
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+    });
+
+    it.each([
+      {
+        url: 'http://127.0.0.1:8081',
+        error: 'requires QWEN_HOSTED_HARNESS_INSTANCE_ID',
+      },
+      {
+        url: 'http://managed-agent.internal',
+        instanceId: 'pod-a',
+        error: 'HTTPS outside the loopback interface',
+      },
+      {
+        url: 'http://127.0.0.1:8081',
+        instanceId: 'pod-a',
+        tlsCert: 'cert.pem',
+        error: 'does not support TLS',
+      },
+    ])('rejects $error', ({ url, instanceId, tlsCert, error }) => {
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_URL', url);
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', instanceId);
+      expect(() =>
+        validateHostedHarnessProfile({ ...hosted, tlsCert }),
+      ).toThrow(error);
+    });
+
+    it('accepts a positive resident Session limit', () => {
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', '200');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxSessions()).toBe(200);
+    });
+
+    it.each(['', '0', '-1', '1.5', '01', 'ten', '1000000000'])(
+      'rejects the resident Session limit %j',
+      (value) => {
+        vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', value);
+        expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+          'QWEN_HOSTED_HARNESS_MAX_SESSIONS must be a positive integer',
+        );
+      },
+    );
   });
 
   it('rejects broker options outside hosted mode', () => {
