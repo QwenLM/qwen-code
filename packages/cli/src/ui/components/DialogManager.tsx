@@ -8,7 +8,6 @@ import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { IdeIntegrationNudge } from '../IdeIntegrationNudge.js';
 import { CommandFormatMigrationNudge } from '../CommandFormatMigrationNudge.js';
-import { LoopDetectionConfirmation } from './LoopDetectionConfirmation.js';
 import { FolderTrustDialog } from './FolderTrustDialog.js';
 import { MCPServerApprovalDialog } from './mcp/MCPServerApprovalDialog.js';
 import { ProjectHooksApprovalDialog } from './hooks/ProjectHooksApprovalDialog.js';
@@ -178,14 +177,6 @@ export const DialogManager = ({
       />
     );
   }
-  if (uiState.loopDetectionConfirmationRequest) {
-    return (
-      <LoopDetectionConfirmation
-        cause={uiState.loopDetectionConfirmationRequest.cause}
-        onComplete={uiState.loopDetectionConfirmationRequest.onComplete}
-      />
-    );
-  }
   if (uiState.confirmationRequest) {
     return (
       <ConsentPrompt
@@ -193,7 +184,11 @@ export const DialogManager = ({
         onConfirm={uiState.confirmationRequest.onConfirm}
         dismissOnEscape
         terminalWidth={terminalWidth}
-        availableTerminalHeight={constrainedDialogHeight}
+        availableTerminalHeight={
+          uiState.confirmationRequest.allowHistoryScroll
+            ? undefined
+            : constrainedDialogHeight
+        }
       />
     );
   }

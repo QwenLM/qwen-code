@@ -56,6 +56,7 @@ import { SkillTool } from '../tools/skill.js';
 import { captureFixedPolicyHookStopReporter } from '../omni/policy/fixed-policy-hook-stop.js';
 import { StructuredToolError } from '../tools/priorReadEnforcement.js';
 import { ToolNames, ToolNamesMigration } from '../tools/tool-names.js';
+import { SyntheticOutputTool } from '../tools/syntheticOutput.js';
 import { ExitPlanModeTool } from '../tools/exitPlanMode.js';
 import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
@@ -11828,6 +11829,129 @@ describe('CoreToolScheduler telemetry spans', () => {
     return { scheduler, onAllToolCallsComplete, onToolCallsUpdate, ensureTool };
   }
 
+  describe('parallel PreToolUse preparation', () => {
+    function prepareHooks(callIds: string[]) {
+      const started: string[] = [];
+      const responses = new Map(
+        callIds.map((id) => [id, deferred<HookExecutionResponse>()]),
+      );
+      const reply = (id: string, output: Record<string, unknown> = {}) => {
+        responses.get(id)!.resolve(hookResponse(id, output));
+      };
+      const hooks = hookBus((request) => {
+        const id = request.input?.['tool_call_id'];
+        if (request.eventName !== 'PreToolUse' || typeof id !== 'string')
+          return hookResponse('other', {});
+        started.push(id);
+        return responses.get(id)!.promise;
+      });
+      return { hooks, started, reply };
+    }
+
+    const read = (id: string) =>
+      toolRequest(id, ToolNames.READ_FILE, {}, 'parallel-hooks');
+
+    it('bounds parallel hooks and preserves call order across an exclusive tool', async () => {
+      vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+      const ids = ['read-a', 'read-b', 'read-c', 'shell', 'read-d'];
+      const { hooks, started, reply } = prepareHooks(ids);
+      const { scheduler, onAllToolCallsComplete } = buildScheduler({
+        hooks,
+        tools: [
+          new MockTool({ name: ToolNames.READ_FILE, kind: Kind.Read }),
+          new MockTool({ name: ToolNames.SHELL, kind: Kind.Execute }),
+        ],
+      });
+      const schedule = scheduler.schedule(
+        [
+          read('read-a'),
+          read('read-b'),
+          read('read-c'),
+          toolRequest(
+            'shell',
+            ToolNames.SHELL,
+            { command: 'pwd' },
+            'parallel-hooks',
+          ),
+          read('read-d'),
+        ],
+        new AbortController().signal,
+      );
+
+      try {
+        await vi.waitFor(() => expect(started).toEqual(['read-a', 'read-b']));
+        reply('read-b', { continue: false, stopReason: 'stop after tools' });
+        reply('read-a', {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            additionalContext: 'context for read-a',
+          },
+        });
+        await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 3)));
+        reply('read-c', { decision: 'deny', reason: 'decline read-c' });
+        await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 4)));
+        reply('shell');
+        await vi.waitFor(() => expect(started).toEqual(ids));
+        reply('read-d');
+        await schedule;
+        const calls = await settledLastBatch(onAllToolCallsComplete);
+        expect(calls.map(({ request }) => request.callId)).toEqual(ids);
+        expect(calls.map(({ status }) => status)).toEqual([
+          'success',
+          'error',
+          'error',
+          'success',
+          'success',
+        ]);
+        expect(partsJson(calls[0])).toContain('context for read-a');
+        expect(partsJson(calls[4])).not.toContain('context for read-a');
+        expectStatus(calls[1], 'error');
+        expect(calls[1].response.hookStopReason).toBe('stop after tools');
+        expectStatus(calls[2], 'error');
+        expect(calls[2].response.executionStatus).toBe('not_started');
+      } finally {
+        for (const id of ids) reply(id);
+        vi.unstubAllEnvs();
+        await schedule;
+      }
+    });
+
+    it('stops dispatching queued hooks when parallel preparation is cancelled', async () => {
+      vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+      const ids = ['read-a', 'read-b', 'read-c'];
+      const { hooks, started, reply } = prepareHooks(ids);
+      const execute = vi.fn().mockResolvedValue(textResult('unexpected read'));
+      const { scheduler, onAllToolCallsComplete } = buildScheduler({
+        hooks,
+        tools: [
+          new MockTool({ name: ToolNames.READ_FILE, kind: Kind.Read, execute }),
+        ],
+      });
+      const controller = new AbortController();
+      const schedule = scheduler.schedule(ids.map(read), controller.signal);
+
+      try {
+        await vi.waitFor(() => expect(started).toEqual(['read-a', 'read-b']));
+        controller.abort();
+        reply('read-a');
+        reply('read-b');
+        await schedule;
+        const calls = await settledLastBatch(onAllToolCallsComplete);
+        expect(started).toEqual(['read-a', 'read-b']);
+        expect(execute).not.toHaveBeenCalled();
+        expect(calls.map(({ request }) => request.callId)).toEqual(ids);
+        for (const call of calls) {
+          expectStatus(call, 'cancelled');
+          expect(call.response.executionStatus).toBe('not_started');
+        }
+      } finally {
+        for (const id of ids) reply(id);
+        vi.unstubAllEnvs();
+        await schedule;
+      }
+    });
+  });
+
   type RunSingleToolOptions = SpanSchedulerOptions & {
     abortController?: AbortController;
     throwSpanSetAttribute?: boolean;
@@ -16568,6 +16692,30 @@ describe('CoreToolScheduler validation retry loop detection', () => {
     expect(await send(invalid('c2'))).not.toContain(RETRY_LOOP_STOP_DIRECTIVE);
     // Turn 3: same bad params — should trigger directive
     expect(await send(invalid('c3'))).toContain(RETRY_LOOP_STOP_DIRECTIVE);
+  });
+
+  it('counts malformed structured output retries across different payloads', async () => {
+    const send = createRetryScheduler([
+      new SyntheticOutputTool({
+        type: 'object',
+        properties: { docs: { type: 'object' } },
+      }),
+    ]);
+    const malformed = (id: string, field: string) =>
+      makeRequest(id, ToolNames.STRUCTURED_OUTPUT, {
+        docs: `{"${field}":1,}`,
+      });
+
+    const first = await send(malformed('c1', 'private_first'));
+    expect(first).toContain('not valid JSON at position');
+    expect(first).not.toContain('private_first');
+    expect(first).not.toContain(RETRY_LOOP_STOP_DIRECTIVE);
+    expect(await send(malformed('c2', 'private_second'))).not.toContain(
+      RETRY_LOOP_STOP_DIRECTIVE,
+    );
+    expect(await send(malformed('c3', 'private_third'))).toContain(
+      RETRY_LOOP_STOP_DIRECTIVE,
+    );
   });
 
   it.each([

@@ -485,7 +485,6 @@ const createUIState = (overrides: Partial<UIState> = {}): UIState =>
     providerUpdateRequest: undefined,
     settingInputRequests: [],
     pluginChoiceRequests: [],
-    loopDetectionConfirmationRequest: null,
     memoryFileCount: 0,
     streamingState: {} as UIState['streamingState'],
     initError: null,

@@ -61,7 +61,8 @@ public final class WorkspaceExecutionProfile {
 
     /** The capability digests a registered external Workspace placement admits. */
     public static boolean admitsExternalWorkspaceDigest(String digest) {
-        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest);
+        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
     /** Whether Workspace execution may run under this Runtime isolation class. */
@@ -95,9 +96,20 @@ public final class WorkspaceExecutionProfile {
                         .equals(request.getProvisionerKind())
                 && request.isManagedContext()
                 && admitsExternalWorkspaceDigest(request.getScope().getCapabilityDigest())
-                && admitsIsolationClass(request.getScope().getIsolationClass())
-                && request.getIsolationKey() != null && !request.getIsolationKey().trim().isEmpty()
+                && (("session".equals(request.getScope().getIsolationClass())
+                        && request.getIsolationKey() != null
+                        && !request.getIsolationKey().trim().isEmpty())
+                        || ("workspace".equals(request.getScope().getIsolationClass())
+                                && request.getIsolationKey() == null
+                                && !isExternalShell(request.getScope().getCapabilityDigest())))
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
+    }
+
+    /** Full extension execution on registered external storage; not execution authority. */
+    public static boolean isExternalWorkspaceExecutionRequest(RuntimeProvisionRequest request) {
+        return isExternalWorkspaceRequest(request)
+                && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                        .equals(request.getScope().getCapabilityDigest());
     }
 
     /**
