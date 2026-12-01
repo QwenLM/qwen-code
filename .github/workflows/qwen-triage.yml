@@ -5488,6 +5488,7 @@ jobs:
           #    Recreate it empty (prepare.log is re-copied below only if it is
           #    a non-symlink regular file, staged in a root-only 0700 dir).
           prepare_keep_dir="$(mktemp -d /tmp/qwen-prepare-keep.XXXXXX)"
+          trap 'rm -rf "${prepare_keep_dir:-}" 2>/dev/null || true' EXIT
           chmod 700 "$prepare_keep_dir"
           if [ ! -L "$RUNNER_TEMP/verify-results" ] && [ -d "$RUNNER_TEMP/verify-results" ] && [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
             cp -- "$RUNNER_TEMP/verify-results/prepare.log" "$prepare_keep_dir/prepare.log.keep"
@@ -5498,6 +5499,7 @@ jobs:
             mv -- "$prepare_keep_dir/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
           fi
           rm -rf "$prepare_keep_dir"
+          trap - EXIT
 
           # Bypass the runner proxy before launching qwen: the proxy cuts the
           # SSE stream to the model host, and qwen reads HTTP(S)_PROXY directly

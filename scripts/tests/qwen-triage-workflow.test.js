@@ -11936,6 +11936,7 @@ describe('qwen-triage verify round-3 hardening', () => {
           ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
           CUSTOM_SECRET: 'custom-must-not-leak',
           HTTP_PROXY: 'http://127.0.0.1:8888',
+          COREPACK_HOME: '/tmp/pinned-corepack-home',
         },
         readExtra: () => ({
           installEnv: readFileSync(installEnvDump, 'utf8'),
@@ -11951,7 +11952,12 @@ describe('qwen-triage verify round-3 hardening', () => {
       expect(dumped).not.toContain('GITHUB_OUTPUT=');
       expect(dumped).not.toContain('GITHUB_ENV=');
       expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      expect(dumped).toContain('COREPACK_HOME=/tmp/pinned-corepack-home');
       expect(dumped).toContain('HOME=/home/node');
+      expect(dumped).toContain('USER=node');
+      expect(dumped).toContain('CI=true');
+      expect(dumped).toContain('LANG=');
+      expect(dumped).toContain('PATH=');
     }
     expect(res.installEnv).toContain('QWEN_SKIP_PREPARE=1');
     expect(res.buildEnv).not.toContain('QWEN_SKIP_PREPARE=1');
@@ -15788,6 +15794,47 @@ describe('qwen-triage verify post-install trust boundary hardening', () => {
       expect(
         readFileSync(join(rtReg, 'verify-results', 'prepare.log'), 'utf8'),
       ).toBe('genuine build log\n');
+
+      // Case 3 (N1 / M12): early EXIT trap in start_openai_proxy prologue removes
+      // OPENAI_PROXY_DIR when setup fails before the second trap is registered.
+      const prologueMatch = proxyFn.match(
+        /(proxy_dir="\$\(mktemp -d \/tmp\/qwen-openai-proxy\.XXXXXX\)"[\s\S]*?proxy_script="\$\{proxy_dir\}\/qwen-openai-proxy\.js")/,
+      );
+      expect(prologueMatch).not.toBeNull();
+      const prologueSnippet = [
+        prologueMatch[1].replace(/^ {12}/gm, ''),
+        'printf "%s\\n" "$OPENAI_PROXY_DIR"',
+        'exit 42',
+      ].join('\n');
+      const earlyFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', prologueSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(earlyFailRes.status).toBe(42);
+      const createdProxyDir = earlyFailRes.stdout.trim();
+      expect(createdProxyDir).toMatch(/^\/tmp\/qwen-openai-proxy\./);
+      expect(existsSync(createdProxyDir)).toBe(false);
+
+      // Case 4 (N2): prepare_keep_dir EXIT trap removes the staging dir on mid-block failure.
+      const keepPrologueMatch = runStep.match(
+        /(prepare_keep_dir="\$\(mktemp -d \/tmp\/qwen-prepare-keep\.XXXXXX\)"[\s\S]*?chmod 700 "\$prepare_keep_dir")/,
+      );
+      expect(keepPrologueMatch).not.toBeNull();
+      const keepFailSnippet = [
+        keepPrologueMatch[1].replace(/^ {10}/gm, ''),
+        'printf "%s\\n" "$prepare_keep_dir"',
+        'exit 43',
+      ].join('\n');
+      const keepFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepFailSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(keepFailRes.status).toBe(43);
+      const createdKeepDir = keepFailRes.stdout.trim();
+      expect(createdKeepDir).toMatch(/^\/tmp\/qwen-prepare-keep\./);
+      expect(existsSync(createdKeepDir)).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
