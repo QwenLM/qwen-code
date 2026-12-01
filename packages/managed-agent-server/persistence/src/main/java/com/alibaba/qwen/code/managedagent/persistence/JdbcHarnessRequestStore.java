@@ -157,10 +157,10 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         return deleted;
     }
 
-    /** A takeover expires the older holders' items under the placement lock it already holds. */
-    static void expireOlderEpochs(JdbcTemplate jdbc, String tenant, String session, long epoch) {
+    /** Expires revoked holders' items under the placement lock already held by the caller. */
+    static void expireThroughEpoch(JdbcTemplate jdbc, String tenant, String session, long epoch) {
         jdbc.update("UPDATE ma_harness_request SET state = 'EXPIRED', gmt_modified = " + NOW
-                + " WHERE tenant_id = ? AND session_id = ? AND placement_epoch < ?"
+                + " WHERE tenant_id = ? AND session_id = ? AND placement_epoch <= ?"
                 + " AND (state = 'PENDING' OR state = 'DELIVERED')", tenant, session, epoch);
     }
 

@@ -90,10 +90,19 @@ const jobs = [
   // aborts with "not uptodate; will not remove from working tree" and leaves
   // no .github/ behind. Run 43010833061 lost the sandbox:docker leg at the very
   // next step, which could not resolve .github/actions/self-hosted-node.
-  ...['build', 'e2e-test-linux'].map((name) => ['e2e', name]),
-  ...['test', 'flyway-migrations', 'mysql-integration', 'daemon-e2e'].map(
-    (name) => ['sdk-java', name],
-  ),
+  ...['build', 'e2e-test-linux', 'e2e-interactive-opentui'].map((name) => [
+    'e2e',
+    name,
+  ]),
+  ['qwen-pr-safety-precheck', 'precheck', true],
+  ...[
+    'test',
+    'flyway-migrations',
+    'mysql-integration',
+    'daemon-e2e',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
+  ].map((name) => ['sdk-java', name]),
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',
     name,

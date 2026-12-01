@@ -152,6 +152,25 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aQueuedNegotiationIsAnsweredByTheDocumentAPollRecordsWhileItWaits() throws Exception {
+        var capabilities = HttpRequest.newBuilder(BASE.resolve("/capabilities"))
+                .timeout(Duration.ofSeconds(5)).GET().build();
+        var pending = channel.forSession(SESSION,
+                () -> channel.sendAsync(capabilities, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        // The holder's poll reaches this instance and records its document, but cannot deliver the item yet.
+        polled.set(bytes("{\"v\":1}"));
+
+        HttpResponse<String> response = pending.get(2, TimeUnit.SECONDS);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo("{\"v\":1}");
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id).state()).isEqualTo(State.EXPIRED);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
     void refusesStreamsAndSessionsThisHolderDoesNotHold() {
         var stream = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events"))
                 .header("Accept", "text/event-stream").GET().build();

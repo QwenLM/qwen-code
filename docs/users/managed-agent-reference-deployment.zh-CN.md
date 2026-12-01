@@ -149,26 +149,26 @@ curl --fail http://127.0.0.1:8080/actuator/health
 
 ### 运行第一个 Session
 
-使用默认的 loopback 监听时，API 从 `X-Qwen-Tenant-Id` 请求头读取租户。创建一个 Session，让它的第一个 Turn 向模型提问：
+使用默认的 loopback 监听时，API 从 `X-Qwen-Tenant-Id` 请求头读取租户。未绑定 Session（创建时不指定 Workspace）属于 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` 所指定请求头中的 actor，缺少 `X-Qwen-Actor-Id` 时创建返回 `401 actor_required`；`server.env.example` 中该设置为空，使用 systemd 布局时请在 `server.env` 中配置。创建一个 Session，让它的第一个 Turn 向模型提问：
 
 ```bash
 key="first-session-$(date +%s)"
 curl --fail -X POST http://127.0.0.1:8080/v1/agents/sessions \
-  -H 'X-Qwen-Tenant-Id: default' -H 'Content-Type: application/json' \
+  -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $key" \
   -d '{"agent_id":"qwen-code","input":[{"type":"input_text","text":"Say hello."}]}'
 ```
 
-`Idempotency-Key` 请求头是必需的。每次检查都用一个新 key，只在重试同一个请求时才重复使用它：同一个 key 会返回同一个 Session，而不会再创建一个，因此之后的检查若沿用旧 key，只会重放旧 Session 及其旧结果。响应中包含 Session 的 `id`。从 `after=0` 开始读取它的事件：
+`Idempotency-Key` 请求头是必需的。每次检查都用一个新 key，只在重试同一个请求时才重复使用它：同一个 key 会返回同一个 Session，而不会再创建一个，因此之后的检查若沿用旧 key，只会重放旧 Session 及其旧结果。该 Session 只对创建它的 actor 可读、可列出、可重放；其他 actor 用同一个 key 会得到 `404 session_not_found`。响应中包含 Session 的 `id`。从 `after=0` 开始读取它的事件：
 
 ```bash
-curl --fail -H 'X-Qwen-Tenant-Id: default' \
+curl --fail -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' \
   'http://127.0.0.1:8080/v1/agents/sessions/<id>/events?after=<after>&limit=100'
 ```
 
 每页最多返回 `limit` 个事件，按 `sequence` 排序。把 `after` 设为最后收到的事件的 `sequence`，页面为空时保持不变，然后继续轮询，直到出现 `"terminal": true` 的事件。
 
-成功的 Turn 以 `turn.completed` 结束，模型的回复在它之前的 `item.output_text.delta` 事件的 `text` 中。如果终结事件是 `turn.failed`，或者在 Turn 期限内一直没有终结事件，问题出在 Harness 或模型，Harness 日志会给出原因。这个 Session 是部署成功的第一个证明；每次升级后都再做一次，systemd 布局下的 `verify --turn` 做的就是这件事。
+成功的 Turn 以 `turn.completed` 结束，模型的回复在它之前的 `item.output_text.delta` 事件的 `text` 中。如果终结事件是 `turn.failed`，或者在 Turn 期限内一直没有终结事件，问题出在 Harness 或模型，Harness 日志会给出原因。每次升级后都重复这个验证。systemd 布局使用开放认证时，运行 `verify --tenant <tenant> --actor <id> --turn`。使用签名认证时，通过入口执行这个验证。
 
 ### systemd
 
@@ -218,7 +218,8 @@ bin/qwen-managed-agent-upgrade backup --to /var/backups/qwen-managed-agent/<date
 bin/qwen-managed-agent-upgrade install --backup /var/backups/qwen-managed-agent/<date>
 # 执行 check 打印的人工步骤，例如为 Harness 安装 Qwen Code。
 bin/qwen-managed-agent-upgrade start
-bin/qwen-managed-agent-upgrade verify --tenant <tenant> --turn
+# 开放认证下必须指定 actor：缺少 --actor 时 --turn 会被拒绝。
+bin/qwen-managed-agent-upgrade verify --tenant <tenant> --actor <id> --turn
 # 恢复入口流量。
 ```
 
@@ -231,7 +232,7 @@ bin/qwen-managed-agent-upgrade verify --tenant <tenant> --turn
 - `install --backup <目录>` 拒绝其他版本的备份、内容有变化的备份文件、控制面在备份之后又启动过的备份，以及所导出的数据库与 unit 的 `SPRING_DATASOURCE_URL` 不同的备份。它把新版本复制到 `<分发路径>-releases/<version>`，例如 `/opt/qwen-managed-agent-releases/<version>`（用 `--releases` 指定其他目录，并在每个阶段都传同一个），把已安装版本 `config/` 中的运维文件连同属主和权限复制过去，再用一次 rename 把分发路径指向新版本。副本中属于版本自身的文件（即 `SHA256SUMS` 列出的文件）会设为所有账号可读，所以即使解压时用了严格的 umask，服务账号也能运行该版本。第一次运行会把已安装的目录移到 `<releases>/<旧版本>`，并在原位置放一个链接，因此 unit 中的路径不变。旧版本保留在原处。已存在的 `<releases>/<version>`（例如直接解压到那里的发行包）只有在其 `SHA256SUMS` 与新分发产物相同、且文件与之相符时才会被使用，其中列出的文件同样会设为所有账号可读；复制失败时会删除复制出的内容。如果第一次运行在两次 rename 之间崩溃，分发路径会缺失，旁边留下 `<分发路径>.upgrade-<后缀>`；此后每个阶段都会给出完成安装所需的 `mv -T` 命令。在其他步骤被杀掉的 install，可能在版本目录里留下部分副本 `.<version>.partial-<后缀>`，在分发路径旁留下 `<分发路径>.upgrade-<后缀>` 链接，或在新版本的 `config/` 里留下运维文件的 `.tmp-<后缀>` 副本；`layout` 行会列出它们，下一次 `install` 会删除它们。后缀是 `install` 生成的 8 位十六进制数，因此运维自己的 `<分发路径>.upgrade-backup` 之类不会被删除。版本安装完成后再次运行（例如会话中断后），`install` 会说明已经安装并提示运行 `start`。
 - `install` 之前，以及 Harness 的 Broker 配置仍需按下文第 5 步修改时，`start` 会拒绝执行。它先启动 Harness（如果之前某次 `start` 留下了正在运行的 Harness，则重启它，以读入此后修改过的内容），再以服务账号、按 unit 的环境运行 `bin/qwen-managed-agent-server --check`，通过后才启动控制面，并等待 actuator 报告健康（`--timeout`，默认 300 秒；单次探测最多等待 5 秒）。Flyway 在这次启动中迁移 schema。控制面在健康之前退出时会被停止并报告，即使 systemd 的 `Restart=on-failure` 再次运行它就能起来也是如此：迁移 schema 的这次启动中出现了退出，应先查看日志，再重新运行 `start`；超时仍未健康时控制面保持运行，请查看其日志，然后运行 `verify`，或先 `stop` 再重新 `start`。
   - `start` 和 `verify` 以同样的方式确定 Harness、控制面及其健康端点的位置，因此在 `server.env` 看不到的地方设置的端口或地址也会生效：配置文件、命令行或 `SPRING_APPLICATION_JSON`。Harness 的位置由 `qwen.managed-agent.harness.base-url` 决定。控制面的位置由 `server.port`、`server.address` 和 `server.ssl` 决定，通配地址经回环接口访问；健康端点遵循 Spring Boot 的 management 设置：单独设置的 `management.server.port` 会把它移到该端口，绑定 `management.server.address`，并位于 `management.server.base-path` 之下。`--server-url <url>` 可改为指定控制面的地址，例如位于代理之后，此时健康端点为 `<url>/actuator/health`。每个阶段只检查自己会拨号的 URL：两个阶段都会探测健康端点，auth mode 为 `open`、且给了 `--actor` 时服务端配置了可信 actor header，`verify --tenant` 还会读取 API。端口为 0 或负数时没有可等待的 URL，因此该阶段会拒绝执行，直到用 `--server-url` 指定一个；`fetch` 拒绝拨号的 URL 同样会被拒绝：带 zone 的 IPv6 链路本地地址、Fetch 标准屏蔽的端口（例如 6000），以及不以 `http://` 或 `https://` 开头、带用户名或密码（拒绝提示中最后一个 `@` 之前显示为 `***`）、带 query 或 fragment（拼接在后面的路径会落进去）、或带有其他 `@`（可能是以数字开头的密码的剩余部分；路径中的 `@` 请写作 `%40`）的 `--server-url`，`check` 也以同样方式判定 `--server-url`；同理，`start` 也会拒绝不是 `http` 或 `https` 的 Harness URL；Harness 已启用时，还会拒绝服务端 Harness 连接器不接受的取值，即不是带主机名的 `http` 或 `https` URL，或带凭据、query 或 fragment 的 URL；判定方式与服务端用 `java.net.URI` 读取时一致，所以带下划线的主机名同样会被拒绝；无法解析配置时，`start` 只接受朴素的 `http` 或 `https` URL：主机要让 `java.net.URI` 和 `fetch` 读出同一个结果，端口不超过五位数字，路径只含 URI 字符，其余交给 preflight 判定。健康端点没有报告 UP 时，`start` 和 `verify` 会给出它最后一次的应答；证书不受本机信任时，运行命令时用 `NODE_EXTRA_CA_CERTS` 指向其 CA。无法解析配置，或者 unit 给 launcher 传了参数时，它们使用 `server.env` 中给出的 URL，并打印一行说明。
-- `verify` 以同样方式运行 `--check --online` 并读取 actuator，最多等待 `--timeout`（默认 300 秒）让它应答。指定 `--tenant <id>` 时，它在 `--turn` 创建 Session 之前读取该租户最近的 Session 及其 Item；`--turn` 会创建一个 Session 并等待一个 Turn 完成，这会调用模型，轮询遇到 `5xx` 应答或连接中断时会继续；跳过 Session 读取时，`turn` 行会说明这一点。任何请求都不会超过 `--timeout`。不带 actor 的请求只能列出 Workspace 之外的 Session；`--actor <id>` 通过 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` 指定的请求头带上一个 actor。`verify` 按 `backup` 读取 Runtime 状态目录的方式读取认证模式；使用签名认证时两项读取都跳过，请通过入口读取 Session。
+- `verify` 运行 `--check --online` 并探测 actuator，最多等待 `--timeout`（默认 300 秒）。开放认证下，`--tenant <id>` 会读取最近一个可见的 Session 及其 Item。使用 `--turn` 时，必须提供 `--actor <id>`，且服务端须配置 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER`。命令会创建 Session、调用模型并等待 Turn 终结事件，遇到 `5xx` 或连接中断时继续轮询。未提供 actor 时，只能看到存量共享的无绑定 Session。签名认证下，API 检查显示 `SKIP`，预检和健康检查照常执行。请通过入口执行签名 Turn 验证。
 
 该命令只启动和停止 unit，不会停止入口流量、安装 Qwen Code、修改环境文件或 unit 文件，也不会删除任何版本。`check` 提示 unit 模板有变化时，请在 `start` 之前把变化同步到已安装的 unit，并执行 `systemctl daemon-reload`。
 
