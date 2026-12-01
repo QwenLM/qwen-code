@@ -577,6 +577,7 @@ describe('InProcessBackend', () => {
     const agentContext = lastCoreCall(true).runtimeContext as unknown as Config;
     expect(agentContext.getWorkingDir()).toBe(agentCwd);
     expect(agentContext.getTargetDir()).toBe(agentCwd);
+    expect(agentContext.requiresAgentToolSettlement()).toBe(true);
     expect(agentContext.getToolRegistry()).toBeDefined();
 
     // This config is LONG-LIVED (the agent keeps it), so it must NOT carry the
