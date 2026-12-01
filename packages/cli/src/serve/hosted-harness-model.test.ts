@@ -24,13 +24,17 @@ import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
 import type { Content, Part } from '@google/genai';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
+import { STOP_HOOK_BLOCK_CAP_ENV } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
 import {
   HookEventName,
   type HookInput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookDispatcher } from '@qwen-code/qwen-code-core/hooks/hookEventHandler.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
-import { HostedHookRecoveryRequiredError } from './hosted-hook-session.js';
+import {
+  HostedHookRecoveryRequiredError,
+  hostedHookOccurrenceId,
+} from './hosted-hook-session.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
@@ -51,6 +55,7 @@ import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-run
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 
 const state = vi.hoisted(() => ({
+  getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -62,7 +67,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('../config/settings.js', () => ({
   loadSettings: () => ({
-    merged: {},
+    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -175,7 +180,7 @@ function hostedHooks(events: HookEventName[] = []) {
     ensureReady: vi.fn().mockResolvedValue(undefined),
     getCatalog: () => ({ hooks: events.map((eventName) => ({ eventName })) }),
     hasCompletedOccurrence,
-    wasStopBlocked: vi.fn().mockResolvedValue(false),
+    getStopContinuationOccurrences: vi.fn(async () => new Set<string>()),
     setMessagesProvider: vi.fn(),
     fire,
   } as unknown as HostedHookSession;
@@ -2946,7 +2951,9 @@ describe('Hosted Harness model boundary', () => {
       )!;
       expect(initialStop[1]).toBe('turn:model-1');
       expect(initialStop[2]).toMatchObject({ stop_hook_active: false });
-      vi.mocked(hooks.session.wasStopBlocked).mockResolvedValue(true);
+      vi.mocked(hooks.session.getStopContinuationOccurrences).mockResolvedValue(
+        new Set([hostedHookOccurrenceId(HookEventName.Stop, 'turn:model-1')]),
+      );
       hooks.fire.mockReset().mockResolvedValue(undefined);
       config([
         { type: LlmEventType.Content, value: 'recovered answer' },
@@ -2970,7 +2977,10 @@ describe('Hosted Harness model boundary', () => {
       const resumedStop = hooks.fire.mock.calls.find(
         ([event]) => event === HookEventName.Stop,
       )!;
-      expect(hooks.session.wasStopBlocked).toHaveBeenCalledWith(input.promptId);
+      expect(hooks.session.getStopContinuationOccurrences).toHaveBeenCalledWith(
+        input.promptId,
+        undefined,
+      );
       expect(resumedStop[1]).toBe('turn:model-3');
       expect(resumedStop[2]).toMatchObject({ stop_hook_active: true });
     },
@@ -3227,6 +3237,171 @@ it('ends the turn when a Stop hook returns continue: false without a block', asy
   expect(
     hooks.fire.mock.calls.filter(([event]) => event === HookEventName.Stop),
   ).toHaveLength(1);
+});
+
+it('continues the turn with a Stop hook additionalContext', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? {
+          hookSpecificOutput: {
+            hookEventName: 'Stop',
+            additionalContext: 'Run the tests before finishing.',
+          },
+        }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
+  expect(model.sendMessageStream.mock.calls[1]?.[0]).toEqual([
+    { text: 'Run the tests before finishing.' },
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true]);
+});
+
+it.each([
+  ['block', 0, undefined, [false, true]],
+  ['additionalContext', 0, undefined, [false, true]],
+  ['additionalContext', 1, 0, [true]],
+  ['additionalContext', 0, 0, [false, true]],
+] as const)(
+  'caps Stop hook %s starting at round %i with saved round %s',
+  async (kind, initialRound, savedRound, activeFlags) => {
+    const model = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const hooks = hostedHooks();
+    if (savedRound !== undefined) {
+      vi.mocked(
+        hooks.session.getStopContinuationOccurrences,
+      ).mockResolvedValueOnce(
+        new Set([
+          hostedHookOccurrenceId(
+            HookEventName.Stop,
+            `${input.promptId}:${savedRound}`,
+          ),
+        ]),
+      );
+    }
+    let stops = 0;
+    hooks.fire.mockImplementation(async (event) => {
+      if (event !== HookEventName.Stop || ++stops > 2) return undefined;
+      return kind === 'block'
+        ? { decision: 'block', reason: 'Run the tests.' }
+        : {
+            hookSpecificOutput: {
+              hookEventName: HookEventName.Stop,
+              additionalContext: 'Run the tests.',
+            },
+          };
+    });
+
+    state.getSettingsStopHookBlockingCap.mockReturnValueOnce(
+      kind === 'block' ? 3 : 2,
+    );
+    vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, kind === 'block' ? '2' : undefined);
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      initialRound,
+    }).finally(() => vi.unstubAllEnvs());
+
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(activeFlags.length);
+    expect(result).toMatchObject({
+      text: 'answer',
+      parts: [{ text: 'answer' }],
+    });
+    expect(
+      hooks.fire.mock.calls
+        .filter(([event]) => event === HookEventName.Stop)
+        .map(([, , fields]) => fields['stop_hook_active']),
+    ).toEqual(activeFlags);
+  },
+);
+
+it('propagates cancellation from a Stop hook at the continuation cap', async () => {
+  config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  const abort = new AbortController();
+  const reason = new Error('Cancelled during Stop hook.');
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop) return undefined;
+    abort.abort(reason);
+    return {
+      continue: false,
+      decision: 'block',
+      reason: 'Hook execution cancelled.',
+    };
+  });
+
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, '1');
+  await expect(
+    runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      signal: abort.signal,
+    }).finally(() => vi.unstubAllEnvs()),
+  ).rejects.toBe(reason);
+  expect(
+    hooks.fire.mock.calls.some(
+      ([event]) => event === HookEventName.MessageDisplay,
+    ),
+  ).toBe(false);
+});
+
+it('gives queued user guidance a fresh Stop hook cap', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop || (++stops !== 1 && stops !== 3))
+      return undefined;
+    return {
+      hookSpecificOutput: {
+        hookEventName: HookEventName.Stop,
+        additionalContext: 'Run the tests.',
+      },
+    };
+  });
+  const guidance = {
+    id: 'umsg_late:1',
+    text: 'follow up',
+    parts: [{ text: 'follow up' }],
+  };
+  const claim = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([guidance])
+    .mockResolvedValue([]);
+  const commit = vi.fn();
+  state.getSettingsStopHookBlockingCap.mockReturnValueOnce(2);
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, undefined);
+  await runHostedHarnessTextTurn({
+    ...input,
+    hooks: hooks.session,
+    userMessages: { claim, commit, commitAssistant: vi.fn() },
+  }).finally(() => vi.unstubAllEnvs());
+
+  expect(commit).toHaveBeenCalledWith(guidance.id, guidance.parts);
+  expect(model.requests).toEqual([
+    [{ text: 'hello' }],
+    [{ text: 'Run the tests.' }],
+    guidance.parts,
+    [{ text: 'Run the tests.' }],
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true, false, true]);
 });
 
 describe('Hosted Harness resume and retraction', () => {

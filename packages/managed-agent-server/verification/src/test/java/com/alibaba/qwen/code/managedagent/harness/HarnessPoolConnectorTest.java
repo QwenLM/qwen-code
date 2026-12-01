@@ -25,13 +25,22 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -40,7 +49,9 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -857,7 +868,7 @@ class HarnessPoolConnectorTest {
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
             if (enabled) {
-                pool.enableWorkPull();
+                pool.enableWorkPull(false);
             }
             pool.onClaimDemand(demands::incrementAndGet);
             pool.refresh();
@@ -896,7 +907,7 @@ class HarnessPoolConnectorTest {
         try (var pool = new HarnessPoolConnector(settings(), placements,
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             pool.refresh();
             assertThat(pool.acceptsWorkPullClaims("a", released.bootId())).isFalse();
             assertThat(pool.acceptsWorkPullReoffers("a", released.bootId())).isTrue();
@@ -926,7 +937,7 @@ class HarnessPoolConnectorTest {
             pool.refresh();
             assertThat(pool.acceptsWorkPullClaims("a", boot)).isFalse();
             assertThat(pool.acceptsWorkPullReoffers("a", boot)).isFalse();
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             assertThat(pool.acceptsWorkPullClaims("a", boot)).isTrue();
             assertThat(pool.acceptsWorkPullReoffers("a", boot)).isTrue();
             assertThat(pool.acceptsWorkPullClaims("a", "other-boot")).isFalse();
@@ -958,8 +969,10 @@ class HarnessPoolConnectorTest {
         try (var pool = new HarnessPoolConnector(settings(), placements,
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             pool.refresh();
+            // A lapsed holder is no Turn's hand-off target; its Session waits for a claim instead.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isNull();
             assertThatThrownBy(() -> pool.recoverForWake("tenant", "session"))
                     .isInstanceOf(ManagedAgentException.class).extracting("code")
                     .isEqualTo("harness_placement_released");
@@ -967,6 +980,95 @@ class HarnessPoolConnectorTest {
             verify(leafA, never()).recoverForWake(anyString(), anyString());
             verify(placements, never()).takeover(any(), any(), any(), any(), any());
         }
+    }
+
+    @Test
+    void aNewSessionWaitsForAClaimOnlyWhileAFirstPlacementPollerLastPolledWithASlot() throws Exception {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var clientA = client("a");
+        String boot = clientA.capabilities().getBootId();
+        when(placements.assign(eq("tenant"), anyString(), eq("a"), eq(boot))).thenAnswer(call ->
+                new Placement("tenant", call.getArgument(1), "workspace", "a", boot, 1, "ACTIVE"));
+        when(placements.recordDemand(eq("tenant"), anyString())).thenReturn(1_000L);
+        byte[] document = "{\"v\":1}".getBytes(StandardCharsets.UTF_8);
+        try (var pool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
+                ignored -> clientA)) {
+            pool.refresh();
+            pool.enableWorkPull(true);
+            pool.recordHolderPoller("b", "boot-b", document, true);
+            pool.recoverForWake("tenant", "flag-off");
+            pool.enableFirstPlacement();
+            pool.recordHolderPoller("b", "boot-b", document, false);
+            pool.recoverForWake("tenant", "poller-full");
+            verify(placements, never()).recordDemand(anyString(), anyString());
+            verify(placements).assign("tenant", "flag-off", "a", boot);
+            verify(placements).assign("tenant", "poller-full", "a", boot);
+
+            pool.recordHolderPoller("b", "boot-b", document, true);
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> virtually(() -> pool.recoverForWake("tenant", "fresh")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_released");
+            assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(1_900));
+            verify(placements).recordDemand("tenant", "fresh");
+            verify(placements, never()).assign(eq("tenant"), eq("fresh"), anyString(), anyString());
+            // A sweep on a platform thread gets the wait code at once.
+            started = System.nanoTime();
+            assertThatThrownBy(() -> pool.recoverForWake("tenant", "swept"))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_released");
+            assertThat(System.nanoTime() - started).isLessThan(TimeUnit.MILLISECONDS.toNanos(1_000));
+
+            when(placements.recordDemand("tenant", "fresh")).thenReturn(30_000L);
+            pool.recoverForWake("tenant", "fresh");
+            verify(placements).assign("tenant", "fresh", "a", boot);
+        }
+    }
+
+    @Test
+    void aCallerThatSeesTheClaimWithinItsWaitProceedsThroughTheClaimersChannel() throws Throwable {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var leafA = leaf();
+        var clientA = client("a");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var claimed = new Placement("tenant", "fresh", "workspace", "b", boot, 1, "ACTIVE");
+        var committed = new AtomicBoolean();
+        doAnswer(call -> committed.get() ? new HarnessPlacementStore.Holder(claimed, true, true)
+                : new HarnessPlacementStore.Holder(null, false, true)).when(placements).holder("tenant", "fresh");
+        // The poller claims as soon as the demand is recorded.
+        when(placements.recordDemand("tenant", "fresh")).thenAnswer(call -> {
+            committed.set(true);
+            return 0L;
+        });
+        // Mockito's static stub is thread-local, so the whole case runs on a virtual thread, where callers wait.
+        virtually(() -> {
+            var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+            when(builder.build()).thenReturn(channelClient);
+            try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                    var pool = new HarnessPoolConnector(settings(), placements,
+                            () -> new HarnessDiscovery.Snapshot(List.of(a), true),
+                            endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                    ? channelLeaf : leafA,
+                            null, null, ignored -> clientA)) {
+                sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+                pool.refresh();
+                pool.useHolderChannel(mock(HarnessRequestStore.class));
+                pool.enableWorkPull(true);
+                pool.enableFirstPlacement();
+                pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true);
+
+                pool.recoverForWake("tenant", "fresh");
+
+                verify(channelLeaf).recoverForWake("tenant", "fresh");
+                verify(leafA, never()).recoverForWake(anyString(), anyString());
+                verify(placements, never()).assign(anyString(), anyString(), anyString(), anyString());
+            }
+        });
     }
 
     @Test
@@ -1008,10 +1110,131 @@ class HarnessPoolConnectorTest {
             assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "session", Map.of()))
                     .isInstanceOf(ManagedAgentException.class).extracting("code")
                     .isEqualTo("client_files_relay_unavailable");
+            // Its Turns push their events through the same channel instead of streaming.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
+            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(leafB, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyLong());
 
             // A holder that no longer owns anything gives its channel client back.
             pool.refresh();
             verify(channelLeaf).close();
+        }
+    }
+
+    @Test
+    void aCallThroughAChannelQueuesAnExchangeWhosePathNamesNoSessionOnTheCallsSession() {
+        var placements = placementStore();
+        var b = endpoint("b", 4102);
+        var clientB = client("b");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = clientB.capabilities().getBootId();
+        when(channelClient.capabilities().getBootId()).thenReturn(boot);
+        var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+        doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+        doReturn(held).when(placements).placementOf("b", boot, "session");
+        var store = mock(HarnessRequestStore.class);
+        var transport = new AtomicReference<HarnessRequestChannel>();
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.httpClient(any())).thenAnswer(call -> {
+            transport.set(call.getArgument(0));
+            return builder;
+        });
+        when(builder.build()).thenReturn(channelClient);
+        // A create names its Session only in its body.
+        var create = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{\"sessionId\":\"session\"}"))
+                .build();
+        var outcome = new AtomicReference<Throwable>();
+        doAnswer(call -> {
+            try {
+                transport.get().send(create, HttpResponse.BodyHandlers.discarding());
+            } catch (IOException | InterruptedException | RuntimeException failure) {
+                outcome.set(failure);
+            }
+            return null;
+        }).when(channelLeaf).recoverForWake("tenant", "session");
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(b), true),
+                        endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                ? channelLeaf : leaf(),
+                        null, null, ignored -> clientB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.refresh();
+            pool.useHolderChannel(store);
+
+            pool.recoverForWake("tenant", "session");
+
+            verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
+                    anyLong());
+            // The mocked store loses the item, so the outcome is unknown rather than refused.
+            assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
+        }
+    }
+
+    @Test
+    void aRecordedHolderPollerClaimsOutsideThePoolAndItsOwnChannelBuildsTheLoad() {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var leafA = leaf();
+        var clientA = client("a");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var next = new Placement("tenant", "session", "workspace", "b", boot, 4, "ACTIVE");
+        doReturn(Map.of("passiveManagedRuntimeRecovery", true)).when(channelLeaf).passiveWakeLoad("tenant", "session");
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(a), true),
+                        endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                ? channelLeaf : leafA,
+                        null, null, ignored -> clientA)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.refresh();
+            pool.useHolderChannel(mock(HarnessRequestStore.class));
+            pool.enableWorkPull(true);
+            // The pool advertises no work-pull/1, yet the gate is on: pollers need not be members.
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isFalse();
+            assertThatThrownBy(() -> pool.claimLoad("tenant", "session", next))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_pool_unavailable");
+
+            pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), false);
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isTrue();
+            assertThat(pool.acceptsWorkPullReoffers("b", boot)).isTrue();
+            assertThat(pool.claimLoad("tenant", "session", next))
+                    .isEqualTo(Map.of("passiveManagedRuntimeRecovery", true));
+            verify(builder).httpClient(any(HarnessRequestChannel.class));
+            var built = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(channelLeaf).withPlacement(built.capture(), any());
+            assertThat(built.getValue().placement().getInstanceId()).isEqualTo("b");
+            assertThat(built.getValue().placement().getPlacementEpoch()).isEqualTo(4);
+            verify(leafA, never()).passiveWakeLoad(anyString(), anyString());
+
+            // Without ingest the channel is off, so only the member rule applies again.
+            pool.enableWorkPull(false);
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isFalse();
+        }
+    }
+
+    private interface Call {
+        void run() throws Exception;
+    }
+
+    /** Runs the call on a virtual thread, as the dispatcher does, rethrowing its failure. */
+    private static void virtually(Call call) throws Throwable {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            executor.submit(() -> {
+                call.run();
+                return null;
+            }).get();
+        } catch (ExecutionException failure) {
+            throw failure.getCause();
         }
     }
 
