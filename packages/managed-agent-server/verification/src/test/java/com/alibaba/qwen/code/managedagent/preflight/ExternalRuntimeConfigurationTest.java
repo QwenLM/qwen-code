@@ -226,8 +226,10 @@ class ExternalRuntimeConfigurationTest {
         properties.getHarness().setWorkspaceShellEnabled(true);
         assertThrows(IllegalStateException.class, properties::validateForPreflight);
         properties.getHarness().setWorkspaceShellEnabled(false);
+        // The package switch is not part of worker execution, so turning it off
+        // changes nothing: only the managed-extensions switch above is charged.
         properties.getExtensions().setEnabled(false);
-        assertThrows(IllegalStateException.class, properties::validateForPreflight);
+        properties.validateForPreflight();
     }
 
     @Test
