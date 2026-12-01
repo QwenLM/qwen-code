@@ -212,7 +212,7 @@ describe('single-store multi-version extensions', () => {
       { version: '2.0.0', isActive: true },
     ]);
     await mgrB.uninstallExtension('foo', false);
-    expect(fsSync.existsSync(v2.path)).toBe(false);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
     expect(mgrB.getLoadedExtensions()).toMatchObject([
       { version: '1.0.0', isActive: true },
     ]);
@@ -341,7 +341,7 @@ describe('single-store multi-version extensions', () => {
       prompt,
     );
     expect(prompt).not.toHaveBeenCalled();
-    expect(fsSync.existsSync(first.installDir ?? first.path)).toBe(false);
+    expect(fsSync.existsSync(first.installDir ?? first.path)).toBe(true);
     expect(
       await getScopedEnvContents(
         next.config,
@@ -351,6 +351,10 @@ describe('single-store multi-version extensions', () => {
       ),
     ).toEqual({ APP_MODE: 'shared-user' });
     await manager.uninstallExtensionById(next.id, false);
+    expect(fsSync.existsSync(next.installDir ?? next.path)).toBe(true);
+    await manager.pruneUnusedVersions();
+    expect(fsSync.existsSync(first.installDir ?? first.path)).toBe(false);
+    expect(fsSync.existsSync(next.installDir ?? next.path)).toBe(false);
     expect(
       await getScopedEnvContents(
         next.config,
@@ -432,7 +436,7 @@ describe('single-store multi-version extensions', () => {
     );
   });
 
-  it('auto-prunes switched versions and preserves missing workspace references', async () => {
+  it('retains switched versions until explicit prune and preserves missing workspace references', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
       await setupHarness();
 
@@ -450,7 +454,7 @@ describe('single-store multi-version extensions', () => {
     expect(fsSync.existsSync(v2.path)).toBe(true);
     await mgrA.enableExtension('foo', SettingScope.Workspace, wsA);
 
-    // Switching wsA to v3 automatically prunes unreferenced v2.
+    // Switching wsA to v3 leaves the unreferenced v2 artifact installed.
     const prepared = await mgrA.prepareExtensionInstall({
       installMetadata: { type: 'local', source: srcV3 },
       cwd: wsA,
@@ -467,12 +471,16 @@ describe('single-store multi-version extensions', () => {
     expect(onCommitted).toHaveBeenCalledExactlyOnceWith(generation);
     const v3 = committed.extension!;
     expect(fsSync.existsSync(v3.path)).toBe(true);
-    expect(fsSync.existsSync(v2.path)).toBe(false);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
 
-    const preserved = await mgrA.pruneUnusedVersions({ dryRun: true });
-    expect(preserved.pruned).toEqual([]);
+    const preview = await mgrA.pruneUnusedVersions({ dryRun: true });
+    expect(preview.pruned.map((item) => item.id)).toEqual([v2.id]);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
     const reused = await fs.readdir(path.join(versionsDir, 'foo'));
-    expect(reused).toHaveLength(1);
+    expect(reused).toHaveLength(2);
+    const pruned = await mgrA.pruneUnusedVersions();
+    expect(pruned.pruned.map((item) => item.id)).toEqual([v2.id]);
+    expect(fsSync.existsSync(v2.path)).toBe(false);
 
     // Bind v3 to wsB too, then delete wsA and wsB on disk and prune.
     const mgrB = await makeManager(wsB);
@@ -611,6 +619,11 @@ describe('single-store multi-version extensions', () => {
       await fs.readFile(mgrB.getWorkspaceEnvFilePath(sharedA.id, wsB), 'utf8'),
     ).toContain('beta');
     await mgrB.uninstallExtensionById(sharedA.id, false);
+    expect(fsSync.existsSync(sharedA.path)).toBe(true);
+    expect(
+      mgrB.getLoadedExtensions().filter((e) => e.isActive),
+    ).not.toContainEqual(expect.objectContaining({ id: sharedA.id }));
+    await mgrB.pruneUnusedVersions();
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
   });
 
@@ -668,7 +681,7 @@ describe('single-store multi-version extensions', () => {
     await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
     expect(mgrB.getLoadedExtensions().filter((e) => e.isActive)).toEqual([]);
     await mgrB.uninstallExtension('foo', false);
-    expect(fsSync.existsSync(v2A.path)).toBe(false);
+    expect(fsSync.existsSync(v2A.path)).toBe(true);
     expect(
       mgrB
         .getLoadedExtensions()

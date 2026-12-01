@@ -3854,29 +3854,7 @@ export class ExtensionManager {
         throw error;
       }
       const warnings: NonNullable<CommittedExtensionMutation['warnings']> = [];
-      let latestSnapshot = snapshot;
-      if (prepared.versionSlot && prepared.operation === 'install') {
-        try {
-          const result = await this.extensionStore.pruneUnusedVersions();
-          latestSnapshot = result.snapshot;
-          warnings.push(...(result.warnings ?? []));
-        } catch (error) {
-          warnings.push({
-            code: 'extension_version_prune_failed',
-            error: getErrorMessage(error),
-          });
-          // Pruning can advance the store before a later removal fails.
-          latestSnapshot = await this.extensionStore
-            .readSnapshot()
-            .catch(() => snapshot);
-        }
-        for (const [id, policy] of Object.entries(snapshot.extensions)) {
-          if (policy.versionSlot && !latestSnapshot.extensions[id]) {
-            this.dropCachedExtension(id);
-          }
-        }
-      }
-      onCommitted?.(latestSnapshot.generation);
+      onCommitted?.(snapshot.generation);
       try {
         await prepared.commitSettings?.();
       } catch (error) {
@@ -3887,7 +3865,7 @@ export class ExtensionManager {
       }
       let extension: Extension | undefined;
       try {
-        const committedPolicy = latestSnapshot.extensions[prepared.identity.id];
+        const committedPolicy = snapshot.extensions[prepared.identity.id];
         const committedDestinationDirectory = committedPolicy
           ? this.extensionStore.resolveArtifactDirectory(committedPolicy)
           : prepared.destinationDirectory;
@@ -3903,10 +3881,10 @@ export class ExtensionManager {
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
         this.extensionCache?.set(extensionCacheKey(extension), extension);
-        this.applyStoreActivation(latestSnapshot);
+        this.applyStoreActivation(snapshot);
       } catch (error) {
         this.dropCachedExtension(prepared.identity.id);
-        this.applyStoreActivation(latestSnapshot);
+        this.applyStoreActivation(snapshot);
         warnings.push({
           code: 'extension_reload_failed',
           error: getErrorMessage(error),
@@ -3954,7 +3932,7 @@ export class ExtensionManager {
       return {
         identity: prepared.identity,
         version: prepared.version,
-        generation: latestSnapshot.generation,
+        generation: snapshot.generation,
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };

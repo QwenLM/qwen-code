@@ -23,7 +23,7 @@ An earlier proposal in `#18339` suggested installing extensions physically insid
 - Derive deterministic 64-char hex `extensionId` values from resolved version locators so installing the exact same real version across workspaces is idempotent and deduplicated on disk.
 - Enforce per-workspace same-name mutual exclusion inside a single store transaction so at most one version of any extension is active in a workspace, with strict no-fallback when disabled.
 - Isolate per-workspace `.env` and Keychain settings for shared versioned artifacts without mutating the shared artifact directory.
-- Reclaim unreferenced version slots automatically on version switch and through `qwen extensions prune`.
+- Retain version artifacts on version switch and workspace uninstall; reclaim unreferenced slots only through explicit `qwen extensions prune`.
 - Fix extension install/uninstall folder-trust handling to fail closed (`isTrusted === true`) instead of treating undecided (`undefined`) directories as trusted.
 
 ### Non-Goals
@@ -99,7 +99,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 
 ### Version Pruning and Garbage Collection
 
-- **Automatic cleanup on version switch**: After committing a new versioned workspace install, `ExtensionStore.pruneUnusedVersions()` removes any versioned slot (`policy.versionSlot !== undefined`) that has `defaultActivation === 'disabled'`, no workspace or skill-workspace references, and no legacy path rules. Primary installs in `<QWEN_HOME>/extensions/<name>/` are never auto-pruned.
+- **No automatic reclamation**: Switching versions and removing the last workspace binding retain the shared artifact. Workspace uninstall removes only that workspace's binding and settings. Primary installs keep their existing uninstall behavior.
 - **Explicit pruning**: `qwen extensions prune [--dry-run]` reclaims fully unreferenced version slots and their private data. A workspace that disables its only selected version retains a reference so it can enable that version again. References to missing paths are retained because a workspace may be temporarily unmounted.
 
 ### CLI Surface
@@ -107,7 +107,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
 - `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions and their slot names.
-- `qwen extensions uninstall <name> [--slot <slot|primary>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` (or `primary` for a shadowed global install) to choose a copy explicitly. The artifact remains available to other workspaces and is reclaimed when the last reference goes away.
+- `qwen extensions uninstall <name> [--slot <slot|primary>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` (or `primary` for a shadowed global install) to choose a copy explicitly. Versioned artifacts remain on disk even after the last reference is removed; use `prune` to reclaim them. Uninstalling the primary still removes its artifact.
 - `qwen extensions prune [--dry-run]`: Reclaims unreferenced versioned slots.
 
 ## Constraints and Risks
@@ -121,7 +121,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 
 1. **Multi-version coexistence & mutual exclusion**: Global `foo@1.0.0` in `extensions/foo/` coexists with workspace `foo@2.0.0` in `extension-versions/foo/<slot>/`; workspace A runs `1.0.0`, workspace B runs `2.0.0`, disabling `2.0.0` in B does not fall back to `1.0.0`, and `getLoadedExtensions()` returns strictly one `foo` per workspace.
 2. **Idempotent reuse**: Installing the same archive/version in workspace B again and in workspace C produces the same `extensionId`, creates only one directory under `extension-versions/foo/`, and activates both workspaces independently.
-3. **Auto-prune & explicit `prune`**: Switching workspace B from `2.0.0` to `3.0.0` automatically reclaims `2.0.0` when unreferenced and retains it while workspace C still has a reference. Temporarily moving workspace C and running `prune` preserves the slot.
+3. **Retention & explicit `prune`**: Switching workspace B from `2.0.0` to `3.0.0`, or uninstalling the last workspace binding, retains the old artifact. `prune --dry-run` previews unreferenced slots without deleting them; explicit `prune` reclaims them. A slot referenced by workspace C survives pruning, including while C is temporarily moved.
 4. **Per-workspace settings & `link --scope workspace`**: Two workspaces sharing `2.0.0` write isolated `.env` files under `extension-store/workspace-env/`, and two workspaces can link two distinct local branches concurrently.
 5. **Extension command fail-closed trust**: Undecided (`isTrusted: undefined`) workspaces are rejected on CLI extension installs instead of failing open.
 

@@ -1896,6 +1896,7 @@ export class ExtensionStore {
 
   /**
    * Reclaims unreferenced versioned slots under `versionsDir`.
+   * An uninstall only detaches the current workspace and keeps the artifact.
    * Never removes primary non-versioned extensions under `extensionsDir`.
    */
   async pruneUnusedVersions(
@@ -1948,15 +1949,14 @@ export class ExtensionStore {
       }
       const pruned: PrunedExtensionVersion[] = [];
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
-        if (uninstall && uninstall.identity.id !== id) continue;
+        if (uninstall) continue;
         if (!policy.versionSlot || policy.declarationOnly) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
         const hasSkillWorkspaceRefs = Object.values(
           policy.skillWorkspaceOverrides ?? {},
         ).some((states) => Object.keys(states).length > 0);
-        const hasLegacyRules =
-          !uninstall && (policy.legacyPathRules?.length ?? 0) > 0;
+        const hasLegacyRules = (policy.legacyPathRules?.length ?? 0) > 0;
         if (
           policy.defaultActivation === 'disabled' &&
           !hasWorkspaceRefs &&
@@ -1996,7 +1996,7 @@ export class ExtensionStore {
         }
       };
       let committedSnapshot = snapshot;
-      if (removedWorkspaceRefs > 0 && !(uninstall && pruned.length > 0)) {
+      if (removedWorkspaceRefs > 0) {
         targetSnapshot.generation = snapshot.generation + 1;
         await this.writeSnapshotUnlocked(targetSnapshot);
         committedSnapshot = targetSnapshot;

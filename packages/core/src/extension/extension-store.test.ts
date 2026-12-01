@@ -553,9 +553,7 @@ describe('ExtensionStore', () => {
     const renamed = { ...identity, name: 'Demo' };
 
     await store.ensureInitialized([renamed]);
-    const result = await store.pruneUnusedVersions({
-      uninstall: { identity: renamed, workspacePath: workspacePath('a') },
-    });
+    const result = await store.pruneUnusedVersions();
     expect(result.pruned[0]?.directory).toBe(directory);
     expect(fs.existsSync(directory)).toBe(false);
   });
@@ -573,6 +571,7 @@ describe('ExtensionStore', () => {
     );
     await fsp.mkdir(directory, { recursive: true });
     await store.ensureInitialized([identity]);
+    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
     const rm = fsp.rm.bind(fsp);
     const spy = vi
       .spyOn(fsp, 'rm')
@@ -593,10 +592,10 @@ describe('ExtensionStore', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(fs.existsSync(directory)).toBe(false);
+    expect(fs.existsSync(directory)).toBe(true);
     expect(
-      (await store.readSnapshot()).extensions[identity.id],
-    ).toBeUndefined();
+      (await store.readSnapshot()).extensions[identity.id]?.workspaceOverrides,
+    ).toEqual({});
   });
 
   it('rejects loaded extension names that differ only by case', async () => {
