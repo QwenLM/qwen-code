@@ -86,12 +86,23 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // scheduled-task branch transcript renderer at 2,160,446 bytes locally;
 // merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
 // catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
-// (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
-// point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
-// 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
-// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
-// margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_165_146;
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The Arabic catalog is inlined into this same document entry, and #18756's
+// artifact-card actions land in the same bundle. A clean build of that merged
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted). Adding the
+// direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
+// interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
+// JS bytes (CSS unchanged at 1,925,140); none of the new command module
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -169,6 +180,22 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // to the warning and 1,671 to the ceiling. (A local build against the worktree's
 // own node_modules measures lower — 2,138,797 — but the lane's absolute number
 // is what these constants track.)
+// Arabic transcript strings and RTL runtime wiring are retained in the
+// document bundle; interactive-only Arabic and Traditional Chinese are stubbed.
+// With the same installed dependencies on Node 24.22.3, main d83fa2154e
+// measures 2,146,529 JS bytes and Arabic head 15d3a19824 measures 2,191,830.
+// Their merge plus the RTL fixes measures 2,195,499 (+48,970 over main,
+// +3,669 over the Arabic head). Third-party input bytes are unchanged and
+// the forbidden-input guard passes for all three. The warning sits 501
+// bytes above the merged measurement and the ceiling 1,501 above it.
+// The workspace artifact library copy (nine keys across three locales) is
+// interactive-only: managed-artifact-library-messages.transcript-stub.ts
+// replaces it in transcript mode, so it contributes no bytes here. Merging
+// main c5247e9727 (its transcript-reachable copy since d83fa2154e) measures
+// 2,196,205 JS bytes on Node 22.23.2 with the workflow's installed
+// dependencies (CSS 2,438,122, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits
+// 795 above that measurement and the ceiling 1,795 above it.
 //
 // The restart recovery inbox (#17677: panel copy and state strings across
 // three locales) measures 2,145,251 bytes on the merged 0c28638cc7 tree;
@@ -208,6 +235,26 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // 713- and 1,713-byte margins above the CI measurement, leaving 430 bytes
 // above the local measurement.
 //
+// Merging main e92f3090e8 into the Arabic branch measures 2,199,754 JS bytes
+// on Node 22.23.2 (CSS 2,439,556, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits 946
+// above that measurement and the ceiling 1,946 above it.
+// A paired local Node 24 build of PR head 27c2ee57 before and after merging
+// main 2421ad2c measures the same 2,138,480 JS and 2,439,280 separate CSS
+// bytes in both trees. This merge keeps the Arabic branch's existing cap.
+//
+// The machine-title provenance work after that measurement (toolFormatting's
+// framing-aware classifier and its emitter/adapter wiring) is transcript
+// reachable and outgrew the cap: CI measures 2,202,708 JS bytes on head
+// b107d7b1d3, identically on the TUI-parity and both Managed-loop lanes, 1,008
+// above the previous 2,201,700 ceiling. A local Node 22.23.2 build of that head
+// measures 2,201,546, and 2,201,617 with this round's framing narrowing (+71);
+// CSS is unchanged at 2,439,556 in both and the forbidden-input guard passes,
+// so the ~1,162-byte spread is the install/Node difference this file already
+// tracks, not new inputs. Re-track against the lane figure: the warning sits
+// 992 above it and the ceiling 1,992 above it, leaving 1,921 above this tree's
+// expected 2,202,779.
+//
 // The ChatSurface chat column (#17952) then grows the transcript dictionary
 // past that ceiling: the Build lane measures 2,151,214 bytes on main
 // 3911b60fc4 (run 44953143515, green) against 2,151,847 on 580108434f
@@ -225,8 +272,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,166,859,
-// which is 1,713 bytes above its 2,165,146-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 1,713 bytes above
+// MEASURED_DOCUMENT_RUNTIME_BYTES, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 
@@ -491,6 +538,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),

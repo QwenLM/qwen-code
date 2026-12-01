@@ -20,6 +20,47 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
 public final class JdbcRepositorySupport {
+    static final String BINDING_COLUMNS =
+            String.join(
+                    ", ",
+                    "binding_id",
+                    "request_id",
+                    "scope_id",
+                    "tenant_id",
+                    "workspace_id",
+                    "workspace_generation",
+                    "canonical_cwd",
+                    "capability_digest",
+                    "isolation_class",
+                    "isolation_key",
+                    "provisioner_kind",
+                    "runtime_generation",
+                    "binding_state",
+                    "provision_request_id",
+                    "provision_seed_ciphertext",
+                    "credential_key_id",
+                    "resource_handle_version",
+                    "resource_handle_json",
+                    "runtime_instance_id",
+                    "runtime_endpoint",
+                    "runtime_lease_id",
+                    "runtime_epoch",
+                    "runtime_credential_ciphertext",
+                    "runtime_credential_key_id",
+                    "attestation_generation",
+                    "is_drain_requested",
+                    "operation_owner",
+                    "operation_lease_until",
+                    "operation_generation",
+                    "record_version",
+                    "last_health_at",
+                    "last_reconciled_at",
+                    "last_active_at",
+                    "storage_id",
+                    "loss_evidence_json",
+                    "stop_evidence_json",
+                    "drain_receipt_json");
+
     private JdbcRepositorySupport() {
     }
 

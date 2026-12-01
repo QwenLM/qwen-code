@@ -4293,6 +4293,32 @@ describe('extension tests', () => {
       expectHook(extensions, 'PreToolUse', 'echo "hello"');
     });
 
+    it('preserves exec placeholders and the configured display args in inline hooks', async () => {
+      vi.stubEnv('QWEN_PROJECT_DIR', '/outer-project');
+      vi.stubEnv('EXTENSION_HOOK_TEST_ARG', 'fixture-value');
+      try {
+        const command = '${QWEN_PROJECT_DIR}/bin/check';
+        const arg = '${EXTENSION_HOOK_TEST_ARG}';
+        const extensions = await loadHooks('exec-hook-extension', {
+          hooks: {
+            PreToolUse: [
+              { hooks: [{ type: 'command', command, args: [arg] }] },
+            ],
+          },
+        });
+
+        expect(extensions[0].hooks?.['PreToolUse']?.[0].hooks[0]).toMatchObject(
+          {
+            command,
+            args: ['fixture-value'],
+            argsForDisplay: [arg],
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should load hooks from hooks/hooks.json when not in main config', async () => {
       const command = `echo "installed in ${dirOf('hooks-from-file-extension')}"`;
       const extensions = await loadHooks(
