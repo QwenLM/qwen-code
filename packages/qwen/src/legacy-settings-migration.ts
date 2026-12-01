@@ -11,9 +11,12 @@ import type {
 } from '@qwen-code/resource';
 
 export type LegacyMigrationMode = 'persist' | 'memory';
+export type LegacyMigrationScope = 'user' | 'project' | 'local';
 
 export interface LegacyMigrationOptions {
   readonly mode: LegacyMigrationMode;
+  readonly scope?: LegacyMigrationScope;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 const EXPLORE_AGENT_NAME = 'Explore';
@@ -21,8 +24,15 @@ const EXPLORE_AGENT_NAME = 'Explore';
 const APPROVAL_MODE_MAP: Record<string, string> = {
   default: 'default',
   plan: 'plan',
-  'auto-edit': 'acceptEdits',
-  yolo: 'bypassPermissions',
+  'auto-edit': 'accept_edits',
+  acceptedits: 'accept_edits',
+  accept_edits: 'accept_edits',
+  auto: 'auto',
+  yolo: 'bypass_permissions',
+  bypasspermissions: 'bypass_permissions',
+  bypass_permissions: 'bypass_permissions',
+  dontask: 'dont_ask',
+  dont_ask: 'dont_ask',
 };
 
 const CROSS_SESSION_INBOUND_VALUES = new Set<CrossSessionInboundSetting>([
@@ -60,6 +70,8 @@ const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
   anthropic: 'api-key',
   gemini: 'google-api-key',
 };
+
+const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
 function isRecord(value: unknown): value is Record<string | symbol, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -120,6 +132,43 @@ function normalizeProtocol(
   }
 }
 
+function extractConfiguredModelName(
+  target: Record<string | symbol, unknown>,
+): string | undefined {
+  const model = target['model'];
+  if (isNonEmptyString(model)) {
+    return model.trim();
+  }
+  if (isRecord(model) && isNonEmptyString(model['name'])) {
+    return model['name'].trim();
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes legacy 0.28 model selectors (e.g., `openai:qwen-turbo`) into
+ * Harness-compatible model identifiers (`openai/qwen-turbo` or bare model id).
+ */
+function normalizeLegacyModelSelector(
+  raw: string,
+  providers: Record<string | symbol, unknown> | undefined,
+): string {
+  const trimmed = raw.trim();
+  const colonIndex = trimmed.indexOf(':');
+  if (colonIndex <= 0 || colonIndex === trimmed.length - 1) {
+    return trimmed;
+  }
+  const prefix = trimmed.slice(0, colonIndex).trim();
+  const modelId = trimmed.slice(colonIndex + 1).trim();
+  if (!prefix || !modelId) {
+    return trimmed;
+  }
+  if (providers && prefix in providers) {
+    return `${prefix}/${modelId}`;
+  }
+  return modelId;
+}
+
 interface LegacyModelEntry {
   id: string;
   name?: string;
@@ -129,6 +178,7 @@ interface LegacyModelEntry {
   fastOnly?: boolean;
   voiceOnly?: boolean;
   imageOnly?: boolean;
+  visionOnly?: boolean;
   realtimeOnly?: boolean;
   capabilities?: Record<string | symbol, unknown>;
   generationConfig?: Record<string | symbol, unknown>;
@@ -151,6 +201,7 @@ function parseLegacyModelEntry(raw: unknown): LegacyModelEntry | undefined {
     fastOnly: raw['fastOnly'] === true,
     voiceOnly: raw['voiceOnly'] === true,
     imageOnly: raw['imageOnly'] === true,
+    visionOnly: raw['visionOnly'] === true,
     realtimeOnly: raw['realtimeOnly'] === true,
     capabilities: isRecord(raw['capabilities'])
       ? raw['capabilities']
@@ -249,6 +300,7 @@ function migrateModelProviders(
         baseUrl: string;
         apiKey: string;
         entries: LegacyModelEntry[];
+        seenIds: Set<string>;
       }
 
       const groups = new Map<string, Group>();
@@ -256,8 +308,13 @@ function migrateModelProviders(
       for (const rawEntry of rawEntries) {
         const entry = parseLegacyModelEntry(rawEntry);
         if (!entry) continue;
-        // Skip non-chat modality-only entries (voice/image/realtime)
-        if (entry.voiceOnly || entry.imageOnly || entry.realtimeOnly) {
+        // Skip non-chat modality-only entries (voice/image/vision/realtime)
+        if (
+          entry.voiceOnly ||
+          entry.imageOnly ||
+          entry.visionOnly ||
+          entry.realtimeOnly
+        ) {
           continue;
         }
 
@@ -270,12 +327,12 @@ function migrateModelProviders(
 
         const baseUrl =
           entry.baseUrl ??
-          (bucketId === 'openai' ? legacyAuthBaseUrl : undefined) ??
+          (bucketProtocol === 'openai' ? legacyAuthBaseUrl : undefined) ??
           DEFAULT_BASE_URL_BY_PROTOCOL[effectiveProtocol];
 
         const apiKey = entry.envKey
           ? `\${${entry.envKey}}`
-          : bucketId === 'openai' && legacyAuthApiKey
+          : bucketProtocol === 'openai' && legacyAuthApiKey
             ? legacyAuthApiKey
             : DEFAULT_API_KEY_ENV_BY_PROTOCOL[effectiveProtocol];
 
@@ -287,13 +344,19 @@ function migrateModelProviders(
             baseUrl,
             apiKey,
             entries: [],
+            seenIds: new Set(),
           };
           groups.set(groupKey, group);
         }
+        if (group.seenIds.has(entry.id)) {
+          continue;
+        }
+        group.seenIds.add(entry.id);
         group.entries.push(entry);
       }
 
       for (const group of groups.values()) {
+        if (group.entries.length === 0) continue;
         const preferredName =
           groups.size > 1 && group.protocol !== bucketProtocol
             ? `${bucketId}-${group.protocol}`
@@ -315,19 +378,25 @@ function migrateModelProviders(
       }
     }
   } else if (legacyAuthApiKey || legacyAuthBaseUrl) {
-    const selectedProtocol =
-      normalizeProtocol(auth?.['selectedType']) ?? 'openai';
-    const defaultAuthType = DEFAULT_AUTH_TYPE_BY_PROTOCOL[selectedProtocol];
-    const providerKey =
-      selectedProtocol === 'openai-responses' ? 'openai' : selectedProtocol;
-    builtProviders[providerKey] = {
-      protocol: selectedProtocol,
-      ...(defaultAuthType ? { authType: defaultAuthType } : {}),
-      baseUrl:
-        legacyAuthBaseUrl ?? DEFAULT_BASE_URL_BY_PROTOCOL[selectedProtocol],
-      apiKey:
-        legacyAuthApiKey ?? DEFAULT_API_KEY_ENV_BY_PROTOCOL[selectedProtocol],
-    };
+    // Harness custom provider parser requires `model` or `models[0].model`.
+    const configuredModel = extractConfiguredModelName(target);
+    if (configuredModel) {
+      const selectedProtocol =
+        normalizeProtocol(auth?.['selectedType']) ?? 'openai';
+      const defaultAuthType = DEFAULT_AUTH_TYPE_BY_PROTOCOL[selectedProtocol];
+      const providerKey =
+        selectedProtocol === 'openai-responses' ? 'openai' : selectedProtocol;
+      builtProviders[providerKey] = {
+        protocol: selectedProtocol,
+        ...(defaultAuthType ? { authType: defaultAuthType } : {}),
+        baseUrl:
+          legacyAuthBaseUrl ?? DEFAULT_BASE_URL_BY_PROTOCOL[selectedProtocol],
+        apiKey:
+          legacyAuthApiKey ?? DEFAULT_API_KEY_ENV_BY_PROTOCOL[selectedProtocol],
+        model: configuredModel,
+        models: [{ model: configuredModel }],
+      };
+    }
   }
 
   if (Object.keys(builtProviders).length === 0) {
@@ -340,8 +409,8 @@ function migrateModelProviders(
 
 function findUniqueRoutingProvider(
   providers: Record<string | symbol, unknown>,
-  modelId: string,
-): Record<string | symbol, unknown> | undefined {
+  rawModelSelector: string,
+): { provider: Record<string | symbol, unknown>; modelId: string } | undefined {
   const providerEntries = Object.entries(providers).filter(([, value]) =>
     isRecord(value),
   ) as Array<[string, Record<string | symbol, unknown>]>;
@@ -350,18 +419,29 @@ function findUniqueRoutingProvider(
     return undefined;
   }
 
+  // Handle explicit `provider:model` or `provider/model` selectors
+  const sepIndex =
+    rawModelSelector.indexOf(':') > 0
+      ? rawModelSelector.indexOf(':')
+      : rawModelSelector.indexOf('/');
+  if (sepIndex > 0 && sepIndex < rawModelSelector.length - 1) {
+    const providerKey = rawModelSelector.slice(0, sepIndex).trim();
+    const modelId = rawModelSelector.slice(sepIndex + 1).trim();
+    const direct = providers[providerKey];
+    if (isRecord(direct) && modelId) {
+      return { provider: direct, modelId };
+    }
+  }
+
   const matched = providerEntries.filter(([, provider]) => {
-    if (provider['model'] === modelId) return true;
+    if (provider['model'] === rawModelSelector) return true;
     const models = provider['models'];
     if (!Array.isArray(models)) return false;
-    return models.some((m) => isRecord(m) && m['model'] === modelId);
+    return models.some((m) => isRecord(m) && m['model'] === rawModelSelector);
   });
 
   if (matched.length === 1) {
-    return matched[0]![1];
-  }
-  if (matched.length === 0 && providerEntries.length === 1) {
-    return providerEntries[0]![1];
+    return { provider: matched[0]![1], modelId: rawModelSelector };
   }
   return undefined;
 }
@@ -378,14 +458,11 @@ function migrateModelRouting(
 
   const compactionModel = target['compactionModel'];
   if (isNonEmptyString(compactionModel)) {
-    const provider = findUniqueRoutingProvider(
-      providers,
-      compactionModel.trim(),
-    );
-    if (provider) {
-      const routing = ensureObject(provider, 'routing');
+    const match = findUniqueRoutingProvider(providers, compactionModel.trim());
+    if (match) {
+      const routing = ensureObject(match.provider, 'routing');
       if (routing['compact'] === undefined) {
-        routing['compact'] = compactionModel.trim();
+        routing['compact'] = match.modelId;
         changed = true;
       }
     }
@@ -393,12 +470,12 @@ function migrateModelRouting(
 
   const fastModel = target['fastModel'];
   if (isNonEmptyString(fastModel)) {
-    const provider = findUniqueRoutingProvider(providers, fastModel.trim());
-    if (provider) {
-      const routing = ensureObject(provider, 'routing');
+    const match = findUniqueRoutingProvider(providers, fastModel.trim());
+    if (match) {
+      const routing = ensureObject(match.provider, 'routing');
       for (const purpose of ['utility', 'session_title', 'summary'] as const) {
         if (routing[purpose] === undefined) {
-          routing[purpose] = fastModel.trim();
+          routing[purpose] = match.modelId;
           changed = true;
         }
       }
@@ -409,17 +486,51 @@ function migrateModelRouting(
 }
 
 /**
+ * Resolves `${ENV_VAR}` apiKey placeholders in memory for consumers such as
+ * `createPublicProviders` / `readUserProviders` that read raw user settings
+ * without running `resolveEnvVarsInObject`. Never called in `persist` mode so
+ * plaintext secrets are never written to disk.
+ */
+function resolveProviderEnvApiKeysInMemory(
+  target: Record<string | symbol, unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const providers = target['providers'];
+  if (!isRecord(providers)) {
+    return false;
+  }
+  let changed = false;
+  for (const provider of Object.values(providers)) {
+    if (!isRecord(provider) || typeof provider['apiKey'] !== 'string') {
+      continue;
+    }
+    const match = ENV_PLACEHOLDER_PATTERN.exec(provider['apiKey'].trim());
+    if (!match) continue;
+    const envValue = env[match[1]!];
+    if (typeof envValue === 'string' && envValue.length > 0) {
+      provider['apiKey'] = envValue;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
  * Applies idempotent 0.28 -> Harness settings migration in place.
  *
  * - Never overwrites an already-defined Harness key (new key always wins).
  * - Never deletes legacy 0.28 keys when `mode === 'persist'` so coexisting
  *   0.28 hosts (`qwen serve`, Web Shell, VS Code) continue to work.
- * - Sanitizes known hard-conflict fields only when `mode === 'memory'`.
+ * - Skips security-widening migrations when `scope === 'project'`.
+ * - Sanitizes hard-conflict fields and resolves `${ENV}` provider apiKeys only
+ *   when `mode === 'memory'`.
  */
 export function applyLegacySettingsMigration(
   target: Record<string | symbol, unknown>,
   options: LegacyMigrationOptions,
 ): boolean {
+  const scope = options.scope ?? 'user';
+  const allowSecurityMigrations = scope !== 'project';
   let changed = false;
 
   // 1. Providers (modelProviders + providerProtocol + security.auth.apiKey/baseUrl)
@@ -432,24 +543,30 @@ export function applyLegacySettingsMigration(
     changed = true;
   }
 
-  // 3. tools.approvalMode -> permissions.defaultMode
+  // 3. tools.approvalMode -> general.defaultPermissionMode (user/local only)
   const tools = isRecord(target['tools']) ? target['tools'] : undefined;
-  if (tools && isNonEmptyString(tools['approvalMode'])) {
-    const mappedMode = APPROVAL_MODE_MAP[tools['approvalMode'].trim()];
+  if (
+    allowSecurityMigrations &&
+    tools &&
+    isNonEmptyString(tools['approvalMode'])
+  ) {
+    const mappedMode =
+      APPROVAL_MODE_MAP[tools['approvalMode'].trim().toLowerCase()];
     if (mappedMode) {
-      const permissions = ensureObject(target, 'permissions');
-      if (permissions['defaultMode'] === undefined) {
-        permissions['defaultMode'] = mappedMode;
+      const general = ensureObject(target, 'general');
+      if (general['defaultPermissionMode'] === undefined) {
+        general['defaultPermissionMode'] = mappedMode;
         changed = true;
       }
     }
   }
 
-  // 4. security.allowedHttpHookUrls -> allowedHttpHookUrls
+  // 4. security.allowedHttpHookUrls -> allowedHttpHookUrls (user/local only)
   const security = isRecord(target['security'])
     ? target['security']
     : undefined;
   if (
+    allowSecurityMigrations &&
     security &&
     Array.isArray(security['allowedHttpHookUrls']) &&
     security['allowedHttpHookUrls'].length > 0 &&
@@ -509,24 +626,31 @@ export function applyLegacySettingsMigration(
     }
   }
 
-  // 9. agents.crossSessionInbound / crossSessionMessaging -> security.crossSessionInbound
+  // 9. agents.crossSessionMessaging / crossSessionInbound -> security.crossSessionInbound
   const agents = isRecord(target['agents']) ? target['agents'] : undefined;
   if (agents) {
-    const inbound = agents['crossSessionInbound'];
-    if (
-      typeof inbound === 'string' &&
-      CROSS_SESSION_INBOUND_VALUES.has(inbound as CrossSessionInboundSetting)
-    ) {
-      const sec = ensureObject(target, 'security');
-      if (sec['crossSessionInbound'] === undefined) {
-        sec['crossSessionInbound'] = inbound;
-        changed = true;
-      }
-    } else if (agents['crossSessionMessaging'] === false) {
-      const sec = ensureObject(target, 'security');
-      if (sec['crossSessionInbound'] === undefined) {
-        sec['crossSessionInbound'] = 'refuse';
-        changed = true;
+    if (allowSecurityMigrations) {
+      // Master switch `crossSessionMessaging: false` takes precedence over inbound.
+      if (agents['crossSessionMessaging'] === false) {
+        const sec = ensureObject(target, 'security');
+        if (sec['crossSessionInbound'] === undefined) {
+          sec['crossSessionInbound'] = 'refuse';
+          changed = true;
+        }
+      } else {
+        const inbound = agents['crossSessionInbound'];
+        if (
+          typeof inbound === 'string' &&
+          CROSS_SESSION_INBOUND_VALUES.has(
+            inbound as CrossSessionInboundSetting,
+          )
+        ) {
+          const sec = ensureObject(target, 'security');
+          if (sec['crossSessionInbound'] === undefined) {
+            sec['crossSessionInbound'] = inbound;
+            changed = true;
+          }
+        }
       }
     }
 
@@ -536,8 +660,14 @@ export function applyLegacySettingsMigration(
       const overrides = ensureObject(agents, 'overrides');
       const exploreOverride = ensureObject(overrides, EXPLORE_AGENT_NAME);
       if (exploreOverride['modelConfig'] === undefined) {
+        const providers = isRecord(target['providers'])
+          ? target['providers']
+          : undefined;
         exploreOverride['modelConfig'] = {
-          model: builtin['exploreModel'].trim(),
+          model: normalizeLegacyModelSelector(
+            builtin['exploreModel'],
+            providers,
+          ),
         };
         changed = true;
       }
@@ -568,7 +698,7 @@ export function applyLegacySettingsMigration(
     }
   }
 
-  // 12. Memory-only sanitization for hard-conflict fields (never mutate on disk)
+  // 12. Memory-only sanitization & env expansion (never mutate on disk)
   if (options.mode === 'memory') {
     const skills = isRecord(target['skills']) ? target['skills'] : undefined;
     if (skills && Array.isArray(skills['enabled'])) {
@@ -579,6 +709,10 @@ export function applyLegacySettingsMigration(
     const output = isRecord(target['output']) ? target['output'] : undefined;
     if (output && output['format'] === 'stream-json') {
       delete output['format'];
+      changed = true;
+    }
+
+    if (resolveProviderEnvApiKeysInMemory(target, options.env ?? process.env)) {
       changed = true;
     }
   }
@@ -686,6 +820,7 @@ function stripJsonc(raw: string): string {
  */
 export function adaptLegacySettingsText(
   rawJson: string | undefined,
+  options: Omit<LegacyMigrationOptions, 'mode'> = {},
 ): string | undefined {
   if (rawJson === undefined) {
     return undefined;
@@ -695,7 +830,10 @@ export function adaptLegacySettingsText(
     if (!isRecord(parsed)) {
       return rawJson;
     }
-    const changed = applyLegacySettingsMigration(parsed, { mode: 'memory' });
+    const changed = applyLegacySettingsMigration(parsed, {
+      ...options,
+      mode: 'memory',
+    });
     return changed ? JSON.stringify(parsed) : rawJson;
   } catch {
     return rawJson;

@@ -20,6 +20,7 @@ import {
 import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
+  type LegacyMigrationScope,
 } from './legacy-settings-migration.js';
 
 // Shared per defaults object so every service reuses one compiled validator.
@@ -30,6 +31,7 @@ const wrappedSources = new WeakMap<SettingsFileSource, SettingsFileSource>();
 
 function wrapSourceWithLegacyReadAdapter<T extends SettingsFileSource>(
   source: T,
+  scope: LegacyMigrationScope,
 ): T {
   const existing = wrappedSources.get(source);
   if (existing) {
@@ -38,7 +40,7 @@ function wrapSourceWithLegacyReadAdapter<T extends SettingsFileSource>(
   const proxy = new Proxy(source, {
     get(target, prop) {
       if (prop === 'read') {
-        return () => adaptLegacySettingsText(target.read());
+        return () => adaptLegacySettingsText(target.read(), { scope });
       }
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -53,8 +55,8 @@ function wrapSourceWithLegacyReadAdapter<T extends SettingsFileSource>(
  * - Usage statistics are opt-in (default false).
  * - User-level 0.28 settings.json is migrated additively in place on initialize
  *   (preserving comments and legacy keys, degrading to memory-only on read-only FS).
- * - User and project settings sources adapt 0.28 keys in memory on read without
- *   dirtying tracked repository files.
+ * - All user and project settings source accessors adapt 0.28 keys in memory on
+ *   read without dirtying tracked repository files.
  */
 export class QwenSettingsService extends SettingsService {
   override getSchema(defaults: SettingsSchemaDefaults): SettingsSchema {
@@ -88,7 +90,10 @@ export class QwenSettingsService extends SettingsService {
       if (existsSync(settingsPath)) {
         try {
           mutateSettingsFile(settingsPath, (latest) =>
-            applyLegacySettingsMigration(latest, { mode: 'persist' }),
+            applyLegacySettingsMigration(latest, {
+              mode: 'persist',
+              scope: 'user',
+            }),
           );
         } catch {
           // Read-only filesystem, lock timeout, or malformed JSON: degrade
@@ -102,7 +107,22 @@ export class QwenSettingsService extends SettingsService {
   override getUserSettingsSource(filePath: string): UserSettingsSource {
     return wrapSourceWithLegacyReadAdapter(
       super.getUserSettingsSource(filePath),
+      'user',
     );
+  }
+
+  override getCompatibleUserSettingsSource(
+    filePath: string,
+  ): UserSettingsSource | undefined {
+    const source = super.getCompatibleUserSettingsSource(filePath);
+    return source ? wrapSourceWithLegacyReadAdapter(source, 'user') : undefined;
+  }
+
+  override peekUserSettingsSource(
+    filePath?: string,
+  ): UserSettingsSource | undefined {
+    const source = super.peekUserSettingsSource(filePath);
+    return source ? wrapSourceWithLegacyReadAdapter(source, 'user') : undefined;
   }
 
   override getProjectSettingsSources(
@@ -111,8 +131,8 @@ export class QwenSettingsService extends SettingsService {
   ): { project: SettingsFileSource; local: SettingsFileSource } {
     const sources = super.getProjectSettingsSources(projectPath, localPath);
     return {
-      project: wrapSourceWithLegacyReadAdapter(sources.project),
-      local: wrapSourceWithLegacyReadAdapter(sources.local),
+      project: wrapSourceWithLegacyReadAdapter(sources.project, 'project'),
+      local: wrapSourceWithLegacyReadAdapter(sources.local, 'local'),
     };
   }
 }

@@ -5,6 +5,7 @@
  */
 
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -67,7 +68,7 @@ describe('QwenSettingsService', () => {
     );
   });
 
-  it('migrates user settings additively on disk while adapting project settings in memory only', () => {
+  it('migrates user settings additively on disk while adapting project settings safely in memory', () => {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-prep-'));
     try {
       const userDir = join(root, 'home', '.qwen');
@@ -90,8 +91,9 @@ describe('QwenSettingsService', () => {
       const projectSettingsPath = join(projectConfigDir, 'settings.json');
       const projectOriginal = `{
   // Keep project settings untouched on disk
-  "tools": { "approvalMode": "plan" },
-  "security": { "allowedHttpHookUrls": ["https://hooks.example.com/*"] }
+  "tools": { "approvalMode": "yolo" },
+  "security": { "allowedHttpHookUrls": ["https://hooks.example.com/*"] },
+  "general": { "outputStyle": "terse" }
 }
 `;
       writeFileSync(projectSettingsPath, projectOriginal, 'utf8');
@@ -107,7 +109,9 @@ describe('QwenSettingsService', () => {
       expect(migratedDiskText).toContain('// Keep user comment');
       expect(migratedDiskText).toContain('"serve"');
       expect(migratedDiskText).toContain('"approvalMode": "auto-edit"');
-      expect(migratedDiskText).toContain('"defaultMode": "acceptEdits"');
+      expect(migratedDiskText).toContain(
+        '"defaultPermissionMode": "accept_edits"',
+      );
       expect(migratedDiskText).toContain('"outputStyle": "concise"');
       expect(migratedDiskText).toContain('"language": "Chinese"');
       // Hard-conflict field is NOT mutated on disk
@@ -122,22 +126,83 @@ describe('QwenSettingsService', () => {
       >;
 
       expect(
-        (userSettings['permissions'] as Record<string, unknown>)['defaultMode'],
-      ).toBe('acceptEdits');
+        (userSettings['general'] as Record<string, unknown>)[
+          'defaultPermissionMode'
+        ],
+      ).toBe('accept_edits');
       expect(userSettings['skills']).toEqual({ enabled: true });
 
+      // Project scope skips security-widening migrations (approvalMode, allowedHttpHookUrls)
       expect(
-        (projectSettings['permissions'] as Record<string, unknown>)[
-          'defaultMode'
+        (projectSettings['general'] as Record<string, unknown>)[
+          'defaultPermissionMode'
         ],
-      ).toBe('plan');
-      expect(projectSettings['allowedHttpHookUrls']).toEqual([
-        'https://hooks.example.com/*',
-      ]);
+      ).toBeUndefined();
+      expect(projectSettings['allowedHttpHookUrls']).toBeUndefined();
+      // Non-security project fields still adapt in memory
+      expect(projectSettings['outputStyle']).toBe('terse');
 
       // Project settings file on disk remains byte-for-byte untouched
       expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectOriginal);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('wraps peekUserSettingsSource and getCompatibleUserSettingsSource for read-only user settings', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-ro-'));
+    const origEnv = process.env['TEST_QWEN_RO_KEY'];
+    process.env['TEST_QWEN_RO_KEY'] = 'sk-ro-resolved';
+    const userDir = join(root, 'home', '.qwen');
+    const userSettingsPath = join(userDir, 'settings.json');
+    try {
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(
+        userSettingsPath,
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              {
+                id: 'qwen3-coder-plus',
+                baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+                envKey: 'TEST_QWEN_RO_KEY',
+              },
+            ],
+          },
+        }),
+        'utf8',
+      );
+      if (process.platform !== 'win32') {
+        chmodSync(userSettingsPath, 0o444);
+      }
+
+      const service = new QwenSettingsService();
+      service.initialize({
+        userConfigDir: userDir,
+        projectConfigDirName: '.qwen',
+      });
+
+      const peeked = service.peekUserSettingsSource();
+      const compat = service.getCompatibleUserSettingsSource(userSettingsPath);
+      expect(peeked).toBeDefined();
+      expect(compat).toBe(peeked);
+
+      const parsed = JSON.parse(peeked!.read()!);
+      expect(parsed.providers.openai.model).toBe('qwen3-coder-plus');
+      expect(parsed.providers.openai.apiKey).toBe('sk-ro-resolved');
+    } finally {
+      if (origEnv === undefined) {
+        delete process.env['TEST_QWEN_RO_KEY'];
+      } else {
+        process.env['TEST_QWEN_RO_KEY'] = origEnv;
+      }
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(userSettingsPath, 0o644);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
       rmSync(root, { recursive: true, force: true });
     }
   });
