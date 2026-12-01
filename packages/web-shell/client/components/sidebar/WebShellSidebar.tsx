@@ -4478,6 +4478,13 @@ export function WebShellSidebar({
       } = moveFollowStateRef.current;
       const sourceIdentity = getIdentityForSession(session);
       const wasCurrent = startingIdentity === sourceIdentity;
+      const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+      const recordMove = source
+        ? navigation?.trackSessionMove(
+            sessionId,
+            source.primary ? undefined : source.id,
+          )
+        : undefined;
       const releaseSource = wasCurrent
         ? navigation?.holdSessionForMove(sessionId)
         : undefined;
@@ -4490,6 +4497,12 @@ export function WebShellSidebar({
         });
         setMoveCandidate(null);
         const current = moveFollowStateRef.current;
+        if (recordMove && current.client === client) {
+          const target = workspaces.find(
+            (entry) => entry.cwd === result.workspaceCwd,
+          );
+          if (target) recordMove(target.primary ? undefined : target.id);
+        }
         // The daemon can clear the source attachment before the move response.
         if (
           wasCurrent &&
@@ -4532,6 +4545,7 @@ export function WebShellSidebar({
       getSessionWorkspaceCwd,
       sessionCatalogController,
       t,
+      workspaces,
     ],
   );
 
