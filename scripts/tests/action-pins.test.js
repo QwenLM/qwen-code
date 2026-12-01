@@ -40,9 +40,10 @@ const externalUses = (file) => {
 describe('workflow action pins', () => {
   it.each(workflowFiles)('%s uses only commit-pinned actions', (file) => {
     const unpinned = externalUses(file).filter((uses) => !PINNED.test(uses));
-    expect(unpinned, `${file} must pin every remote uses: to a 40-hex SHA`).toEqual(
-      [],
-    );
+    expect(
+      unpinned,
+      `${file} must pin every remote uses: to a 40-hex SHA`,
+    ).toEqual([]);
   });
 
   it('resolves reusable workflows and sub-path actions it must accept', () => {
