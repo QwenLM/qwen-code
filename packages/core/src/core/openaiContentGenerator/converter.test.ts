@@ -1224,6 +1224,37 @@ describe('OpenAIContentConverter', () => {
           'PROTOCOL_TAG_LEAK',
         );
       });
+
+      it('releases a held block when reasoning arrives with content', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        expectThrowType(
+          () =>
+            send(
+              stream,
+              { reasoning_content: 'reasoning', content: 'Answer' },
+              'stop',
+            ),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
+      it('releases a held block ahead of a tagged-thinking takeover', () => {
+        const stream = withQwen3TaggedThinkingStreamParser();
+
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        emitReasoning(stream, 'reasoning');
+        expectThrowType(
+          () =>
+            send(
+              stream,
+              { content: '<thinking>more</thinking>answer' },
+              'stop',
+            ),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
     });
 
     it.each([
