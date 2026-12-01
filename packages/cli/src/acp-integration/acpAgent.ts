@@ -257,7 +257,10 @@ import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import { readBackgroundShellOutputTail } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import {
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
+} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { sampleProcessTreeRssBytes } from '@qwen-code/qwen-code-core/utils/process-resources.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
@@ -398,6 +401,7 @@ import {
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
+  serializeShellTask,
 } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -9892,7 +9896,19 @@ class QwenAgent implements Agent {
     taskId: string,
   ): Promise<ServeSessionTaskRuntimeStatus> {
     const session = this.sessionOrThrow(sessionId);
-    const entry = session.getConfig().getBackgroundShellRegistry().get(taskId);
+    const config = session.getConfig();
+    const liveEntry = config.getBackgroundShellRegistry().get(taskId);
+    const evictedEntry = liveEntry
+      ? null
+      : readEvictedShellTaskFromDisk(
+          path.join(
+            config.storage.getProjectTempDir(),
+            'background-shells',
+            config.getSessionId(),
+          ),
+          taskId,
+        );
+    const entry = liveEntry ?? evictedEntry;
     if (!entry) {
       return {
         v: STATUS_SCHEMA_VERSION,
@@ -9903,8 +9919,12 @@ class QwenAgent implements Agent {
     }
 
     const runtime: ServeSessionShellTaskRuntime = {};
-    if (entry.status === 'running' && entry.pid !== undefined) {
-      const memoryBytes = await sampleProcessTreeRssBytes(entry.pid);
+    if (
+      liveEntry &&
+      liveEntry.status === 'running' &&
+      liveEntry.pid !== undefined
+    ) {
+      const memoryBytes = await sampleProcessTreeRssBytes(liveEntry.pid);
       if (memoryBytes !== undefined) runtime.memoryBytes = memoryBytes;
     }
 
@@ -9938,6 +9958,9 @@ class QwenAgent implements Agent {
       sessionId,
       taskId,
       runtime,
+      ...(evictedEntry
+        ? { task: serializeShellTask(evictedEntry, Date.now()) }
+        : {}),
     };
   }
 

@@ -2896,6 +2896,47 @@ describe('DaemonClient', () => {
       ]);
     });
 
+    it('resolves a single PR reference over REST with optional worktree cwd and sessionId', async () => {
+      const resolved = {
+        v: 1 as const,
+        workspaceCwd: '/work/secondary',
+        status: 'pr' as const,
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'merged' as const,
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, resolved),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest(
+            '42',
+            '/work/secondary/.qwen/worktrees/wt-1',
+            'sess-1',
+          ),
+      ).resolves.toEqual(resolved);
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest('https://github.com/o/r/pull/42'),
+      ).resolves.toEqual(resolved);
+
+      expect(calls.map((call) => [call.method, call.url])).toEqual([
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=42&cwd=%2Fwork%2Fsecondary%2F.qwen%2Fworktrees%2Fwt-1&sessionId=sess-1',
+        ],
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42',
+        ],
+      ]);
+    });
+
     it('routes the git mutation and GitHub create methods over REST', async () => {
       const ok = { v: 1 as const, workspaceCwd: '/work/secondary' };
       const { fetch, calls } = recordingFetch(() => jsonResponse(200, ok));
