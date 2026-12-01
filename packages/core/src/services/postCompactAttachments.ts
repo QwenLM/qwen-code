@@ -380,6 +380,16 @@ export async function readFileSizeAdaptive(
   return { kind: 'embed', content: decoded };
 }
 
+function buildFileReferencePart(paths: string[]): Part {
+  return {
+    text: [
+      'The following files were recently accessed before context was compacted. They are listed as reference only due to file size or the restoration budget. Use `read_file` to view current content for any file you need:',
+      '',
+      ...paths.map((path) => `- ${sanitizePathForDisplay(path)}`),
+    ].join('\n'),
+  };
+}
+
 /**
  * Compose the file-restoration section of a post-compact history. Reads
  * each file from disk, classifies as embed/reference/missing/binary, and
@@ -396,8 +406,9 @@ export async function buildFileRestorationBlocks(
   filePaths: string[],
   signal?: AbortSignal,
   tokenBudget = POST_COMPACT_TOKEN_BUDGET,
-  onEmbed?: () => void,
+  onEmbed?: (restoredPaths: string[]) => void,
 ): Promise<Content[]> {
+  const restoredPaths: string[] = [];
   const references: string[] = [];
   const embeds: Array<{ path: string; content: string }> = [];
 
@@ -411,6 +422,7 @@ export async function buildFileRestorationBlocks(
       signal,
     );
     if (result.kind === 'missing' || result.kind === 'binary') continue;
+    restoredPaths.push(filePath);
     if (result.kind === 'reference') {
       references.push(filePath);
       continue;
@@ -428,14 +440,9 @@ export async function buildFileRestorationBlocks(
   const blocks: Content[] = [];
 
   if (references.length > 0) {
-    const lines = [
-      'The following files were recently accessed before context was compacted. They are listed as reference only due to file size or the restoration budget. Use `read_file` to view current content for any file you need:',
-      '',
-      ...references.map((p) => `- ${sanitizePathForDisplay(p)}`),
-    ];
     blocks.push({
       role: 'user',
-      parts: [{ text: lines.join('\n') }],
+      parts: [buildFileReferencePart(references)],
     });
   }
 
@@ -463,7 +470,7 @@ export async function buildFileRestorationBlocks(
     });
   }
 
-  if (embeds.length) onEmbed?.();
+  if (embeds.length) onEmbed?.(restoredPaths);
   return blocks;
 }
 
@@ -614,12 +621,12 @@ export interface ComposePostCompactOptions {
    * `QWEN_COMPACT_MAX_RECENT_FILES`).
    */
   maxFiles?: number;
-  /** Maximum file-content budget, shared with restored images. */
+  /** File-body budget before subtracting the estimated cost of restored images. */
   fileTokenBudget?: number;
   /** Per-image cost shared with compression token accounting. */
   imageTokenEstimate?: number;
-  /** Supplies a reminder-only fallback when file bodies or images were embedded. */
-  onEmbeddedAttachments?: (withoutAttachments: Content[]) => void;
+  /** Supplies a fallback with reminders and file paths when bodies or images were embedded. */
+  onEmbeddedAttachments?: (withoutEmbeds: Content[]) => void;
   /**
    * Max recent images to restore. Defaults to
    * `POST_COMPACT_MAX_IMAGES_TO_RESTORE`. Configurable via
@@ -830,13 +837,13 @@ export async function composePostCompactHistory(
     isInsideWorkspace(p, workspaceRoot),
   );
   const images = extractRecentImages(history, maxImages);
-  let hasEmbeddedFiles = false;
+  let allFileReferences: Part | undefined;
   const fileBlocks = await buildFileRestorationBlocks(
     filePaths,
     signal,
     Math.max(0, fileTokenBudget - images.length * imageTokenEstimate),
-    () => {
-      hasEmbeddedFiles = true;
+    (paths) => {
+      allFileReferences = buildFileReferencePart(paths);
     },
   );
 
@@ -860,19 +867,22 @@ export async function composePostCompactHistory(
     planModeActive,
     runningSubagents,
   });
-  const postAckParts = [...reminders];
-  for (const block of fileBlocks) {
-    for (const part of block.parts ?? []) postAckParts.push(part);
-  }
-  if (imageBlock) {
-    for (const part of imageBlock.parts ?? []) postAckParts.push(part);
-  }
+  const fileParts = fileBlocks.flatMap((block) => block.parts ?? []);
+  const postAckParts = [
+    ...reminders,
+    ...fileParts,
+    ...(imageBlock?.parts ?? []),
+  ];
 
   const summaryText = postProcessSummary(summary, options.transcriptHint);
   const trailingFc = trailingFunctionCallContent(history);
-  if (hasEmbeddedFiles || imageBlock) {
+  if (allFileReferences || imageBlock) {
+    const references = allFileReferences ? [allFileReferences] : fileParts;
     options.onEmbeddedAttachments?.(
-      composeHistoryParts(summaryText, trailingFc, reminders),
+      composeHistoryParts(summaryText, trailingFc, [
+        ...reminders,
+        ...references,
+      ]),
     );
   }
   return composeHistoryParts(summaryText, trailingFc, postAckParts);

@@ -1041,35 +1041,25 @@ export class ChatCompressionService {
           effectiveCompactionModel.split('\0')[0],
           buildModelIdContext(config),
         )?.authType ?? contentGeneratorConfig.authType);
-    // The server-reported ceiling is scoped to the route that reported it
-    // (#13876): it is evidence about the endpoint and model the rejected
-    // request targeted, and nothing more. A per-turn model override, or a
-    // distinct compaction model, sends the side-query somewhere that number
-    // never described, and clamping there floors the output budget at 1 —
-    // which the truncation guard below then drops on every send, with `force`
-    // bypassing the failure breaker, so the session can never compact.
-    // `contextLimit` is inferred from the model id, precisely the number such
-    // an error contradicts, so when the routes do match the lower of the two
-    // governs reactive sizing (#13432). Scoped to the reactive sites only
-    // (`budgetWindow`, `sharedRequestFits`); the proactive threshold gate above
-    // kept running against the full inferred window. Only a bound the server
-    // stated on the window may size one: its input-bound wording holds the
-    // prompt to a limit `prompt + max_tokens` is allowed to exceed, and
-    // applying it here floors the output budget at 1 for every slimmed
-    // estimate that sits just under it, dropping the summary on every send
-    // (#13876).
+    // Restoration sizes the next main-route prompt, so an input limit or a
+    // context-window limit reported by that route can cap it (#13432).
+    // The proactive trigger above still uses the configured or inferred window.
     const mainPromptCeiling =
       opts.observedServerCeiling &&
       (opts.requestRouteKey === undefined ||
         opts.requestRouteKey === config.getModelRouteIdentity())
         ? Math.min(contextLimit, opts.observedServerCeiling)
         : contextLimit;
+    // The cold output budget and shared-request fit include output tokens.
+    // Only a bound on the whole window of the summary route can cap them:
+    // treating an input-only limit as that window can leave a single output
+    // token and truncate the summary (#13876).
     const reactiveContextCeiling =
       sideQueryOnMainRoute && opts.observedServerCeilingKind !== 'input'
         ? mainPromptCeiling
         : contextLimit;
     // Window the output budget clamps against: on the main route it is the
-    // main model's window, capped at any server-reported ceiling (#13432) — a
+    // main model's window, capped at a server-reported window limit (#13432) — a
     // registry entry resolved for that same model on that same route is the
     // same window. When the side-query is routed elsewhere, the receiving
     // model's own window governs (#7960).
@@ -1795,7 +1785,7 @@ export class ChatCompressionService {
       );
 
       // Restore older context; the retained operation is appended below.
-      let withoutAttachments: Content[] | undefined;
+      let withoutEmbeds: Content[] | undefined;
       try {
         extraHistory = await composePostCompactHistory(
           historyForCompose,
@@ -1830,7 +1820,7 @@ export class ChatCompressionService {
                 ),
             imageTokenEstimate: slimmingConfig.imageTokenEstimate,
             onEmbeddedAttachments: (history) => {
-              withoutAttachments = history;
+              withoutEmbeds = history;
             },
             // Restore plan-mode reminder + running-subagent snapshot so the
             // post-compact agent does not lose either piece of mid-session
@@ -2051,7 +2041,7 @@ export class ChatCompressionService {
       }
 
       if (
-        withoutAttachments &&
+        withoutEmbeds &&
         canCalculateNewTokenCount &&
         newTokenCount +
           summaryTokenCorrection +
@@ -2059,7 +2049,7 @@ export class ChatCompressionService {
           restorationTextCorrection(restoredHistory) >=
           restorationTarget
       ) {
-        const withoutRestoration = attachRetainedTail(withoutAttachments);
+        const fallbackHistory = attachRetainedTail(withoutEmbeds);
         // Remove only the restored-history delta, preserving the existing
         // accounting for the summary and non-visible system/tool context.
         const before = newTokenCount;
@@ -2067,7 +2057,7 @@ export class ChatCompressionService {
           0,
           newTokenCount +
             estimateContentTokens(
-              withoutRestoration,
+              fallbackHistory,
               slimmingConfig.imageTokenEstimate,
             ) -
             estimateContentTokens(
@@ -2078,9 +2068,9 @@ export class ChatCompressionService {
         config
           .getDebugLogger()
           .debug(
-            `[chat-compression] dropped restored files and images at target ${restorationTarget} (${before} -> ${newTokenCount})`,
+            `[chat-compression] dropped restored file bodies and images at target ${restorationTarget} (${before} -> ${newTokenCount})`,
           );
-        extraHistory = withoutRestoration;
+        extraHistory = fallbackHistory;
       }
       if (retainedTail.length > 0) markCompressedHistory(extraHistory, 3);
     }

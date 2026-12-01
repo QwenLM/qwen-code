@@ -3142,33 +3142,24 @@ describe('ChatCompressionService.compress — single-turn Node REPL image regres
   );
 
   it.each([
-    { window: 16_000, original: 18_000, newest: 2, references: true },
-    { window: 32_000, original: 18_000, newest: 4, references: true },
-    { window: 16_000, original: 21_000, newest: 0, references: false },
+    { window: 16_000, original: 18_000, newest: 2 },
+    { window: 32_000, original: 18_000, newest: 4 },
+    { window: 16_000, original: 21_000, newest: 0 },
     {
       window: 16_000,
       original: 18_000,
       newest: 0,
-      references: true,
       fileCharacter: '中',
     },
     {
       window: 16_000,
       original: 18_000,
       newest: 0,
-      references: false,
       pending: 'ท'.repeat(4000),
     },
   ])(
     'restores the newest files that fit a $window window at $original tokens (#15487)',
-    async ({
-      window,
-      original,
-      newest,
-      references,
-      fileCharacter,
-      pending,
-    }) => {
+    async ({ window, original, newest, fileCharacter, pending }) => {
       const dir = mkdtempSync(join(tmpdir(), 'qwen-window-'));
       try {
         const history = [
@@ -3221,7 +3212,7 @@ describe('ChatCompressionService.compress — single-turn Node REPL image regres
           buildCompactionTranscriptHint(transcriptPath),
         );
         for (const [i, { file, body }] of files.entries()) {
-          expect(restored.includes(file)).toBe(references);
+          expect(restored).toContain(file);
           expect(restored.includes(body)).toBe(i >= files.length - newest);
         }
       } finally {
