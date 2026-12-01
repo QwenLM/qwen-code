@@ -95,8 +95,6 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         // the legacy external foreground-Shell lane keeps its own eligibility gate.
         boolean externalShell = workspace && harness.isExternalWorkspaceShellEnabled();
         boolean execution = settings.isExternalWorkspaceExecutionConfigured();
-        boolean contentOnly = settings.getExtensions().isEnabled()
-                && "content-only".equals(settings.getManagedExtensions().getMode());
         // Only the Shell lane's own extras are checked here. Calling
         // settings.isExternalWorkspaceFilesConfigured() would re-enter this
         // method through its own factory.validate() and recurse forever; the
@@ -107,7 +105,13 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                         || harness.getApprovalMode() == null
                         || !Set.of("default", "auto-edit")
                                 .contains(harness.getApprovalMode().toLowerCase(java.util.Locale.ROOT)))
-                || workspace && settings.getManagedExtensions().isEnabled() && !contentOnly && !execution
+                // Extension execution is what needs the full profile, so only that
+                // switch is charged for it here. Control-plane package management
+                // (extensions.enabled) publishes and manages packages without running
+                // anything on the worker. Do not widen this back to the package
+                // switch: no managed-extensions.mode is content-only here, so every
+                // mode keeps requiring the complete developer-process-group setup.
+                || workspace && !execution && settings.getManagedExtensions().isEnabled()
                 || !runtimeBroker.getWorkspaceMounts().isEmpty()
                 || StringUtils.isNotBlank(runtimeBroker.getWorkspaceCreationRoot())
                 || runtimeBroker.isLocalDirectoryImportEnabled()

@@ -202,7 +202,7 @@ class ExternalRuntimeConfigurationTest {
     }
 
     @Test
-    void externalFilesAdmitPackageManagementAndContentOnlyWithoutWorkerExecution() {
+    void externalFilesAdmitPackageManagementWithoutWorkerExecution() {
         var properties = properties("external-workspace");
         properties.getHarness().setEnabled(true);
         properties.getSessionStore().setEnabled(true);
@@ -212,11 +212,16 @@ class ExternalRuntimeConfigurationTest {
         assertTrue(properties.isExternalWorkspaceFilesConfigured());
         assertFalse(properties.isExternalWorkspaceExecutionConfigured());
 
-        properties.getManagedExtensions().setEnabled(true);
-        properties.getManagedExtensions().setMode("content-only");
-        properties.validateForPreflight();
-        assertTrue(properties.isExternalWorkspaceFilesConfigured());
-        assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+        // Package management is control-plane only. Managed extension execution is
+        // what stays charged for the worker profile, in every mode: no mode admits
+        // an external worker without the complete developer-process-group config.
+        for (String mode : List.of("linux-cgroup", "developer-process-group")) {
+            properties.getManagedExtensions().setEnabled(true);
+            properties.getManagedExtensions().setMode(mode);
+            assertThrows(IllegalStateException.class, () -> new com.alibaba.qwen.code.runtimebroker.provisioning.external
+                    .ExternalRuntimeProviderFactory().validate(properties));
+            properties.getManagedExtensions().setEnabled(false);
+        }
 
         properties.getHarness().setWorkspaceShellEnabled(true);
         assertThrows(IllegalStateException.class, properties::validateForPreflight);
