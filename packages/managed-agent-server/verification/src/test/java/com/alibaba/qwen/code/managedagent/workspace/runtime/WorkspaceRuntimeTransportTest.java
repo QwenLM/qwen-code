@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -18,6 +19,8 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Instant;
@@ -355,24 +358,66 @@ class WorkspaceRuntimeTransportTest {
         verifyNoInteractions(fixture.http());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"session", "workspace"})
+    void externalExtensionWorkerAcceptsMcpDefinitionsAndWorkerPublisher(String isolation) throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        List<Map<String, Object>> definitions = List.of(Map.of("name", "fixture-tool"));
+        var publisher = Map.<String, Object>of("publicationId", "fixture");
+        var installed = Map.<String, Object>of("state", "installed");
+        when(fixture.http().mcpDefinitions(fixture.runtime())).thenReturn(CompletableFuture.completedFuture(definitions));
+        when(fixture.http().installPublisherV3(fixture.lease(), fixture.session(), publisher, 1L))
+                .thenReturn(CompletableFuture.completedFuture(installed));
+
+        assertThat(fixture.transport().mcpDefinitions(fixture.runtime()).toCompletableFuture().join()).isEqualTo(definitions);
+        assertThat(fixture.transport().installPublisher(fixture.lease(), fixture.session(), publisher, 1L)
+                .toCompletableFuture().join()).isEqualTo(installed);
+        verify(fixture.ownership()).assertHeld(any(), any(), same(fixture.runtime()), same(fixture.bindings()));
+    }
+
+    @Test
+    void externalForegroundShellStillRefusesWorkerPublisherAndMcpDefinitions() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+
+        unavailable(() -> fixture.transport().mcpDefinitions(fixture.runtime()));
+        unavailable(() -> fixture.transport().installPublisher(fixture.lease(), fixture.session(),
+                Map.of("publicationId", "fixture"), 1L));
+        verifyNoInteractions(fixture.http());
+    }
+
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
             java.util.concurrent.CompletionStage<Void>> verifier) throws Exception {
-        var fixture = sshAcquisitionFixture();
-        var scope = fixture.session().getScope();
-        var request = new RuntimeProvisionRequest(scope, fixture.session().getHarnessSessionId(), "external-workspace", scope.getWorkspaceId());
+        return externalFixture(verifier, WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+    }
+
+    private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
+            java.util.concurrent.CompletionStage<Void>> verifier, String digest, String isolation) throws Exception {
+        var fixture = fixture();
+        var previous = fixture.session();
+        var originalScope = previous.getScope();
+        var scope = new RuntimeScope(originalScope.getTenantId(), originalScope.getWorkspaceId(), originalScope.getWorkspaceGeneration(),
+                originalScope.getCanonicalCwd(), digest, isolation);
+        var session = new RuntimeSession(previous.getHarnessSessionId(), previous.getRuntimeSessionId(), previous.getTurnKind(), scope);
+        String isolationKey = "session".equals(isolation) ? session.getHarnessSessionId() : null;
+        var request = new RuntimeProvisionRequest(scope, isolationKey, "external-workspace", scope.getWorkspaceId());
         var context = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), Long.parseLong(scope.getWorkspaceGeneration()),
                 scope.getWorkspaceId(), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         var runtime = new RuntimeBindingRecord(fixture.runtime().getBindingId(), request, fixture.runtime().getProvisionSeed(),
                 fixture.runtime().getGeneration(), RuntimeBindingRecord.State.READY, fixture.lease(),
                 new RuntimeResourceHandle("external-workspace", 1, Map.of("component-only", true)), 3, false,
                 null, null, 0, 1, null, Instant.now(), Instant.now());
+        var record = new RuntimeSessionRecord(session, runtime.getBindingId(), runtime.getGeneration(),
+                RuntimeSessionRecord.State.READY, 1, Instant.now());
         when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(runtime);
-        when(fixture.resolver().savedBinding(fixture.session().getHarnessSessionId())).thenReturn(context);
-        when(fixture.resolver().resolve(fixture.session().getHarnessSessionId(), null))
+        when(fixture.sessions().findById(scope, session.getRuntimeSessionId())).thenReturn(record);
+        when(fixture.resolver().savedBinding(session.getHarnessSessionId())).thenReturn(context);
+        when(fixture.resolver().resolve(session.getHarnessSessionId(), null))
                 .thenReturn(new WorkspaceRuntimeResolver.Resolved(context, scope));
         return new Fixture(new WorkspaceRuntimeTransport(fixture.http(), fixture.resolver(), fixture.ownership(), fixture.bindings(),
                 fixture.sessions(), verifier), fixture.http(), fixture.resolver(), fixture.ownership(), fixture.bindings(), fixture.sessions(),
-                runtime, fixture.record(), fixture.lease(), fixture.session());
+                runtime, record, fixture.lease(), session);
     }
 
     private static void unavailable(Runnable action) {
