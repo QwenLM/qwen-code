@@ -94,6 +94,10 @@ describe('bundled workflow-authoring skill', () => {
   });
 
   it('ties the schema refusal prose to the runtime pre-flight checks', () => {
+    // A schema JSON cannot express exactly — a circular object, a `BigInt`
+    // value — fails the pre-compile copy, not any schema check.
+    const circular: Record<string, unknown> = { type: 'object' };
+    circular['self'] = circular;
     const refused = [
       null,
       { propertees: true },
@@ -111,6 +115,11 @@ describe('bundled workflow-authoring skill', () => {
         type: 'object',
         dependentRequired: { a: ['b'] },
       },
+      // The `https` spelling of the draft-07 URI is not a dialect Ajv knows:
+      // it is an unknown `$schema` and is refused.
+      { $schema: 'https://json-schema.org/draft-07/schema#', type: 'object' },
+      circular,
+      { type: 'object', maxItems: 10n },
     ];
     for (const schema of refused) {
       expect(prepareWorkflowSchema(schema).ok).toBe(false);
@@ -119,6 +128,15 @@ describe('bundled workflow-authoring skill', () => {
       prepareWorkflowSchema({
         $schema: 'http://json-schema.org/draft-07/schema#',
         type: 'object',
+      }).ok,
+    ).toBe(true);
+    // The trailing `#` still selects the 2020-12 compiler: under draft-07
+    // `dependentRequired` would be refused as an unknown keyword.
+    expect(
+      prepareWorkflowSchema({
+        $schema: 'https://json-schema.org/draft/2020-12/schema#',
+        type: 'object',
+        dependentRequired: { a: ['b'] },
       }).ok,
     ).toBe(true);
 
@@ -154,6 +172,7 @@ describe('bundled workflow-authoring skill', () => {
     const prose = skillProse();
     for (const anchor of [
       'not an object',
+      'is not JSON (a circular object or a `BigInt` value)',
       'fails strict compilation',
       'uses `$async`',
       'root `type`/`const`/`enum`',
@@ -163,8 +182,9 @@ describe('bundled workflow-authoring skill', () => {
       'property-name keywords',
       'newer-dialect spellings need',
       'https://json-schema.org/draft/2020-12/schema',
-      'A schema with no `$schema`, or with the draft-07 URI, is compiled as draft-07',
-      'every other `$schema` URI is refused outright',
+      'a trailing `#` is accepted',
+      'A schema with no `$schema`, or with `http://json-schema.org/draft-07/schema#` as its `$schema`, is compiled as draft-07',
+      'every other `$schema` URI — including the `https` spelling of the draft-07 URI — is refused outright',
     ]) {
       expect(prose).toContain(anchor);
     }
