@@ -1475,29 +1475,15 @@ export class AnthropicContentConverter {
             volatileTailBlockCount = 0;
             continue;
           }
-          // Anchor on the last cacheable persisted block. A user turn that ends
-          // with an image or document (ACP image blocks, hosted attachments,
-          // embedded PDF resources) is itself cacheable, so it carries the
-          // breakpoint. Otherwise walk back to the nearest eligible block, and
-          // then to an earlier user message, rather than leaving the request
-          // with no message breakpoint at all (history would then be cached
-          // only through system+tools and rewritten on the next request).
-          let marked = false;
-          for (let j = anchorIndex; j >= 0 && !marked; j--) {
-            const block = content[j];
-            if (!isCacheableMessageBlock(block)) continue;
-            (block as { cache_control?: unknown }).cache_control = {
+          // A turn that ends with an image or document is cacheable too.
+          const lastContent = content[anchorIndex];
+          if (isCacheableMessageBlock(lastContent)) {
+            (lastContent as { cache_control?: unknown }).cache_control = {
               type: 'ephemeral',
               ...(cacheRetention === '1h' ? { ttl: '1h' as const } : {}),
             };
-            marked = true;
           }
-          if (marked) {
-            msg.content = content;
-            break;
-          }
-          volatileTailBlockCount = 0;
-          continue;
+          msg.content = content;
         }
         break;
       }
