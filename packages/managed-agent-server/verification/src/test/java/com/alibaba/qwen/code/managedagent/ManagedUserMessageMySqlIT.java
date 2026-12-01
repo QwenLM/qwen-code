@@ -1,9 +1,13 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,15 +20,30 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
+
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=${mysql.url}",
@@ -159,6 +178,115 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                 mysqlJdbc.update("DELETE FROM ma_user_message_queue WHERE tenant_id = ?", tenant);
                 mysqlJdbc.update("DELETE FROM ma_session WHERE tenant_id = ?", tenant);
             });
+        }
+    }
+
+    /**
+     * Two Sessions of one tenant sit next to each other in every queue index. Their submits, and then their
+     * claims, each pause just before the write that inserts index entries, after the scans that at
+     * REPEATABLE READ gap-lock the boundary between them; released together, those writes deadlocked (#18793).
+     */
+    @Test
+    void adjacentSessionsSubmitAndClaimAtOnceWithoutRangeLocksOrDeadlocks() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        List<String> sessions = List.of("adjacent-a", "adjacent-b");
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.executeWithoutResult(transaction -> sessions.forEach(session -> {
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, 'agent', 'ACTIVE', 0, 0)", tenant, session);
+            mysqlJdbc.update("INSERT INTO ma_user_message_queue (tenant_id, session_id) VALUES (?, ?)", tenant, session);
+        }));
+        var policy = mock(UserMessagePolicy.class);
+        when(policy.supportsUserMessageQueue()).thenReturn(true);
+        when(policy.userMessageInput(anyList())).thenReturn(List.of(Map.of("type", "text", "text", "queued")));
+        var paused = new PausingJdbc(mysqlJdbc.getDataSource());
+        var store = VerificationFixtures.configure(
+                new JdbcManagedUserMessageStore(paused, new ObjectMapper(), new RequestDigests(), policy));
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(mysqlJdbc);
+        try {
+            paused.atOnce("INSERT INTO ma_user_message (", sessions, session -> inTransactionOf(
+                    JdbcManagedUserMessageStore.class, "command", () -> store.command(tenant, "actor", session, "submit",
+                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            transactions.executeWithoutResult(transaction -> sessions.forEach(session -> mysqlJdbc.update(
+                    "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                            + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, '[]', ?, 'RUNNING', 1, 1)",
+                    tenant, session, "turn-" + session, "prompt-" + session, "sha256:" + "0".repeat(64))));
+            var claimed = paused.atOnce("UPDATE ma_user_message SET state = 'claimed', turn_id", sessions,
+                    session -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+                            () -> store.claim(tenant, session, "prompt-" + session, false)));
+
+            assertThat(paused.rangeLocks).as("gap or next-key locks on ma_user_message before each write").isEmpty();
+            assertThat(claimed).allSatisfy(messages -> assertThat(messages).singleElement()
+                    .extracting(Message::state).isEqualTo("claimed"));
+            assertThat(MySqlLockProbe.innodbDeadlocks(mysqlJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
+        } finally {
+            transactions.executeWithoutResult(transaction -> {
+                for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
+                        "ma_turn", "ma_session")) {
+                    mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
+                }
+            });
+        }
+    }
+
+    /** Runs {@code body} in the transaction that {@code method}'s own annotation starts in production. */
+    private <T> T inTransactionOf(Class<?> type, String method, Supplier<T> body) {
+        var attribute = new AnnotationTransactionAttributeSource().getTransactionAttribute(Arrays.stream(type.getMethods())
+                .filter(candidate -> candidate.getName().equals(method)).findFirst().orElseThrow(), type);
+        assertThat(attribute).as("%s.%s transaction", type.getSimpleName(), method).isNotNull();
+        return new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()), attribute)
+                .execute(status -> body.get());
+    }
+
+    /**
+     * Holds each operation of a round at its first statement starting with the round's prefix until all have
+     * reached theirs, recording the range locks its transaction then holds on ma_user_message.
+     */
+    private final class PausingJdbc extends ManagedSchemaJdbcTemplate {
+        private final List<String> rangeLocks = new CopyOnWriteArrayList<>();
+        private volatile String pauseOn;
+        private volatile CyclicBarrier together;
+
+        PausingJdbc(DataSource source) {
+            super(source);
+        }
+
+        @Override
+        public int update(String sql, Object... arguments) {
+            if (pauseOn != null && sql.startsWith(pauseOn)) {
+                rangeLocks.addAll(super.queryForList("SELECT CONCAT_WS(' ', INDEX_NAME, LOCK_MODE, LOCK_DATA)"
+                        + " FROM performance_schema.data_locks WHERE THREAD_ID = PS_CURRENT_THREAD_ID()"
+                        + " AND OBJECT_NAME = 'ma_user_message' AND LOCK_TYPE = 'RECORD'"
+                        + " AND LOCK_MODE NOT LIKE '%REC_NOT_GAP%'", String.class));
+                try {
+                    together.await(10, TimeUnit.SECONDS);
+                } catch (Exception interrupted) {
+                    throw new IllegalStateException("The other operation never reached " + pauseOn, interrupted);
+                }
+            }
+            return super.update(sql, arguments);
+        }
+
+        <T> List<T> atOnce(String statement, List<String> sessions, Function<String, T> operation) throws Exception {
+            together = new CyclicBarrier(sessions.size());
+            pauseOn = statement;
+            try (var executor = Executors.newFixedThreadPool(sessions.size())) {
+                List<Future<T>> running = sessions.stream()
+                        .map(session -> executor.submit(() -> operation.apply(session))).toList();
+                List<T> results = new ArrayList<>();
+                for (Future<T> result : running) {
+                    try {
+                        results.add(result.get(30, TimeUnit.SECONDS));
+                    } catch (TimeoutException stuck) {
+                        throw new AssertionError(MySqlLockProbe.describeLockWaits(mysqlJdbc,
+                                mysqlJdbc.queryForObject("SELECT DATABASE()", String.class)), stuck);
+                    }
+                }
+                return results;
+            } finally {
+                pauseOn = null;
+            }
         }
     }
 }

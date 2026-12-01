@@ -777,6 +777,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_tasks',
   'session_agents',
   'session_agent_trace',
+  'scheduled_task_owner_selection',
   'scheduled_task_gate',
   'autofix_pr_watches',
   'session_monitor_tool_correlation',
@@ -837,6 +838,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_setup',
   'workspace_github_prs',
   'workspace_github_pr_files',
+  'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -888,8 +890,10 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
+  'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -974,6 +978,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_setup' &&
       f !== 'workspace_github_prs' &&
       f !== 'workspace_github_pr_files' &&
+      f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -1017,13 +1022,16 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_metadata' &&
       f !== 'session_worktree_persistence_v1' &&
       f !== 'session_worktree_reset_v1' &&
+      f !== 'session_worktree_restore_v1' &&
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
+      f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web',
   ),
   'workspace_settings',
+  'workspace_model_preferences',
   'workspace_permissions',
   'workspace_voice',
   'workspace_voice_transcription',
@@ -1034,6 +1042,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_setup',
   'workspace_github_prs',
   'workspace_github_pr_files',
+  'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1106,8 +1115,10 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_metadata',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
+  'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -1276,8 +1287,9 @@ interface FakeBridgeOpts {
   cancelSessionTaskImpl?: (
     sessionId: string,
     taskId: string,
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow',
+    taskKind: Parameters<AcpSessionBridge['cancelSessionTask']>[2],
     context?: BridgeClientRequestContext,
+    source?: Parameters<AcpSessionBridge['cancelSessionTask']>[4],
   ) => Promise<{ cancelled: boolean }>;
   controlSessionWorkflowTaskImpl?: (
     sessionId: string,
@@ -1617,8 +1629,9 @@ interface FakeBridge extends AcpSessionBridge {
   cancelSessionTaskCalls: Array<{
     sessionId: string;
     taskId: string;
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow';
+    taskKind: Parameters<AcpSessionBridge['cancelSessionTask']>[2];
     context?: BridgeClientRequestContext;
+    source?: Parameters<AcpSessionBridge['cancelSessionTask']>[4];
   }>;
   controlSessionWorkflowTaskCalls: Array<{
     sessionId: string;
@@ -2930,14 +2943,21 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       sessionTurnIndexCalls.push(req);
       return sessionTurnIndexImpl(req);
     },
-    async cancelSessionTask(sessionId, taskId, taskKind, context) {
+    async cancelSessionTask(sessionId, taskId, taskKind, context, source) {
       cancelSessionTaskCalls.push({
         sessionId,
         taskId,
         taskKind,
         ...(context ? { context } : {}),
+        ...(source ? { source } : {}),
       });
-      return cancelSessionTaskImpl(sessionId, taskId, taskKind, context);
+      return cancelSessionTaskImpl(
+        sessionId,
+        taskId,
+        taskKind,
+        context,
+        source,
+      );
     },
     async controlSessionWorkflowTask(
       sessionId,
@@ -3125,6 +3145,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
           size: data.byteLength,
         }),
       );
+    },
+    async hasSessionAttachments() {
+      return sessionAttachments.size > 0;
     },
     async removeSessionAttachment(_sessionId, attachmentId) {
       return sessionAttachments.delete(attachmentId);
@@ -3906,6 +3929,16 @@ describe('createServeApp', () => {
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
           );
+          continue;
+        }
+        if (feature === 'workspace_model_preferences') {
+          expect(predicate({ modelPreferencesAvailable: true })).toBe(true);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              modelPreferencesAvailable: true,
+            }),
+          ).toContain(feature);
           continue;
         }
         if (feature === 'workspace_voice_transcription') {
@@ -12234,9 +12267,97 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error).toBe(
-        '`kind` must be "agent", "shell", "monitor", or "workflow"',
+        '`kind` must be "agent", "shell", "monitor", "workflow", or "cron"',
       );
       expect(bridge.cancelSessionTaskCalls).toEqual([]);
+    });
+
+    it('cancels a cron task through the bridge', async () => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/cron-1/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ kind: 'cron' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ cancelled: true });
+      expect(bridge.cancelSessionTaskCalls).toEqual([
+        {
+          sessionId: 's-1',
+          taskId: 'cron-1',
+          taskKind: 'cron',
+          context: { clientId: 'client-1' },
+        },
+      ]);
+    });
+
+    it.each([
+      { kind: 'agent', source: 'wakeup' },
+      { kind: 'cron', source: 'unsupported' },
+    ])('rejects invalid kind/source combinations: %j', async (body) => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/task-1/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .send(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe(
+        '`source` must be "cron" or "wakeup" for a cron task',
+      );
+      expect(bridge.cancelSessionTaskCalls).toEqual([]);
+    });
+
+    it('forwards the selected cron wakeup source through the bridge', async () => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/shared-source/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ kind: 'cron', source: 'wakeup' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ cancelled: true });
+      expect(bridge.cancelSessionTaskCalls).toEqual([
+        {
+          sessionId: 's-1',
+          taskId: 'shared-source',
+          taskKind: 'cron',
+          context: { clientId: 'client-1' },
+          source: 'wakeup',
+        },
+      ]);
     });
 
     it('cancels a workflow task through the bridge', async () => {
@@ -24925,7 +25046,8 @@ describe('createServeApp', () => {
           }),
         ]);
         expect(listSessionsSpy).toHaveBeenCalledTimes(1);
-        expect(readSidecar).toHaveBeenCalledTimes(1);
+        // Metadata stays cached; each later view revalidates the sidecar.
+        expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
         listSessionsSpy.mockRestore();
         mockWt.readSidecar = undefined;
@@ -24978,7 +25100,9 @@ describe('createServeApp', () => {
           expect.objectContaining({ sessionId }),
         ]);
         expect(result.sessions[0]).not.toHaveProperty('worktree');
-        expect(mockWt.readSidecar).toHaveBeenCalledOnce();
+        // A historical missing checkout needs an ownership reread before
+        // considering its snapshot, but must not be enriched for this owner.
+        expect(mockWt.readSidecar).toHaveBeenCalledTimes(2);
         expect(mockWt.readMarkerLenient).toHaveBeenCalledOnce();
       } finally {
         mockWt.readSidecar = undefined;
@@ -28350,8 +28474,27 @@ describe('createServeApp', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ ...summary, lastUserPromptAt: timestamp });
-      expect(read).toHaveBeenCalledWith('s-time');
+      expect(read).toHaveBeenCalledWith('s-time', 'active', {
+        allowSidecarWrite: false,
+      });
       expect(read.mock.instances[0]?.getProjectRoot()).toBe(WS_BOUND);
+
+      read.mockClear();
+      read.mockResolvedValueOnce(timestamp);
+      const trustedApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+      const trustedRes = await request(trustedApp)
+        .get('/session/s-time/status')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(trustedRes.status).toBe(200);
+      expect(trustedRes.body).toEqual({
+        ...summary,
+        lastUserPromptAt: timestamp,
+      });
+      expect(read).toHaveBeenCalledWith('s-time');
       read.mockRestore();
     });
 
@@ -28459,6 +28602,83 @@ describe('createServeApp', () => {
           source: 'create',
         });
         expect(res.body.prs).toMatchObject([{ number: 7, source: 'create' }]);
+        expect(res.body.prsUnreadable).toBeUndefined();
+      } finally {
+        await fsp.rm(sidecarPath, { force: true });
+      }
+    });
+
+    it('sets prsUnreadable on GET /session/:id/status when the PR sidecar is corrupt and no live bindings exist', async () => {
+      const sessionId = 's-pr-hydrate-corrupt';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(sidecarPath, '{not valid json', 'utf8');
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBe(true);
+        expect(res.body.prs).toBeUndefined();
+      } finally {
+        await fsp.rm(sidecarPath, { force: true });
+      }
+    });
+
+    it('omits prsUnreadable on GET /session/:id/status when live in-memory prs exist despite a corrupt sidecar', async () => {
+      const sessionId = 's-pr-hydrate-corrupt-with-live';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(sidecarPath, '{not valid json', 'utf8');
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+        prs: [
+          {
+            number: 9,
+            url: 'https://github.com/o/r/pull/9',
+            state: 'open',
+            source: 'create',
+          },
+        ],
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBeUndefined();
+        expect(res.body.prs).toMatchObject([{ number: 9 }]);
       } finally {
         await fsp.rm(sidecarPath, { force: true });
       }
@@ -28515,10 +28735,10 @@ describe('createServeApp', () => {
       }
     });
 
-    it('still serves the summary when the hydration sidecar is unreadable', async () => {
-      // readSessionPrs rethrows non-ENOENT I/O errors (a directory at the
-      // sidecar path is EISDIR); the status route's hydration catch must omit
-      // the bindings, not fail the summary read.
+    it('still serves the summary with prsUnreadable:true when the hydration sidecar is unreadable', async () => {
+      // readSessionPrsDetailed rethrows non-ENOENT I/O errors (a directory at
+      // the sidecar path is EISDIR); the status route's hydration catch must
+      // omit the bindings and set prsUnreadable:true, not fail the summary read.
       const sessionId = 's-pr-hydrate-unreadable';
       const service = new SessionService(WS_BOUND);
       const sidecarPath = service.getPrSessionPathForArchiveState(
@@ -28547,6 +28767,7 @@ describe('createServeApp', () => {
         expect(res.status).toBe(200);
         expect(res.body.sessionId).toBe(sessionId);
         expect(res.body.prs).toBeUndefined();
+        expect(res.body.prsUnreadable).toBe(true);
         expect(bridge.seedSessionPrsCalls).toHaveLength(0);
       } finally {
         await fsp.rm(sidecarPath, { recursive: true, force: true });
@@ -29476,6 +29697,7 @@ describe('createServeApp', () => {
       { value: 'invalid' },
       { value: 'on', persist: true },
       { value: 'off', persist: false },
+      { value: 'on', persistIfUnset: true },
     ])('rejects invalid Workflow mode request %j', async (input) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -29487,50 +29709,60 @@ describe('createServeApp', () => {
       expect(bridge.setConfigOptionCalls).toHaveLength(0);
     });
 
-    it('routes reasoning effort to the session owner and returns its current options', async () => {
-      const configOptions = [
-        {
-          id: 'reasoning_effort',
-          name: 'Reasoning effort',
-          type: 'select' as const,
-          currentValue: 'medium',
-          options: [{ value: 'medium', name: 'Medium' }],
-        },
-      ];
-      const bridge = fakeBridge({
-        setConfigOptionImpl: async () => ({
-          configOptions,
-          _meta: { 'qwenCode/reasoningSelectionPersisted': true },
-        }),
-      });
-      const app = createServeApp(baseOpts, undefined, { bridge });
-
-      const res = await request(app)
-        .post('/session/session-A/config-option')
-        .set('Host', `127.0.0.1:${baseOpts.port}`)
-        .send({
-          sessionId: 'spoofed-B',
-          configId: 'reasoning_effort',
-          value: 'medium',
-          persist: true,
+    it.each([
+      [{ persist: true }, 'qwenCode/persistReasoningSelection'],
+      [{ persistIfUnset: true }, 'qwenCode/seedReasoningDefault'],
+    ] as const)(
+      'routes reasoning with %j to the owner',
+      async (options, metadataKey) => {
+        const configOptions = [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select' as const,
+            currentValue: 'medium',
+            options: [{ value: 'medium', name: 'Medium' }],
+          },
+        ];
+        const bridge = fakeBridge({
+          setConfigOptionImpl: async () => ({
+            configOptions,
+            _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+          }),
         });
+        const app = createServeApp(baseOpts, undefined, { bridge });
 
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ configOptions, persisted: true });
-      expect(bridge.setConfigOptionCalls).toEqual([
-        {
-          sessionId: 'session-A',
-          req: {
-            sessionId: 'session-A',
+        const res = await request(app)
+          .post('/session/session-A/config-option')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            sessionId: 'spoofed-B',
             configId: 'reasoning_effort',
             value: 'medium',
-            _meta: { 'qwenCode/persistReasoningSelection': true },
-          },
-        },
-      ]);
-    });
+            ...options,
+          });
 
-    it('rejects a non-boolean persist option', async () => {
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ configOptions, persisted: true });
+        expect(bridge.setConfigOptionCalls).toEqual([
+          {
+            sessionId: 'session-A',
+            req: {
+              sessionId: 'session-A',
+              configId: 'reasoning_effort',
+              value: 'medium',
+              _meta: { [metadataKey]: true },
+            },
+          },
+        ]);
+      },
+    );
+
+    it.each([
+      { persist: 'yes' },
+      { persistIfUnset: 'yes' },
+      { persist: true, persistIfUnset: true },
+    ])('rejects invalid reasoning persistence options %j', async (options) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
 
@@ -29540,7 +29772,7 @@ describe('createServeApp', () => {
         .send({
           configId: 'reasoning_effort',
           value: 'medium',
-          persist: 'yes',
+          ...options,
         });
 
       expect(res.status).toBe(400);
@@ -46076,7 +46308,11 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
       ),
       primary: true,
       trusted: true,
-      env: { mode: 'parent-process', overlayKeys: [] },
+      env: {
+        mode: 'parent-process',
+        overlayKeys: [],
+        effectiveEnv: process.env,
+      },
       bridge,
       workspaceService: {} as DaemonWorkspaceService,
       routeFileSystemFactory: fsFactory,
@@ -46107,10 +46343,12 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
     );
     expect(locals.workspaceRegistry!.primary.primary).toBe(true);
     expect(locals.workspaceRegistry!.primary.trusted).toBe(false);
-    expect(locals.workspaceRegistry!.primary.env).toEqual({
-      mode: 'parent-process',
-      overlayKeys: [],
-    });
+    expect(locals.workspaceRegistry!.primary.env).toEqual(
+      expect.objectContaining({
+        mode: 'parent-process',
+        overlayKeys: [],
+      }),
+    );
     expect(locals.workspaceRegistry!.list()).toEqual([
       locals.workspaceRegistry!.primary,
     ]);

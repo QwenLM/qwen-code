@@ -93,6 +93,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/worktree-restore',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/worktree-restore',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/worktree-branch',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/worktree-branch',
@@ -102,6 +108,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/worktree-handoff',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/worktree-handoff',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/move',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/move',
   },
   {
     method: 'POST',

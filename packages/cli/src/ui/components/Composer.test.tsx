@@ -271,24 +271,40 @@ describe('Composer', () => {
   });
 
   describe('Loading Indicator', () => {
-    it('renders LoadingIndicator with phrase when streaming', () => {
+    it('renders LoadingIndicator without phrase when none is set', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         elapsedTime: 1500,
       });
 
       const { lastFrame } = renderComposer(uiState);
 
       const output = lastFrame();
-      expect(output).toContain('LoadingIndicator');
-      expect(output).toContain('LoadingIndicator: Analyzing');
+      expect(output).toContain('LoadingIndicator: 0: start 0: chars 0');
+    });
+
+    it('forwards explicit status phrases like waiting confirmation regardless of legacy accessibility flags', () => {
+      const uiState = createMockUIState({
+        streamingState: StreamingState.WaitingForConfirmation,
+        currentLoadingPhrase: 'Waiting for user confirmation...',
+        elapsedTime: 1500,
+      });
+      const config = createMockConfig({
+        getAccessibility: vi.fn(() => ({ enableLoadingPhrases: false })),
+      });
+
+      const { lastFrame } = renderComposer(uiState, config);
+
+      expect(lastFrame()).toContain(
+        'LoadingIndicator: Waiting for user confirmation...',
+      );
     });
 
     it('passes the response token rate setting to LoadingIndicator', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         responseCandidateTokens: 550,
         taskStartTokens: 500,
         taskStartStreamingChars: 200,
@@ -299,7 +315,7 @@ describe('Composer', () => {
 
       const { lastFrame } = renderComposer(uiState, config);
 
-      expect(lastFrame()).toContain('LoadingIndicator: Analyzing');
+      expect(lastFrame()).toContain('LoadingIndicator');
       expect(lastFrame()).toContain(': 550: start 500: chars 200');
       expect(lastFrame()).toContain(': show t/s');
     });

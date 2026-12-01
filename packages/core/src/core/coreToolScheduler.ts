@@ -52,6 +52,7 @@ import type { ModToolCheck } from '../mods/tool-events.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
 import { ManagedRuntimeOutcomeUnknownError } from '../services/execution-environment.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getSchemaValidationRetryMessage } from '../utils/schemaValidator.js';
 import { evaluateMediaPolicyToolCall } from '../omni/policy/model-access.js';
 import { withFixedPolicyHookStop } from '../omni/policy/fixed-policy-hook-stop.js';
 import { sanitizeToolNameForProvider } from '../utils/tool-name-utils.js';
@@ -70,6 +71,7 @@ import type {
   PermissionRequestHookResult,
   PostToolUseFailureHookResult,
   PostToolUseHookResult,
+  PreToolUseHookResult,
 } from './toolHookTriggers.js';
 import {
   appendTextToFunctionResponse,
@@ -1631,6 +1633,15 @@ interface CoreToolSchedulerOptions {
     status: ToolExecutionStatus,
     durationMs: number,
   ) => void;
+  /**
+   * Register execution and finalization for an owner that requires settlement.
+   * After a synthetic timeout, also wait for the actual tool invocation.
+   */
+  trackToolSettlement?: (work: Promise<unknown>) => void;
+  onToolTimeoutPending?: (
+    request: ToolCallRequestInfo,
+    timeoutMs: number,
+  ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
   config: Config;
   outputUpdateHandler?: OutputUpdateHandler;
@@ -1888,6 +1899,13 @@ function partitionToolCalls(
 ): ToolBatch[] {
   return partitionByConcurrencySafety(calls, (call) =>
     isConcurrencySafe(call, hookReplacedInputCallIds.has(call.request.callId)),
+  );
+}
+
+function getToolConcurrencyLimit(): number {
+  return parsePositiveIntegerEnv(
+    process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
+    10,
   );
 }
 
@@ -3493,32 +3511,58 @@ export class CoreToolScheduler {
       preparedBatch = batchState;
       signal.addEventListener('abort', batchState.onAbort, { once: true });
 
-      for (const [requestIndex, reqInfo] of requestsToProcess.entries()) {
-        let resolvedTool: AnyDeclarativeTool | undefined;
-        let resolvedInvocation: AnyToolInvocation | undefined;
-        const recordPrevalidationCancellation = (): boolean => {
-          if (!signal.aborted) return false;
-          newToolCalls.push({
-            status: 'cancelled',
-            request: reqInfo,
-            response: createCancelledResponse(
-              reqInfo,
-              'Tool call cancelled before execution.',
-              'not_started',
-            ),
-            ...(resolvedTool ? { tool: resolvedTool } : {}),
-            ...(resolvedInvocation ? { invocation: resolvedInvocation } : {}),
-            durationMs: 0,
-          });
-          return true;
+      type PreparedCall = {
+        request: SchedulerToolCallRequestInfo;
+        tool: AnyDeclarativeTool;
+      };
+      const cancelCall = (
+        request: ToolCallRequestInfo,
+        tool?: AnyDeclarativeTool,
+      ): ToolCall => ({
+        status: 'cancelled',
+        request,
+        response: createCancelledResponse(
+          request,
+          'Tool call cancelled before execution.',
+          'not_started',
+        ),
+        ...(tool ? { tool } : {}),
+        durationMs: 0,
+      });
+      const preparationError = (
+        request: ToolCallRequestInfo,
+        error: unknown,
+        tool?: AnyDeclarativeTool,
+      ): ToolCall => {
+        if (signal.aborted) return cancelCall(request, tool);
+        const normalizedError =
+          error instanceof Error ? error : new Error(String(error));
+        return {
+          status: 'error',
+          request,
+          response: createErrorResponse(
+            request,
+            normalizedError,
+            (error as { errorType?: ToolErrorType } | undefined)?.errorType ??
+              ToolErrorType.UNHANDLED_EXCEPTION,
+            'not_started',
+          ),
+          ...(tool ? { tool } : {}),
+          durationMs: 0,
         };
+      };
+      const prepareToolCall = async (
+        requestIndex: number,
+        reqInfo: SchedulerToolCallRequestInfo,
+      ): Promise<ToolCall | PreparedCall> => {
+        let resolvedTool: AnyDeclarativeTool | undefined;
         try {
-          if (recordPrevalidationCancellation()) continue;
+          if (signal.aborted) return cancelCall(reqInfo);
           if (
             planModeEntryBoundaryIndex !== undefined &&
             requestIndex !== planModeEntryBoundaryIndex
           ) {
-            newToolCalls.push({
+            return {
               status: 'error',
               request: reqInfo,
               response: createErrorResponse(
@@ -3528,8 +3572,7 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
 
           if (reqInfo.bridgeResolutionError) {
@@ -3552,7 +3595,7 @@ export class CoreToolScheduler {
                 );
               }
             }
-            newToolCalls.push({
+            return {
               status: 'error',
               request: reqInfo,
               response: createErrorResponse(
@@ -3562,8 +3605,7 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
 
           const canonicalName = canonicalToolName(reqInfo.name);
@@ -3572,7 +3614,7 @@ export class CoreToolScheduler {
             reqInfo.executionOrigin?.kind !== 'fixed_policy' &&
             !isCodeModeToolCallAllowed(canonicalName, reqInfo.source ?? 'model')
           ) {
-            newToolCalls.push({
+            return {
               status: 'error',
               request: reqInfo,
               response: createErrorResponse(
@@ -3584,8 +3626,7 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
 
           // Check if the tool is excluded due to permissions/environment restrictions
@@ -3605,7 +3646,7 @@ export class CoreToolScheduler {
             pm && !isTrustedEagerTool
               ? await pm.isToolEnabled(canonicalName, toolAliases, mcpIdentity)
               : true;
-          if (recordPrevalidationCancellation()) continue;
+          if (signal.aborted) return cancelCall(reqInfo, resolvedTool);
           if (pm && !permissionEnabled) {
             const matchingRule = pm.findMatchingDenyRule({
               toolName: canonicalName,
@@ -3634,7 +3675,7 @@ export class CoreToolScheduler {
             } else {
               permissionErrorMessage = `Qwen Code requires permission to use "${reqInfo.name}", but that permission was declined.`;
             }
-            newToolCalls.push({
+            return {
               status: 'error',
               request: reqInfo,
               response: createErrorResponse(
@@ -3648,8 +3689,7 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
 
           // Legacy fallback: check getPermissionsDeny() when PM is not available
@@ -3664,7 +3704,7 @@ export class CoreToolScheduler {
               );
               if (excludedMatch) {
                 const permissionErrorMessage = `Qwen Code requires permission to use ${excludedMatch}, but that permission was declined.`;
-                newToolCalls.push({
+                return {
                   status: 'error',
                   request: reqInfo,
                   response: createErrorResponse(
@@ -3678,8 +3718,7 @@ export class CoreToolScheduler {
                     'not_started',
                   ),
                   durationMs: 0,
-                });
-                continue;
+                };
               }
             }
           }
@@ -3688,14 +3727,14 @@ export class CoreToolScheduler {
             this.toolRegistry.ensureTool(canonicalName),
           );
           resolvedTool = toolInstance;
-          if (recordPrevalidationCancellation()) continue;
+          if (signal.aborted) return cancelCall(reqInfo, resolvedTool);
           if (!toolInstance) {
             // Tool is not in registry and not excluded - likely hallucinated or typo
             const errorMessage = await runInRequestGoalContext(reqInfo, () =>
               this.getToolNotFoundMessage(reqInfo.name),
             );
-            if (recordPrevalidationCancellation()) continue;
-            newToolCalls.push({
+            if (signal.aborted) return cancelCall(reqInfo, resolvedTool);
+            return {
               status: 'error',
               request: reqInfo,
               response: createErrorResponse(
@@ -3705,8 +3744,7 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
 
           // Reject file-modifying calls whose arguments arrived incomplete, to
@@ -3766,7 +3804,7 @@ export class CoreToolScheduler {
                   }`
                 : `${rejectionMessage}${budgetNote}`,
             );
-            newToolCalls.push({
+            return {
               status: 'error',
               request: reqInfo,
               tool: toolInstance,
@@ -3779,172 +3817,227 @@ export class CoreToolScheduler {
                 'not_started',
               ),
               durationMs: 0,
-            });
-            continue;
+            };
           }
-
-          // The call's one PreToolUse hook runs before every input-dependent
-          // check, so a replacement input is validated and approved exactly
-          // like a model input; the gates above fix the tool's identity.
-          const preToolUseTerminal = await this.runPreToolUse(
-            reqInfo,
-            toolInstance,
-            batchState,
-            signal,
-          );
-          if (preToolUseTerminal) {
-            newToolCalls.push(preToolUseTerminal);
-            continue;
-          }
-          if (recordPrevalidationCancellation()) continue;
-
-          // Omni media-policy protocol gate (before buildInvocation, so the
-          // merged arguments still go through the tool's native schema and
-          // business validation):
-          // - model/client-origin calls of a media-policy tool require
-          //   modelAccess.enabled, are rejected when they explicitly name a
-          //   lockedArguments key, and get defaultArguments/lockedArguments
-          //   merged in;
-          // - a fixed_policy origin on a NON-media-policy tool is rejected
-          //   (defense in depth: a forged origin must not become a
-          //   permission bypass for Shell/Edit/MCP tools);
-          // - a missing origin fails closed as model.
-          const policyGate = evaluateMediaPolicyToolCall({
-            config: this.config,
-            tool: toolInstance,
-            args: reqInfo.args,
-            executionOrigin: reqInfo.executionOrigin,
-          });
-          if (policyGate.outcome === 'reject') {
-            newToolCalls.push({
-              status: 'error',
-              request: reqInfo,
-              tool: toolInstance,
-              response: createErrorResponse(
-                reqInfo,
-                new Error(policyGate.message),
-                policyGate.reason === 'invalid_params'
-                  ? ToolErrorType.INVALID_TOOL_PARAMS
-                  : ToolErrorType.EXECUTION_DENIED,
-                'not_started',
-              ),
-              durationMs: 0,
-            });
-            continue;
-          }
-
-          const refusal = this.schedulerOptions.refuseToolCall?.({
-            ...reqInfo,
-            args: policyGate.args,
-          });
-          if (refusal !== undefined) {
-            newToolCalls.push({
-              status: 'error',
-              request: reqInfo,
-              tool: toolInstance,
-              response: createErrorResponse(
-                reqInfo,
-                new Error(refusal),
-                ToolErrorType.EXECUTION_DENIED,
-                'not_started',
-              ),
-              durationMs: 0,
-            });
-            continue;
-          }
-
-          const invocationOrError = runInRequestGoalContext(reqInfo, () =>
-            this.buildInvocation(
-              toolInstance,
-              policyGate.args,
-              reqInfo.callId,
-              reqInfo.prompt_id,
-              reqInfo.executionOrigin?.kind === 'client',
-            ),
-          );
-          if (recordPrevalidationCancellation()) continue;
-          if (invocationOrError instanceof Error) {
-            // A target reached through tool_call reports its own validation
-            // error; name it so the model does not blame the envelope.
-            const targetMessage =
-              reqInfo.modelFacingName !== undefined
-                ? describeBridgedArgumentError(
-                    reqInfo.name,
-                    invocationOrError.message,
-                  )
-                : invocationOrError.message;
-            // Attach guidance that matches the actual cause. Both flags mean
-            // the arguments arrived incomplete; only the first means the
-            // output token limit did it, and claiming max_tokens when the
-            // response's own usage disproves a cut is what drove the futile
-            // identical retries in #12970.
-            const paramGuidance = reqInfo.wasOutputTruncated
-              ? TRUNCATION_PARAM_GUIDANCE
-              : reqInfo.hadIncompleteArguments
-                ? INCOMPLETE_ARGS_PARAM_GUIDANCE
-                : undefined;
-            const displayError = paramGuidance
-              ? new Error(`${targetMessage} ${paramGuidance}`)
-              : reqInfo.modelFacingName !== undefined
-                ? new Error(targetMessage)
-                : invocationOrError;
-
-            // Track validation retry for loop detection. Counts accumulate per
-            // (tool, error message) pair so a different validation mistake on
-            // the same tool starts fresh rather than tripping the threshold.
-            const count = recordBatchRetryableToolError(
-              reqInfo.name,
-              invocationOrError.message,
-            );
-
-            const finalError =
-              count >= VALIDATION_RETRY_LOOP_THRESHOLD
-                ? new Error(`${targetMessage}${RETRY_LOOP_STOP_DIRECTIVE}`)
-                : displayError;
-
-            newToolCalls.push({
-              status: 'error',
-              request: reqInfo,
-              tool: toolInstance,
-              response: createErrorResponse(
-                reqInfo,
-                finalError,
-                ToolErrorType.INVALID_TOOL_PARAMS,
-                'not_started',
-              ),
-              durationMs: 0,
-            });
-            continue;
-          }
-          resolvedInvocation = invocationOrError;
-
-          // Reset all validation retry counters for this tool since it passed validation
-          this.clearRetryCountsForTool(reqInfo.name);
-
-          newToolCalls.push({
-            status: 'validating',
-            request: reqInfo,
-            tool: toolInstance,
-            invocation: invocationOrError,
-            startTime: Date.now(),
-          });
+          return { request: reqInfo, tool: toolInstance };
         } catch (error) {
-          if (recordPrevalidationCancellation()) continue;
-          const normalizedError =
-            error instanceof Error ? error : new Error(String(error));
-          newToolCalls.push({
+          return preparationError(reqInfo, error, resolvedTool);
+        }
+      };
+      const finishToolCall = (
+        { request: reqInfo, tool: toolInstance }: PreparedCall,
+        hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
+      ): ToolCall => {
+        if (signal.aborted) return cancelCall(reqInfo, toolInstance);
+        if (hook) {
+          const terminal = this.applyPreToolUse(reqInfo, toolInstance, hook);
+          if (terminal) return terminal;
+        }
+
+        // Omni media-policy protocol gate (before buildInvocation, so the
+        // merged arguments still go through the tool's native schema and
+        // business validation):
+        // - model/client-origin calls of a media-policy tool require
+        //   modelAccess.enabled, are rejected when they explicitly name a
+        //   lockedArguments key, and get defaultArguments/lockedArguments
+        //   merged in;
+        // - a fixed_policy origin on a NON-media-policy tool is rejected
+        //   (defense in depth: a forged origin must not become a
+        //   permission bypass for Shell/Edit/MCP tools);
+        // - a missing origin fails closed as model.
+        const policyGate = evaluateMediaPolicyToolCall({
+          config: this.config,
+          tool: toolInstance,
+          args: reqInfo.args,
+          executionOrigin: reqInfo.executionOrigin,
+        });
+        if (policyGate.outcome === 'reject') {
+          return {
             status: 'error',
             request: reqInfo,
+            tool: toolInstance,
             response: createErrorResponse(
               reqInfo,
-              normalizedError,
-              (error as { errorType?: ToolErrorType } | undefined)?.errorType ??
-                ToolErrorType.UNHANDLED_EXCEPTION,
+              new Error(policyGate.message),
+              policyGate.reason === 'invalid_params'
+                ? ToolErrorType.INVALID_TOOL_PARAMS
+                : ToolErrorType.EXECUTION_DENIED,
               'not_started',
             ),
-            ...(resolvedTool ? { tool: resolvedTool } : {}),
             durationMs: 0,
-          });
+          };
+        }
+
+        const refusal = this.schedulerOptions.refuseToolCall?.({
+          ...reqInfo,
+          args: policyGate.args,
+        });
+        if (refusal !== undefined) {
+          return {
+            status: 'error',
+            request: reqInfo,
+            tool: toolInstance,
+            response: createErrorResponse(
+              reqInfo,
+              new Error(refusal),
+              ToolErrorType.EXECUTION_DENIED,
+              'not_started',
+            ),
+            durationMs: 0,
+          };
+        }
+
+        const invocationOrError = runInRequestGoalContext(reqInfo, () =>
+          this.buildInvocation(
+            toolInstance,
+            policyGate.args,
+            reqInfo.callId,
+            reqInfo.prompt_id,
+            reqInfo.executionOrigin?.kind === 'client',
+          ),
+        );
+        if (signal.aborted) return cancelCall(reqInfo, toolInstance);
+        if (invocationOrError instanceof Error) {
+          // A target reached through tool_call reports its own validation
+          // error; name it so the model does not blame the envelope.
+          const targetMessage =
+            reqInfo.modelFacingName !== undefined
+              ? describeBridgedArgumentError(
+                  reqInfo.name,
+                  invocationOrError.message,
+                )
+              : invocationOrError.message;
+          // Attach guidance that matches the actual cause. Both flags mean
+          // the arguments arrived incomplete; only the first means the
+          // output token limit did it, and claiming max_tokens when the
+          // response's own usage disproves a cut is what drove the futile
+          // identical retries in #12970.
+          const paramGuidance = reqInfo.wasOutputTruncated
+            ? TRUNCATION_PARAM_GUIDANCE
+            : reqInfo.hadIncompleteArguments
+              ? INCOMPLETE_ARGS_PARAM_GUIDANCE
+              : undefined;
+          const displayError = paramGuidance
+            ? new Error(`${targetMessage} ${paramGuidance}`)
+            : reqInfo.modelFacingName !== undefined
+              ? new Error(targetMessage)
+              : invocationOrError;
+
+          // Track validation retry for loop detection. Counts accumulate per
+          // (tool, error message) pair so a different validation mistake on
+          // the same tool starts fresh rather than tripping the threshold.
+          const count = recordBatchRetryableToolError(
+            reqInfo.name,
+            getSchemaValidationRetryMessage(invocationOrError.message),
+          );
+
+          const finalError =
+            count >= VALIDATION_RETRY_LOOP_THRESHOLD
+              ? new Error(`${targetMessage}${RETRY_LOOP_STOP_DIRECTIVE}`)
+              : displayError;
+
+          return {
+            status: 'error',
+            request: reqInfo,
+            tool: toolInstance,
+            response: createErrorResponse(
+              reqInfo,
+              finalError,
+              ToolErrorType.INVALID_TOOL_PARAMS,
+              'not_started',
+            ),
+            durationMs: 0,
+          };
+        }
+        // Reset all validation retry counters for this tool since it passed validation
+        this.clearRetryCountsForTool(reqInfo.name);
+
+        return {
+          status: 'validating',
+          request: reqInfo,
+          tool: toolInstance,
+          invocation: invocationOrError,
+          startTime: Date.now(),
+        };
+      };
+
+      const canParallelizePreToolUse = (
+        request: ToolCallRequestInfo,
+        tool: AnyDeclarativeTool,
+      ) =>
+        tool.kind !== Kind.Execute &&
+        isToolCallConcurrencySafe(
+          request.name,
+          tool.kind,
+          request.args,
+          request.source,
+        );
+      const groups = partitionByConcurrencySafety(
+        [...requestsToProcess.entries()],
+        ([, request]) => {
+          if (
+            planModeEntryBoundaryIndex !== undefined ||
+            request.bridgeResolutionError
+          ) {
+            return false;
+          }
+          const tool = this.toolRegistry.getTool?.(
+            canonicalToolName(request.name),
+          );
+          return tool !== undefined && canParallelizePreToolUse(request, tool);
+        },
+      );
+      const maxConcurrency = getToolConcurrencyLimit();
+      const requestHook = ({ request, tool }: PreparedCall) =>
+        this.requestPreToolUse(request, tool, batchState, signal);
+      for (const group of groups) {
+        for (
+          let offset = 0;
+          offset < group.calls.length;
+          offset += maxConcurrency
+        ) {
+          const prepared: Array<ToolCall | PreparedCall> = [];
+          for (const [index, request] of group.calls.slice(
+            offset,
+            offset + maxConcurrency,
+          )) {
+            prepared.push(await prepareToolCall(index, request));
+          }
+          // Dispatch only after the group's identity checks. Keep validation and
+          // verdict application in request order, independent of hook latency.
+          const hooks =
+            prepared.length > 1 &&
+            prepared.every(
+              (call) =>
+                'status' in call ||
+                canParallelizePreToolUse(call.request, call.tool),
+            )
+              ? await Promise.allSettled(
+                  prepared.map((call) =>
+                    'status' in call ? undefined : requestHook(call),
+                  ),
+                )
+              : undefined;
+          for (const [index, call] of prepared.entries()) {
+            if ('status' in call) {
+              newToolCalls.push(call);
+              continue;
+            }
+            const hook = hooks?.[index];
+            try {
+              if (hook?.status === 'rejected') throw hook.reason;
+              newToolCalls.push(
+                finishToolCall(
+                  call,
+                  hook ? hook.value : await requestHook(call),
+                ),
+              );
+            } catch (error) {
+              newToolCalls.push(
+                preparationError(call.request, error, call.tool),
+              );
+            }
+          }
         }
       }
 
@@ -5968,10 +6061,7 @@ export class CoreToolScheduler {
     calls: ScheduledToolCall[],
     signal: AbortSignal,
   ): Promise<void> {
-    const maxConcurrency = parsePositiveIntegerEnv(
-      process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
-      10,
-    );
+    const maxConcurrency = getToolConcurrencyLimit();
     const executing = new Set<Promise<void>>();
     const admitted: ScheduledToolCall[] = [];
     let failure: { error: unknown } | undefined;
@@ -6065,7 +6155,7 @@ export class CoreToolScheduler {
       this.toolSpans.set(callId, toolSpan);
     }
     try {
-      await withFixedPolicyHookStop(
+      const execution = withFixedPolicyHookStop(
         (reason) => {
           if (
             signal.aborted ||
@@ -6087,6 +6177,8 @@ export class CoreToolScheduler {
             this._executeToolCallBody(scheduledCall, signal, toolSpan),
           ),
       );
+      this.schedulerOptions.trackToolSettlement?.(execution);
+      await execution;
     } catch (error) {
       // _executeToolCallBody records the span outcome only AFTER its main
       // try/catch is entered: ERROR or CANCELLED, while success remains
@@ -6138,19 +6230,13 @@ export class CoreToolScheduler {
     }
   }
 
-  /**
-   * Fire the call's single PreToolUse hook before any input-dependent check.
-   * A replacement input becomes `request.args` and goes through the same
-   * media gate, validation, permission and approval as a model input; an
-   * 'ask' joins that approval. Returns the terminal call when the hook ends
-   * the call here.
-   */
-  private async runPreToolUse(
+  private async requestPreToolUse(
     reqInfo: ToolCallRequestInfo,
     tool: AnyDeclarativeTool,
     batchState: BatchAbortState,
     signal: AbortSignal,
-  ): Promise<ToolCall | undefined> {
+  ): Promise<{ result: PreToolUseHookResult; toolSpan: Span } | undefined> {
+    if (signal.aborted) return undefined;
     const messageBus = this.config.getMessageBus() as MessageBus | undefined;
     if (this.config.getDisableAllHooks() || !messageBus) return undefined;
     const { callId } = reqInfo;
@@ -6208,12 +6294,19 @@ export class CoreToolScheduler {
         ),
       ),
     );
+    return { result, toolSpan };
+  }
+
+  /** Apply the verdict before any argument-dependent validation or approval. */
+  private applyPreToolUse(
+    reqInfo: ToolCallRequestInfo,
+    tool: AnyDeclarativeTool,
+    { result, toolSpan }: { result: PreToolUseHookResult; toolSpan: Span },
+  ): ToolCall | undefined {
+    const { callId } = reqInfo;
     if (result.additionalContext) {
       this.preToolUseContexts.set(callId, result.additionalContext);
     }
-    // The caller records a cancellation; the original input is never used
-    // after the hook ran.
-    if (signal.aborted) return undefined;
     const fixedPolicy = reqInfo.executionOrigin?.kind === 'fixed_policy';
     let blockReason: string | undefined;
     if (
@@ -6545,8 +6638,10 @@ export class CoreToolScheduler {
       return;
     }
 
+    let awaitingTimedOutInvocation = false;
     const liveOutputCallback = scheduledCall.tool.canUpdateOutput
       ? (outputChunk: ToolResultDisplay) => {
+          if (awaitingTimedOutInvocation) return;
           if (isShellProgressData(outputChunk)) {
             // Liveness heartbeat, not display content: forward to the
             // outputUpdateHandler (stream-json progress events) but keep it
@@ -6868,9 +6963,28 @@ export class CoreToolScheduler {
           });
         } finally {
           if (timeoutTimer) clearTimeout(timeoutTimer);
-          // Tear down the parent-abort forwarding listener now that the tool
-          // has settled (no-op if a user abort already removed it via `once`).
+          // The timeout race has settled. Remove the abort forwarding listener
+          // if a user abort hasn't already removed it via `once`.
           removeParentAbortForward?.();
+        }
+        if (
+          schedulerTimeoutResultSelected &&
+          this.schedulerOptions.trackToolSettlement
+        ) {
+          awaitingTimedOutInvocation = true;
+          if (schedulerTimeoutWon) {
+            try {
+              this.schedulerOptions.onToolTimeoutPending?.(
+                scheduledCall.request,
+                toolExecutionTimeoutMs,
+              );
+            } catch (error) {
+              debugLogger.warn('Tool timeout observer failed:', error);
+            }
+          }
+          // The owner cannot run failure hooks or reuse the workspace until
+          // the timed-out invocation stops.
+          await Promise.allSettled([promise]);
         }
       } else {
         toolResult = await promise;
@@ -8338,7 +8452,13 @@ export class CoreToolScheduler {
     }
   }
 
-  private async checkAndNotifyCompletion(): Promise<void> {
+  private checkAndNotifyCompletion(): Promise<void> {
+    const completion = this.finalizeCompletedToolCalls();
+    this.schedulerOptions.trackToolSettlement?.(completion);
+    return completion;
+  }
+
+  private async finalizeCompletedToolCalls(): Promise<void> {
     const allCallsAreTerminal = this.toolCalls.every(
       (call) =>
         call.status === 'success' ||
