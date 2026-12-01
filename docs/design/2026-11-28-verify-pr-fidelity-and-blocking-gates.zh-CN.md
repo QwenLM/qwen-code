@@ -236,7 +236,14 @@
     `reviewSha256: null` 令 `merge-ready` fail-closed 拒绝）；同步在
     `scripts/verify-pr-vm-runner.mjs` 透传可选 `reviewThreadsPath`（校验字节匹
     配 `contextSnapshot.reviewSha256` 并向终检转发 `--review-threads` 与
-    `--review-threads-sha256`）。
+    `--review-threads-sha256`）。提供 `--context-out` 时，prepare 在该完整宿主
+    快照旁写入完全相同的评审字节（`pr<N>-review-threads.json`，且拒绝
+    `--context-out` 与之同名），不在 clone 外多写精简 `context.json`；round 产
+    物目录内的 `context.json` 同时携带 head/base 坐标、`reviewSha256` 与已验证
+    的 `trustClassification` 供 `reviewStateAdvanced` 使用。在非 `--publish-lane`
+    路径上，CLI 拒绝任何携带 `reviewSha256` 却缺少 `trustClassification` 的
+    `--context`（附加无关字段无法绕过执行类门禁）；CI `--publish-lane` 在
+    `authorize` 已完成信任路由之后保留其 4 字段实时评审上下文。
   - 校验 `assertions.json` 中可选的 `reviewCoverage` 数组，每条条目结构为
     `{ url, finding?, status, evidence | reason }`，其中 `status` 必须为
     `reproduced | not-reproduced | not-measured | no-defect-claimed` 之一：
@@ -248,12 +255,27 @@
     - 检测到 100 条窗口截断时，**只**承认 `assertions.json`
       `notCovered: [{ kind, detail }]` 结构化条目；_Not covered_ 散文仅供阅读，
       永不满足门禁。
-    - 完全没有宿主 `--context`（任何评审覆盖规则都无法运行）、`boundary-gate.json`
-      记 `uid: 0` 却无 `{ kind: "root-only", detail }`、或 extract-repack 轮次未声明
-      五轴 `fidelityAxes` 全部已测时，均拒绝 `merge-ready`。
-    - 所有开放阻塞项一律禁止以 `no-defect-claimed` 驳回（不设作者豁免），除非
-      `reason` 明确引用同一 `reviewCoverage` 账本中已全部实测为 `not-reproduced`
-      的另一条不同阻塞项（用于去重作者修复总结回复）；无 standing
+    - 完全没有宿主 `--context`（任何评审覆盖规则都无法运行），或
+      `boundary-gate.json` 记 `uid: 0` 而无逐轴
+      `{ kind: "root-only", axis, detail }` 明确披露非 root 权限/所有权缺口时，均
+      拒绝 `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
+      `sparse-layout` 的测量。
+    - 通过 `assertions.json` 的机读 `transform` 字段选择变换协议，不由散文或原始
+      文件计数决定：`extract-repack` 要测量五轴；`full-differential-oracle` 则采用
+      下述源锚定全量差分 Oracle。每个解包重打包轴都有
+      `{ axis, measured: true, logicalBytes }`，且 `logicalBytes > 0`；`sparse-layout` 还需
+      `{ sparse: true, sparseBytes }`，且稀疏字节数为正、小于逻辑字节数（例如
+      64 / 1936）。只统计普通文件、声明 `sparse: false`、或引用另一稀疏卷均不算
+      测量这一轴。`transform` 会先 trim、变小写并把 `_` 归一为 `-`，仅接受上述两种
+      类型；空值、非字符串及未知类型均拒绝。报告声称 extract-repack 或已经提供
+      `fidelityAxes` 而无此字段时，不能藉缺省字段绕过门禁。
+      `fixed`、`resolved`、`closed`、`verified` 是已完成处置数，不是开放发现数；
+      必须依具名开放列或一般数量列判断零开放汇总，不能因此丢掉缺陷描述。
+      阻塞标题下的 `None at this time` 是占位行，不会丢弃后续真实列表；真正空的
+      小节仍不产生发现。
+    - 所有开放阻塞项一律禁止以 `no-defect-claimed` 驳回（不设作者豁免）：只有
+      在已验证 head 上针对该项本身获得的 `not-reproduced` 证据才能解除阻塞，不能
+      借用另一条评论的实测；无 standing
       `CHANGES_REQUESTED` 的已解决维护者阻塞线程允许 `not-reproduced`，或在
       `reason` 含提交关键字引导的 OID（`commit <7-40 hex>` 或 40 位完整 SHA）或
       `report.md` 已引用该线程时允许 `no-defect-claimed`；
@@ -288,10 +310,11 @@
 
 ## 设计决策与理由
 
-- **采用显式 `no-defect-claimed` + 必填 `reason`，而非按 PR 作者过滤**：维护者常
-  用同一账号发表独立复评，按 `author !== pr.author` 排除会直接重现 `#18581` 的漏
-  检。保留全部维护者 `[P1]` 评论并允许对作者修复回复（如 `7239531608`）显式标注
-  `no-defect-claimed` 及原因，既不误拦，又确保每条阻塞标记可审计。
+- **每项开放发现须有新实测，不设作者或账本豁免**：维护者可能从 PR 作者同一账号发表独立
+  复评，故无论 `author !== pr.author` 还是 `no-defect-claimed` 回复都不能撤回开放发现。
+  即使作者是 PR 作者，也必须在已验证 head 上针对该项给出证据；`no-defect-claimed` 仅限
+  已解决线程，且须说明解决提交 OID 或已发布引用。机器人生命周期/头部豁免绑定真实机器人
+  作者；干净且带 /verify-pr 署名的报告保留独立的报告形态豁免。
 - **将 `reviewCoverage` 放在 `assertions.json` 内**：无需跨 CI 与本地流程新增强
   制产物文件，同时保持合法 JSON 与既有消费者完全兼容。
 - **CLI 层保持 `--review-threads` 显式传入，并在 `SKILL.md` 发布命令中强绑定**：

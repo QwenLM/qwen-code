@@ -10522,6 +10522,8 @@ describe('qwen-triage verify publish fidelity', () => {
   // checkArtifacts — so one table drives both: the totals line renders
   // exactly when the checker accepts a non-empty list. A rule dropped from
   // either side reds the fixture that rule covers, in either direction.
+  // Every row runs the full publisher, including its reviewer-state writer
+  // and artifact checker. Budget for those subprocesses, not a protocol cap.
   it('keeps the publisher jq and the checker one rule set', () => {
     const dir = fixture();
     const file = join(
@@ -10688,7 +10690,7 @@ describe('qwen-triage verify publish fidelity', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   // The publisher reads `gates` only if rounds write it: both places the
   // skill defines the counts have to say where suite results go.

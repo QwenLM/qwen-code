@@ -67,6 +67,13 @@ export const HARDWARE_BACKENDS = ['firecracker', 'vfkit', 'provider-vm'];
 export const LIGHTWEIGHT_BACKENDS = ['container'];
 export const EXECUTION_RECORD_SCHEMA = 'verify-pr-exec-record-v1';
 export const GUARD_VERDICT_SCHEMA = 'verify-pr-guard-verdict-v1';
+export const FIDELITY_AXES = [
+  'file-type',
+  'inode-topology',
+  'metadata',
+  'content',
+  'sparse-layout',
+];
 export const DEFAULT_GUARD_MAX_AGE_SEC = 600;
 export const MAX_GUARD_AGE_SEC = 86400;
 export const REVIEW_COVERAGE_STATUSES = [
@@ -152,13 +159,15 @@ const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$`,
+  `${String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers|Blocking)(?:\s+(?:issues?|findings?|items?))?(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$`}|${String.raw`^\s*(?:>\s*)*(?:#{1,6}\s+)?(?:阻塞|缺陷|严重|关键)(?:问题|项|发现|缺陷|清单)\s*[:：]?\s*$`}`,
   'iu',
 );
+const EMPTY_BLOCKING_PARAGRAPH_RE =
+  /^\s*(?:>\s*)*(?:None\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|for\s+this\s+head|at\s+the\s+verified\s+head)|No\s+blockers?\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open))\s*[.!?。！]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
-  /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
+  /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别|严重性)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const LEADING_SEVERITY_KV_NO_COLON_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|${'`'})?(?:P0|P1|Critical|Blocker)\b`,
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别|严重性)(?:\*\*|__)?\s+(?:\*\*|__|${'`'})?(?:P0|P1|Critical|Blocker)\b`,
   'iu',
 );
 const ZERO_OR_NONE_PAYLOAD_RE =
@@ -170,7 +179,7 @@ const NONE_ONLY_LINE_RE =
 const TABLE_SEVERITY_HEADER_RE =
   /^(?:severity|priority|level|优先级|严重度|严重程度|严重级别|级别|等级)$/i;
 const TABLE_COUNT_HEADER_RE =
-  /^(?:count|total|found|findings|数量|个数|条数)$/i;
+  /^(?:count|total|found|findings|open|unresolved|remaining|outstanding|fixed|resolved|closed|verified|数量|个数|条数|未解决|未处理|开放|未完成|未修复|已修复|已解决)$/i;
 const TABLE_AT_COMMIT_HEADER_RE = /^at\s+`?([0-9a-f]{7,40})`?$/i;
 const TABLE_ROW_ORDINAL_RE = /^\d{1,9}$/;
 const TABLE_STATUS_HEADER_RE =
@@ -2769,10 +2778,31 @@ function extractBlockingFindingsFromSection(
   const summaryTableFindings = [];
 
   const startsMarkdownTableAt = (idx) => {
-    if (idx + 1 >= lines.length || fenced[idx] || fenced[idx + 1]) return false;
+    if (
+      idx >= lines.length ||
+      fenced[idx] ||
+      (idx + 1 < lines.length && fenced[idx + 1])
+    ) {
+      return false;
+    }
     if (!lines[idx].includes('|')) return false;
+    const rawCells = lines[idx].split('|').map((cell) => cell.trim());
+    if (
+      rawCells.length > 2 &&
+      rawCells.some((cell) => STANDALONE_BLOCKING_SEVERITY_RE.test(cell))
+    ) {
+      return true;
+    }
     const hdr = splitMarkdownTableRow(lines[idx]);
-    return hdr !== null && isMarkdownTableSeparator(lines[idx + 1], hdr.length);
+    if (hdr === null) {
+      return lines[idx]
+        .split('|')
+        .some((cell) => STANDALONE_BLOCKING_SEVERITY_RE.test(cell.trim()));
+    }
+    if (isMarkdownTableSeparator(lines[idx + 1] ?? '', hdr.length)) return true;
+    return hdr.some((cell) =>
+      STANDALONE_BLOCKING_SEVERITY_RE.test(cell.trim()),
+    );
   };
 
   const collectIndentedContinuationLines = (
@@ -2851,9 +2881,39 @@ function extractBlockingFindingsFromSection(
       ? ownSection.states[i]
       : (inheritedSectionStates?.[i] ?? false);
     const line = lines[i];
+    if (splitMarkdownTableRow(line) === null && line.includes('|')) {
+      const cells = line.split('|').map((cell) => cell.trim());
+      const severityCells = cells
+        .map((cell, index) => ({ cell, index }))
+        .filter(({ cell }) => STANDALONE_BLOCKING_SEVERITY_RE.test(cell));
+      if (severityCells.length > 0) {
+        findings.push(
+          buildFindingRecord(line, {
+            tableMeta: {
+              cells,
+              nonIdentityCols: new Set(),
+            },
+          }),
+        );
+        continue;
+      }
+    }
     // 1. Markdown table: detect severity cells (any header) and per-row tags.
     if (startsMarkdownTableAt(i)) {
-      const headerCells = splitMarkdownTableRow(lines[i]);
+      const rawHeaderCells = lines[i].split('|').map((cell) => cell.trim());
+      const malformedSeverityRow =
+        !isMarkdownTableSeparator(
+          lines[i + 1] ?? '',
+          rawHeaderCells.filter((cell) => cell !== '').length,
+        ) &&
+        rawHeaderCells.length > 2 &&
+        rawHeaderCells.some((cell) =>
+          STANDALONE_BLOCKING_SEVERITY_RE.test(cell),
+        );
+      const headerCells = malformedSeverityRow
+        ? rawHeaderCells
+        : splitMarkdownTableRow(lines[i]);
+      const headerlessDefectRow = malformedSeverityRow;
       const severityCols = [];
       const countCols = [];
       const statusCols = [];
@@ -2868,6 +2928,12 @@ function extractBlockingFindingsFromSection(
       let hasExplicitPreviousFindingHeader = false;
       for (let c = 0; c < headerCells.length; c++) {
         const normalized = normalizeTableCellToken(headerCells[c]);
+        if (
+          headerlessDefectRow &&
+          STANDALONE_BLOCKING_SEVERITY_RE.test(normalized)
+        ) {
+          severityCols.push(c);
+        }
         if (TABLE_SEVERITY_HEADER_RE.test(normalized)) severityCols.push(c);
         if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
         if (TABLE_STATUS_HEADER_RE.test(normalized)) {
@@ -2958,11 +3024,14 @@ function extractBlockingFindingsFromSection(
           : atCommitStatusCols.length === 1
             ? [atCommitStatusCols[0].col]
             : atCommitStatusCols.map((e) => e.col);
-      let r = i + 2;
+      let r = headerlessDefectRow ? i : i + 2;
       while (r < lines.length) {
         if (fenced[r] || isBlankOrQuoteBlank(lines[r])) break;
         const rowLine = lines[r];
-        const cells = splitMarkdownTableRow(rowLine);
+        const cells =
+          headerlessDefectRow && r === i
+            ? rawHeaderCells
+            : splitMarkdownTableRow(rowLine);
         if (!cells) break;
         const severityCellIndices = new Set(severityCols);
         let hasSeverityCell = false;
@@ -3050,14 +3119,52 @@ function extractBlockingFindingsFromSection(
           isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
         const isPureCountSummaryRow =
           rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
-        // The first count column is the open count: `| P1 | 0 | 2 |` states zero
-        // open P1s, while `| P1 | 1 | 0 |` states one. Later columns are other
-        // dispositions and must not silence the open count.
+        const explicitOpenCountCol = countCols.find((c) =>
+          /^(?:open|unresolved|remaining|outstanding|未解决|未处理|开放|未完成|未修复)$/i.test(
+            normalizeTableCellToken(headerCells[c] ?? ''),
+          ),
+        );
+        const dispositionCountColumn = countCols.some((c) =>
+          /^(?:fixed|resolved|closed|verified|已解决|已修复|已关闭|已完成)$/i.test(
+            normalizeTableCellToken(headerCells[c] ?? ''),
+          ),
+        );
+        const openCountCol =
+          explicitOpenCountCol ??
+          (countCols.length === 1 && !dispositionCountColumn
+            ? countCols[0]
+            : undefined);
+        // With two unspecified count columns, the first is the open count. An
+        // explicitly named open column wins over other dispositions. Merely
+        // adding a numbered column does not turn a defect row into a tally.
         const isZeroCountSummary =
           isPureCountSummaryRow &&
-          ZERO_OR_NONE_CELL_RE.test(
-            normalizeTableCellToken(cells[nonSeverityCellIndices[0]] ?? ''),
-          );
+          !(dispositionCountColumn && explicitOpenCountCol === undefined) &&
+          (openCountCol !== undefined
+            ? ZERO_OR_NONE_CELL_RE.test(
+                normalizeTableCellToken(cells[openCountCol] ?? ''),
+              )
+            : (countCols.length > 1 &&
+                ZERO_OR_NONE_CELL_RE.test(
+                  normalizeTableCellToken(cells[countCols[0]] ?? ''),
+                )) ||
+              (countCols.length === 0 &&
+                headerCells.every((cell) => {
+                  const token = normalizeTableCellToken(cell);
+                  return (
+                    token === '' ||
+                    STANDALONE_BLOCKING_SEVERITY_RE.test(token) ||
+                    NUMERIC_OR_ZERO_COUNT_CELL_RE.test(token)
+                  );
+                }) &&
+                cells.filter((cell) => cell !== '').length === 2 &&
+                ZERO_OR_NONE_CELL_RE.test(
+                  normalizeTableCellToken(
+                    cells.findLast(
+                      (cell) => String(cell ?? '').trim() !== '',
+                    ) ?? '',
+                  ),
+                )));
         if (
           !isResolvedStatusRow &&
           !isZeroCountSummary &&
@@ -3110,10 +3217,25 @@ function extractBlockingFindingsFromSection(
       if (
         nextIdx < lines.length &&
         !fenced[nextIdx] &&
-        NONE_ONLY_LINE_RE.test(lines[nextIdx])
+        (NONE_ONLY_LINE_RE.test(lines[nextIdx]) ||
+          EMPTY_BLOCKING_PARAGRAPH_RE.test(lines[nextIdx]))
       ) {
-        i = nextIdx;
-        continue;
+        // A filler "none" line does not end this heading's lists.
+        nextIdx++;
+        while (
+          nextIdx < lines.length &&
+          !fenced[nextIdx] &&
+          isBlankOrQuoteBlank(lines[nextIdx])
+        ) {
+          nextIdx++;
+        }
+        if (
+          nextIdx >= lines.length ||
+          /^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[nextIdx])
+        ) {
+          i = nextIdx - 1;
+          continue;
+        }
       }
       if (nextIdx < lines.length && startsMarkdownTableAt(nextIdx)) {
         i = nextIdx - 1;
@@ -3597,7 +3719,7 @@ const FIX_MODIFIER_TOKEN_SOURCE =
 const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
   [
     // English with auxiliary or completion adverb: `was fixed`, `already resolved`.
-    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_EN_SOURCE}(?![\w-])`,
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // English terse form (`R1-8: fixed.`, `R1-8: fixed last round.`, `R1-8: fixed in legacy.ts.`):
     // must end at a clause boundary after at most a brief status modifier (preposition/time adverb + 0-3 words).
     String.raw`^\s*${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
@@ -3919,6 +4041,7 @@ function collectFindingIdentity(rawText, tableMeta) {
       identityClaims: cur.id ? { description: cur.id } : {},
       currentText: cur.text,
       ledgerIds: cur.id ? new Set([cur.id]) : new Set(),
+      descriptionCells: null,
     };
   }
   const {
@@ -4017,6 +4140,12 @@ function collectFindingIdentity(rawText, tableMeta) {
     identityClaims: claims,
     currentText,
     ledgerIds,
+    descriptionCells: tableMeta
+      ? tableMeta.cells.filter(
+          (cell, c) =>
+            !nonIdentityCols.has(c) && String(cell ?? '').trim() !== '',
+        )
+      : null,
   };
 }
 
@@ -4039,6 +4168,7 @@ function buildFindingRecord(
     pairingFindingId,
     ledgerIds,
     currentText,
+    descriptionCells,
   } = collected;
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
@@ -4097,6 +4227,7 @@ function buildFindingRecord(
     ledgerIds,
     leadingFindingId,
     identityClaims,
+    descriptionCells,
   };
 }
 
@@ -4215,6 +4346,28 @@ function findingsExplicitlyConflict(a, b) {
   return false;
 }
 
+function rowsHaveBilingualDescriptionEvidence(a, b) {
+  if (a.descriptionCells === null || b.descriptionCells === null) return true;
+  if (
+    a.leadingFindingId !== null &&
+    a.leadingFindingId === b.leadingFindingId
+  ) {
+    return true;
+  }
+  const readable = (cells) =>
+    cells.some((cell) => {
+      const text = String(cell).trim();
+      return text.length > 1 && !/^(?:P0|P1|P2|Critical)$/i.test(text);
+    });
+  return (
+    readable(a.descriptionCells) &&
+    readable(b.descriptionCells) &&
+    [...a.descriptionCells, ...b.descriptionCells].some((cell) =>
+      /[\p{Script=Han}]/u.test(String(cell)),
+    )
+  );
+}
+
 function mergeBilingualFindings(mainFindings, translationFindings) {
   if (translationFindings.length === 0) return mainFindings;
   if (mainFindings.length === 0) return translationFindings;
@@ -4230,6 +4383,7 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
     for (let mIdx = 0; mIdx < mainFindings.length; mIdx++) {
       const m = mainFindings[mIdx];
       if (!severitiesCompatible(m, t)) continue;
+      if (!rowsHaveBilingualDescriptionEvidence(m, t)) continue;
       if (findingsExplicitlyConflict(m, t)) continue;
       // Require at least one non-generic token overlap for Pass-1 merging so
       // two unrelated findings sharing only `pnpm test` / `pnpm run test:unit`
@@ -4279,6 +4433,7 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
         const m = mainFindings[mIdx];
         const t = translationFindings[tIdx];
         if (!severitiesCompatible(m, t)) continue;
+        if (!rowsHaveBilingualDescriptionEvidence(m, t)) continue;
         if (findingsExplicitlyConflict(m, t)) continue;
         // Positional pairing needs positive evidence on BOTH sides. When one
         // side names technical tokens and the other names none, the token-less
@@ -4362,6 +4517,15 @@ export function hasBlockingSeverityTag(body) {
 }
 
 function isIgnoredTopLevelReviewComment(comment) {
+  const author =
+    typeof comment?.author === 'string'
+      ? comment.author.trim().toLowerCase()
+      : '';
+  const isAutomation =
+    /\[bot\]$/.test(author) ||
+    ['github-actions', 'qwen-code-review-bot', 'qwen-code-dev-bot'].includes(
+      author,
+    );
   const body =
     typeof comment?.body === 'string' ? normalizeNewlines(comment.body) : '';
   const rawLines = body.split('\n');
@@ -4374,8 +4538,13 @@ function isIgnoredTopLevelReviewComment(comment) {
       continue;
     }
     if (LEADING_HTML_COMMENT_LINE_RE.test(trimmed)) {
-      if (IGNORED_BOT_COMMENT_HEADER.test(trimmed)) return true;
-      if (VERIFY_REPORT_HEADER_RE.test(trimmed)) hasVerifyHeader = true;
+      if (IGNORED_BOT_COMMENT_HEADER.test(trimmed)) {
+        if (isAutomation) return true;
+        break;
+      }
+      if (VERIFY_REPORT_HEADER_RE.test(trimmed) && isAutomation) {
+        hasVerifyHeader = true;
+      }
       cursor++;
       continue;
     }
@@ -4389,7 +4558,9 @@ function isIgnoredTopLevelReviewComment(comment) {
   const headlineParagraph = remainder.split(/\n\s*\n/)[0] ?? '';
   const lastLine = nonEmptyLines[nonEmptyLines.length - 1] ?? '';
   const isVerifyReport =
-    FOOTER.test(lastLine) || CI_VERIFY_FOOTER.test(lastLine) || hasVerifyHeader;
+    FOOTER.test(lastLine) ||
+    (CI_VERIFY_FOOTER.test(lastLine) && isAutomation) ||
+    hasVerifyHeader;
   // Exempt ONLY clean merge-ready / passed-without-findings /verify-pr reports.
   // Reports concluding findings, blocked, or inconclusive — including CI
   // "passed with findings" reports — must stay in scope like any other
@@ -4902,8 +5073,10 @@ const STARTS_NEW_FINDING_PHRASE_RE =
   /^\s*(?:and\s+|&\s*|和\s*|与\s*|及\s*)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))/i;
 // A findings phrase bound to the FOLLOWING anchor by `of` / `见` belongs to that
 // anchor, not to the one before it.
-const FINDINGS_PHRASE_BOUND_FORWARD_RE =
-  /(?:\b(?:and|&)\s+)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))[^]*?(?:\bof|见|参见|另见|參見|另請參見)\b[^]*?$/i;
+const FINDINGS_PHRASE_BOUND_FORWARD_RE = new RegExp(
+  String.raw`(?:\b(?:and|&)\s+)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))[^]*?(?:\bof\b|见|見|参见|參見|另见|另見|参見|另請參見)[^]*?$`,
+  'i',
+);
 
 function splitTopLevelCommasPreservingAnchors(
   text,
@@ -5108,6 +5281,7 @@ function scopedCitationBlockForLine(
       const prev = lines[start - 1];
       if (
         prev.trim() === '' ||
+        /^\s*>\s*$/.test(prev) ||
         /^\s*#{1,6}\s+/.test(prev) ||
         tableMask[start - 1] ||
         lineMentionsOtherReviewAnchor(prev, ownTokens, knownReviewIds)
@@ -5359,36 +5533,8 @@ function checkReviewCoverage(
   }
 
   if (Array.isArray(blockingItems)) {
-    // Collect URLs whose blocking findings are all verified `not-reproduced`
-    // in this same reviewCoverage ledger, so a fix-summary reply that cites
-    // the already-verified blocker it answers can legitimately dedupe as
-    // `no-defect-claimed` without ever keying an exemption on authorship.
-    const blockingByUrl = new Map();
-    for (const item of blockingItems) {
-      const list = blockingByUrl.get(item.url) ?? [];
-      list.push(item);
-      blockingByUrl.set(item.url, list);
-    }
-    const verifiedNotReproducedUrls = new Set();
-    for (const [itemUrl, urlItems] of blockingByUrl.entries()) {
-      const allVerified = urlItems.every((it) => {
-        const fc = it.findingCount ?? 1;
-        const f = it.finding ?? 1;
-        const cov =
-          fc > 1
-            ? coverageByKey.get(`${itemUrl}#finding-${f}`)
-            : (coverageByKey.get(`${itemUrl}#finding-1`) ??
-              coverageByKey.get(itemUrl));
-        return (
-          cov &&
-          cov.status === 'not-reproduced' &&
-          typeof cov.evidence === 'string' &&
-          cov.evidence.trim() !== ''
-        );
-      });
-      if (allVerified) verifiedNotReproducedUrls.add(itemUrl);
-    }
-
+    // No-defect closes a resolved discussion only; it never substitutes for
+    // fresh measurements on an open maintainer finding or review body.
     const hasCommentText =
       typeof commentText === 'string' && commentText.trim() !== '';
     for (const item of blockingItems) {
@@ -5425,22 +5571,10 @@ function checkReviewCoverage(
             `merge-ready with blocking review item ${entryLabel} marked not-measured: open blocking review findings must be verified not-reproduced before merge-ready`,
           );
         } else if (entry.status === 'no-defect-claimed' && !item.resolved) {
-          // An open blocking item is refused unless `reason` explicitly cites
-          // a different blocking item in this same ledger whose findings are
-          // all verified `not-reproduced` (deduping fix-summary replies).
-          const reasonText =
-            typeof entry.reason === 'string' ? entry.reason : '';
-          const dedupesVerifiedBlocker = [...verifiedNotReproducedUrls].some(
-            (refUrl) =>
-              refUrl !== item.url &&
-              textMentionsReviewTokens(reasonText, reviewUrlTokens(refUrl)),
+          const who = item.author ? ` by maintainer ${item.author}` : '';
+          errors.push(
+            `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${findingSuffix}${who} as no-defect-claimed: verify on the verified head and record not-reproduced with evidence and published citations; resolving another finding is not evidence for this one`,
           );
-          if (!dedupesVerifiedBlocker) {
-            const who = item.author ? ` by maintainer ${item.author}` : '';
-            errors.push(
-              `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${findingSuffix}${who} as no-defect-claimed: verify it on the verified head and record not-reproduced with evidence and published citations (or cite the already-verified blocker it replies to)`,
-            );
-          }
         } else if (entry.status === 'no-defect-claimed' && item.resolved) {
           // Resolved maintainer blocking threads using `no-defect-claimed` must
           // name a resolving commit (`commit <7-40 hex>` or a full 40-hex OID)
@@ -5568,6 +5702,8 @@ export function checkArtifacts({
   let reviewCoverage = undefined;
   let notCoveredEntries = null;
   let fidelityAxes = null;
+  let transform = null;
+  let transformError = null;
   if (files.assertions && files.assertions.trim() !== '') {
     let parsed;
     let parsedOk = true;
@@ -5595,6 +5731,28 @@ export function checkArtifacts({
       if (Array.isArray(parsed.fidelityAxes)) {
         fidelityAxes = parsed.fidelityAxes;
       }
+      if (parsed.transform !== undefined) {
+        if (
+          typeof parsed.transform !== 'string' ||
+          parsed.transform.trim() === ''
+        ) {
+          transformError =
+            'assertions.json transform must be a non-empty string when present';
+        } else {
+          const normalized = parsed.transform
+            .trim()
+            .toLowerCase()
+            .replace(/[\s_]+/g, '-');
+          if (
+            !['extract-repack', 'full-differential-oracle'].includes(normalized)
+          ) {
+            transformError = `assertions.json has unknown transform ${JSON.stringify(parsed.transform)}`;
+          } else {
+            transform = normalized;
+          }
+        }
+      }
+      if (transformError) errors.push(transformError);
       const fields = ['pass', 'fail', 'total'];
       const valid = fields.every(
         (field) => Number.isInteger(parsed?.[field]) && parsed[field] >= 0,
@@ -6039,12 +6197,15 @@ export function checkArtifacts({
               e &&
               typeof e === 'object' &&
               e.kind === 'root-only' &&
+              typeof e.axis === 'string' &&
+              FIDELITY_AXES.includes(e.axis) &&
+              e.axis !== 'sparse-layout' &&
               typeof e.detail === 'string' &&
               e.detail.trim() !== '',
           );
         if (verdict === 'merge-ready' && !rootOnlyDeclared) {
           errors.push(
-            'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", detail } in assertions.json notCovered: root skips the non-root permission, chown and ownership-warning paths, so the round must declare which of them it did not exercise',
+            'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis, detail } in assertions.json notCovered for each unmeasured non-sparse-axis: root skips non-root permission, chown and ownership-warning paths; sparse-layout must be measured with real sparse bytes on every lane',
           );
         }
       }
@@ -6053,22 +6214,26 @@ export function checkArtifacts({
     }
   }
 
-  // An extract-repack round proves image fidelity, so its five axes are the
-  // claim, not optional breadth: leaving one under Not covered certifies the
-  // FIFO / hard-link / xattr loss this gate family exists to catch (#18581).
-  const FIDELITY_AXES = [
-    'file-type',
-    'inode-topology',
-    'metadata',
-    'content',
-    'sparse-layout',
-  ];
   if (
     verdict === 'merge-ready' &&
-    typeof readableReportText === 'string' &&
-    /extract[- ]repack|rdump[\s\S]{0,80}repack/i.test(readableReportText)
+    transformError === null &&
+    transform === null &&
+    ((Array.isArray(fidelityAxes) && fidelityAxes.length > 0) ||
+      (typeof readableReportText === 'string' &&
+        /extract[-_\s]+repack|rdump[\s\S]{0,80}repack/i.test(
+          readableReportText,
+        )))
   ) {
-    const declared = new Set(
+    errors.push(
+      'merge-ready on an extract-repack or fidelity-preserving round requires assertions.json transform="extract-repack" (or its explicit full-differential-oracle alternative)',
+    );
+  }
+
+  // A fidelity transform declares its claim in assertions.json; prose like
+  // "root-only" and a raw file census are not a decreasing fidelity measure.
+  if (verdict === 'merge-ready' && transform === 'extract-repack') {
+    const axes = FIDELITY_AXES;
+    const declared = new Map(
       (Array.isArray(fidelityAxes) ? fidelityAxes : [])
         .filter(
           (a) =>
@@ -6077,12 +6242,29 @@ export function checkArtifacts({
             typeof a.axis === 'string' &&
             a.measured === true,
         )
-        .map((a) => a.axis.trim().toLowerCase()),
+        .map((a) => [a.axis.trim().toLowerCase(), a]),
     );
-    const missing = FIDELITY_AXES.filter((a) => !declared.has(a));
+    const missing = axes.filter((axis) => {
+      const row = declared.get(axis);
+      if (!row) return true;
+      if (
+        typeof row.logicalBytes !== 'number' ||
+        !Number.isSafeInteger(row.logicalBytes) ||
+        row.logicalBytes <= 0
+      ) {
+        return true;
+      }
+      if (axis !== 'sparse-layout') return false;
+      return !(
+        row.sparse === true &&
+        Number.isSafeInteger(row.sparseBytes) &&
+        row.sparseBytes > 0 &&
+        row.sparseBytes < row.logicalBytes
+      );
+    });
     if (missing.length > 0) {
       errors.push(
-        `merge-ready on an extract-repack round requires assertions.json fidelityAxes to declare every axis measured; missing: ${missing.join(', ')} (expected ${FIDELITY_AXES.join(', ')})`,
+        `merge-ready on an extract-repack round requires assertions.json fidelityAxes to measure a real difference on every axis (including sparse-layout); missing or vacuous: ${missing.join(', ')}`,
       );
     }
   }
@@ -6787,6 +6969,23 @@ function main(argv) {
         if (/^[0-9a-f]{40}$/.test(snapshot?.headRefOid ?? '')) {
           expectedHead = snapshot.headRefOid;
           snapshotPath = contextPath;
+        }
+        // Every non-publish-lane review-bound host snapshot comes from prepare
+        // and must carry trustClassification; extra decorative fields must not
+        // disable the execution-class gate. CI --publish-lane writes a 4-field
+        // live review context after authorize already enforced trust routing.
+        if (
+          !publishLane &&
+          snapshot &&
+          typeof snapshot === 'object' &&
+          !Array.isArray(snapshot) &&
+          snapshot.reviewSha256 !== undefined &&
+          snapshot.trustClassification === undefined
+        ) {
+          process.stderr.write(
+            `verify-pr check: --context ${contextPath} carries reviewSha256 without trustClassification; pass the full prepare host snapshot or include the validated classification\n`,
+          );
+          return 1;
         }
         trustedSnapshot = snapshot;
         coordinates = coordinatesFrom(snapshot);

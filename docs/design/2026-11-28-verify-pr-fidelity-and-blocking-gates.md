@@ -319,7 +319,17 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     failure), and thread optional `reviewThreadsPath` through
     `scripts/verify-pr-vm-runner.mjs` (`runHardwareRound` verifies bytes against
     `contextSnapshot.reviewSha256` and forwards `--review-threads` +
-    `--review-threads-sha256` to the final checker).
+    `--review-threads-sha256` to the final checker). With `--context-out`,
+    prepare writes that exact review byte string (`pr<N>-review-threads.json`)
+    beside the full host snapshot (and refuses `--context-out` colliding with
+    that filename) without creating an extra out-of-clone `context.json`; the
+    round's own artifact `context.json` carries the head/base coordinates,
+    `reviewSha256`, and validated `trustClassification` for
+    `reviewStateAdvanced`. Outside `--publish-lane`, the CLI rejects any
+    `--context` carrying `reviewSha256` without `trustClassification` — adding
+    extra decorative fields never bypasses execution-class enforcement — while
+    CI `--publish-lane` keeps its 4-field live review context written after
+    `authorize` already enforced trust routing.
   - Validate optional `assertions.json` `reviewCoverage` entries of shape
     `{ url, finding?, status, evidence | reason }` where `status` is one of
     `reproduced | not-reproduced | not-measured | no-defect-claimed`:
@@ -335,14 +345,36 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       entry as the **only** disclosure for a detected 100-item window truncation;
       prose under _Not covered_ is advisory and never satisfies the gate.
     - Refuse `merge-ready` when no host `--context` was supplied at all (no
-      review-coverage rule could run), when `boundary-gate.json` records
-      `uid: 0` without a `{ kind: "root-only", detail }` entry, and when an
-      extract-repack round has not declared all five `fidelityAxes` measured.
-    - Refuse `no-defect-claimed` on every open blocking item unless `reason`
-      explicitly cites a different blocking item in the same `reviewCoverage`
-      ledger whose findings are all verified `not-reproduced` (deduping
-      fix-summary replies without any authorship exemption); on resolved
-      maintainer blocking threads not tied to a standing change request, require
+      review-coverage rule could run), or when `boundary-gate.json` records
+      `uid: 0` without a per-axis `{ kind: "root-only", axis, detail }` entry
+      disclosing concrete non-root ownership/permission gaps. These declarations
+      do not discharge the protocol's non-root requirement and cannot substitute
+      for the `sparse-layout` measurement.
+    - Select the transform protocol through the machine-readable
+      `assertions.json transform` field, not prose or a raw file census:
+      `extract-repack` measures all five axes; `full-differential-oracle` instead
+      uses the source-anchored full differential oracle described below. Every
+      extract-repack axis has `{ axis, measured: true, logicalBytes }` with
+      `logicalBytes > 0`;
+      `sparse-layout` additionally has `{ sparse: true, sparseBytes }`, with
+      positive sparse bytes below logical bytes (e.g. 64 / 1936). Merely counting
+      regular files, declaring `sparse: false`, or pointing at a different sparse
+      volume does not measure that axis. `transform` is trimmed, lowercased and
+      has `_` normalized to `-`; only the two kinds above are accepted. Empty,
+      non-string or unknown values are errors. `transform` is mandatory for every
+      report claiming extract-repack and whenever `fidelityAxes` are present;
+      no omission or spelling variant acts as an opt-out.
+      `fixed`, `resolved`, `closed` and `verified` count completed dispositions,
+      not open findings; only an explicitly named open column or a generic
+      quantity column can establish a zero-open summary without losing a defect
+      description. A `None at this time` line under a blocking heading is filler:
+      it does not delete a following real list, while an actually empty section
+      still produces no finding.
+    - Refuse `no-defect-claimed` on every open blocking item, irrespective of
+      authorship: only fresh `not-reproduced` evidence on the verified head for
+      that exact finding discharges it; a measurement attributed to another
+      comment cannot close this one. On resolved maintainer blocking threads not
+      tied to a standing change request, require
       either a commit-introduced OID (`commit <7-40 hex>` or a full 40-hex SHA)
       in `reason` or a published citation in `report.md`.
     - Refuse `merge-ready` if any blocking finding marked `not-reproduced` lacks
@@ -383,13 +415,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
 
 ## Design Decisions and Rationale
 
-- **Explicit `no-defect-claimed` status with required `reason` rather than
-  ignoring PR authors**: Because maintainers post independent reviews from the
-  PR author's own GitHub account, filtering by `author !== pr.author` would
-  re-introduce the exact `#18581` blind spot. Surfacing all maintainer `[P1]`
-  comments and allowing `no-defect-claimed` with an explicit reason keeps author
-  fix-summary replies (`7239531608`) non-blocking while making every blocking
-  tag auditable.
+- **Fresh evidence on every open finding rather than author or ledger
+  exemptions**: Maintainers post independent reviews from the PR author's own
+  GitHub account, so neither `author !== pr.author` nor a `no-defect-claimed`
+  reply can withdraw a finding. Even the author's `not-measured` reply needs
+  evidence on that exact item at the verified head. `no-defect-claimed` remains
+  limited to resolved threads with a resolving-commit OID or published citation.
+  Bot lifecycle/header exemptions bind to the actual bot author; clean signed
+  `/verify-pr` reports retain the separate report-form exemption.
 - **Keep `reviewCoverage` inside `assertions.json`**: Avoids adding a new
   mandatory artifact file across CI and local workflows while remaining fully
   valid JSON and backwards compatible with existing consumers.

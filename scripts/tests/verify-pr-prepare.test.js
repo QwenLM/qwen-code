@@ -4090,7 +4090,14 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     // from HEAD, so the full coordinates are the contract.
     expect(
       JSON.parse(readFileSync(join(artifacts, 'context.json'), 'utf8')),
-    ).toEqual({ repo: REPO, pr: 42, baseRefOid: base, headRefOid: head });
+    ).toMatchObject({
+      repo: REPO,
+      pr: 42,
+      baseRefOid: base,
+      headRefOid: head,
+      reviewSha256: null,
+      trustClassification: expect.objectContaining({ headRefOid: head }),
+    });
   });
 
   // A PR-committed symlink at the snapshot path would redirect the host-side
@@ -4237,6 +4244,20 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     expect(targetBytes).toBe('ORIGINAL-HOST-FILE');
   });
 
+  it('rejects a context-out path that collides with the review snapshot', () => {
+    const { dir, base, head } = makeRepo();
+    const env = installFakeGh(snapshotFor({ base, head }), reviewPages());
+    const outCtx = join(makeTmpDir(), 'pr42-review-threads.json');
+    const result = runPrepare(
+      dir,
+      ['42', '--repo', REPO, '--context-out', outCtx],
+      env,
+    );
+    expect(result.status).toBe(3);
+    expect(result.stderr).toMatch(/companion review-snapshot filename/);
+    expect(existsSync(outCtx)).toBe(false);
+  });
+
   // The CI lane writes the same review state beside its metadata, and a round
   // reads a missing file as "unknown": a failed fetch must leave none, not
   // even the one an earlier prepare wrote.
@@ -4244,8 +4265,26 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     const { dir, base, head } = makeRepo();
     const pages = reviewPages();
     const env = installFakeGh(snapshotFor({ base, head }), pages);
-    const result = runPrepare(dir, ['42', '--repo', REPO], env);
+    const outCtx = join(makeTmpDir(), 'pr42.json');
+    const result = runPrepare(
+      dir,
+      ['42', '--repo', REPO, '--context-out', outCtx],
+      env,
+    );
     expect(result.status).toBe(0);
+    expect(
+      readFileSync(join(outCtx, '..', 'pr42-review-threads.json'), 'utf8'),
+    ).toBe(`${JSON.stringify(reviewState(pages), null, 2)}\n`);
+    const preparedContext = JSON.parse(readFileSync(outCtx, 'utf8'));
+    expect(existsSync(join(outCtx, '..', 'context.json'))).toBe(false);
+    const artifacts = result.stdout.match(/artifacts {2}(\S+)/)?.[1];
+    const roundContext = JSON.parse(
+      readFileSync(join(artifacts, 'context.json'), 'utf8'),
+    );
+    expect(roundContext.reviewSha256).toBe(preparedContext.reviewSha256);
+    expect(roundContext.trustClassification).toEqual(
+      preparedContext.trustClassification,
+    );
     const reviewPath = join(
       realpathSync(dir),
       'tmp',
@@ -5241,7 +5280,14 @@ exec ${JSON.stringify(realGit)} "$@"
     const artifacts = result.stdout.match(/artifacts {2}(\S+)/)?.[1];
     expect(
       JSON.parse(readFileSync(join(artifacts, 'context.json'), 'utf8')),
-    ).toEqual({ repo: REPO, pr: 42, baseRefOid: base, headRefOid: head });
+    ).toMatchObject({
+      repo: REPO,
+      pr: 42,
+      baseRefOid: base,
+      headRefOid: head,
+      reviewSha256: null,
+      trustClassification: expect.objectContaining({ headRefOid: head }),
+    });
   });
 
   it('refuses to run without a repository', () => {

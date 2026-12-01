@@ -383,6 +383,29 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
           if (script.endsWith('verify-pr-prepare.mjs')) {
             const outIdx = args.indexOf('--context-out');
             const outFile = args[outIdx + 1];
+            const reviewText = `${JSON.stringify({ threads: [{ resolved: false, comments: [] }], changeRequests: [], reviewCount: 1, reviewBodies: [{ author: 'maintainer', association: 'OWNER', state: 'COMMENTED', url: 'https://github.com/QwenLM/qwen-code/pull/18600#pullrequestreview-1', body: 'Reviewed.' }], issueCommentCount: 5, issueComments: [] })}\n`;
+            const reviewSha256 = sha256Text(reviewText);
+            const artifactDir = join(repoDir, 'tmp', 'pr18600-verify-1');
+            mkdirSync(artifactDir, { recursive: true });
+            mkdirSync(join(repoDir, 'tmp', 'verify-context'), {
+              recursive: true,
+            });
+            writeFileSync(
+              join(artifactDir, 'context.json'),
+              JSON.stringify({
+                repo: 'QwenLM/qwen-code',
+                pr: 18600,
+                baseRefOid,
+                headRefOid,
+                reviewSha256,
+              }) + '\n',
+              { mode: 0o600 },
+            );
+            writeFileSync(
+              join(outFile, '..', 'pr18600-review-threads.json'),
+              reviewText,
+              { mode: 0o600 },
+            );
             const snapText = `${JSON.stringify(
               {
                 repo: 'QwenLM/qwen-code',
@@ -390,6 +413,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
                 title: 'feat: local microvm orchestration',
                 body: 'test body',
                 author: { login: 'contributor' },
+                reviewSha256,
                 baseRefOid,
                 headRefOid,
                 commits: [{ oid: headRefOid, messageHeadline: 'head' }],
@@ -513,6 +537,18 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(res1.ok, JSON.stringify(res1, null, 2)).toBe(true);
       expect(res1.backend).toBe('firecracker');
       expect(res1.verdict).toBe('merge-ready');
+      const reviewBytes = readFileSync(
+        join(runOut, 'context', 'pr18600-review-threads.json'),
+        'utf8',
+      );
+      const projected = JSON.parse(
+        readFileSync(
+          join(repoDir, 'tmp', 'pr18600-verify-1', 'context.json'),
+          'utf8',
+        ),
+      );
+      expect(projected.reviewSha256).toBe(sha256Text(reviewBytes));
+      expect(projected.headRefOid).toBe(headRefOid);
       expect(res1.checkExitCode).toBe(0);
       expect(res1.guardStatus).toBe('clean');
       expect(res1.sourceRootfsUnchanged).toBe(true);

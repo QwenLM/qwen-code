@@ -589,10 +589,15 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       git(['add', '.']);
       git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'head']);
       const headRefOid = git(['rev-parse', 'HEAD']);
+      const reviewText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+      writeFileSync(join(root, 'pr18605-review-threads.json'), reviewText, {
+        mode: 0o600,
+      });
 
       const ctxText = `${JSON.stringify({
         repo: 'QwenLM/qwen-code',
         number: 18605,
+        reviewSha256: sha256Text(reviewText),
         title: 'feat: 4-port dep gateway round',
         body: 'tests port 55',
         author: { login: 'external' },

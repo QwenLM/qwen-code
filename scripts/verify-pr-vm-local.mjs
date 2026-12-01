@@ -1441,6 +1441,7 @@ export async function runLocalMicrovmRound({
     outputStatus: roundResult.outputStatus ?? null,
     teardownStatus: roundResult.teardownStatus ?? null,
     checkExitCode: roundResult.checkExitCode ?? null,
+    checkStdout: roundResult.checkStdout ?? '',
     sourceRootfsUnchanged: roundResult.sourceRootfsUnchanged ?? null,
     modelProxyStats: roundResult.modelProxyStats ?? null,
     depGatewayStats: roundResult.depGatewayStats ?? null,

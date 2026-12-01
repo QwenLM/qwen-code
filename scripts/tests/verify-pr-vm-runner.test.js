@@ -3066,7 +3066,7 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
   );
 
   it.skipIf(process.platform === 'win32')(
-    'R3-1: forwards reviewThreadsPath to verify-pr-check and fails closed when a digest-bearing context omits reviewThreadsPath',
+    'R3-1: binds the default review snapshot and refuses an explicit missing snapshot',
     async () => {
       const root = mkdtempSync('/tmp/qc-r31-');
       tmpDirs.push(root);
@@ -3151,10 +3151,40 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       expect(withReview.errors).toEqual([]);
 
       const withoutReview = await runWith('r31-omit', false);
-      expect(withoutReview.ok).toBe(false);
-      expect(withoutReview.checkExitCode).toBe(1);
-      expect(withoutReview.checkStdout).toMatch(
-        /merge-ready requires --review-threads/,
+      expect(withoutReview.ok, JSON.stringify(withoutReview)).toBe(true);
+      expect(withoutReview.checkExitCode).toBe(0);
+      const missingSocketDir = join(root, 'missing-sockets');
+      mkdirSync(missingSocketDir, { recursive: true });
+      const missingWorkDisk = join(root, 'missing-work.ext4');
+      writeFileSync(missingWorkDisk, '');
+      const missing = await runHardwareRound({
+        contextPath,
+        contextSha256,
+        reviewThreadsPath: join(root, 'missing-review-threads.json'),
+        launcherDir: join(root, 'missing-launcher'),
+        vaultDir: join(root, 'missing-vault'),
+        approvedRoots: [root],
+        plan: buildVfkitLaunchPlan({
+          runId: 'r31-missing',
+          vfkitBin: '/opt/vfkit',
+          seatbeltProfile: '/opt/vfkit.sb',
+          pocDir: root,
+          socketDir: missingSocketDir,
+          kernelPath: kernel,
+          initramfsPath: kernel,
+          rootfsPath: missingWorkDisk,
+          guestLogPath: join(root, 'guest.log'),
+          pidFile: join(root, 'vf.pid'),
+          homeDir: join(root, 'h'),
+          tmpDir: root,
+        }),
+        sourceKernelPath: kernel,
+        sourceRootfsPath: rootfs,
+        trustedInputDigest: SHA('c'),
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.errors.join('\n')).toMatch(
+        /host reviewThreadsPath rejected/,
       );
     },
   );
@@ -3182,6 +3212,9 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
     const numberedSnap = join(root, 'pr18609-review-threads.json');
     writeFileSync(numberedSnap, '{"threads":[]}\n');
     expect(defaultReviewThreadsPathForContext(numbered)).toBe(numberedSnap);
+    expect(defaultReviewThreadsPathForContext(ctxPath, { number: 18609 })).toBe(
+      numberedSnap,
+    );
     expect(defaultReviewThreadsPathForContext(null)).toBeNull();
     expect(defaultReviewThreadsPathForContext('')).toBeNull();
   });

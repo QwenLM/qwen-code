@@ -1323,15 +1323,18 @@ export async function runHardwareRound({
   const contextSnapshot = ctxRead.parsed;
   let realReviewThreads = null;
   let reviewThreadsSha256 = null;
-  if (reviewThreadsPath !== null && reviewThreadsPath !== undefined) {
-    const revRead = readSingleLinkJsonFile(reviewThreadsPath);
+  const resolvedReviewThreadsPath =
+    reviewThreadsPath ??
+    defaultReviewThreadsPathForContext(contextPath, contextSnapshot);
+  if (resolvedReviewThreadsPath !== null) {
+    const revRead = readSingleLinkJsonFile(resolvedReviewThreadsPath);
     if (revRead.error) {
       return {
         ok: false,
         errors: [`host reviewThreadsPath rejected: ${revRead.error}`],
       };
     }
-    realReviewThreads = realpathSync(resolve(reviewThreadsPath));
+    realReviewThreads = realpathSync(resolve(resolvedReviewThreadsPath));
     if (withinDir(realVault, realReviewThreads)) {
       return {
         ok: false,
@@ -2802,12 +2805,19 @@ export async function runHardwareRound({
 // into the same host-held directory; a caller may instead pass a context copied
 // beside a plain `review-threads.json`. Probe both names, preferring prepare's
 // own. Absent file -> null, and the checker then refuses merge-ready.
-export function defaultReviewThreadsPathForContext(contextPath) {
+export function defaultReviewThreadsPathForContext(
+  contextPath,
+  contextSnapshot = null,
+) {
   if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
   const real = resolve(contextPath);
   const dir = dirname(real);
   const stem = basename(real).replace(/\.json$/i, '');
+  const pr = contextSnapshot?.pr ?? contextSnapshot?.number;
   const candidates = [
+    ...(Number.isInteger(pr) && pr > 0
+      ? [join(dir, `pr${pr}-review-threads.json`)]
+      : []),
     join(dir, `${stem}-review-threads.json`),
     join(dir, 'review-threads.json'),
   ];
@@ -2990,6 +3000,8 @@ async function main(argv) {
       return 1;
     }
     const cfg = cfgRead.parsed;
+    const hostContext = readSingleLinkJsonFile(cfg.contextPath);
+    const contextSnapshot = hostContext.error ? null : hostContext.parsed;
     let plan;
     try {
       if (cfg.backend === 'firecracker') {
@@ -3109,7 +3121,7 @@ async function main(argv) {
       reviewThreadsPath:
         reviewThreadsFlag ??
         cfg.reviewThreadsPath ??
-        defaultReviewThreadsPathForContext(cfg.contextPath),
+        defaultReviewThreadsPathForContext(cfg.contextPath, contextSnapshot),
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],

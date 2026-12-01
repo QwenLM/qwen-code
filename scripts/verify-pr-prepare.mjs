@@ -2405,6 +2405,8 @@ function main(argv) {
           pr: context.pr,
           baseRefOid: context.base,
           headRefOid: context.head,
+          trustClassification,
+          reviewSha256,
         })}\n`,
       },
       // A same-directory container retry must not retain an earlier host/VM
@@ -2429,6 +2431,22 @@ function main(argv) {
       },
     ];
     if (outPath) {
+      const outReviewPath = join(
+        dirname(outPath),
+        `pr${context.pr}-review-threads.json`,
+      );
+      if (outPath === outReviewPath) {
+        return fail(
+          3,
+          '--context-out must not reuse the companion review-snapshot filename',
+        );
+      }
+      planned.push({
+        path: outReviewPath,
+        label: 'out-of-clone review snapshot',
+        expectedParent: outParentCanonical,
+        next: reviewBytes,
+      });
       planned.unshift({
         path: outPath,
         label: 'host snapshot',

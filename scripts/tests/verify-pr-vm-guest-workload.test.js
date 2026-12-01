@@ -94,9 +94,13 @@ function makeFixtureRepo(repoDir, { includeBaseQwen = true } = {}) {
 }
 
 function makeHostContext(dir, baseRefOid, headRefOid) {
+  const reviewThreadsPath = join(dir, 'review-threads.json');
+  const reviewText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+  writeFileSync(reviewThreadsPath, reviewText, { mode: 0o600 });
   const ctx = {
     repo: 'QwenLM/qwen-code',
     number: 18590,
+    reviewSha256: sha256Text(reviewText),
     title: 'feat(verify-pr): test guest workload',
     body: 'PR body text for verification',
     author: { login: 'external-contributor' },
@@ -114,7 +118,7 @@ function makeHostContext(dir, baseRefOid, headRefOid) {
   const text = `${JSON.stringify(ctx, null, 2)}\n`;
   const path = join(dir, 'context.json');
   writeFileSync(path, text, { mode: 0o600 });
-  return { path, sha256: sha256Text(text) };
+  return { path, sha256: sha256Text(text), reviewThreadsPath };
 }
 
 async function startFakeOpenAiServer() {

@@ -1674,6 +1674,11 @@ esac
       pr: 7,
       headRefOid: HEAD,
       reviewSha256: revSha,
+      trustClassification: {
+        prTrust: 'local-owner',
+        executionClass: 'trusted-shared-kernel',
+        headRefOid: HEAD,
+      },
     });
     writeFileSync(ctxPath, ctxRaw);
     const ctxSha = createHash('sha256').update(ctxRaw, 'utf8').digest('hex');

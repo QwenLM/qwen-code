@@ -1886,6 +1886,28 @@ secondary claims. Budget by value:
      leaving both the symlink and newly injected `opt/poc/init` owned by the
      build user instead of `14001:14002` and `0:0`.
 
+   Set `"transform": "extract-repack"` in `assertions.json` when using this
+   protocol; prose mentioning a transform does not switch on the checker.
+   Values are trimmed, lowercased and have `_` normalized to `-`;
+   `extract-repack` and `full-differential-oracle` are the only accepted kinds.
+   Empty, non-string, or unknown values refuse the round. When the report claims
+   extract-repack or there are `fidelityAxes`, omitting this field also refuses:
+   a legacy artifact must not silently opt out. If no such claim is made, the
+   field remains optional. Each of the five axes carries
+   `{ axis, measured: true, logicalBytes }`
+   where the count is from the actual fixture measurement, and is positive
+   for every axis. `sparse-layout`
+   additionally carries `{ sparse: true, sparseBytes }`: these must be positive
+   and smaller than `logicalBytes` (for example 64 / 1936), measured on the
+   fixture itself. A zero-hole input, `sparse: false`, another volume's
+   sparseness, or a raw count of regular files does not satisfy that axis.
+   When the diff instead has the source-anchored full differential oracle
+   described above, use `"transform": "full-differential-oracle"` rather than
+   claiming extract-repack results. A container-only run still needs a
+   per-axis `{ kind: "root-only", axis, detail }` disclosure in `notCovered`;
+   it does not waive the sparse axis or replace an input protocol that requires
+   non-root execution.
+
 2. **One or two wire-oracle harnesses** on the changed surface.
 3. **Targeted gates**: tests/typecheck of the affected workspace(s) only.
 4. **Capture the A/B and the matrix as they print** — one command each,
@@ -3343,7 +3365,10 @@ the report what the count holds.
    without findings; reports concluding `findings`, `blocked`, or
    `inconclusive` remain in scope) and bot lifecycle/fallback comments
    (`qwen-triage:verify-state=running`, `qwen-review-fallback`,
-   stale/triage/release notices), and treat
+   stale/triage/release notices) **only when the snapshot's actual `author` is
+   that automated account** — a maintainer's own adoption of a bot header is an
+   authored finding, not a lifecycle notice. The clean `/verify-pr` report
+   exemption instead relies on the report shape and attribution footer; treat
    every remaining top-level comment tagged Critical, Blocker, P0, or P1
    as an **open blocking review item** on par with open blocking review
    threads — list one row per distinct finding, measure each at the verified head, and
@@ -3378,12 +3403,11 @@ the report what the count holds.
    `reason`, where `status` is one of `reproduced`, `not-reproduced`,
    `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
    and `not-reproduced`; `reason` required for `not-measured` and
-   `no-defect-claimed`; on open blocking items, `no-defect-claimed` is refused
-   regardless of authorship unless `reason` explicitly cites another blocking
-   item already verified `not-reproduced` in the same `reviewCoverage` ledger —
-   for example a fix-summary reply answering an already-verified `[P1]`
-   comment — while every remaining open blocker requires `not-reproduced` with
-   evidence and published citations, and resolved maintainer blocking threads
+   `no-defect-claimed`). On every open blocking item, including an author's
+   reply, `no-defect-claimed` is refused and a measurement attributed to another
+   finding is not a substitute: only that exact finding's `not-reproduced`
+   evidence and published citations at the verified head discharge it;
+   resolved maintainer blocking threads
    not tied to a standing change request accept either `not-reproduced` or
    `no-defect-claimed` with a resolving-commit OID in `reason` or a published
    citation in `report.md`): `verify-pr-check.mjs` refuses `merge-ready`
