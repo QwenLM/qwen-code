@@ -28,4 +28,12 @@ class RuntimeExternalWorkspaceDrainMySqlIT {
                     database.source(), extensionProfile);
         }
     }
+
+    @Test
+    void sharedExternalRetirementAckWithLifecycleAuthorityFailsClosedWhileUnscopedRetirementSucceeds() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifySharedExternalRetirementAckLifecycleAuthorityBoundary(
+                    database.source());
+        }
+    }
 }

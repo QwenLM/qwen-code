@@ -225,13 +225,20 @@ public final class JdbcExternalWorkspaceOwnership {
         // acknowledge or clear retired history for an already-deleted Session.
         boolean deletedAllowed = allowDeletedSharedRetirement
                 && isSharedStorageRetirement(connection, binding, acquiring);
+        ContextBinding saved;
+        boolean deleted;
         try (var statement = connection.prepareStatement("SELECT * FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, harness);
             try (var row = statement.executeQuery()) {
-                if (!row.next() || !scope.getTenantId().equals(row.getString("tenant_id"))
+                if (!row.next()) {
+                    throw unavailable();
+                }
+                Object deletedAt = row.getObject("deleted_at");
+                if (!scope.getTenantId().equals(row.getString("tenant_id"))
                         || !harness.equals(row.getString("session_id"))
-                        || !admitsDeletedState(row.getString("status"), row.getObject("deleted_at"), deletedAllowed)
+                        || !admitsDeletedState(row.getString("status"), deletedAt, row.getObject("retired_at"),
+                                row.getObject("harness_boot_id"), row.getObject("harness_event_epoch"), deletedAllowed)
                         || !WorkspaceToolProfiles.hasAgentIdentity(row.getString("agent_id"), row.getString("agent_definition_digest"))
                         || row.getObject("parent_session_id") != null
                         || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
@@ -246,13 +253,25 @@ public final class JdbcExternalWorkspaceOwnership {
                         || acquiring && !"ACTIVE".equals(row.getString("status"))) {
                     throw unavailable();
                 }
-                return new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), row.getLong("workspace_generation"),
+                deleted = deletedAt != null;
+                saved = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), row.getLong("workspace_generation"),
                         row.getString("workspace_storage_id"), row.getString("cwd_relative"),
                         row.getString("context_config_ref"), row.getLong("context_revision"));
             }
         }
+        if (deleted) {
+            requireDeletedHarnessReclaimed(connection, scope, harness);
+        }
+        return saved;
     }
 
+    /**
+     * Shared external retirement runs only through {@code retireStorageBinding} with no
+     * per-Session {@code RuntimeLifecycleAuthority} ({@code drainBinding} rejects shared
+     * bindings carrying one). Keeping {@code lifecycleAuthority == null} here and on the
+     * session scope in {@code JdbcWorkspaceExecutionStore} fails closed if a per-Session
+     * authority is ever injected on a shared scope ({@code RuntimeScope.equals} ignores it).
+     */
     private static boolean isSharedStorageRetirement(Connection connection,
             RuntimeBindingRecord binding, boolean acquiring) throws SQLException {
         return !acquiring
@@ -265,11 +284,56 @@ public final class JdbcExternalWorkspaceOwnership {
                 && storageFenced(connection, binding.getRequest());
     }
 
-    private static boolean admitsDeletedState(String status, Object deletedAt, boolean deletedAllowed) {
+    private static boolean admitsDeletedState(String status, Object deletedAt, Object retiredAt,
+            Object harnessBootId, Object harnessEventEpoch, boolean deletedAllowed) {
         if (deletedAt == null) {
-            return !"DELETED".equals(status);
+            return !"DELETED".equals(status) && retiredAt == null;
         }
-        return deletedAllowed && "DELETED".equals(status);
+        return deletedAllowed && "DELETED".equals(status) && retiredAt != null
+                && harnessBootId == null && harnessEventEpoch == null;
+    }
+
+    /**
+     * Proves a deleted Session's {@code ma_session_head} row is drained and reclaimed so no
+     * Harness writer or turn can still run under it. Ordinary Harness admission without a
+     * lifecycle authority treats missing or {@code OPEN} rows as open, so this check locks
+     * the head after {@code ma_session} and fails closed before admitting a deleted member.
+     */
+    private static void requireDeletedHarnessReclaimed(Connection connection,
+            RuntimeScope scope, String harness) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "SELECT tenant_id, session_id, harness_session_id, workspace_id, head_kind, phase,"
+                        + " state, writer_id, writer_lease_until, lease_token_hash"
+                        + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
+            JdbcRepositorySupport.setIdentity(statement, 2, harness);
+            try (var row = statement.executeQuery()) {
+                if (!row.next()
+                        || !scope.getTenantId().equals(row.getString("tenant_id"))
+                        || !harness.equals(row.getString("session_id"))
+                        || !harness.equals(row.getString("harness_session_id"))
+                        || !"DRAINING".equals(row.getString("phase"))
+                        || row.getObject("writer_id") != null
+                        || row.getObject("writer_lease_until") != null
+                        || row.getObject("lease_token_hash") != null) {
+                    throw unavailable();
+                }
+                String headKind = row.getString("head_kind");
+                String state = row.getString("state");
+                if ("HARNESS".equals(headKind)) {
+                    if (state != null) {
+                        throw unavailable();
+                    }
+                } else if ("MANAGED_SESSION".equals(headKind)) {
+                    if (!"DELETED".equals(state)
+                            || !scope.getWorkspaceId().equals(row.getString("workspace_id"))) {
+                        throw unavailable();
+                    }
+                } else {
+                    throw unavailable();
+                }
+            }
+        }
     }
 
     private static void requireExecutionGrant(Connection connection,
@@ -499,8 +563,15 @@ public final class JdbcExternalWorkspaceOwnership {
     /** Stopped-release prelude: owner lock, saved-context proof, harness admission, in that order. */
     public static Owner lockStoppedRelease(Connection connection, RuntimeBindingRecord claim,
             String harnessSessionId) throws SQLException {
+        return lockStoppedRelease(connection, claim, claim.getRequest().getScope(), harnessSessionId);
+    }
+
+    /** Stopped-release prelude verifying both claim and Session scopes carry no lifecycle authority for deleted members. */
+    public static Owner lockStoppedRelease(Connection connection, RuntimeBindingRecord claim,
+            RuntimeScope sessionScope, String harnessSessionId) throws SQLException {
         Owner owner = lockOwner(connection, claim);
-        savedContext(connection, claim, harnessSessionId, false, true);
+        savedContext(connection, claim, harnessSessionId, false,
+                sessionScope != null && sessionScope.getLifecycleAuthority() == null);
         requireExternalHarnessAdmission(connection, claim.getRequest(), claim.getRequest().getScope(), harnessSessionId, true);
         return owner;
     }

@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
@@ -438,6 +439,46 @@ class WorkspaceRuntimeTransportTest {
                 .toCompletableFuture().join();
         verify(ssh.ownership(), never()).assertOriginalExternal(any(), any(), any(), any());
         verify(ssh.http()).acknowledgeV4(ssh.lease(), ssh.session(), reference, result, null);
+    }
+
+    @Test
+    void externalAckAndRetiredReleasePreserveCallerLifecycleAuthorityForOwnershipChecks() throws Exception {
+        var external = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        var authority = new RuntimeLifecycleAuthority("delete-op", 3);
+        var authorizedSession = new RuntimeSession(external.session().getHarnessSessionId(),
+                external.session().getRuntimeSessionId(), external.session().getTurnKind(),
+                external.session().getScope().withLifecycleAuthority(authority));
+        Map<String, Object> v2Ref = Map.of("callId", "v2-call", "dispatchMode", "deferred");
+        Map<String, Object> v4Ref = Map.of("callId", "v4-call", "resultProtocol", 4);
+        Map<String, Object> result = Map.of("executionStatus", "success", "responseParts", List.of());
+        when(external.http().acknowledgeV2(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(external.http().acknowledgeV4(any(), any(), any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        var receipt = new RuntimeDrainReceipt(external.runtime().getBindingId(), external.runtime().getGeneration(),
+                external.runtime().getProvisionSeed().getProvisionRequestId(), external.runtime().getResourceHandle(),
+                Instant.now(), "developer-process-group", "process_group");
+        var draining = external.runtime().withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, external.lease(), Instant.now())
+                .withDrainReceipt(receipt);
+        when(external.bindings().findById(external.runtime().getBindingId())).thenReturn(draining);
+
+        var ackCaptor = org.mockito.ArgumentCaptor.forClass(RuntimeSessionRecord.class);
+        external.transport().acknowledgeV2(external.lease(), authorizedSession, v2Ref).toCompletableFuture().join();
+        external.transport().acknowledgeV4(external.lease(), authorizedSession, v4Ref, result, null)
+                .toCompletableFuture().join();
+        verify(external.ownership(), org.mockito.Mockito.times(2))
+                .assertOriginalExternal(any(), ackCaptor.capture(), same(draining), same(external.bindings()));
+        assertThat(ackCaptor.getAllValues())
+                .extracting(record -> record.getSession().getScope().getLifecycleAuthority())
+                .containsExactly(authority, authority);
+
+        var releaseCaptor = org.mockito.ArgumentCaptor.forClass(RuntimeSessionRecord.class);
+        assertThat(external.transport().releaseRetired(external.lease(), authorizedSession)
+                .toCompletableFuture().join()).isTrue();
+        verify(external.ownership()).releaseStopped(any(), releaseCaptor.capture(), same(draining),
+                same(external.bindings()));
+        assertThat(releaseCaptor.getValue().getSession().getScope().getLifecycleAuthority()).isEqualTo(authority);
     }
 
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
