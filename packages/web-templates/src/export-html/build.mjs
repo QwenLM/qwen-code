@@ -92,15 +92,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
 // The Arabic catalog is inlined into this same document entry, and #18756's
 // artifact-card actions land in the same bundle. A clean build of that merged
-// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted), so the
-// constant below follows that figure instead of either side's pre-merge
-// number. Rebuilding the streaming-status slice on that merged tree adds its
-// localized duration and estimate entries and measures 2,220,909 JS bytes.
-// The earlier slice-only A/B measured 2,166,492 on base 69ecc3ab314 and
-// 2,167,154 at 6a7a9af81f7, so the larger Arabic/artifact-card catalog growth
-// must not be attributed to this slice. Re-track to the fresh merged-tree
-// measurement; house margins stay 713 / 1,713 (2,221,622 / 2,222,622).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_220_909;
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted). Adding the
+// direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
+// interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
+// JS bytes (CSS unchanged at 1,925,140); none of the new command module
+// reaches the document entry and the forbidden-input guard passes.
+// Merging the streaming-status slice onto that tree measures 2,222,748 JS
+// bytes, with CSS unchanged. Its earlier isolated A/B measured 2,166,492 on
+// base 69ecc3ab314 and 2,167,154 at 6a7a9af81f7 (+662); the catalog and
+// artifact-card growth already in main is not attributed to this slice.
+// Re-track to the fresh combined-tree measurement and keep the house margins
+// of 713 / 1,713 bytes (2,223,461 / 2,224,461).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_222_748;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

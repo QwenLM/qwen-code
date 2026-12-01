@@ -2600,6 +2600,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsNoWorkspace': 'لا تتوفر مساحة عمل بعد لعرض طلبات السحب لها.',
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
+  'prCommand.usage': 'الاستخدام: /pr <number | url>',
+  'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
+  'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
+  'prCommand.invalidRef':
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr <number | url>',
+  'prCommand.resolveFailed': (v) =>
+    `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
+  'prCommand.ghUnavailable':
+    'أداة سطر أوامر GitHub (gh) غير متاحة أو انتهت مهلتها. مرّر رابط طلب السحب الكامل للربط دونها.',
+  'prCommand.bound': (v) =>
+    `تم ربط طلب السحب #${v?.number ?? ''} بهذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `طلب السحب #${v?.number ?? ''} مرتبط بالفعل بهذه الجلسة: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `فشل ربط طلب السحب #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `فشل ربط طلب السحب #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'تعذر قراءة ارتباطات طلبات السحب لهذه الجلسة.',
+  'prCommand.attachmentsUnsupported': 'أزل المرفقات قبل استخدام /pr.',
   'local.agents': 'إدارة الوكلاء الفرعيين',
   'local.bug': 'إرسال تقرير خطأ',
   'local.compress': 'ضغط السياق في ملخص',
