@@ -1455,12 +1455,40 @@ describe('credential-free jobs on the disposable pool', () => {
           write('packages/web-shell/client/other-feature.ts', 'changed UI');
         }
         commit('head');
+        const headCommit = run('git', ['rev-parse', 'HEAD'], head);
+        run('git', ['branch', 'review-base', baseCommit], head);
         run(
           'git',
-          ['worktree', 'add', '--quiet', '--detach', base, baseCommit],
+          [
+            'clone',
+            '--quiet',
+            '--no-local',
+            '--depth',
+            '1',
+            '--branch',
+            'review-base',
+            head,
+            base,
+          ],
           head,
         );
+        const hasHeadObject = () =>
+          spawnSync('git', ['-C', base, 'cat-file', '-e', headCommit], {
+            cwd: base,
+            env,
+            encoding: 'utf8',
+          }).status === 0;
+        assert.equal(
+          hasHeadObject(),
+          false,
+          `${label}: the independent shallow base must not already contain the PR head object`,
+        );
         run('bash', ['-euc', staging.run], base);
+        assert.equal(
+          hasHeadObject(),
+          hasActionSheet && hasTouchHook,
+          `${label}: the compatible base obtains the PR head object before comparing`,
+        );
         assert.equal(
           readFileSync(join(base, fixture), 'utf8'),
           hasActionSheet && hasTouchHook && !hasProductionDelta

@@ -401,6 +401,10 @@ rule is introduced. See the
 [budget update](../../../docs/design/2026-11-07-ephemeral-container-runners.md#capture-budget-update-2026-12-01)
 for the repeated 90-minute cancellations and the job-level guard rationale.
 
+The base is independently shallow-cloned, so its staging step imports the PR
+head object locally before comparing the production tree; a missing head object
+is not mistaken for a production no-delta.
+
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot
 be relied on to roll back these fork jobs. To roll back, change the fork branch

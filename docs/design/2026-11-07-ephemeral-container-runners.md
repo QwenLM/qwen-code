@@ -516,6 +516,12 @@ compatibility backport verified with four real temporary-worktree cases, not a
 blanket overwrite of historical scenarios or removal of layout and interaction
 assertions.
 
+The base is an independent shallow checkout rather than a linked worktree that
+shares the head object store. Before the comparison, the staging step imports
+the PR head object locally, so a missing object is not misread as no production
+delta. The regression fixture likewise uses two independent shallow clones
+rather than validating only linked worktrees with shared objects.
+
 ## References
 
 - [GitHub ephemeral runner semantics and cleanup responsibility](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#ephemeral-runners-for-autoscaling)

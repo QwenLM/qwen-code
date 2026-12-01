@@ -322,6 +322,13 @@ jobs:
           # only when the base already has the touch action-sheet integration
           # and the PR has no Web Shell production delta; preserve the old
           # scenario for older baselines and for PRs that change the UI itself.
+          # This is an independent shallow checkout, not a linked worktree:
+          # import the head object locally so a missing object cannot be
+          # misread as a production-tree no-delta result.
+          if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] && \
+            grep -Fq -- 'useTouchSidebarActions(' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx'; then
+            git fetch --quiet --depth=1 --no-tags --no-recurse-submodules .. HEAD
+          fi
           if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] && \
             grep -Fq -- 'useTouchSidebarActions(' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' && \
             git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- packages/web-shell/client ':!packages/web-shell/client/e2e'; then

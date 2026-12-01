@@ -392,6 +392,10 @@ staging 仅在 base 已有触控 Action Sheet 组件及 hook 接线、且本 PR 
 原始 before 场景。缺失场景的注入规则不变。这是经过四个真实临时 worktree
 用例验证的定向兼容修正，不是全局覆盖历史场景，也没有删除布局或交互断言。
 
+base 是独立的浅检出，不与 head 共享对象库。因此比较前会在 base 本地获取
+PR head 的对象，不能把对象缺失误认为没有产品差异。回归夹具同样采用两个
+独立浅仓库，而不是依赖共享对象的 worktree。
+
 ## 依据
 
 - [GitHub ephemeral runner 语义与清理责任](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#ephemeral-runners-for-autoscaling)
