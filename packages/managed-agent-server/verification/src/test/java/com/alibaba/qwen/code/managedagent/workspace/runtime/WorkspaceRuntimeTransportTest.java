@@ -418,6 +418,27 @@ class WorkspaceRuntimeTransportTest {
         verifyNoInteractions(fixture.http());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"session", "workspace"})
+    void externalExtensionWorkerRefusesInstallPublicationAndAcknowledgesViaHeldOwnership(String isolation) throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        var grant = new com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant(
+                "pub-1", "token", "https://cp.example", Map.of(), System.currentTimeMillis() + 60_000);
+        unavailable(() -> fixture.transport().installPublication(fixture.lease(), fixture.session(), grant));
+        verifyNoInteractions(fixture.http());
+
+        Map<String, Object> ref = Map.of("runtimeProtocol", 3, "sessionId", fixture.session().getRuntimeSessionId(),
+                "promptId", "turn-1", "callId", "call-1", "inputDigest", "sha256:" + "a".repeat(64));
+        Map<String, Object> receipt = Map.of("deliveryStatus", "committed");
+        when(fixture.http().acknowledgeV3(same(fixture.lease()), same(fixture.session()), any(), same(receipt)))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled")));
+
+        assertThat(fixture.transport().acknowledge(fixture.lease(), fixture.session(), ref, receipt)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "settled"));
+        verify(fixture.ownership()).assertHeld(any(), any(), same(fixture.runtime()), same(fixture.bindings()));
+    }
+
     @Test
     void externalV4AcknowledgementEnforcesOriginalExternalOwnershipWhileNonExternalSkipsIt() throws Exception {
         var external = externalFixture(runtime -> CompletableFuture.completedFuture(null),

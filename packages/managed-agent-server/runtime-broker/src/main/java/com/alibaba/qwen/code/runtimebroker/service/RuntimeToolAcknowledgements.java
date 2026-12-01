@@ -46,7 +46,7 @@ final class RuntimeToolAcknowledgements {
         // result, and the no-start answer a v2 Shell call settles with. A
         // deferred file Tool on the same placement publishes nothing, so it
         // drains through the file arm like any other external file result.
-        boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+        boolean externalShell = WorkspaceExecutionProfile.usesExternalBrokerPull(binding.getRequest())
                 && (isPublicationV3(execution.getReference())
                         || externalShellNoStartAnswer(execution.getResult()));
         if (external && !externalShell

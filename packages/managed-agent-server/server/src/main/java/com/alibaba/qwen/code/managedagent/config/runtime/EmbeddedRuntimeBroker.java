@@ -303,7 +303,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                         // keeps the capture locally and never sees this grant.
                         long expiresAt = runtime != null
                                 && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile
-                                        .isExternalShellRequest(runtime.getRequest())
+                                        .usesExternalBrokerPull(runtime.getRequest())
                                 ? grant.expiresAt() : 0L;
                         return new RuntimePublicationGrant(id, token, publicationUrl, fields, expiresAt);
                     }

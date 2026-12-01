@@ -314,6 +314,43 @@ export function selectShellCapturePublisher(
   };
 }
 
+export interface ManagedExternalCapturePublisher
+  extends ManagedShellCapturePublisher {
+  hasExecution(executionCallId: string): boolean;
+}
+
+function wrapExternalPublicationPublisher(
+  externalPublication: ManagedExternalCapturePublisher,
+  fallback?: ManagedShellCapturePublisher,
+): ManagedShellCapturePublisher {
+  if (!fallback) return externalPublication;
+  return {
+    get hasInstalledPublication() {
+      return fallback.hasInstalledPublication;
+    },
+    async prepare(request) {
+      if (
+        !request.capture.background &&
+        !request.capture.monitoring &&
+        externalPublication.hasExecution(request.capture.executionCallId)
+      ) {
+        return {
+          ...(await externalPublication.prepare(request)),
+          publisher: externalPublication,
+        };
+      }
+      const prepared = await fallback.prepare(request);
+      return {
+        ...prepared,
+        publisher: prepared.publisher ?? fallback,
+      };
+    },
+    discardWorkerRun(executionCallId) {
+      fallback.discardWorkerRun?.(executionCallId);
+    },
+  };
+}
+
 /**
  * Mounts attestation v3, context installation and the Tool v2 routes for a
  * boot v2 document. A tool call runs only for a Session with an installed
@@ -327,6 +364,7 @@ export function registerManagedContextRoutes(
   mount = new ManagedContextMount(bootDocument.mountRoot),
   ledger?: ManagedRuntimeLedger,
   transport?: 'ssh' | 'external',
+  externalPublication?: ManagedExternalCapturePublisher,
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
   if (isCsiFilesCapability(boot.capabilityDigest))
@@ -397,11 +435,15 @@ export function registerManagedContextRoutes(
   const remotePublisher = publisherMode.remotePublisher
     ? new RemoteShellResultPublisher()
     : undefined;
-  const publisher: ManagedShellCapturePublisher | undefined =
+  const basePublisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
       ? selectShellCapturePublisher(remotePublishers, remotePublisher)
       : (remotePublishers ?? remotePublisher));
+  const publisher: ManagedShellCapturePublisher | undefined =
+    externalPublication && basePublisher !== externalPublication
+      ? wrapExternalPublicationPublisher(externalPublication, basePublisher)
+      : basePublisher;
   remotePublisher?.registerInstallRoute(app, boot, admissionOpen);
   const [attestRoute, contextRoute] = MANAGED_CONTEXT_ROUTES;
 

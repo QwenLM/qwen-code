@@ -566,7 +566,7 @@ public final class ExternalShellPublicationProducer
 
     private long revision(RuntimeBindingRecord binding) {
         if (binding == null || binding.getLease() == null || binding.getProvisionSeed() == null
-                || !WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())) {
+                || !WorkspaceExecutionProfile.usesExternalBrokerPull(binding.getRequest())) {
             throw new RuntimeBrokerException(409, "external_shell_publication_unavailable",
                     "External Shell capture requires its original binding.", false);
         }

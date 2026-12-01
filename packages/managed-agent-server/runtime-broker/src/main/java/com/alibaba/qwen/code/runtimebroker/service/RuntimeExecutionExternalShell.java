@@ -54,7 +54,7 @@ final class RuntimeExecutionExternalShell {
      */
     static boolean lane(SessionContext context,
             ToolExecutionRecord execution) {
-        return WorkspaceExecutionProfile.isExternalShellRequest(context.binding().getRequest())
+        return WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest())
                 && isPublicationV3(execution.getReference());
     }
 
@@ -166,7 +166,7 @@ final class RuntimeExecutionExternalShell {
             RuntimePublicationGrant grant, CompletionStage<String> externalChannel,
             AtomicBoolean closed) {
         if (closed.get() || grant == null || publicationVerifier == null
-                || !WorkspaceExecutionProfile.isExternalShellRequest(
+                || !WorkspaceExecutionProfile.usesExternalBrokerPull(
                         context.binding().getRequest())) {
             return;
         }

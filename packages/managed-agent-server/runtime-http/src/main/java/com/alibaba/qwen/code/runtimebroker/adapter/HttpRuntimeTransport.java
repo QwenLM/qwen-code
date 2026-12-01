@@ -1082,6 +1082,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     public CompletionStage<Void> installPublication(RuntimeLease lease,
             RuntimeSession session, RuntimePublicationGrant grant) {
         requireV3Context(lease, session);
+        if (grant.serviceBaseUrl() == null || grant.serviceBaseUrl().isBlank()) {
+            throw new IllegalArgumentException("Publication serviceBaseUrl is required");
+        }
         Map<String, Object> body = Map.of("protocolVersion", 3,
                 "publication", "managed-tool-publication/1",
                 "publicationId", grant.publicationId(),

@@ -282,7 +282,7 @@ final class RuntimeExecutionReconciler {
             throw evidenceUnavailable();
         }
         if (isPublicationV3(unknown.getReference())
-                && WorkspaceExecutionProfile.isExternalShellRequest(
+                && WorkspaceExecutionProfile.usesExternalBrokerPull(
                         context.binding().getRequest())) {
             Map<String, Object> durable = publicationVerifier == null
                     ? null : publicationVerifier.finished(unknown);
