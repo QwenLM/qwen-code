@@ -28,6 +28,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -1614,12 +1615,13 @@ class HostedAutomationFaultGatesIT {
                         .filter(operation -> id.equals(operation.scheduleId()) && "fire_run".equals(operation.kind()))
                         .limit(8).map(operation -> operation.occurrenceKey() + " HTTP " + operation.status()
                                 + (operation.dropped() ? " dropped" : "")).toList();
+                failure.addSuppressed(new AssertionError("Harness fire replies: " + replies));
                 try (var lines = Files.lines(temporary.resolve("harness.log"))) {
                     var errors = lines
                             .filter(line -> line.contains("automation operation fire_run") && line.contains(session))
                             .limit(8).toList();
-                    failure.addSuppressed(new AssertionError("Harness fire replies: " + replies + "; errors: " + errors));
-                } catch (IOException diagnosticFailure) {
+                    failure.addSuppressed(new AssertionError("Harness fire errors: " + errors));
+                } catch (IOException | UncheckedIOException diagnosticFailure) {
                     failure.addSuppressed(diagnosticFailure);
                 }
                 throw failure;
