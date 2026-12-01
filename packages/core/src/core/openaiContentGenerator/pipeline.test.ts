@@ -3907,7 +3907,7 @@ describe('ContentGenerationPipeline', () => {
         .map((part) => part.text ?? '')
         .join('');
 
-    it('releases a buffered content-only leading block when the stream errors', async () =>
+    it('withholds a buffered content-only leading block when the stream errors', async () =>
       withRealChunkConverter(async () => {
         const streamError = new Error('connection reset');
         const { items, error } = await settle(
@@ -3917,7 +3917,18 @@ describe('ContentGenerationPipeline', () => {
         );
 
         expect(error).toBe(streamError);
-        expect(visibleText(items)).toBe('<thinking>\nsecret');
+        expect(visibleText(items)).toBe('');
+      }));
+
+    it('releases a buffered content-only leading block on a clean end', async () =>
+      withRealChunkConverter(async () => {
+        const content = '<thinking>\nsecret\n</thinking>';
+        const { items, error } = await settle(
+          await streamFrom(streamOf(chunkOf({ content }))),
+        );
+
+        expect(error).toBeUndefined();
+        expect(visibleText(items)).toBe(content);
       }));
 
     it.each(['leak verdict', 'transport error'] as const)(

@@ -457,8 +457,15 @@ function hasNonThoughtCandidateParts(
  * `??=`s it inside the hold branch), so its existence -- not its length -- is
  * the signal that a hold is in effect.
  *
- * The tail the filter can hold is whitespace plus a tag fragment and never
+ * The trailing filter's tail is whitespace plus a tag fragment and never
  * prose, so withholding it in these states loses no model output.
+ *
+ * The demoter's buffer is a second, larger hold: up to 64 KiB of leading block
+ * body. Outside the guard states above, a clean end releases it, but a
+ * truncated stream deliberately withholds it. Releasing it there would show
+ * the raw block as answer text and mark the attempt as delivered content,
+ * which shuts transport replay; withholding keeps the failed attempt
+ * recoverable, as the pre-existing quarantine did.
  *
  * A strip performed here is reported through the returned `sanitizedTagName`:
  * the in-loop path is the only other reader of the filter's own verdict, so
@@ -496,15 +503,15 @@ function flushTrailingThinkingTag(
     filter.sanitizedTagName = undefined;
   }
   const demoter = context.leadingThinkingBlockDemoter;
-  const demotedLeadingText = demoter?.release() ?? '';
   context.leadingThinkingBlockDemoter = undefined;
-  if (!trailingText && !demotedLeadingText) return { sanitizedTagName };
+  const releasedLeadingText = completed ? (demoter?.release() ?? '') : '';
+  if (!trailingText && !releasedLeadingText) return { sanitizedTagName };
   const response = new GenerateContentResponse();
   response.candidates = [
     {
       content: {
         parts: [
-          ...(demotedLeadingText ? [{ text: demotedLeadingText }] : []),
+          ...(releasedLeadingText ? [{ text: releasedLeadingText }] : []),
           ...(trailingText ? [{ text: trailingText }] : []),
         ],
         role: 'model',
