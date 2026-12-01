@@ -5,6 +5,10 @@
  */
 
 import { isInternalSecretEnvVar } from './sanitize-child-env.js';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  isCommandHookArgs,
+} from './exec-hook-config.js';
 
 export interface ResolveEnvVarsOptions {
   /**
@@ -12,6 +16,8 @@ export interface ResolveEnvVarsOptions {
    * `process.env`. Defaults to true.
    */
   readonly processEnvFallback?: boolean;
+  /** Applies exec-form settings semantics to a hooks block. */
+  readonly resolveCommandHooks?: boolean;
 }
 
 /**
@@ -42,6 +48,7 @@ export function resolveEnvVarsInString(
   value: string,
   customEnv?: Record<string, string>,
   options: ResolveEnvVarsOptions = {},
+  preserveHookProjectDir = false,
 ): string {
   const envVarRegex = /\$(?:(\w+)|{([^}]+)})/g; // Find $VAR_NAME or ${VAR_NAME}
   return value.replace(envVarRegex, (match, varName1, varName2) => {
@@ -50,7 +57,8 @@ export function resolveEnvVarsInString(
     if (
       normalizedVarName === 'SESSION_ID' ||
       normalizedVarName === 'QWEN_CODE_SESSION_ID' ||
-      isInternalSecretEnvVar(varName)
+      isInternalSecretEnvVar(varName) ||
+      (preserveHookProjectDir && match.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
     ) {
       return match;
     }
@@ -94,6 +102,23 @@ export function resolveEnvVarsInObject<T>(
   options: ResolveEnvVarsOptions = {},
 ): T {
   return resolveEnvVarsInObjectInternal(obj, new WeakSet(), customEnv, options);
+}
+
+export function resolveEnvVarsInObjectWithHooks<T extends { hooks?: unknown }>(
+  settings: T,
+  customEnv?: Record<string, string>,
+  options?: ResolveEnvVarsOptions,
+): T {
+  const { hooks, ...rest } = settings;
+  return {
+    ...resolveEnvVarsInObject(rest, customEnv, options),
+    ...(hooks !== undefined && {
+      hooks: resolveEnvVarsInObject(hooks, customEnv, {
+        ...options,
+        resolveCommandHooks: true,
+      }),
+    }),
+  } as T;
 }
 
 /**
@@ -146,6 +171,13 @@ function resolveEnvVarsInObjectInternal<T>(
 
     visited.add(obj as object);
     const newObj = { ...obj } as T;
+    const raw = obj as Record<string, unknown>;
+    const args = raw['args'];
+    const isExecHook =
+      options.resolveCommandHooks &&
+      typeof raw['type'] === 'string' &&
+      isCommandHookArgs(args) &&
+      resolveEnvVarsInString(raw['type'], customEnv, options) === 'command';
     for (const key in newObj) {
       if (Object.prototype.hasOwnProperty.call(newObj, key)) {
         newObj[key] = resolveEnvVarsInObjectInternal(
@@ -155,6 +187,16 @@ function resolveEnvVarsInObjectInternal<T>(
           options,
         );
       }
+    }
+    if (isExecHook) {
+      const hook = newObj as Record<string, unknown>;
+      const expand = (value: string) =>
+        resolveEnvVarsInString(value, customEnv, options, true);
+      if (typeof raw['command'] === 'string') {
+        hook['command'] = expand(raw['command']);
+      }
+      hook['args'] = args.map(expand);
+      hook['argsForDisplay'] = [...args];
     }
     visited.delete(obj as object);
     return newObj;

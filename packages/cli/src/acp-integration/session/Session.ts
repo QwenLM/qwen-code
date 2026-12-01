@@ -18,6 +18,13 @@ import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
+  CodeModeToolTiming,
+  getToolApiDurationOverlap,
+  PermissionNotificationTiming,
+  runWithToolApiTiming,
+  type ToolTimeRange,
+} from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
+import {
   WorkflowKeywordEvent,
   LoopReason,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
@@ -35,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
   runAgentLoop,
@@ -17472,6 +17480,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
+      parentTiming: CodeModeToolTiming;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17533,7 +17542,12 @@ export class Session implements SessionContext {
     let producerObserved = false;
     let terminalStatus: 'success' | 'error' | 'cancelled' | undefined;
     // Released when the call ends, however it ends, as the core scheduler does.
-    let builtInvocation: { release?: () => Promise<void> } | undefined;
+    let builtInvocation:
+      | Pick<
+          ToolInvocation<Record<string, unknown>, ToolResult>,
+          'release' | 'getAttributedDurationMs'
+        >
+      | undefined;
     let toolType: 'native' | 'mcp' = 'native';
     let mcpServerName: string | undefined = undefined;
     const guardContext: { policyToolName?: string } = {};
@@ -17595,6 +17609,45 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
+    const apiRanges: ToolTimeRange[] = [];
+    let permissionNotificationTiming: PermissionNotificationTiming | undefined;
+    let codeModeTiming:
+      | { execution: ToolTimeRange; children: CodeModeToolTiming }
+      | undefined;
+    const durationFields = (durationMs: number, name: string) => {
+      const call: ToolTimeRange = [startTime, startTime + durationMs];
+      codeModeContext?.parentTiming.recordChild(
+        durationMs > 0 ? call : undefined,
+        apiRanges,
+        permissionNotificationTiming,
+      );
+      const attributed = builtInvocation?.getAttributedDurationMs?.();
+      const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
+      permissionNotificationTiming?.finishTool(
+        name,
+        call,
+        apiRanges,
+        apiOverlap,
+      );
+      return {
+        duration_ms: durationMs,
+        started_at_ms: startTime,
+        ...(apiOverlap === undefined
+          ? {}
+          : { duration_overlap_ms: apiOverlap }),
+        ...(codeModeTiming
+          ? codeModeTiming.children.finish(
+              name,
+              call,
+              codeModeTiming.execution,
+              apiRanges,
+              permissionNotificationTiming,
+            )
+          : attributed === undefined
+            ? {}
+            : { duration_attributed_ms: attributed }),
+      };
+    };
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
@@ -17648,8 +17701,7 @@ export class Session implements SessionContext {
           prompt_id: promptId,
           function_name: toolName,
           function_args: args,
-          duration_ms: durationMs,
-          started_at_ms: startTime,
+          ...durationFields(durationMs, toolName),
           status,
           execution_status: executionStatus,
           success: false,
@@ -17940,8 +17992,19 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
+    const runInToolContext = <T>(
+      run: () => Promise<T>,
+      notification?: PermissionNotificationTiming,
+    ): Promise<T> =>
+      runWithToolApiTiming(
+        this.config.getSessionId(),
+        apiRanges,
+        { prompt_id: promptId, call_id: callId },
+        () => runInToolSpanContext(toolSpan, run),
+        notification,
+      );
     try {
-      return await runInToolSpanContext(toolSpan, async () => {
+      return await runInToolContext(async () => {
         const entryCancellation = cancelBeforeExecutionIfAborted(toolName);
         if (entryCancellation) return entryCancellation;
 
@@ -19240,12 +19303,18 @@ export class Session implements SessionContext {
               );
 
               if (hooksEnabled && messageBus) {
-                this.fireNotificationHookWithTerminalSequence(
-                  messageBus,
-                  `Qwen Code needs your permission to use ${toolName}`,
-                  NotificationType.PermissionPrompt,
-                  'Permission needed',
-                  hookOwner,
+                const notification = (permissionNotificationTiming ??=
+                  new PermissionNotificationTiming());
+                void runInToolContext(
+                  () =>
+                    this.fireNotificationHookWithTerminalSequence(
+                      messageBus,
+                      `Qwen Code needs your permission to use ${toolName}`,
+                      NotificationType.PermissionPrompt,
+                      'Permission needed',
+                      hookOwner,
+                    ),
+                  notification,
                 );
               }
 
@@ -19891,6 +19960,7 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
+                const childTimings = new CodeModeToolTiming();
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19939,7 +20009,11 @@ export class Session implements SessionContext {
                         queueToolResultRecord,
                         nestedCallId,
                         onFullTurnModel,
-                        { parentCallId: callId, source: 'code_mode' },
+                        {
+                          parentCallId: callId,
+                          source: 'code_mode',
+                          parentTiming: childTimings,
+                        },
                       ),
                     );
                     if (nested.stopAfterPermissionCancel) {
@@ -20027,6 +20101,7 @@ export class Session implements SessionContext {
                   admissionTail = admitted.catch(() => undefined);
                   return admitted.then(() => result);
                 };
+                const executionStart = Date.now();
                 try {
                   toolResult = await runWithToolCallRuntime(
                     {
@@ -20039,6 +20114,10 @@ export class Session implements SessionContext {
                   nestedAbortController.abort();
                   await admissionTail;
                   await Promise.all(executing);
+                  codeModeTiming = {
+                    execution: [executionStart, Date.now()],
+                    children: childTimings,
+                  };
                 }
               }
               executeReturned = true;
@@ -20518,8 +20597,7 @@ export class Session implements SessionContext {
                 : {}),
               function_name: toolName,
               function_args: args,
-              duration_ms: durationMs,
-              started_at_ms: startTime,
+              ...durationFields(durationMs, toolName),
               status,
               execution_status: executionStatus,
               success: succeeded,
@@ -20687,7 +20765,7 @@ export class Session implements SessionContext {
             },
           );
         }
-      }); // end runInToolSpanContext
+      }); // end runInToolContext
     } catch (e) {
       // A Managed Runtime call without a known outcome has no result to
       // report: the prompt fails, and the session refuses to continue.
@@ -21601,8 +21679,8 @@ export class Session implements SessionContext {
     notificationType: NotificationType,
     title?: string,
     owner?: HookExecutionOwner,
-  ): void {
-    void fireNotificationHook(
+  ): Promise<void> {
+    return fireNotificationHook(
       messageBus,
       message,
       notificationType,

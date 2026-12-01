@@ -72,6 +72,7 @@ public class HarnessWorkPoll {
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
+    private final HolderRequestCredentials bodyCredentials;
     private final boolean pullEnabled;
     private final boolean ingestEnabled;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
@@ -120,6 +121,11 @@ public class HarnessWorkPoll {
             Map<String, String> headers, byte[] body) {
     }
 
+    /** A claim the poller's own load refused before it acquired a writer. */
+    public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
+            String bootId) {
+    }
+
     private record ProcessKey(String instanceId, String bootId) {
     }
 
@@ -142,6 +148,7 @@ public class HarnessWorkPoll {
         this.pullEnabled = pullEnabled;
         this.ingestEnabled = ingestEnabled;
         this.credentials = new WriterCredentialPolicy(settings);
+        this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
@@ -195,6 +202,19 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+    }
+
+    /**
+     * Lapses a claim its poller refused, so another poller can claim the Session at once; a refusal of a claim
+     * already consumed, lapsed or superseded changes nothing. Each instance's tick then sees the demand unreserved.
+     */
+    public void abandon(String token, ClaimRefusal refusal) {
+        authenticate(token, refusal.instanceId(), refusal.bootId(), true);
+        if (placements.abandonClaim(refusal.tenantId(), refusal.sessionId(), refusal.instanceId(), refusal.bootId(),
+                refusal.placementEpoch())) {
+            LOG.info("work poll abandoned a refused claim tenant={} session={} epoch={} instance={}",
+                    refusal.tenantId(), refusal.sessionId(), refusal.placementEpoch(), refusal.instanceId());
+        }
     }
 
     private void authenticate(String token, Poll poll) {
@@ -438,13 +458,13 @@ public class HarnessWorkPoll {
         }
     }
 
-    /** The channel stored each body without its writer token; it is issued again for the delivering placement. */
+    /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
         List<RequestItem> items = new ArrayList<>();
         for (Request request : delivered) {
-            byte[] body = HolderRequestCredentials.restore(request.exchange().body(), () -> credentials.issue(
-                    request.tenantId(), workspace(request), request.sessionId(), poll.instanceId(), poll.bootId(),
-                    request.placementEpoch()));
+            byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
+                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
