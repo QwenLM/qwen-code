@@ -145,6 +145,9 @@ public interface RuntimeBindingRepository {
 
     public RuntimeBindingRecord findOrCreate(RuntimeProvisionRequest request);
 
+    /** Latest persisted generation for this request, including a released original. */
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request);
+
     public RuntimeBindingRecord findActive(RuntimeProvisionRequest request);
 
     public List<RuntimeBindingRecord> findActiveByIsolationKey(RuntimeScope scope,

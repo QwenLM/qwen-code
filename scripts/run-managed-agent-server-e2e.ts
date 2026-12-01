@@ -282,6 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Durable local-process builds a host identity on Linux and macOS only, so
+// Windows keeps the flag off. The long-answer arm needs it for the replacement
+// to reconcile the persisted binding, and drives no tools, so no W0e reclaim
+// gate applies to it.
+const durableLocalProcess = workspaceTurns && process.platform !== 'win32';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -2285,6 +2290,7 @@ async function readPublicSse(
   sessionId: string,
   options: {
     tenantId: string;
+    headers: Record<string, string>;
     after?: number;
     lastEventId?: string;
     until: (events: PublicEvent[]) => boolean;
@@ -2297,6 +2303,7 @@ async function readPublicSse(
     sessionId,
     storeUrl,
     tenantId: options.tenantId,
+    headers: options.headers,
     timeoutMs: options.timeoutMs,
   });
   b2SseObservers.add(observer);
@@ -3402,10 +3409,7 @@ try {
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        // Trusted reboot recovery stays pinned off in every runner mode;
-        // durable local process follows runtimeTakeover. Both pins keep each
-        // mode's previously verified behavior and keep the runner starting
-        // off Linux.
+        // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
           ? {
@@ -3432,14 +3436,8 @@ try {
               commandRewriteExtensionCache,
             )
           : {}),
-        ...(runtimeTakeover
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                process.platform === 'linux' ? 'true' : 'false',
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-            }),
+        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+          String(durableLocalProcess),
         ...(durableFailover
           ? {
               QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
@@ -4469,6 +4467,7 @@ try {
         // projection is observed (R1-2).
         b2LiveCapture = readPublicSse(springUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           after: 0,
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 240_000,
@@ -4658,7 +4657,8 @@ try {
     } else {
       await Promise.all([
         crashChild(harness.child, `${hostedHarnessLabel} (original)`),
-        inflightFailover || continuationFailover
+        // A replacement Broker can adopt the registered worker if it survives.
+        durableLocalProcess
           ? crashProcess(spring.child, 'Spring Managed Agent Server (original)')
           : crashChild(spring.child, 'Spring Managed Agent Server (original)'),
       ]);
@@ -4673,7 +4673,10 @@ try {
       // scrapped like any dead owner's.
       rmSync(harnessHome, { recursive: true, force: true });
     }
-    if (!harnessOnly && !frozenControlPlane) {
+    if (!harnessOnly && !frozenControlPlane && !durableLocalProcess) {
+      // A durably registered worker survives this crash with its HOME under
+      // runtimeHome; scrapping the tree now would strand the adopted worker
+      // on a missing QWEN_HOME. Teardown removes the temporary tree.
       rmSync(runtimeHome, { recursive: true, force: true });
     }
     await waitUntil(
@@ -4776,14 +4779,8 @@ try {
               : {}),
             QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
             QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            ...(runtimeTakeover
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                    process.platform === 'linux' ? 'true' : 'false',
-                }
-              : {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-                }),
+            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+              String(durableLocalProcess),
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
             QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
@@ -6936,6 +6933,7 @@ try {
         const b2Live = await b2LiveCapture;
         const b2Replay = await readPublicSse(replacementSpringUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           lastEventId: '0',
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 60_000,

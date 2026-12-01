@@ -74,6 +74,7 @@ import {
   hasLocallySubmittedPrompt,
   resolveSessionRestoreTimeouts,
   takePendingRestoredSession,
+  withPersistedReasoningPreview,
 } from './actions.js';
 import {
   beginSessionConfigRead,
@@ -4209,11 +4210,27 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionConfigGenerationRef.current,
                 activeSession,
               );
-              setConnectionSynchronous((current) =>
-                isConfigOwner() && current.sessionId === activeSession.sessionId
-                  ? applyConfigOptions(current, configUpdate.configOptions)
-                  : current,
-              );
+              setConnectionSynchronous((current) => {
+                if (
+                  !isConfigOwner() ||
+                  current.sessionId !== activeSession.sessionId
+                ) {
+                  return current;
+                }
+                const { configOptions } = configUpdate;
+                const next = applyConfigOptions(current, configOptions);
+                return configUpdate.reasoningPersisted &&
+                  Array.isArray(configOptions)
+                  ? {
+                      ...next,
+                      providers: withPersistedReasoningPreview(
+                        current.providers,
+                        current.currentModel,
+                        configOptions,
+                      ),
+                    }
+                  : next;
+              });
               if (
                 mapWorkflowMode(configUpdate.configOptions)
                   .workflowModeStatus === 'unknown'

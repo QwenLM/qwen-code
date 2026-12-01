@@ -1034,6 +1034,9 @@ function getInlineComposerTagPlacements(
 // ---- EditorHandle type (shared) ----
 
 export interface EditorHandle extends WebShellComposerApi {
+  retainDraftDuringSessionCreation<T>(
+    operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
+  ): Promise<T>;
   clearText(): void;
   focus(): void;
   getText(): string;
@@ -2319,6 +2322,7 @@ export function useComposerCore(
   const sharedDraftRef = useRef<{
     session: ComposerDraftSession;
     unsubscribe: () => void;
+    showingMigratedHistory: boolean;
     listener: (change: ComposerDraftChange) => void;
   } | null>(null);
   const readDraftContentRef = useRef<() => ComposerDraftContent>(() => ({
@@ -2397,6 +2401,7 @@ export function useComposerCore(
     (
       key: string | undefined,
       switchedDraft?: StoredComposerReferenceDraft,
+      showingMigratedHistory = false,
     ): void => {
       activeDraftAttachmentRestoreRef.current = null;
       setDraftAttachmentsRestoring(false);
@@ -2449,13 +2454,20 @@ export function useComposerCore(
         sharedDraftRef.current = {
           session,
           listener,
+          showingMigratedHistory,
           unsubscribe: session.subscribe(listener),
         };
         session.setIngestionCount(
           listener,
           imageIngestionLaneRef.current.pendingBatches,
         );
-        applySharedDraftRef.current(session, 'content', Boolean(switchedDraft));
+        if (!showingMigratedHistory) {
+          applySharedDraftRef.current(
+            session,
+            'content',
+            Boolean(switchedDraft),
+          );
+        }
         if (!isTouchComposer && session.content.pendingCustomReferences) {
           // Let the browser paint the draft text before running the host parser.
           draftReferenceFrameRef.current = window.requestAnimationFrame(() => {
@@ -2468,7 +2480,10 @@ export function useComposerCore(
           });
         }
       }
-      if (attachmentsEnabledRef.current) session.restoreAttachments();
+      // A newly allocated session receives the staged attachments directly.
+      if (attachmentsEnabledRef.current && !showingMigratedHistory) {
+        session.restoreAttachments();
+      }
       applySharedDraftRef.current(session, 'attachments');
     },
     [
@@ -3701,10 +3716,12 @@ export function useComposerCore(
     if (
       applyingSharedDraftRef.current ||
       historyBrowseActiveRef.current ||
-      shared?.session.key !== draftIdentityRef.current.storageKey
+      !shared ||
+      shared.session.key !== draftIdentityRef.current.storageKey
     )
       return;
-    shared?.session.setContent(
+    shared.showingMigratedHistory = false;
+    shared.session.setContent(
       {
         ...readDraftContentRef.current(),
         pendingCustomReferences: shared.session.content.pendingCustomReferences,
@@ -3743,6 +3760,8 @@ export function useComposerCore(
       return;
     }
     if (change === 'content') {
+      const shared = sharedDraftRef.current;
+      if (shared) shared.showingMigratedHistory = false;
       const draft =
         isTouchComposer && persistFileReferencesRef.current
           ? {
@@ -4290,6 +4309,17 @@ export function useComposerCore(
     el.setSelectionRange(caret, caret);
   }, [isTouchComposer, mobileText]);
 
+  const mobileTextareaResizeObserverRef = useRef<{
+    el: HTMLTextAreaElement;
+    observer: ResizeObserver;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      mobileTextareaResizeObserverRef.current?.observer.disconnect();
+      mobileTextareaResizeObserverRef.current = null;
+    };
+  }, []);
+
   // Grow to the content's height and let CSS max-height apply the cap,
   // including percentage bounds and host overrides. Parsing a CSS percentage
   // as pixels would incorrectly constrain the textarea.
@@ -4304,10 +4334,34 @@ export function useComposerCore(
       el.style.height = '';
       return;
     }
-    el.style.height = 'auto';
-    if (el.scrollHeight > 0) {
-      el.style.height = `${el.scrollHeight}px`;
+    const syncHeight = () => {
+      if (el.clientWidth === 0 && el.scrollHeight === 0) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`;
+      }
+    };
+    syncHeight();
+    if (
+      typeof ResizeObserver === 'undefined' ||
+      mobileTextareaResizeObserverRef.current?.el === el
+    ) {
+      return;
     }
+    mobileTextareaResizeObserverRef.current?.observer.disconnect();
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      if (width <= 0) {
+        lastWidth = 0;
+        return;
+      }
+      if (width === lastWidth) return;
+      lastWidth = width;
+      syncHeight();
+    });
+    observer.observe(el);
+    mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
 
   const getFollowupCompletionForSubmit = (text: string) => {
@@ -4454,6 +4508,9 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const submittedMigratedHistory =
+      historyBrowseActiveRef.current &&
+      sharedDraftRef.current?.showingMigratedHistory;
     const editorDocAtSubmit = view?.state.doc;
     const mobileTextVersionAtSubmit = mobileTextVersionRef.current;
     const composerTagsAtSubmit = composerTagsRef.current;
@@ -4565,6 +4622,7 @@ export function useComposerCore(
         }
         const key = draftAssignment.storageKey;
         if (
+          !submittedMigratedHistory &&
           key &&
           (loadComposerDraft(key) ?? '') === draftTextAtSubmit &&
           composerDraftEdits.get(key) === draftAssignment.editsAtSubmit
@@ -4586,8 +4644,16 @@ export function useComposerCore(
       }
       historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
         null;
-      historyBrowseActiveRef.current = false;
       if (!isComposerUnchanged()) return;
+      const shared = sharedDraftRef.current;
+      if (historyBrowseActiveRef.current && shared?.showingMigratedHistory) {
+        // Sending the recalled entry finishes browsing. Resume the parked
+        // draft so later editor saves and session switches also preserve it.
+        setSlashMenu(null);
+        applySharedDraftRef.current(shared.session, 'content', true);
+        return;
+      }
+      historyBrowseActiveRef.current = false;
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
@@ -5474,13 +5540,28 @@ export function useComposerCore(
       files: pastedFilesRef.current,
     };
 
+    const endBrowseAndSearch = () => {
+      restoredInputAnnotationsRef.current = [];
+      historyActionsRef.current.reset();
+      shellHistoryActionsRef.current.reset();
+      historyBrowseActiveRef.current = false;
+      historyDraftComposerTagsRef.current = { prompt: null, shell: null };
+      searchDraftRef.current = '';
+      setSearchMode(false);
+      setSearchQuery('');
+      setSearchMatches([]);
+      setSearchActiveIndex(0);
+    };
+
     const assignment = draftSessionAssignmentRef.current;
     if (
       assignment &&
       previousDraftIdentity.sessionId === undefined &&
       sessionId !== undefined &&
       sessionId === assignment.assignedSessionId &&
-      !workspaceChanged &&
+      // A fresh composer has no workspace scope until its first session
+      // exists; that allocation establishes one without changing workspaces.
+      (!workspaceChanged || previousDraftIdentity.workspaceCwd === undefined) &&
       previousDraftIdentity.storageKey === assignment.storageKey
     ) {
       draftIdentityRef.current = {
@@ -5488,6 +5569,38 @@ export function useComposerCore(
         workspaceCwd: storageScopeKey,
         storageKey: composerDraftStorageKey,
       };
+      // During history browse/search the document is a recalled entry, not the
+      // user's draft. Keep the flags set — they suppress both draft-save paths
+      // — while moving the stored draft to the new session. The recalled entry
+      // is never persisted.
+      if (wasBrowsingHistory || wasSearchingHistory) {
+        const pendingDraft: StoredComposerReferenceDraft =
+          loadComposerDraftData(assignment.storageKey) ?? {
+            text: '',
+            inlineTags: [],
+            tags: [],
+          };
+        restoreDraftAttachments(composerDraftStorageKey, pendingDraft, true);
+        if (composerDraftStorageKey)
+          enqueueDraftAttachments(composerDraftStorageKey, previousAttachments);
+        if (assignment.storageKey !== composerDraftStorageKey) {
+          if (composerDraftStorageKey)
+            saveComposerDraft(composerDraftStorageKey, pendingDraft.text, {
+              inlineTags: pendingDraft.inlineTags,
+              tags: pendingDraft.tags,
+              customInlineRanges: pendingDraft.customInlineRanges,
+            });
+          saveComposerDraft(assignment.storageKey, '');
+          forgetDraftAttachments(assignment.storageKey);
+        }
+        if (assignment.canMigrate()) {
+          assignment.storageKey = composerDraftStorageKey;
+          assignment.editsAtSubmit = composerDraftStorageKey
+            ? composerDraftEdits.get(composerDraftStorageKey)
+            : undefined;
+        }
+        return;
+      }
       saveComposerDraft(
         composerDraftStorageKey,
         view ? view.state.doc.toString() : mobileTextRef.current,
@@ -5512,16 +5625,7 @@ export function useComposerCore(
     }
 
     if (draftStorageChanged) resetImageIngestion();
-    restoredInputAnnotationsRef.current = [];
-    historyActionsRef.current.reset();
-    shellHistoryActionsRef.current.reset();
-    historyBrowseActiveRef.current = false;
-    historyDraftComposerTagsRef.current = { prompt: null, shell: null };
-    searchDraftRef.current = '';
-    setSearchMode(false);
-    setSearchQuery('');
-    setSearchMatches([]);
-    setSearchActiveIndex(0);
+    endBrowseAndSearch();
 
     const currentText = view
       ? view.state.doc.toString()
@@ -7018,6 +7122,44 @@ export function useComposerCore(
     },
     [],
   );
+  const retainDraftDuringSessionCreation = useCallback(
+    async <T>(
+      operation: (
+        onSessionAllocated: (sessionId: string) => void,
+      ) => Promise<T>,
+    ): Promise<T> => {
+      const identity = { ...composerIdentityRef.current };
+      const existing = draftSessionAssignmentRef.current;
+      const assignment = existing ?? {
+        storageKey: identity.draftStorageKey,
+        editsAtSubmit: identity.draftStorageKey
+          ? composerDraftEdits.get(identity.draftStorageKey)
+          : undefined,
+        canMigrate: () => true,
+      };
+      if (!identity.sessionId && !existing)
+        draftSessionAssignmentRef.current = assignment;
+      try {
+        return await operation((sessionId) => {
+          const current = draftSessionAssignmentRef.current;
+          // A concurrent Send may own the same draft's assignment by now.
+          if (
+            current &&
+            composerMountedRef.current &&
+            composerIdentityRef.current.sessionId === undefined &&
+            composerIdentityRef.current.promptHistoryStorageKey ===
+              identity.promptHistoryStorageKey &&
+            current.storageKey === identity.draftStorageKey
+          )
+            current.assignedSessionId = sessionId;
+        });
+      } finally {
+        if (!existing && draftSessionAssignmentRef.current === assignment)
+          draftSessionAssignmentRef.current = undefined;
+      }
+    },
+    [],
+  );
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -7035,6 +7177,7 @@ export function useComposerCore(
       restoreImages,
       restoreFiles,
       restoreInputAnnotations,
+      retainDraftDuringSessionCreation,
       submit,
     };
   }, [
@@ -7050,6 +7193,7 @@ export function useComposerCore(
     restoreImages,
     restoreFiles,
     restoreInputAnnotations,
+    retainDraftDuringSessionCreation,
     retryLast,
     saveCurrentDraftToHistory,
     setText,

@@ -891,10 +891,11 @@ no `executionApproval`, and relies on the host launcher's
    subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
    `--out`, `--manifest-out`, and matching `--approved-root`; `build-golden`
    also accepts `minimal` for custom non-`qwen` test images). Store the golden
-   kernel (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
-   (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
-   `golden-full.ext4`), and sibling `.manifest.json` (required with a matching
-   `profile` for `java`, `browser`, and `full`) in
+   kernel (`golden-vmlinuz`, `golden-vmlinuz-virt`, or `golden-Image`), golden
+   rootfs (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), sibling `.manifest.json` (required with a matching
+   `profile` for `java`, `browser`, and `full`), and on macOS `vfkit` the golden
+   initramfs (`golden-initramfs.cpio.gz`) in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
    `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
    `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic `QWEN_VERIFY_VM_ROOTFS`;

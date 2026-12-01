@@ -343,7 +343,7 @@ function SearchableProviderSubmenu({
               <Button
                 key={item.id}
                 variant="ghost"
-                className="h-auto min-h-11 w-full justify-start whitespace-normal text-left"
+                className="h-auto min-h-11 w-full justify-start whitespace-normal text-start"
                 data-testid={`${testIdPrefix}-item`}
                 onClick={() => pick(item)}
               >
@@ -398,6 +398,7 @@ export function AddMenu({
     ? getWorkflowModeControlState(workflow, language)
     : null;
   const [open, setOpen] = useState(false);
+  const [skillsSubmenuOpen, setSkillsSubmenuOpen] = useState(false);
   const [page, setPage] = useState<MobilePage>('root');
   const [commandQuery, setCommandQuery] = useState('');
   const [referenceSearchAutoFocus, setReferenceSearchAutoFocus] =
@@ -504,8 +505,16 @@ export function AddMenu({
     };
   }, [getWorkspaceActions, getCache, t]);
 
+  const handleSkillsSubmenuOpenChange = (nextOpen: boolean) => {
+    setSkillsSubmenuOpen(nextOpen);
+    onSkillsOpenChange?.(nextOpen);
+  };
+
   useEffect(() => {
-    if (!open) onSkillsOpenChange?.(false);
+    if (!open) {
+      setSkillsSubmenuOpen(false);
+      onSkillsOpenChange?.(false);
+    }
     return () => onSkillsOpenChange?.(false);
   }, [open, onSkillsOpenChange]);
 
@@ -612,7 +621,7 @@ export function AddMenu({
     skills: t('composerAdd.skills.description'),
   };
   const mobileRowClass =
-    'h-auto min-h-11 w-full justify-start whitespace-normal text-left';
+    'h-auto min-h-11 w-full justify-start whitespace-normal text-start';
 
   return (
     <>
@@ -664,7 +673,7 @@ export function AddMenu({
                     onSkillsOpenChange?.(false);
                   }}
                 >
-                  <ArrowLeftIcon />
+                  <ArrowLeftIcon className="rtl:-scale-x-100" />
                 </Button>
               )}
               <DrawerTitle className="flex-1">{pageLabels[page]}</DrawerTitle>
@@ -905,7 +914,7 @@ export function AddMenu({
                       <span className={menuStyles.iconTile} aria-hidden="true">
                         <GitBranchIcon />
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-left">
+                      <span className="min-w-0 flex-1 truncate text-start">
                         <span className={menuStyles.actionLabel}>
                           Workflow{workflowControl.mode?.requested ? ' ✓' : ''}
                         </span>
@@ -1050,6 +1059,12 @@ export function AddMenu({
             sideOffset={6}
             className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px]"
             onClick={(event) => event.stopPropagation()}
+            onFocusOutside={(event) => {
+              // Preparing the Skills session moves focus to the composer.
+              // Keep the menu the user is waiting on open until the catalog
+              // arrives; Escape and pointer interaction still close it.
+              if (skillsSubmenuOpen && skillsLoading) event.preventDefault();
+            }}
             onCloseAutoFocus={(event) => {
               const pendingCloseAction = pendingCloseActionRef.current;
               pendingCloseActionRef.current = null;
@@ -1210,7 +1225,10 @@ export function AddMenu({
                     />
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
-                <DropdownMenuSub onOpenChange={onSkillsOpenChange}>
+                <DropdownMenuSub
+                  open={skillsSubmenuOpen}
+                  onOpenChange={handleSkillsSubmenuOpenChange}
+                >
                   <DropdownMenuSubTrigger
                     className={ACTION_ROW_CLASS}
                     aria-label={pageLabels.skills}

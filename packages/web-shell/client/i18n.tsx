@@ -29,10 +29,22 @@ import {
   useSyncExternalStore,
   type PropsWithChildren,
 } from 'react';
+import { Direction } from 'radix-ui';
 import { eagerCatalogs, lazyCatalogs } from './i18n-catalogs.js';
-import { WEB_SHELL_LANGUAGES, type WebShellLanguage } from './i18n-language.js';
+import {
+  WEB_SHELL_LANGUAGES,
+  isRtlLanguage,
+  languageDirection,
+  type WebShellLanguage,
+} from './i18n-language.js';
 
-export { WEB_SHELL_LANGUAGES, type WebShellLanguage } from './i18n-language.js';
+export {
+  WEB_SHELL_LANGUAGES,
+  isRtlLanguage,
+  languageDirection,
+  type LanguageDirection,
+  type WebShellLanguage,
+} from './i18n-language.js';
 
 export type MessageValue =
   | string
@@ -1225,6 +1237,9 @@ const EN: Messages = {
   'composerMobile.advancedMode': 'Switch to advanced mode',
   'composerMobile.simpleMode': 'Switch to simple mode',
   'composerMobile.hideKeyboard': 'Hide keyboard',
+  'composerMobile.collapseComposer': 'Hide input',
+  'composerMobile.expandComposer': 'Show input',
+  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
@@ -2320,7 +2335,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) =>
+    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
@@ -2884,6 +2900,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
+  'sidebar.moveToWorkspace': 'Move to workspace…',
+  'sidebar.moveToWorkspaceHint':
+    "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  'sidebar.moveToWorkspaceFailed': 'Could not move the session',
+  'sidebar.moveRunningDisabled':
+    'Wait for the session to finish before moving it',
   'sidebar.groupFilter': 'Session group',
   'sidebar.groupAll': 'All',
   'sidebar.groupPinned': 'Pinned',
@@ -3000,6 +3022,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} background workflow rounds`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} background rounds`,
+  'background.rounds.expand': 'Expand background rounds',
+  'background.rounds.collapse': 'Collapse background rounds',
   'system.taskCompleted': 'Background task completed',
   'system.taskFailed': 'Background task failed',
   'system.taskCancelled': 'Background task cancelled',
@@ -3159,6 +3189,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
+  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.noneBound': 'No PRs bound to this session.',
+  'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
+  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'prCommand.bound': (v) =>
+    `Bound PR #${v?.number ?? ''} to this session: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} is already bound to this session: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Could not read the PR bindings for this session.',
+  'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
   'local.bug': 'Submit a bug report',
   'local.compress': 'Compress the context into a summary',
@@ -5585,13 +5632,16 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-CN': '中文 [zh-CN]',
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
+  ar: 'العربية [ar]',
 };
 
 const Context = createContext<{
   language: WebShellLanguage;
+  isRtl: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }>({
   language: 'en',
+  isRtl: false,
   t: (key) => key,
 });
 
@@ -5620,6 +5670,15 @@ function isSimplifiedChineseTag(normalized: string): boolean {
   );
 }
 
+function isArabicTag(normalized: string): boolean {
+  return (
+    isRtlLanguage(normalized) ||
+    normalized === 'arabic' ||
+    normalized === 'العربية' ||
+    normalized === 'عربي'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -5633,6 +5692,9 @@ export function normalizeLanguage(
   // must not fall through to en.
   if (normalized.startsWith('ru') || normalized === 'русский') {
     return 'ru';
+  }
+  if (isArabicTag(normalized)) {
+    return 'ar';
   }
   return 'en';
 }
@@ -5666,6 +5728,9 @@ export function languageSettingToWebShellLanguage(
   // (ru-UA, …) map to ru instead of an unknown setting.
   if (normalized.startsWith('ru') || normalized === 'русский') {
     return 'ru';
+  }
+  if (isArabicTag(normalized)) {
+    return 'ar';
   }
   if (
     normalized === 'en' ||
@@ -5713,10 +5778,20 @@ export function I18nProvider({
   language,
   children,
 }: PropsWithChildren<{ language: WebShellLanguage }>) {
+  const dir = languageDirection(language);
   const t = useTranslator(language);
-  const value = useMemo(() => ({ language, t }), [language, t]);
+  const value = useMemo(
+    () => ({ language, isRtl: dir === 'rtl', t }),
+    [dir, language, t],
+  );
 
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={value}>
+      <Direction.DirectionProvider dir={dir}>
+        {children}
+      </Direction.DirectionProvider>
+    </Context.Provider>
+  );
 }
 
 export function useI18n() {

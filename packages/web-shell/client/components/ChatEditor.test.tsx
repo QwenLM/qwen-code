@@ -169,6 +169,8 @@ const composerCoreState = vi.hoisted(() => ({
   onDismissFollowup: vi.fn(),
   searchMode: false,
   openHistorySearch: vi.fn(),
+  closeSearch: vi.fn(),
+  closeAtMenu: vi.fn(),
   imageDropCapture: vi.fn(),
   ingestFiles: vi.fn(),
   clearImageDragState: vi.fn(),
@@ -329,7 +331,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           searchInputRef: React.createRef<HTMLInputElement>(),
           searchUiRef: React.createRef<HTMLDivElement>(),
           openHistorySearch: composerCoreState.openHistorySearch,
-          closeSearch: vi.fn(),
+          closeSearch: composerCoreState.closeSearch,
           submitSearchMatch: vi.fn(),
           handleSearchKeyDown: vi.fn(),
           handleSearchInput: vi.fn(),
@@ -345,7 +347,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         selectSlashCompletion: vi.fn(),
         acceptSlashCompletion: composerCoreState.acceptSlashCompletion,
         atMenu: null,
-        closeAtMenu: vi.fn(),
+        closeAtMenu: composerCoreState.closeAtMenu,
         selectAtCompletion: vi.fn(),
         acceptAtCompletion: vi.fn(),
         enterAtCategory: vi.fn(),
@@ -421,6 +423,8 @@ afterEach(() => {
   composerCoreState.onDismissFollowup.mockReset();
   composerCoreState.searchMode = false;
   composerCoreState.openHistorySearch.mockReset();
+  composerCoreState.closeSearch.mockReset();
+  composerCoreState.closeAtMenu.mockReset();
   composerCoreState.imageDropCapture.mockReset();
   composerCoreState.ingestFiles.mockReset();
   composerCoreState.clearImageDragState.mockReset();
@@ -474,6 +478,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'onCollapseComposer'
   > {
   composerTags?: WebShellComposerTag[];
   pastedImages?: Array<{ data: string; media_type: string }>;
@@ -1267,6 +1272,42 @@ describe('ChatEditor add menu (+)', () => {
   it('stays off by default when the host passes no toolbar list', () => {
     const container = renderChatEditor({});
     expect(trigger(container)).toBeNull();
+  });
+
+  it('keeps the skills submenu open when the draft materializes its session', async () => {
+    const props = {
+      visibleToolbarActions: ['addMenu' as const],
+      addMenuScopeKey: 'draft-scope',
+      skills: [{ name: 'session-skill', description: 'Session skill' }],
+      onSkillsOpenChange: vi.fn(),
+    };
+    const container = renderChatEditor({
+      ...props,
+      sessionId: undefined,
+      atWorkspaceCwd: undefined,
+    });
+    const portalRoot = await openAddSubmenu(
+      container,
+      'composer-add-menu-skills',
+    );
+    const item = () =>
+      portalRoot.querySelector('[data-testid="composer-add-menu-skills-item"]');
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      addMenuScopeKey: 'session-1',
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).toBeNull();
   });
 
   it('discards a pending file picker when the composer owner changes', async () => {
@@ -6898,6 +6939,109 @@ describe('ChatEditor mobile composer actions', () => {
     } finally {
       document.removeEventListener('click', onClick);
     }
+  });
+
+  it('reuses slot 6 for Hide input when blurred with onCollapseComposer, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
+    const backend = mobileComposer('draft');
+    const onCollapseComposer = vi.fn();
+    const container = renderChatEditor({
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: true,
+    });
+
+    // Blurred + callback provided -> slot 6 renders enabled Hide input button
+    // even while the composer itself is disabled.
+    const collapseButton = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-collapse-composer]',
+      );
+    expect(collapseButton()).not.toBeNull();
+    expect(collapseButton()!.getAttribute('aria-label')).toBe('Hide input');
+    expect(collapseButton()!.disabled).toBe(false);
+    expect(
+      container.querySelector(
+        '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
+        .length,
+    ).toBe(7);
+
+    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input
+    // as a distinct DOM node (separate React keys prevent click-through).
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    act(() => backend.textareaRef.current!.focus());
+    expect(collapseButton()).toBeNull();
+    const hideKeyboardButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+    );
+    expect(hideKeyboardButton).not.toBeNull();
+    await clickButton('Hide keyboard');
+    expect(document.activeElement).not.toBe(backend.textareaRef.current);
+    expect(collapseButton()).not.toBeNull();
+    expect(collapseButton()).not.toBe(hideKeyboardButton);
+
+    // Open history search, then collapse: overlays must close without pulling
+    // focus back to the textarea.
+    composerCoreState.searchMode = true;
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    expect(
+      container.querySelector('[data-web-shell-composer-history-search]'),
+    ).not.toBeNull();
+    composerCoreState.focus.mockClear();
+    composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
+    composerCoreState.closeSearch.mockClear();
+    act(() => {
+      collapseButton()!.click();
+    });
+    expect(onCollapseComposer).toHaveBeenCalledOnce();
+    expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeSearch).toHaveBeenCalledWith(true, false);
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(backend.textareaRef.current);
+    composerCoreState.searchMode = false;
+
+    // When searchMode is false, collapsing must NOT call closeSearch (which
+    // would overwrite the live draft with a stale search snapshot).
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    onCollapseComposer.mockClear();
+    composerCoreState.closeSearch.mockClear();
+    act(() => {
+      collapseButton()!.click();
+    });
+    expect(onCollapseComposer).toHaveBeenCalledOnce();
+    expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
+
+    // Without onCollapseComposer, blurred slot 6 reverts to the hidden
+    // Hide keyboard placeholder.
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer: undefined,
+      disabled: false,
+    });
+    expect(collapseButton()).toBeNull();
+    const placeholder = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+    );
+    expect(placeholder).not.toBeNull();
+    expect(placeholder!.disabled).toBe(true);
+    expect(placeholder!.getAttribute('aria-hidden')).toBe('true');
   });
 
   function historyPanelFit(container: HTMLElement) {
