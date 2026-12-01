@@ -629,23 +629,32 @@ class HostedPublicWorkspaceIT {
     void aPoolWithoutMembersArchivesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
         bootPullOnly();
         var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, String> sessions = new LinkedHashMap<>();
         for (String kind : List.of("ARCHIVE", "DELETE")) {
             String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                     "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
                     "pull-only-" + kind + "-session", "actor", 202).path("id").asText();
-            String route = "/v1/agents/sessions/" + session;
-            String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
-                    "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_" + kind))),
+            String turn = request("POST", "/v1/agents/sessions/" + session + "/events",
+                    Map.of("type", "agent.session.input.message",
+                            "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_" + kind))),
                     "pull-only-" + kind + "-turn", "actor", 202).path("turn_id").asText();
             await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
                     .untilAsserted(() -> {
                         assertThat(modelFailure.get()).isNull();
                         assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
                     });
-            // The holder suspends the idle Session and releases it, so no Harness holds it when the operation starts.
-            await().atMost(Duration.ofSeconds(60)).until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
-            long released = placements.get(tenant, session).epoch();
+            sessions.put(kind, session);
+        }
+        // B suspends each idle Session after its 60-second idle timeout and releases it, so no Harness holds either
+        // Session when its operation starts.
+        await().atMost(Duration.ofSeconds(120)).until(() -> sessions.values().stream()
+                .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
 
+        for (var entry : sessions.entrySet()) {
+            String kind = entry.getKey();
+            String session = entry.getValue();
+            String route = "/v1/agents/sessions/" + session;
+            long released = placements.get(tenant, session).epoch();
             String operation = ("ARCHIVE".equals(kind)
                     ? request("POST", route + "/archive", null, "pull-only-" + kind, "actor", 202)
                     : request("DELETE", route, null, "pull-only-" + kind, "actor", 202)).path("id").asText();
