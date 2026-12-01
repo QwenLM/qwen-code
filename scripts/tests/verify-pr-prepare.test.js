@@ -511,11 +511,23 @@ describe('detectCredentialSignals', () => {
     expect(detectCredentialSignals({}, () => false, '/home/t')).toEqual([]);
     expect(
       detectCredentialSignals(
-        { OPENAI_API_KEY: 'x', GH_TOKEN: 'y' },
+        {
+          OPENAI_API_KEY: 'x',
+          GH_TOKEN: 'y',
+          CI_BOT_PAT: 'pat',
+          ACTIONS_RUNTIME_TOKEN: 'rt',
+          DASHSCOPE_API_KEY: 'ds',
+        },
         () => false,
         '/home/t',
       ),
-    ).toEqual(['OPENAI_API_KEY', 'GH_TOKEN']);
+    ).toEqual([
+      'OPENAI_API_KEY',
+      'DASHSCOPE_API_KEY',
+      'GH_TOKEN',
+      'CI_BOT_PAT',
+      'ACTIONS_RUNTIME_TOKEN',
+    ]);
     expect(
       detectCredentialSignals({}, (path) => path === '/home/t/.ssh', '/home/t'),
     ).toEqual(['~/.ssh']);
@@ -5111,6 +5123,10 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml',
       'scripts/verify-pr-check.mjs',
       'scripts/lib/entry-point.js',
+      'scripts/prepare.js',
+      'scripts/qwen-probe.cjs',
+      'packages/core/scripts/postinstall.js',
+      'scripts/tests/verify-pr-check.test.js',
       '.gitmodules',
       '.gitattributes',
       'patches/dep.patch',
@@ -5134,6 +5150,9 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml': 'ci-workflow',
       'scripts/verify-pr-check.mjs': 'verify-or-sandbox-script',
       'scripts/lib/entry-point.js': 'verify-or-sandbox-script',
+      'scripts/prepare.js': 'build-or-install-script',
+      'scripts/qwen-probe.cjs': 'build-or-install-script',
+      'packages/core/scripts/postinstall.js': 'build-or-install-script',
       '.gitmodules': 'verify-or-sandbox-script',
       '.gitattributes': 'verify-or-sandbox-script',
       '.husky/pre-commit': 'verify-or-sandbox-script',

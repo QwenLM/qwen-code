@@ -215,6 +215,14 @@ const ESCALATION_RULES = [
       ),
   },
   {
+    reason: 'build-or-install-script',
+    test: (p) =>
+      (/^scripts\//i.test(p) &&
+        !/^scripts\/tests\//i.test(p) &&
+        /\.(?:[cm]?js|ts)$/i.test(p)) ||
+      /^packages\/[^/]+\/scripts\/.*\.(?:[cm]?js|ts)$/i.test(p),
+  },
+  {
     reason: 'agent-control-config',
     test: (p) => /(?:^|\/)\.(?:qwen|claude)\//i.test(p),
   },
@@ -437,6 +445,9 @@ export const CREDENTIAL_ENV = Object.freeze([
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'OPENAI_API_KEY',
+  'REVIEW_OPENAI_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'ANTHROPIC_API_KEY',
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
   'AWS_SESSION_TOKEN',
@@ -444,6 +455,11 @@ export const CREDENTIAL_ENV = Object.freeze([
   'SSH_AUTH_SOCK',
   'GH_TOKEN',
   'GITHUB_TOKEN',
+  'CI_BOT_PAT',
+  'QWEN_CODE_BOT_TOKEN',
+  'ACTIONS_RUNTIME_TOKEN',
+  'NPM_TOKEN',
+  'NODE_AUTH_TOKEN',
   'KUBECONFIG',
   // An arbitrary mount list can carry anything, so it cannot be attested to.
   'SANDBOX_MOUNTS',

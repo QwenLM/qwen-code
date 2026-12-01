@@ -127,9 +127,13 @@ const SECCOMP_ARCH_TABLE = Object.freeze({
 });
 
 const CREDENTIAL_ENV_SET = new Set(CREDENTIAL_ENV);
-const CREDENTIAL_REL_BASES = Object.freeze(
-  CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
-);
+const ALLOWED_PROXY_ENV = new Set(['QWEN_VERIFY_PROXY_TOKEN']);
+const SECRET_ENV_NAME_RE =
+  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|COOKIE)$/i;
+const CREDENTIAL_REL_BASES = Object.freeze([
+  ...CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
+  '.qwen',
+]);
 
 const HELP = `Usage:
   node scripts/verify-pr-bwrap-host.mjs --preflight [--bwrap-bin <path>] [--no-seccomp]
@@ -757,14 +761,17 @@ export function buildBwrapLaunchPlan({
   const safeEnvEntries = {};
   if (envVars && typeof envVars === 'object') {
     for (const [key, value] of Object.entries(envVars)) {
-      if (CREDENTIAL_ENV_SET.has(key)) {
+      if (
+        CREDENTIAL_ENV_SET.has(key) ||
+        (!ALLOWED_PROXY_ENV.has(key) && SECRET_ENV_NAME_RE.test(key))
+      ) {
         throw new Error(
           `refusing credential environment variable in bwrap plan: ${key}`,
         );
       }
-      if (key === 'HOME') {
+      if (key === 'HOME' || key === 'QWEN_HOME') {
         throw new Error(
-          'refusing HOME override in bwrap plan: HOME is pinned to /home/verify',
+          `refusing ${key} override in bwrap plan: sandbox home is pinned to /home/verify`,
         );
       }
       if (typeof value !== 'string') {
@@ -822,6 +829,8 @@ export function buildBwrapLaunchPlan({
 
   const bwrapArgs = [
     '--unshare-all',
+    '--hostname',
+    'verify-bwrap',
     '--die-with-parent',
     '--new-session',
     '--tmpfs',
@@ -920,6 +929,7 @@ export function buildBwrapLaunchPlan({
     backend: 'bwrap',
     minimalRoot: true,
     unshareAll: true,
+    hostnameIsolated: true,
     dieWithParent: true,
     newSession: true,
     seccompApplied,

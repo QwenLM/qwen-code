@@ -183,9 +183,11 @@ describe('verify-pr-bwrap-host unit tests', () => {
     const fakeSsh = join(fakeHome, '.ssh');
     const fakeConfig = join(fakeHome, '.config');
     const fakeGh = join(fakeConfig, 'gh');
+    const fakeQwen = join(fakeHome, '.qwen');
     mkdirSync(join(fakeTool, 'bin'), { recursive: true });
     mkdirSync(fakeSsh, { recursive: true });
     mkdirSync(fakeGh, { recursive: true });
+    mkdirSync(fakeQwen, { recursive: true });
     mkdirSync(artifact, { recursive: true });
 
     const bpf = buildNestedUsernsSeccompBpf('x64');
@@ -219,8 +221,15 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(plan.launchPolicyDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(plan.seccompApplied).toBe(true);
 
-    // Refuses mounting /, /home, host $HOME, .ssh, .config, .config/gh, /etc, /run.
-    for (const badPath of ['/', fakeHome, fakeSsh, fakeConfig, fakeGh]) {
+    // Refuses mounting /, /home, host $HOME, .ssh, .config, .config/gh, .qwen, /etc, /run.
+    for (const badPath of [
+      '/',
+      fakeHome,
+      fakeSsh,
+      fakeConfig,
+      fakeGh,
+      fakeQwen,
+    ]) {
       expect(() =>
         buildBwrapLaunchPlan({
           runId: 'bw-unit-bad',
@@ -245,12 +254,16 @@ describe('verify-pr-bwrap-host unit tests', () => {
       ).toThrow(/sensitive-system-path:\/etc/);
     }
 
-    // Refuses credential env vars and HOME override.
+    // Refuses credential env vars, generic secret names, and HOME/QWEN_HOME overrides.
     for (const badEnv of [
       { OPENAI_API_KEY: 'sk-secret' },
       { GH_TOKEN: 'ghp_secret' },
+      { CI_BOT_PAT: 'pat-secret' },
+      { ACTIONS_RUNTIME_TOKEN: 'rt-secret' },
+      { CUSTOM_SECRET: 'custom-secret' },
       { SANDBOX_MOUNTS: '/:/host' },
       { HOME: '/root' },
+      { QWEN_HOME: '/tmp/qwen' },
     ]) {
       expect(() =>
         buildBwrapLaunchPlan({
@@ -438,6 +451,7 @@ describe.skipIf(!liveProbe.ok)(
             escapeSymlinkVisible: fs.existsSync('/work/escape-home'),
             hasRealKey: Boolean(process.env.OPENAI_API_KEY),
             userInfoOk: os.userInfo().username === 'verify',
+            sandboxHostname: os.hostname(),
             hostTcp,
             proxyResp,
           }));
@@ -473,6 +487,7 @@ describe.skipIf(!liveProbe.ok)(
       expect(observed.escapeSymlinkVisible).toBe(false);
       expect(observed.hasRealKey).toBe(false);
       expect(observed.userInfoOk).toBe(true);
+      expect(observed.sandboxHostname).toBe('verify-bwrap');
       expect(observed.hostTcp).toBe('ECONNREFUSED');
       expect(observed.proxyResp.status).toBe(200);
       expect(JSON.parse(observed.proxyResp.body)).toEqual({

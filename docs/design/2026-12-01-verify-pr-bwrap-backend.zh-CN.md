@@ -57,8 +57,9 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
   - `/etc/passwd` 与 `/etc/group`（仅含当前 UID/GID 的单行 `verify` 记录，确保 `os.userInfo()` 不读宿主机 `/etc/passwd` 也能正常工作）。
   - `/etc/hosts`（`127.0.0.1 localhost`、`::1 localhost`）与 `/etc/nsswitch.conf`（`hosts: files`），确保在 `--unshare-net` 下 Vite/Vitest 与沙箱内本地回环服务可正常解析 `localhost`。
 - 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`。
-- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`；挂载 `/`、`/home`、`$HOME` 或任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.npmrc`、`.git-credentials`、`.netrc`）均以 fail-closed 拒绝。
-- 通过外层 `/usr/bin/env -i` 而非 `bwrap --clearenv` 清理环境变量，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用；若 `envVars` 包含已知凭据环境变量（`CREDENTIAL_ENV`）则拒绝启动。
+- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）或任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`）均以 fail-closed 拒绝。
+- 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用；若 `envVars` 包含已知凭据环境变量（`CREDENTIAL_ENV`，含 `CI_BOT_PAT`、`QWEN_CODE_BOT_TOKEN`、`REVIEW_OPENAI_API_KEY`、`ACTIONS_RUNTIME_TOKEN`、`NPM_TOKEN`、`NODE_AUTH_TOKEN`、`DASHSCOPE_API_KEY`、`ANTHROPIC_API_KEY`）、`HOME`/`QWEN_HOME` 覆写或通用密钥命名变量（仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）则拒绝启动。
+- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；同时将 `scripts/`（不含 `scripts/tests/`）与 `packages/*/scripts/` 下的构建/安装脚本纳入 `build-or-install-script` 强制升级规则，直接路由至 `hardware-isolated`。
 
 ### D3：通过 Seccomp 禁止嵌套 User Namespace
 
