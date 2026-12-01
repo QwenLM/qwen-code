@@ -30,11 +30,12 @@ body accepts the following fields.
 | `modelPolicy`     | Optional `"fast-only"`. Resolve the selected workspace's configured fast text model, including any pinned endpoint. Omission retains fast-to-main fallback on model resolution failure. |
 | `reasoningEffort` | Optional `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Omission retains the existing per-request thinking behavior.                                                   |
 
-Invalid options and unknown IDs return HTTP 400. An untrusted workspace returns
-403 and an inactive or draining runtime returns 503. After SSE starts, a model
-that cannot be resolved under `fast-only` produces `fast_model_unavailable`
-before any completion is sent. Callers refreshing cached suggestions can keep
-their previous result on failure.
+Invalid options and unknown IDs return HTTP 400. For requests with options, an
+untrusted workspace returns 403 even while its runtime is draining. An
+unavailable runtime otherwise returns 503. After SSE starts, a model that
+cannot be resolved under `fast-only` produces `fast_model_unavailable` before
+any completion is sent. Callers refreshing cached suggestions can keep their
+previous result on failure.
 
 An explicit reasoning override applies to the resolved model for this request
 only. The daemon uses the model's declared or built-in reasoning capabilities
@@ -44,18 +45,18 @@ Requests with `fast-only` or an explicit reasoning effort use one isolated
 provider attempt. Provider request overrides cannot substitute another model
 or add tools.
 
-SSE follows the session-generation v1 envelope.
+Workspace generation uses the v1 SSE envelope with these events.
 
 - `started`: `v`, `type`, `requestId`, `model`, `modelSource`
 - `thinking`: `v`, `type`, `requestId`
 - `delta`: `v`, `type`, `requestId`, `seq`, `text`
-- `reset`: `v`, `type`, `requestId`
 - `done`: `v`, `type`, `requestId`, `model`, `modelSource`, optional usage
 - `error`: `v`, `type`, `code`, `message`
 
 The route writes an initial connection comment, periodic heartbeats, respects
 HTTP backpressure, cancels on disconnect, and emits exactly one terminal
-`done` or `error` event while the client stays connected.
+`done` or `error` event while the client stays connected. An `error` can
+occur before or after `started`.
 
 ## Existing Agent generation
 
@@ -68,6 +69,10 @@ text, but this does not change the old route or SDK helper.
 ## Compatibility
 
 - Calls that only send `prompt` retain the legacy primary-workspace behavior.
+- `workspace_generation` advertises generation on an active primary runtime
+  with a generation bridge. `workspace_generation_options` is available when
+  any public, active, trusted runtime has a generation bridge. If that
+  runtime is secondary, callers select it explicitly with `workspaceId`.
 - The TypeScript SDK requires the `workspace_generation_options` feature before
   sending any new field. Prompt-only calls can still use an older daemon.
 - Session generation and Agent-specific ACP and SDK methods keep their existing

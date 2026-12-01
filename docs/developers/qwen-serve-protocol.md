@@ -4732,6 +4732,9 @@ The `workspace_generation` capability supports stateless generation in the
 primary workspace with a `prompt` body field. When the daemon advertises
 `workspace_generation_options`, callers can also provide `workspaceId`,
 `modelPolicy: "fast-only"`, and `reasoningEffort` for a trusted workspace.
+These capabilities are independent. If only a trusted secondary workspace
+supports generation, only the options capability is advertised and the caller
+selects that workspace by ID.
 The route uses that workspace's models, returns the same SSE envelope as
 session generation, and requires no chat session. See the full request and
 error contract in the [Workspace Generation design](../design/workspace-generation.md).

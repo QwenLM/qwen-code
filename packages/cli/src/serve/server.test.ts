@@ -6346,57 +6346,81 @@ describe('createServeApp', () => {
       ).toThrow('cannot manage scheduled task sessions');
     });
 
-    it('advertises workspace generation only when the primary bridge supports it', async () => {
-      const supportedBridge = fakeBridge();
-      supportedBridge.generateWorkspaceContent = async function* () {};
-      const supported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(supported.body.features).toContain('workspace_generation');
-      expect(supported.body.features).toContain('workspace_generation_options');
+    it.each([true, false])(
+      'advertises prompt-only generation for an open primary bridge with trusted=%s',
+      async (trusted) => {
+        const bridge = fakeBridge();
+        const generationGuard = createWorkspaceGenerationGuard();
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge,
+            trusted,
+            generationGuard,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
+          bridge,
+          workspaceRegistry: registry,
+        });
+        const generationFeatures = async () => {
+          const response = await request(app)
+            .get('/capabilities')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+          return response.body.features.filter((feature: string) =>
+            feature.startsWith('workspace_generation'),
+          );
+        };
+        expect(await generationFeatures()).toEqual([]);
 
-      delete supportedBridge.generateWorkspaceContent;
-      const unsupported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(unsupported.body.features).not.toContain('workspace_generation');
-      expect(unsupported.body.features).not.toContain(
-        'workspace_generation_options',
-      );
-    });
+        bridge.generateWorkspaceContent = async function* () {};
+        expect(await generationFeatures()).toEqual(
+          trusted
+            ? ['workspace_generation', 'workspace_generation_options']
+            : ['workspace_generation'],
+        );
 
-    it('advertises workspace generation options for a secondary-only bridge', async () => {
-      const primaryBridge = fakeBridge();
-      const secondaryBridge = fakeBridge();
-      secondaryBridge.generateWorkspaceContent = async function* () {};
-      const registry = createWorkspaceRegistry([
-        makeWorkspaceRuntimeForTest({
-          workspaceId: 'primary-id',
-          workspaceCwd: WS_BOUND,
-          primary: true,
+        generationGuard.close();
+        expect(await generationFeatures()).toEqual([]);
+      },
+    );
+
+    it.each([true, false])(
+      'advertises generation options for a secondary-only bridge with trusted=%s',
+      async (trusted) => {
+        const primaryBridge = fakeBridge();
+        const secondaryBridge = fakeBridge();
+        secondaryBridge.generateWorkspaceContent = async function* () {};
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge: primaryBridge,
+          }),
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'secondary-id',
+            workspaceCwd: '/work/secondary',
+            primary: false,
+            bridge: secondaryBridge,
+            trusted,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
           bridge: primaryBridge,
-        }),
-        makeWorkspaceRuntimeForTest({
-          workspaceId: 'secondary-id',
-          workspaceCwd: '/work/secondary',
-          primary: false,
-          bridge: secondaryBridge,
-        }),
-      ]);
-      const app = createServeApp(baseOpts, undefined, {
-        bridge: primaryBridge,
-        workspaceRegistry: registry,
-      });
-      const response = await request(app)
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(response.body.features).toContain('workspace_generation_options');
-      expect(response.body.features).not.toContain('workspace_generation');
-    });
+          workspaceRegistry: registry,
+        });
+        const response = await request(app)
+          .get('/capabilities')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(response.body.features).not.toContain('workspace_generation');
+        expect(
+          response.body.features.includes('workspace_generation_options'),
+        ).toBe(trusted);
+      },
+    );
 
     it('returns the v1 envelope', async () => {
       const previousQwenHome = process.env['QWEN_HOME'];
@@ -6428,7 +6452,6 @@ describe('createServeApp', () => {
             sessionGenerationAvailable: true,
             sessionBtwStreamAvailable: true,
             workspaceGenerationAvailable: true,
-            workspaceGenerationOptionsAvailable: true,
             workspaceRuntimeAvailable: true,
             acpHttpEnabled: true,
             // Mirror the server.ts probe so the expectation matches on both

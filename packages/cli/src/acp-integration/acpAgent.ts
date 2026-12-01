@@ -601,6 +601,7 @@ import {
 import {
   executeBtwGeneration,
   BTW_STREAM_TIMEOUT_MS,
+  type BtwGenerationEvent,
 } from './btw-generation.js';
 
 type SessionOwnedWorkflowTool = {
@@ -14411,7 +14412,7 @@ class QwenAgent implements Agent {
           ),
         ]);
         try {
-          const emit = async (event: GenerationEvent) => {
+          const emit = async (event: BtwGenerationEvent) => {
             await this.connection.extNotification(
               'qwen/notify/session/generation/event',
               { v: 1, sessionId, requestId, event },

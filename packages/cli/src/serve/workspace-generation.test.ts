@@ -148,6 +148,7 @@ describe('workspace generation route', () => {
     ['unknown', 400, 'workspace_mismatch'],
     ['/workspace/secondary', 400, 'workspace_mismatch'],
     ['untrusted', 403, 'untrusted_workspace'],
+    ['untrusted-draining', 403, 'untrusted_workspace'],
     ['secondary', 503, 'workspace_runtime_unavailable'],
   ])(
     'rejects unavailable selector %s without contacting a bridge',
@@ -156,11 +157,16 @@ describe('workspace generation route', () => {
       const bridge = {
         generateWorkspaceContent,
       } as unknown as AcpSessionBridge;
+      const draining = runtime('untrusted-draining', bridge, {
+        trusted: false,
+      });
       const registry = createWorkspaceRegistry([
         runtime('primary', bridge, { primary: true }),
         runtime('secondary', bridge),
         runtime('untrusted', bridge, { trusted: false }),
+        draining,
       ]);
+      expect(registry.beginDrain(draining)).toBe(true);
       registry.beginReplacement(
         registry.getEntryByWorkspaceId('secondary')!,
         'next',

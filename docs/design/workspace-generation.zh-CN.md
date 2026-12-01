@@ -21,22 +21,21 @@
 | `modelPolicy`     | 可选，接受 `"fast-only"`。解析目标工作区配置的 fast 文本模型，包含已绑定的端点。省略时，fast 模型解析失败后仍可回退到主模型。 |
 | `reasoningEffort` | 可选，接受 `"none"`、`"low"`、`"medium"`、`"high"`、`"xhigh"`、`"max"`。省略时沿用原有的单次请求思考行为。                    |
 
-非法选项和未知 ID 返回 HTTP 400。不可信工作区返回 403，未激活或正在退出的 runtime 返回 503。SSE 建立后，`fast-only` 下无法解析模型时会在发送补全请求前返回 `fast_model_unavailable`。刷新建议的调用方可以在失败后保留上一次的结果。
+非法选项和未知 ID 返回 HTTP 400。对于带选项的请求，不可信工作区即使正在退出也会返回 403。其他 runtime 不可用的情况返回 503。SSE 建立后，`fast-only` 下无法解析模型时会在发送补全请求前返回 `fast_model_unavailable`。刷新建议的调用方可以在失败后保留上一次的结果。
 
 显式思考设置仅作用于本次请求解析出的模型。daemon 依据模型声明或内置的思考能力识别支持项，并沿用 provider 的请求映射。请求已知不支持的档位，或试图关闭强制思考时，返回 `reasoning_not_supported`。
 
 带 `fast-only` 或显式思考等级的请求只发起一次隔离的 provider 调用。provider 的请求配置不能换成其他模型或添加工具。
 
-SSE 沿用 session generation v1 的消息格式。
+工作区生成使用 v1 SSE 消息格式，包含以下事件。
 
 - `started` 包含 `v`、`type`、`requestId`、`model`、`modelSource`
 - `thinking` 包含 `v`、`type`、`requestId`
 - `delta` 包含 `v`、`type`、`requestId`、`seq`、`text`
-- `reset` 包含 `v`、`type`、`requestId`
 - `done` 包含 `v`、`type`、`requestId`、`model`、`modelSource` 和可选用量
 - `error` 包含 `v`、`type`、`code`、`message`
 
-接口先写入连接注释，定期发送心跳并处理 HTTP 背压。客户端断开时取消生成，连接持续时发送一个 `done` 或 `error` 终止事件。
+接口先写入连接注释，定期发送心跳并处理 HTTP 背压。客户端断开时取消生成，连接持续时发送一个 `done` 或 `error` 终止事件。`error` 可以发生在 `started` 前后。
 
 ## 现有 Agent 生成
 
@@ -45,6 +44,7 @@ SSE 沿用 session generation v1 的消息格式。
 ## 兼容性
 
 - 仅发送 `prompt` 的调用沿用原有主工作区行为。
+- `workspace_generation` 表示已激活的主工作区 runtime 提供生成 bridge。`workspace_generation_options` 表示至少一个公开、已激活且可信的 runtime 提供生成 bridge。如果支持该能力的是次工作区，调用方传入其 `workspaceId`。
 - TypeScript SDK 仅在 daemon 声明 `workspace_generation_options` 后发送新字段。只传 `prompt` 的调用仍可使用旧 daemon。
 - 会话生成以及 Agent 专用的 ACP 和 SDK 方法沿用现有约定。建议界面、缓存和 DataAgent 调度属于后续工作。
 

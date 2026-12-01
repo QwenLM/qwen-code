@@ -19,7 +19,11 @@ import {
   writeGenerationSseChunk,
 } from './generation-sse.js';
 import { checkSseAdmission, countSseStream } from './sse-occupancy.js';
-import type { WorkspaceRegistry } from './workspace-registry.js';
+import type {
+  WorkspaceEntry,
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from './workspace-registry.js';
 import {
   requireTrustedWorkspaceRuntime,
   sendWorkspaceMismatch,
@@ -33,6 +37,14 @@ interface WorkspaceGenerationRouteDeps {
   safeBody: (req: Request) => Record<string, unknown>;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
+}
+
+export function getActiveWorkspaceGenerationRuntime({
+  state,
+  current,
+}: WorkspaceEntry): WorkspaceRuntime | undefined {
+  if (state !== 'active' || !current || current.guard.closed) return undefined;
+  return current.runtime;
 }
 
 export function mountWorkspaceGenerationRoutes(
@@ -77,18 +89,19 @@ export function mountWorkspaceGenerationRoutes(
       sendWorkspaceMismatch(res, registry);
       return;
     }
-    const generation = entry.current;
-    if (entry.state !== 'active' || !generation || generation.guard.closed) {
-      sendWorkspaceRuntimeUnavailable(res, entry);
-      return;
-    }
-    const { runtime } = generation;
+    const currentRuntime = entry.current?.runtime;
     if (
+      currentRuntime &&
       (workspaceId !== undefined ||
         options.modelPolicy !== undefined ||
         options.reasoningEffort !== undefined) &&
-      !requireTrustedWorkspaceRuntime(runtime, res)
+      !requireTrustedWorkspaceRuntime(currentRuntime, res)
     ) {
+      return;
+    }
+    const runtime = getActiveWorkspaceGenerationRuntime(entry);
+    if (!runtime) {
+      sendWorkspaceRuntimeUnavailable(res, entry);
       return;
     }
     const { bridge } = runtime;
