@@ -77,7 +77,7 @@ describe('translateLegacyArgv', () => {
   );
 
   it('rejects the 0.x SDK channel and unknown channels', () => {
-    expect(rejected('--channel=SDK')).toMatch(/SDK[\s\S]*0\.28/);
+    expect(rejected('--channel=SDK')).toMatch(/SDK[\s\S]*0\.x release/);
     expect(rejected('--channel', 'SDK')).toMatch(/SDK/);
     expect(rejected('--channel=web')).toMatch(/Argument: channel/);
   });
@@ -229,6 +229,22 @@ describe('translateLegacyArgv', () => {
       expect(translated(...argv)).toEqual(argv);
     },
   );
+
+  it('does not read an option value as a headless flag', () => {
+    const add = ['mcp', 'add', '-s', 'user', 'demo'];
+    expect(translated('--system-prompt', '-p', ...add)).toEqual([
+      '--system-prompt',
+      '-p',
+      ...add,
+    ]);
+    expect(translated('--system-prompt=-p', ...add)).toEqual([
+      '--system-prompt=-p',
+      ...add,
+    ]);
+    expect(rejected('-f', 'stream-json', 'mcp', '-s')).toBe(
+      "error: unknown option '-s'",
+    );
+  });
 
   it('only treats the first operand as a subcommand', () => {
     expect(translated('fix', 'the', 'mcp', '-y')).toEqual([

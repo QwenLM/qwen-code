@@ -31,7 +31,7 @@ function createUnsupportedCommand(name: string, description: string): Command {
     .helpOption(false)
     .action(() => {
       process.stderr.write(
-        `\`qwen ${name}\` is not supported in this version yet. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}\n`,
+        `\`qwen ${name}\` is not supported in this version yet. To keep using it, install the 0.x release: ${FALLBACK_INSTALL}\n`,
       );
       process.exitCode = 1;
     });

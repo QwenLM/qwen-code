@@ -28,7 +28,7 @@ const initialize = `${JSON.stringify({
 })}\n`;
 
 describe('0.x SDKs', () => {
-  it('[H-CTL-initialize][H-ARG-channel] the old SDK launch signature names the SDK and the 0.28 fallback', async () => {
+  it('[H-CTL-initialize][H-ARG-channel] the old SDK launch signature names the SDK and the 0.x fallback', async () => {
     const r = await runQwen({
       args: [
         '--input-format',
@@ -41,7 +41,7 @@ describe('0.x SDKs', () => {
       model: [reply('hi')],
     });
     expectRejected(r, /SDK/);
-    expect(r.stderr).toMatch(/0\.28/);
+    expect(r.stderr).toMatch(/0\.x release/);
   });
 
   pending(

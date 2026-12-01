@@ -115,17 +115,29 @@ const AUTH_TYPES = [
 const IGNORED_AUTH_TYPES = new Set(['openai', 'openai-responses']);
 
 function isExplicitHeadless(argv: readonly string[]): boolean {
-  const end = argv.indexOf('--');
-  const args = end === -1 ? argv : argv.slice(0, end);
-  return args.some(
-    (arg, i) =>
-      arg === '-p' ||
-      arg === '--print' ||
-      arg === '--prompt' ||
-      arg.startsWith('--prompt=') ||
-      arg === '--input-format=stream-json' ||
-      (arg === '--input-format' && args[i + 1] === 'stream-json'),
-  );
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') return false;
+    if (arg === '-p' || arg === '--print' || arg === '--prompt') return true;
+    if (arg.startsWith('--prompt=')) return true;
+    if (arg === '--input-format=stream-json') return true;
+    if (VALUE_OPTIONS.has(arg)) {
+      const value = argv[++i];
+      if (
+        (arg === '--input-format' || arg === '-f') &&
+        value === 'stream-json'
+      ) {
+        return true;
+      }
+    } else if (
+      OPTIONAL_VALUE_OPTIONS.has(arg) &&
+      i + 1 < argv.length &&
+      !argv[i + 1]!.startsWith('-')
+    ) {
+      i++;
+    }
+  }
+  return false;
 }
 
 function isFlag(arg: string): boolean {
@@ -245,7 +257,7 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         }
         if (value === 'SDK') {
           return {
-            error: `The 0.x SDK (--channel=SDK) is not supported by this version. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}`,
+            error: `The 0.x SDK (--channel=SDK) is not supported by this version. To keep using it, install the 0.x release: ${FALLBACK_INSTALL}`,
           };
         }
         continue;
@@ -258,7 +270,7 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         }
         if (!IGNORED_AUTH_TYPES.has(value)) {
           return {
-            error: `--auth-type ${value} is not supported in this version; authentication comes from the providers in settings. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}`,
+            error: `--auth-type ${value} is not supported in this version; authentication comes from the providers in settings. To keep using it, install the 0.x release: ${FALLBACK_INSTALL}`,
           };
         }
         continue;
