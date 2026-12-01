@@ -184,10 +184,13 @@ describe('bundled pkgdiet skill', () => {
     expect(normalizedBody).toContain('NODE_OPTIONS');
     expect(normalizedBody).toContain('--use-openssl-ca');
     expect(normalizedBody).toContain(
-      'none of `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, or `SSL_CERT_DIR` is configured, and that `NODE_OPTIONS` does not contain `--use-openssl-ca`',
+      'neither `NODE_EXTRA_CA_CERTS` nor `NODE_TLS_REJECT_UNAUTHORIZED` is configured, and that `NODE_OPTIONS` does not contain `--use-openssl-ca` (`SSL_CERT_FILE` and `SSL_CERT_DIR` are honored by Node only when `--use-openssl-ca` is in effect, so do not halt on `SSL_CERT_FILE` or `SSL_CERT_DIR` alone when `--use-openssl-ca` is absent)',
     );
     expect(normalizedBody).toContain(
-      'If any mirror, non-default scoped mapping, CA override, non-true `strict-ssl`, or TLS environment override (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, or `NODE_OPTIONS` containing `--use-openssl-ca`) is present',
+      'If any mirror, non-default scoped mapping, CA override, non-true `strict-ssl`, or active TLS environment override (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_OPTIONS` containing `--use-openssl-ca`, or `SSL_CERT_FILE`/`SSL_CERT_DIR` when `--use-openssl-ca` is in effect) is present',
+    );
+    expect(normalizedBody).not.toContain(
+      'none of `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, or `SSL_CERT_DIR` is configured',
     );
     expect(normalizedBody).toContain(
       'identity mismatch rather than a residual risk',
