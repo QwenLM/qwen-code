@@ -80,7 +80,8 @@ final class RuntimeBindingSessionRelease {
             lockPlacementDomain(connection, claim.getRequest().getScope().getTenantId()); // binding, then storage rows
             boolean external = WorkspaceExecutionProfile.isExternalWorkspaceRequest(claim.getRequest());
             var externalOwner = external ? JdbcExternalWorkspaceOwnership.lockStoppedRelease(
-                    connection, claim, expected.getSession().getHarnessSessionId()) : null;
+                    connection, claim, expected.getSession().getScope(),
+                    expected.getSession().getHarnessSessionId()) : null;
             RuntimeBindingRecord binding = external
                     ? JdbcExternalWorkspaceOwnership.requireCurrent(connection, repository, claim, false)
                     : repository.selectById(connection, expected.getBindingId(), true);
