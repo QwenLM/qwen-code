@@ -1545,6 +1545,18 @@ export class McpClientManager {
    * session pool entries still belong to the pool.
    */
   private discoverAllMcpToolsViaPool(cliConfig: Config): Promise<void> {
+    // Runtime acquires publish tools and handles by server name too. A pass
+    // that starts during a mutation must read its config after it settles.
+    const runtimeMutation = this.generatedUiRuntimeMutation;
+    if (runtimeMutation) {
+      return runtimeMutation
+        .catch(() => {})
+        .then(() => this.discoverAllMcpToolsViaPool(cliConfig));
+    }
+    return this.startPooledDiscovery(cliConfig);
+  }
+
+  private startPooledDiscovery(cliConfig: Config): Promise<void> {
     // Re-entrancy guard : if a pass is in flight, return the
     // same promise so the caller awaits the in-flight resolution
     // instead of triggering a parallel pass that races on
@@ -3079,7 +3091,8 @@ export class McpClientManager {
     // Check for idempotent replace: same name + same fingerprint means
     // no pool churn needed. Compare against the existing pooled
     // connection (if any).
-    const newConnId = connectionIdOf(name, config);
+    const connectionConfig = this.runtimeMcpConnectionConfig(name, config);
+    const newConnId = connectionIdOf(name, connectionConfig);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
         RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG
@@ -3095,7 +3108,10 @@ export class McpClientManager {
       if (
         existingRuntimeConfig &&
         (!existingIsIfAbsent ||
-          connectionIdOf(name, existingRuntimeConfig) !== newConnId)
+          connectionIdOf(
+            name,
+            this.runtimeMcpConnectionConfig(name, existingRuntimeConfig),
+          ) !== newConnId)
       ) {
         return {
           name,
@@ -3109,7 +3125,7 @@ export class McpClientManager {
       // Same fingerprint — refresh the session projection, then persist the
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
-      existingConn.updateConfig(config);
+      existingConn.updateConfig(connectionConfig);
       this.cliConfig.addRuntimeMcpServer(name, config);
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
@@ -3220,7 +3236,7 @@ export class McpClientManager {
         const resourceRegistry = this.cliConfig.getResourceRegistry();
         const conn = await this.pool.acquire(
           name,
-          config,
+          connectionConfig,
           sessionId,
           this.toolRegistry,
           promptRegistry,
@@ -3301,6 +3317,18 @@ export class McpClientManager {
       toolCount,
       originatorClientId,
     };
+  }
+
+  private runtimeMcpConnectionConfig(
+    name: string,
+    config: MCPServerConfig,
+  ): MCPServerConfig {
+    if (!this.pool || name !== BUNDLED_GENERATED_UI_SERVER) return config;
+    return populateMcpServerCommand(
+      { [name]: config },
+      undefined,
+      this.cliConfig.getTargetDir(),
+    )[name];
   }
 
   /**
@@ -3399,7 +3427,9 @@ export class McpClientManager {
         await this.discoveryInFlight;
       }
       await this.runWithDiscoveryTimeout(name, fallback, () =>
-        this.discoverMcpToolsForServer(name, this.cliConfig),
+        this.pool
+          ? this.startPooledDiscovery(this.cliConfig)
+          : this.discoverMcpToolsForServer(name, this.cliConfig),
       );
     } catch (error) {
       debugLogger.warn(

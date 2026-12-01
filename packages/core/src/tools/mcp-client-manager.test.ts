@@ -2687,6 +2687,7 @@ describe('McpClientManager — PR 14b push events + hysteresis', () => {
 describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.8)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.mocked(populateMcpServerCommand).mockReset();
   });
 
   /**
@@ -2858,11 +2859,19 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
   });
 
   it.each([true, false])(
-    'settles a pending manual acquisition before restoring the bundled provider (manual connects: %s)',
+    'serializes ordinary discovery and removal behind a pending manual acquisition (manual connects: %s)',
     async (connects) => {
+      const mcpClient =
+        await vi.importActual<typeof import('./mcp-client.js')>(
+          './mcp-client.js',
+        );
+      vi.mocked(populateMcpServerCommand).mockImplementation(
+        mcpClient.populateMcpServerCommand,
+      );
       const name = 'generated-ui';
       const manual = { command: 'node', args: ['generated-ui.js'] };
       const config = makeFakeConfig({
+        targetDir: '/session/worktree',
         folderTrust: true,
         trustedFolder: true,
         bundledGeneratedUi: {
@@ -2884,12 +2893,20 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       await config.applyGeneratedUiSetting(false);
       const manualStarted = deferred();
       const finishManual = deferred();
-      const manualHandle = mkConn(name, { toolsSnapshot: [] });
-      const bundledHandle = mkConn(name, { toolsSnapshot: [] });
+      const manualConfig = { ...manual, cwd: config.getTargetDir() };
+      const manualHandle = mkConn(name, {
+        toolsSnapshot: [],
+        transportId: connectionIdOf(name, manualConfig),
+      });
+      const updateBundled = vi.fn();
       const acquire = vi.fn(async (_name: string, server: MCPServerConfig) => {
         if (isBundledGeneratedUiBinding(server)) {
           expect(manualHandle.release).toHaveBeenCalledTimes(connects ? 1 : 0);
-          return bundledHandle;
+          return mkConn(name, {
+            toolsSnapshot: [],
+            transportId: connectionIdOf(name, server),
+            updateConfig: updateBundled,
+          });
         }
         manualStarted.resolve();
         await finishManual.promise;
@@ -2903,6 +2920,9 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       });
       const add = manager.addRuntimeMcpServer(name, manual, 'test-client');
       await manualStarted.promise;
+      expect(acquire.mock.calls[0][1]).toEqual(manualConfig);
+      expect(config.getRuntimeMcpServers()[name]).toBe(manual);
+      const ordinaryDiscovery = manager.discoverAllMcpToolsIncremental(config);
       await config.applyGeneratedUiSetting(true);
       const remove = manager.removeRuntimeMcpServer(name, 'test-client');
       expect(config.getMcpServers()?.[name]).toBe(manual);
@@ -2917,10 +2937,13 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       await expect(remove).resolves.toMatchObject(
         connects ? { name, removed: true } : { name, skipped: true },
       );
+      await ordinaryDiscovery;
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
       expect(acquire).toHaveBeenCalledTimes(2);
+      const bundledHandle = await acquire.mock.results[1].value;
       expect(priv(manager, 'pooledConnections').get(name)).toBe(bundledHandle);
       expect(bundledHandle.release).not.toHaveBeenCalled();
+      expect(updateBundled).toHaveBeenCalledOnce();
     },
   );
 

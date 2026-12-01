@@ -25473,9 +25473,13 @@ export function App({
         !alternateVisionModels.some((model) => model.id === modelId)
       )
         return;
-      const value = alternateModelWorkspaceCwd
-        ? { acpModelId: modelId }
-        : encodeVisionModelForSetting(modelId);
+      const value =
+        alternateModelWorkspaceCwd ||
+        (modelSettingScope === 'workspace' &&
+          mainVoiceTarget?.route === 'workspace-qualified' &&
+          modelId.startsWith('qwen-route:v1:'))
+          ? { acpModelId: modelId }
+          : encodeVisionModelForSetting(modelId);
       (settingsModelTarget?.setValue ?? writeVisionSetting)(
         modelSettingScope,
         'visionModel',
@@ -25498,6 +25502,7 @@ export function App({
       settingsModelTarget,
       alternateModelWorkspaceCwd,
       alternateVisionModels,
+      mainVoiceTarget?.route,
       reportError,
       writeVisionSetting,
       reloadTargetedWorkspaceSettings,

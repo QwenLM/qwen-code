@@ -3059,6 +3059,7 @@ export class Config {
   private bundledGeneratedUiActive = false;
   // The live `experimental.generatedUi` value; a settings reload can change it.
   private bundledGeneratedUiSetting: boolean;
+  private bundledGeneratedUiTrackConnection = false;
   private bundledGeneratedUiDisabledByInitialization = false;
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
@@ -9565,10 +9566,34 @@ export class Config {
     if (!this.bundledGeneratedUiActive) {
       return { ...this.bundledGeneratedUiStatus };
     }
-    const reason = this.generatedUiUnavailableReason();
+    const reason =
+      this.generatedUiUnavailableReason() ??
+      (this.bundledGeneratedUiTrackConnection &&
+      !this.hasLiveBundledGeneratedUiBinding()
+        ? 'provider-unavailable'
+        : undefined);
     return reason
       ? { version: 1, enabled: false, reason }
       : { version: 1, enabled: true };
+  }
+
+  private hasLiveBundledGeneratedUiBinding(): boolean {
+    const registry = this.toolRegistry;
+    return (
+      registry
+        ?.getMcpClientManager()
+        .getServerStatus(BUNDLED_GENERATED_UI_SERVER) ===
+        MCPServerStatus.CONNECTED &&
+      registry
+        .getToolsByServer(BUNDLED_GENERATED_UI_SERVER)
+        .some(
+          (tool) =>
+            'serverToolName' in tool &&
+            tool.serverToolName === BUNDLED_GENERATED_UI_TOOL &&
+            'bundledGeneratedUi' in tool &&
+            tool.bundledGeneratedUi === true,
+        )
+    );
   }
 
   /**
@@ -9579,7 +9604,7 @@ export class Config {
    */
   async applyGeneratedUiSetting(
     enabled: boolean,
-  ): Promise<{ changed: boolean; restartRequired: boolean }> {
+  ): Promise<{ changed: boolean; restartRequired: boolean; failed?: true }> {
     if (!this.bundledGeneratedUiActive) {
       return {
         changed: false,
@@ -9588,20 +9613,38 @@ export class Config {
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
+    const wasPolicyEnabled = this.generatedUiUnavailableReason() === undefined;
     this.bundledGeneratedUiSetting = enabled;
-    const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
-    if (changed) {
-      // The status already follows the setting; a server that fails to
-      // reconnect leaves its tool missing, as at startup.
+    const policyEnabled = this.generatedUiUnavailableReason() === undefined;
+    const changed = policyEnabled !== wasPolicyEnabled;
+    // Startup discovery remains progressive, but a live enable needs a usable
+    // binding before reporting success.
+    this.bundledGeneratedUiTrackConnection ||=
+      policyEnabled && !!this.toolRegistry;
+    const needsConnection =
+      policyEnabled &&
+      this.bundledGeneratedUiTrackConnection &&
+      !this.hasLiveBundledGeneratedUiBinding();
+    let reconcileFailed = false;
+    if (changed || needsConnection) {
       try {
         await this.refreshMcpServers();
       } catch (error) {
+        reconcileFailed = true;
         this.debugLogger.warn(
           `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
-    return { changed, restartRequired: false };
+    const status = this.getBundledGeneratedUiStatus();
+    const failed =
+      this.bundledGeneratedUiSetting === enabled &&
+      (reconcileFailed || status.reason === 'provider-unavailable');
+    return {
+      changed: changed || status.enabled !== wasEnabled,
+      restartRequired: false,
+      ...(failed ? { failed: true } : {}),
+    };
   }
 
   getPreparedBundledGeneratedUiSkillsDir(): string | undefined {
@@ -9654,7 +9697,7 @@ export class Config {
 
     if (
       isBundledGeneratedUiBinding(mcpServers[BUNDLED_GENERATED_UI_SERVER]) &&
-      !this.getBundledGeneratedUiStatus().enabled
+      this.generatedUiUnavailableReason() !== undefined
     ) {
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }

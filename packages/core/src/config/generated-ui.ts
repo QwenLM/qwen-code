@@ -33,6 +33,7 @@ export interface BundledGeneratedUiStatus {
     | 'unsupported-runtime'
     | 'workspace-untrusted'
     | 'provider-conflict'
+    | 'provider-unavailable'
     | 'assets-missing'
     | 'policy-disabled';
 }

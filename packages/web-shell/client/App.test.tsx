@@ -1198,6 +1198,7 @@ const {
       } | null,
       settings: [] as DaemonSettingDescriptor[],
       settingsByWorkspace: new Map<string, DaemonSettingDescriptor[]>(),
+      visionPickerModelId: undefined as string | undefined,
       providers: [] as DaemonWorkspaceProviderStatus[],
       settingsLoading: false,
       // A background revalidation: the real resource sets loading:true while
@@ -2175,7 +2176,9 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
               ((props.mode === 'fast' || props.mode === 'vision') &&
                 props.models)
                 ? props.models?.[0]?.id
-                : 'fast-model-x';
+                : props.mode === 'vision'
+                  ? (testState.visionPickerModelId ?? 'fast-model-x')
+                  : 'fast-model-x';
             if (id !== undefined) props.onSelect?.(id);
           },
         },
@@ -16273,6 +16276,7 @@ beforeEach(() => {
   testState.latestMonitorDetailsOnOpen = null;
   testState.settings = [];
   testState.settingsByWorkspace.clear();
+  testState.visionPickerModelId = undefined;
   testState.settingsLoading = false;
   testState.settingsReloading = false;
   testState.providers = [];
@@ -54844,6 +54848,83 @@ describe('App session callbacks', () => {
     );
     expect(settingsSetValue).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'command',
+      'qwen-route:v1:secondary-vision',
+      { acpModelId: 'qwen-route:v1:secondary-vision' },
+    ],
+    [
+      'Settings',
+      'qwen-route:v1:secondary-vision',
+      { acpModelId: 'qwen-route:v1:secondary-vision' },
+    ],
+    ['Settings', 'secondary-vision(openai)', 'openai:secondary-vision'],
+  ] as const)(
+    'saves an active secondary Vision selection from %s for %s',
+    async (source, modelId, expectedValue) => {
+      mockConnection.workspaceCwd = '/work/secondary';
+      mockConnection.sessionContext = {
+        kind: 'workspace',
+        cwd: '/work/secondary',
+      };
+      mockConnection.models = [{ id: modelId, label: 'Secondary Vision' }];
+      testState.visionPickerModelId = modelId;
+      mockWorkspace.capabilities = {
+        workspaceCwd: '/workspace',
+        features: ['workspace_qualified_rest_core', 'workspace_settings'],
+        workspaces: [
+          { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
+          {
+            id: 'secondary',
+            cwd: '/work/secondary',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      };
+      qualifiedWorkspaceSettings.mockResolvedValue({
+        v: 1,
+        settings: [
+          { ...voiceSetting(''), key: 'visionModel', label: 'Vision Model' },
+        ],
+      });
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = source === 'command' ? '/model --vision' : '/settings';
+      await clickSubmit(container);
+      await flush();
+      if (source === 'Settings') {
+        expect(testState.latestSettingsState?.settings).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ key: 'visionModel' }),
+          ]),
+        );
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="open-visionModel-workspace"]',
+            )!
+            .click(),
+        );
+      }
+      const picker = container.querySelector<HTMLButtonElement>(
+        '[data-testid="model-select"]',
+      );
+      expect(picker).not.toBeNull();
+      await act(async () => picker!.click());
+      expect(mockWorkspace.client.workspaceById).toHaveBeenCalledWith(
+        'secondary',
+      );
+      expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+        'workspace',
+        'visionModel',
+        expectedValue,
+      );
+      expect(settingsSetValue).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps the standalone User timeout editor without borrowing a workspace value', async () => {
     mockConnection.sessionContext = { kind: 'standalone' };

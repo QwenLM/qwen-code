@@ -4096,7 +4096,7 @@ class QwenAgent implements Agent {
   private readonly pendingConfigCleanup = new Map<string, Set<Config>>();
   private readonly initializingConfigs = new Set<Config>();
   private readonly pendingGeneratedUiRefresh = new WeakSet<Session>();
-  private generatedUiReloadTail: Promise<void> = Promise.resolve();
+  private generatedUiRefreshTail: Promise<void> = Promise.resolve();
   private sessionWorkflowEnabledOverride: boolean | undefined;
   /**
    * The last file-derived approval mode each live session actually
@@ -7942,10 +7942,10 @@ class QwenAgent implements Agent {
   }
 
   private reloadGeneratedUiSetting() {
-    const reload = this.generatedUiReloadTail.then(() =>
-      this.applyLiveGeneratedUiSetting(),
+    const reload = this.applyLiveGeneratedUiSetting(
+      this.generatedUiRefreshTail,
     );
-    this.generatedUiReloadTail = reload.then(
+    this.generatedUiRefreshTail = reload.then(
       () => undefined,
       () => undefined,
     );
@@ -7959,7 +7959,9 @@ class QwenAgent implements Agent {
    * A session whose status changes gets fresh tool declarations, skills and
    * an MCP change notice.
    */
-  private async applyLiveGeneratedUiSetting(): Promise<{
+  private async applyLiveGeneratedUiSetting(
+    refreshAfter: Promise<void>,
+  ): Promise<{
     restartRequired: boolean;
     sessionsFailed: string[];
   }> {
@@ -7982,8 +7984,11 @@ class QwenAgent implements Agent {
         if (enabled === undefined) return false;
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
+        // Set the live policy before older tool, skill, or client refreshes finish.
+        await refreshAfter;
         if (result.changed) this.pendingGeneratedUiRefresh.add(session);
-        if (!this.pendingGeneratedUiRefresh.has(session)) return true;
+        if (!this.pendingGeneratedUiRefresh.has(session))
+          return result.failed !== true;
         try {
           await config.getLlmClient?.()?.setTools?.();
           await session.refreshSkillsFromSettings({ reloadSettings: false });
@@ -7995,7 +8000,7 @@ class QwenAgent implements Agent {
           );
         }
         this.pendingGeneratedUiRefresh.delete(session);
-        return true;
+        return result.failed !== true;
       }),
     );
     const sessionsFailed: string[] = [];

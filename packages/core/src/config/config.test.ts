@@ -117,6 +117,7 @@ import {
 } from '../utils/debugLogger.js';
 import { logGoalState, logRipgrepFallback } from '../telemetry/loggers.js';
 import { RipgrepFallbackEvent } from '../telemetry/types.js';
+import { MCPServerStatus } from '../tools/mcp-status.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -282,6 +283,11 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.getAllTools = vi.fn(() => []); // Mock methods if needed
   ToolRegistryMock.prototype.getAllToolNames = vi.fn(() => []);
   ToolRegistryMock.prototype.getTool = vi.fn();
+  ToolRegistryMock.prototype.getToolsByServer = vi.fn((name: string) =>
+    name === 'generated-ui'
+      ? [{ serverToolName: 'generated_ui_show', bundledGeneratedUi: true }]
+      : [],
+  );
   ToolRegistryMock.prototype.getFunctionDeclarations = vi.fn(() => []);
   // PR 14b fix (codex round 4): per-instance manager stub so the
   // `setMcpBudgetEventCallback → createToolRegistry → manager.setOnBudgetEvent`
@@ -294,6 +300,7 @@ vi.mock('../tools/tool-registry', () => {
     __mcpManagerMock: {
       setOnBudgetEvent: Mock;
       discoverAllMcpToolsIncremental: Mock;
+      getServerStatus: Mock;
     };
   }) {
     this.__mcpManagerMock = {
@@ -303,6 +310,7 @@ vi.mock('../tools/tool-registry', () => {
       // Test cares only about the `setOnBudgetEvent` wiring; discovery
       // itself is a no-op here.
       discoverAllMcpToolsIncremental: vi.fn().mockResolvedValue(undefined),
+      getServerStatus: vi.fn(() => MCPServerStatus.CONNECTED),
     };
     return this;
   });
@@ -4124,6 +4132,56 @@ describe('Server Config (config.ts)', () => {
       });
       expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
       expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports an unavailable live re-enable and retries it when capacity returns', async () => {
+      const config = await ready();
+      const manager = config.getToolRegistry().getMcpClientManager();
+      await config.applyGeneratedUiSetting(false);
+      const getServerStatus = vi.mocked(manager.getServerStatus);
+      getServerStatus.mockReturnValue(MCPServerStatus.DISCONNECTED);
+      const started = deferred();
+      const finish = deferred();
+      const reconcile = vi
+        .mocked(manager.discoverAllMcpToolsIncremental)
+        .mockImplementationOnce(async (config) => {
+          expect(config.getMcpServers()).toHaveProperty('generated-ui');
+          started.resolve();
+          await finish.promise;
+        });
+      const first = config.applyGeneratedUiSetting(true);
+      try {
+        await started.promise;
+        expectUnavailable(config, 'provider-unavailable');
+      } finally {
+        finish.resolve();
+      }
+      await expect(first).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+        failed: true,
+      });
+      expectUnavailable(config, 'provider-unavailable');
+      expect(config.getMcpServers()).toHaveProperty('generated-ui');
+
+      const attempts = reconcile.mock.calls.length;
+      reconcile.mockImplementationOnce(async () => {
+        getServerStatus.mockReturnValue(MCPServerStatus.CONNECTED);
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expect(reconcile).toHaveBeenCalledTimes(attempts + 1);
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expect(reconcile).toHaveBeenCalledTimes(attempts + 1);
     });
 
     it('reconciles a disable that lands during progressive MCP discovery', async () => {

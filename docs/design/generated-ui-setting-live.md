@@ -68,8 +68,9 @@ the `modelPreferencesOnly` precedent. A full reload also applies it and
 reports when any compatible session needs to be recreated. The live reader
 uses a read-only settings snapshot. If parsing fails, the session keeps its
 last applied value and the settings file stays intact. A full reload lists
-that session as skipped and reports the partial failure. If refresh or
-notification fails after applying the setting, the next reload retries it.
+that session as skipped and reports the partial failure. The live policy
+updates immediately even when an earlier client refresh is still running.
+Failed tool, skill, or client refreshes are retried on the next reload.
 
 While the setting is off, a session can configure a manual MCP server named
 `generated-ui`. The manual server keeps the name if the setting is turned
@@ -113,9 +114,9 @@ reload action show a notice when a session needs to be recreated.
 - A busy session keeps the tool declarations of its current turn until the
   turn ends. Its calls are refused, so no card appears, but the model may try
   once.
-- Reconnecting the bundled server when turning the feature back on can fail
-  like any MCP server start. The status then follows the server state, as it
-  does at startup.
+- Reconnecting the bundled server when turning the feature back on can fail,
+  for example when the connection pool is full. The reload reports the
+  feature as unavailable and tries the connection again on the next reload.
 
 ## Acceptance criteria
 
