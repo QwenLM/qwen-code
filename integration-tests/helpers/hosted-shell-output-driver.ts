@@ -42,6 +42,7 @@ const reports = config.sessions.map((session) => ({
   idempotencyKey: '',
   modelCalls: 0,
   injections: 0,
+  unavailableRestoreReads: 0,
   operations: [] as string[],
   signals: [] as unknown[],
   prefix: undefined as { resourceId: string; digest: string } | undefined,
@@ -162,6 +163,19 @@ const proxy = createServer(async (req, res) => {
       !restoring &&
       url.pathname.endsWith('/transactions:commit') &&
       events(fields).some((event) => event.kind === 'tool.receipt');
+    // Preserve the unknown-outcome cut until the replacement Harness loads.
+    if (
+      store &&
+      !restoring &&
+      current.fault.startsWith('receipt-') &&
+      current.injections === 3 &&
+      req.method === 'GET' &&
+      url.pathname.endsWith('/restore')
+    ) {
+      current.unavailableRestoreReads++;
+      res.writeHead(503).end();
+      return;
+    }
     if (target) {
       assert(current.fault.startsWith('receipt-'));
       assert(
@@ -403,6 +417,8 @@ try {
       current.injections,
       current.fault.startsWith('receipt-') ? 3 : 1,
     );
+    if (current.fault.startsWith('receipt-'))
+      assert(current.unavailableRestoreReads > 0);
     assert.equal(current.modelCalls, 1);
     assert(current.prefix);
     for (const operation of ['acquire', 'publisher', 'prepare', 'start'])

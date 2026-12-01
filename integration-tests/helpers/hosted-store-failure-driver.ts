@@ -29,6 +29,8 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
 type Transaction = {
   transactionId: string;
   commandId: string;
+  expectedJournalRevision: number;
+  writerGeneration: number;
   recordBytesBase64: string;
   latestCheckpointResourceId?: string;
   resources: Array<{
@@ -47,9 +49,11 @@ const reports = config.sessions.map((session) => ({
   idempotencyKey: '',
   modelCalls: 0,
   faults: 0,
+  attemptsSinceProof: 0,
+  absentProofs: 0,
+  retryWriterGeneration: undefined as number | undefined,
   operations: [] as string[],
   target: undefined as Transaction | undefined,
-  targetDigest: '',
   receipt: undefined as Receipt | undefined,
   restoreTransactions: [] as Transaction[],
 }));
@@ -152,13 +156,20 @@ const proxy = createServer(async (req, res) => {
         url.pathname.endsWith('/transactions:commit-v2'));
     const target = commit && !restoring && selected(fields, report.fault);
     if (target) {
-      assert(report.faults < 3, 'Harness exceeded the commit retry budget');
+      assert(
+        report.attemptsSinceProof < 3,
+        'Harness retried the commit without a fresh absent-head proof',
+      );
+      report.attemptsSinceProof++;
       report.faults++;
-      const digest = createHash('sha256').update(body).digest('hex');
-      if (report.target) assert.equal(digest, report.targetDigest);
-      else {
+      if (report.target) {
+        assert.deepEqual(fields, {
+          ...report.target,
+          writerGeneration:
+            report.retryWriterGeneration ?? report.target.writerGeneration,
+        });
+      } else {
         report.target = fields;
-        report.targetDigest = digest;
       }
     }
     const upstream = await fetch(url, init);
@@ -191,6 +202,20 @@ const proxy = createServer(async (req, res) => {
         `${upstream.status} ${url}: ${bytes}`,
       );
     } else assert.equal(upstream.status, 200, `${url}: ${bytes}`);
+    if (
+      !restoring &&
+      store &&
+      req.method === 'GET' &&
+      url.pathname.endsWith('/restore') &&
+      report.attemptsSinceProof === 3 &&
+      !report.fault.endsWith('-reply') &&
+      json.journalRevision === report.target?.expectedJournalRevision
+    ) {
+      report.absentProofs++;
+      report.attemptsSinceProof = 0;
+      // An expired writer can reacquire its lease before proving the rollback.
+      report.retryWriterGeneration = json.writerGeneration;
+    }
     if (restoring && store && url.pathname.endsWith('/transactions'))
       report.restoreTransactions.push(...json.transactions);
     if (!store) {
@@ -344,7 +369,14 @@ try {
     await waitUntil(
       async () => !(await json(`${route}/status`)).hasActivePrompt,
     );
-    assert.equal(current.faults, 3, `${current.fault}: retries not exhausted`);
+    if (current.fault.endsWith('-reply')) {
+      assert.equal(current.faults, 3, `${current.fault}: replies not exhausted`);
+    } else {
+      assert(
+        current.absentProofs > 0 && current.faults > 3,
+        `${current.fault}: the Harness did not resubmit after proving rollback`,
+      );
+    }
     // A reply-lost commit landed durably before its answer was dropped. The
     // settle (#14570) applies it once, on its own retry rather than before
     // the fault loop returns: a result reply becomes the one committed

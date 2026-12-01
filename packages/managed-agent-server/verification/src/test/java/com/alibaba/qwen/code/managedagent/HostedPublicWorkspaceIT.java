@@ -174,6 +174,7 @@ class HostedPublicWorkspaceIT {
     private boolean definitionApproval;
     private String shellDecision = "allow";
     private boolean durableClose;
+    private boolean filesLifecycleV2;
     private boolean shellLifecycleV2;
     private boolean publicChildren;
     private boolean publicChildBackground;
@@ -196,6 +197,7 @@ class HostedPublicWorkspaceIT {
     private Map<String, Object> faultSession;
     private final List<byte[]> receiptRequests = new CopyOnWriteArrayList<>();
     private final AtomicInteger receiptResponses = new AtomicInteger();
+    private final AtomicInteger receiptRestoreRefusals = new AtomicInteger();
     private final java.util.Set<String> answered = new java.util.HashSet<>();
     // Sessions whose first approval was answered by the operator who is not
     // the Session owner, proving R1's second-operator handoff.
@@ -2808,7 +2810,7 @@ class HostedPublicWorkspaceIT {
                     connectorOwning(connector), "client");
             // The third request is counted before its handler finishes; wait for the
             // producer's prompt and all receipt handlers before taking final evidence.
-            await().atMost(Duration.ofSeconds(15)).failFast(() -> {
+            await().atMost(Duration.ofSeconds(45)).failFast(() -> {
                 if (modelFailure.get() != null) {
                     throw new AssertionError("Fault fixture failed", modelFailure.get());
                 }
@@ -2817,6 +2819,7 @@ class HostedPublicWorkspaceIT {
                 assertThat(status.hasActivePrompt()).isFalse();
                 assertThat(status.getRaw().get("recoveryBlocked")).isEqualTo(true);
                 assertThat(receiptResponses.get()).isEqualTo(3);
+                assertThat(receiptRestoreRefusals.get()).isPositive();
             });
             assertThat(receiptRequests).hasSize(3);
             assertThat(answered).hasSize(1);
@@ -2857,6 +2860,7 @@ class HostedPublicWorkspaceIT {
     @EnabledOnOs(OS.LINUX)
     @Timeout(150)
     void durableCloseStopsOriginalWorkersAndRetainsHistoryAndFiles(boolean crash) throws Exception {
+        filesLifecycleV2 = true;
         runDurableClose(crash);
     }
 
@@ -3787,7 +3791,7 @@ class HostedPublicWorkspaceIT {
         if (shellLifecycleV2) {
             environment.remove("QWEN_HOSTED_LIFECYCLE_V2_PROFILES");
         } else {
-            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", "");
+            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", filesLifecycleV2 ? "hosted-workspace-files/1" : "");
         }
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
@@ -4377,6 +4381,14 @@ class HostedPublicWorkspaceIT {
     private void relayStore(HttpExchange exchange) throws IOException {
         boolean receipt = false;
         try {
+            String storePath = exchange.getRequestURI().getPath();
+            // The hot Harness must still lack durable proof after the receipt fault.
+            if (receiptRequests.size() == 3 && "GET".equals(exchange.getRequestMethod())
+                    && storePath.endsWith("/sessions/" + faultSession.get("sessionId") + "/restore")) {
+                receiptRestoreRefusals.incrementAndGet();
+                exchange.sendResponseHeaders(503, -1);
+                return;
+            }
             byte[] body = exchange.getRequestBody().readAllBytes();
             JsonNode fields = body.length == 0 ? json.createObjectNode() : json.readTree(body);
             if (exchange.getRequestURI().getPath().endsWith("/events:ingest")
@@ -4417,7 +4429,6 @@ class HostedPublicWorkspaceIT {
                 predecessorCommit.compareAndSet(null, request);
                 latestCommits.put(fields.path("writerId").asText(), request);
             }
-            String storePath = exchange.getRequestURI().getPath();
             if (latency && response.statusCode() == 200 && storePath.endsWith("/writers:acquire")) {
                 String acquired = storePath.substring(storePath.indexOf("/sessions/") + "/sessions/".length(),
                         storePath.length() - "/writers:acquire".length());
