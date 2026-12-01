@@ -1615,6 +1615,56 @@ describe('workspace skill settings persistence', () => {
     );
   });
 
+  it('persists and publishes a case-only change to an existing workspace Skill opt-in', async () => {
+    writeSkillSettings([]);
+    const file = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ skills: { enabled: ['Review'] } }));
+    const bridge = makeRuntimeBridge();
+    bridge.queryWorkspaceStatus = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: workspace,
+      initialized: true,
+      skills: [],
+    });
+    vi.mocked(bridge.isChannelLive).mockReturnValue(false);
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      { bridge, trustedWorkspace: true, preheatBridge: false },
+    );
+    await handle.runtimeReady;
+
+    const response = await fetch(
+      `${handle.url}/workspace/skills/review/enable`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ changed: true });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills.enabled).toEqual([
+      'review',
+    ]);
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'settings_changed',
+        data: expect.objectContaining({
+          scope: 'workspace',
+          key: 'skills.enabled',
+          value: ['review'],
+        }),
+      }),
+    );
+  });
+
   it('uses catalog identity for a non-extension skill whose name contains a colon', async () => {
     writeSkillSettings(['rust:chat', 'chat']);
     const { persistDisabledSkills } = await captureSkillPersistence([
