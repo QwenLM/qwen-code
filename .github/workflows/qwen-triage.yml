@@ -5489,7 +5489,7 @@ jobs:
           #    a non-symlink regular file, staged in a root-only 0700 dir).
           prepare_keep_dir="$(mktemp -d /tmp/qwen-prepare-keep.XXXXXX)"
           chmod 700 "$prepare_keep_dir"
-          if [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
+          if [ ! -L "$RUNNER_TEMP/verify-results" ] && [ -d "$RUNNER_TEMP/verify-results" ] && [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
             cp -- "$RUNNER_TEMP/verify-results/prepare.log" "$prepare_keep_dir/prepare.log.keep"
           fi
           rm -rf "$RUNNER_TEMP/verify-results"
@@ -5588,6 +5588,7 @@ jobs:
             proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"
             chmod 700 "$proxy_dir"
             OPENAI_PROXY_DIR="$proxy_dir"
+            trap '[ -n "${OPENAI_PROXY_PID:-}" ] && kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
             proxy_script="${proxy_dir}/qwen-openai-proxy.js"
             port_file="${proxy_dir}/qwen-openai-proxy.port"
             proxy_nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"

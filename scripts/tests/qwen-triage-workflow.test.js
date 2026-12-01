@@ -15727,7 +15727,7 @@ describe('qwen-triage verify post-install trust boundary hardening', () => {
       const secretFile = join(base, 'host-secret.txt');
       writeFileSync(secretFile, 'TOP_SECRET_CANARY');
 
-      // Case 1: planted symlink must NOT be dereferenced into the surviving prepare.log.
+      // Case 1: planted leaf symlink must NOT be dereferenced into the surviving prepare.log.
       const rtSym = join(base, 'rt-sym');
       mkdirSync(join(rtSym, 'verify-results'), { recursive: true });
       symlinkSync(secretFile, join(rtSym, 'verify-results', 'prepare.log'));
@@ -15742,6 +15742,31 @@ describe('qwen-triage verify post-install trust boundary hardening', () => {
       expect(symRes.status, symRes.stderr).toBe(0);
       expect(existsSync(join(rtSym, 'verify-results', 'prepare.log'))).toBe(
         false,
+      );
+
+      // Case 1b (#A4): planted symlink at parent dir $RUNNER_TEMP/verify-results
+      // pointing to a directory with a regular prepare.log must NOT survive either.
+      const secretDir = join(base, 'secret-dir');
+      mkdirSync(secretDir, { recursive: true });
+      writeFileSync(join(secretDir, 'prepare.log'), 'SECRET_DIR_CANARY');
+      const rtParentSym = join(base, 'rt-parent-sym');
+      mkdirSync(rtParentSym, { recursive: true });
+      symlinkSync(secretDir, join(rtParentSym, 'verify-results'));
+      const parentSymRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtParentSym },
+          encoding: 'utf8',
+        },
+      );
+      expect(parentSymRes.status, parentSymRes.stderr).toBe(0);
+      expect(
+        existsSync(join(rtParentSym, 'verify-results', 'prepare.log')),
+      ).toBe(false);
+      // And rm -rf must NOT delete through the symlink into secretDir.
+      expect(readFileSync(join(secretDir, 'prepare.log'), 'utf8')).toBe(
+        'SECRET_DIR_CANARY',
       );
 
       // Case 2: real regular prepare.log survives the verify-results re-flush.
