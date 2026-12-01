@@ -2386,6 +2386,23 @@ describe('PermissionManager', () => {
           'ask',
         );
         expect(spyOuterCd).not.toHaveBeenCalled();
+
+        // Single-outer-command heredoc (no trailing command after closing
+        // delimiter) also skips AST resolution on the default branch.
+        const singleOuterCommand = [
+          "cat <<'EOF' > /tmp/only.mjs",
+          ...bodyLines,
+          'EOF',
+        ].join('\n');
+        pm = makeShellPm('bash', { permissionsAllow: ['Bash(import *)'] });
+        const spySingle = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+        expect(await pm.evaluate(sh(singleOuterCommand, process.cwd()))).toBe(
+          'ask',
+        );
+        expect(spySingle).not.toHaveBeenCalled();
       });
 
       // Security invariants pinned from PR #16667 (P1–P7 and Q2): partitioning
@@ -2429,6 +2446,15 @@ describe('PermissionManager', () => {
 
         // P7: unquoted bash <<EOF
         expect(await p1.evaluate(sh(unquotedHeredoc))).toBe('deny');
+
+        // Cross-line glob deny citation still falls through to single-context
+        // match on partitioned heredocs (matches unpartitioned base behavior).
+        const crossLineGlob = makeShellPm('bash', {
+          permissionsDeny: ['Bash(bash *rm*)'],
+        });
+        expect(crossLineGlob.findMatchingDenyRule(sh(bashHeredoc))).toBe(
+          'Bash(bash *rm*)',
+        );
       });
 
       it('preserves path-based virtual-op deny/ask coverage on heredoc bodies (Q2 + cd + nested)', async () => {
@@ -2474,6 +2500,353 @@ describe('PermissionManager', () => {
           expect(await askWrite.evaluate(sh(cmd, '/repo'))).toBe('ask');
           expect(askWrite.hasMatchingAskRule(sh(cmd, '/repo'))).toBe(true);
         }
+
+        // Unclosed quotes inside heredoc bodies (e.g. `# don't` or `# "note`)
+        // must not hide subsequent Bash or virtual-op lines across single or
+        // multiple heredocs.
+        const multiHeredocSingleQuoteComment = [
+          "cat <<'A'",
+          "don't panic",
+          'A',
+          "bash <<'B'",
+          "# don't delete",
+          'rm -rf /tmp/x',
+          'B',
+        ].join('\n');
+        const multiHeredocDoubleQuoteComment = [
+          "cat <<'A'",
+          'quote " here',
+          'A',
+          "bash <<'B'",
+          '# comment " here',
+          'rm -rf /tmp/x',
+          'B',
+        ].join('\n');
+        const multiHeredocQuoteCommentWrite = [
+          "cat <<'A'",
+          "don't panic",
+          'A',
+          "bash <<'B'",
+          "# don't write",
+          'echo {} > .qwen/settings.json',
+          'B',
+        ].join('\n');
+        const multiHeredocMultilineQuoteCloseRm = [
+          "cat <<'A'",
+          "don't",
+          'A',
+          "bash <<'B'",
+          "# don't",
+          'echo "a',
+          'b"; rm -rf /tmp/x',
+          'B',
+        ].join('\n');
+        const multiHeredocMultilineQuoteCloseWrite = [
+          "cat <<'A'",
+          "don't",
+          'A',
+          "bash <<'B'",
+          "# don't",
+          'echo "a',
+          'b"; echo {} > .qwen/settings.json',
+          'B',
+        ].join('\n');
+        const multiHeredocMultilineDoubleMirrorRm = [
+          "cat <<'A'",
+          'quote "',
+          'A',
+          "bash <<'B'",
+          '# comment "',
+          "echo 'a",
+          "b'; rm -rf /tmp/x",
+          'B',
+        ].join('\n');
+
+        const arithmeticDepthLeakBody = [
+          "bash <<'EOF'",
+          '# ((',
+          'echo ok & rm -rf /tmp/x',
+          'EOF',
+        ].join('\n');
+
+        const toolWideDenyRm = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        const denyRmOnly = makeShellPm('bash', {
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        const toolWideAskRm = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsAsk: ['Bash(rm *)'],
+        });
+        for (const cmd of [
+          multiHeredocSingleQuoteComment,
+          multiHeredocDoubleQuoteComment,
+          multiHeredocMultilineQuoteCloseRm,
+          multiHeredocMultilineDoubleMirrorRm,
+          arithmeticDepthLeakBody,
+        ]) {
+          expect(await toolWideDenyRm.evaluate(sh(cmd))).toBe('deny');
+          expect(toolWideDenyRm.findMatchingDenyRule(sh(cmd))).toBe(
+            'Bash(rm *)',
+          );
+          expect(await denyRmOnly.evaluate(sh(cmd))).toBe('deny');
+          expect(denyRmOnly.hasRelevantRules(sh(cmd))).toBe(true);
+          expect(await toolWideAskRm.evaluate(sh(cmd))).toBe('ask');
+          expect(toolWideAskRm.hasMatchingAskRule(sh(cmd))).toBe(true);
+        }
+
+        const toolWideDenyWrite = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsDeny: ['Write(.qwen/settings.json)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const cmd of [
+          multiHeredocQuoteCommentWrite,
+          multiHeredocMultilineQuoteCloseWrite,
+        ]) {
+          expect(await toolWideDenyWrite.evaluate(sh(cmd, '/repo'))).toBe(
+            'deny',
+          );
+          expect(toolWideDenyWrite.findMatchingDenyRule(sh(cmd, '/repo'))).toBe(
+            'Write(.qwen/settings.json)',
+          );
+        }
+
+        // Virtual-op deny citations remain active on plain shell commands and
+        // heredocs for Read/Write/WebFetch/ListFiles aliases (R1-3).
+        const virtualOpBodyChecks: Array<[string, string, string]> = [
+          [
+            'Read(//etc/passwd)',
+            'cat /etc/passwd',
+            "bash <<'EOF'\ncat /etc/passwd\nEOF",
+          ],
+          [
+            'WebFetch(domain:evil.com)',
+            'curl https://evil.com/x',
+            "bash <<'EOF'\ncurl https://evil.com/x\nEOF",
+          ],
+          ['ListFiles(//etc)', 'ls /etc', "bash <<'EOF'\nls /etc\nEOF"],
+        ];
+        for (const [rule, directCmd, heredocCmd] of virtualOpBodyChecks) {
+          const denyOp = makeShellPm('bash', {
+            permissionsAllow: ['Bash'],
+            permissionsDeny: [rule],
+            cwd: '/repo',
+            projectRoot: '/repo',
+          });
+          for (const cmd of [directCmd, heredocCmd]) {
+            expect(await denyOp.evaluate(sh(cmd, '/repo'))).toBe('deny');
+            expect(denyOp.findMatchingDenyRule(sh(cmd, '/repo'))).toBe(rule);
+            expect(denyOp.hasRelevantRules(sh(cmd, '/repo'))).toBe(true);
+          }
+        }
+
+        // R1-5: outer `cd` context propagates into heredoc body virtual-op
+        // extraction (static `cd` denies, dynamic `cd` escalates to ask).
+        const outerCdIntoHeredoc = [
+          "cd .qwen && bash <<'EOF'",
+          'echo {} > settings.json',
+          'EOF',
+        ].join('\n');
+        expect(
+          await toolWideDenyWrite.evaluate(sh(outerCdIntoHeredoc, '/repo')),
+        ).toBe('deny');
+        expect(
+          toolWideDenyWrite.findMatchingDenyRule(
+            sh(outerCdIntoHeredoc, '/repo'),
+          ),
+        ).toBe('Write(.qwen/settings.json)');
+        expect(
+          makeShellPm('bash', {
+            permissionsDeny: ['Write(.qwen/settings.json)'],
+            cwd: '/repo',
+            projectRoot: '/repo',
+          }).hasRelevantRules(sh(outerCdIntoHeredoc, '/repo')),
+        ).toBe(true);
+
+        for (const outerDynamicCdIntoHeredoc of [
+          "cd $TARGET && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd $TARGET && bash <<'EOF'\ntrue # don't\necho {} > settings.json\nEOF",
+          "cd $TARGET && bash <<'EOF'\necho $(( 1 << 2 ))\necho {} > settings.json\nEOF",
+        ]) {
+          expect(
+            await toolWideDenyWrite.evaluate(
+              sh(outerDynamicCdIntoHeredoc, '/repo'),
+            ),
+          ).toBe('ask');
+        }
+
+        // Large outer segment counts after a heredoc must not overflow the
+        // V8 argument stack via spread `.push(...arr)`.
+        const manyOuterAfterHeredoc =
+          "cat <<'EOF'\nhi\nEOF\n" +
+          Array.from({ length: 130_000 }, () => 'true').join(';');
+        const pmManyOuter = makeShellPm('bash', {
+          permissionsDeny: ['Bash(rm *)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        expect(pmManyOuter.hasRelevantRules(sh(manyOuterAfterHeredoc))).toBe(
+          false,
+        );
+        expect(
+          pmManyOuter.findMatchingDenyRule(sh(manyOuterAfterHeredoc)),
+        ).toBeUndefined();
+
+        // Monotonic outer-cd tracking + Law-1 baseline virtual-op superset:
+        // failed/piped/conditional `cd`, `cd . <<'A'`, body-internal non-
+        // monotonic `cd`, body-internal `$(( 1 << 2 ))` / `# <<FAKE` /
+        // non-simple nested delimiters, deeply nested (7-level) heredocs,
+        // `# don't` before body `cd .qwen`, and >8 preceding `cd`s all stay
+        // denied without regressing against base.
+        const monotonicAndSupersetWriteVariants = [
+          "cd . <<'A'\nA\nbash <<'B'\necho {} > .qwen/settings.json\nB",
+          "cd build | true && bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "cd /nonexistent_xyz || bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "false && cd build; bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "true || cd build && bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "cd /nonexistent_xyz; bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "cd /nonexistent && true; bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "cd /nonexistent && true || bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "false && cd /tmp && true || bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "true | cd /tmp && bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "bash <<'A'; cd /tmp && true\necho {} > .qwen/settings.json\nA",
+          "bash <<'A' && cd /tmp && cat <<'B'\necho {} > .qwen/settings.json\nA\nhi\nB",
+          "bash <<'D6'\nbash <<'D5'\nbash <<'D4'\nbash <<'D3'\nbash <<'D2'\nbash <<'D1'\nbash <<'D0'\necho {} > .qwen/settings.json\nD0\nD1\nD2\nD3\nD4\nD5\nD6",
+          "bash <<'EOF'\n# don't\ncd .qwen\necho {} > settings.json\nEOF",
+          "cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; cd /n6; cd /n7; cd /n8; cd .qwen; bash <<'EOF'\necho {} > settings.json\nEOF",
+          // Body-internal non-monotonic `cd` and non-heredoc `<<` must never
+          // erase base virtual-op coverage on partitioned heredocs.
+          "bash <<'EOF'\ncd /nonexistent_xyz || echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\ncd /nonexistent_xyz; echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\nfalse && cd /tmp; echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\ncd /tmp | true; echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\n(cd /tmp); echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\ntrue || cd /tmp; echo {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\necho $(( 1 << 2 ))\necho {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\n# <<FAKE\necho {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\necho ${X:-<<FAKE}\necho {} > .qwen/settings.json\nEOF",
+          "bash <<'EOF'\na[1 << 2]=1\necho {} > .qwen/settings.json\nEOF",
+          "bash <<'OUTER'\ncat <<E'O'F\nhi\nEOF\necho {} > .qwen/settings.json\nOUTER",
+          "bash <<'OUTER'\ncat <<'EOF '\nhi\nEOF \necho {} > .qwen/settings.json\nOUTER",
+          // Outer `cd` with `&>` / `&>>` redirects and body triggers
+          "cd .qwen&>/dev/null && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd .qwen&>>/dev/null && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd -P&>/dev/null .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd .qwen && bash <<'EOF'\ntrue # don't\necho {} > settings.json\nEOF",
+          "cd .qwen && bash <<'EOF'\necho $(( 1 << 2 ))\necho {} > settings.json\nEOF",
+          "cd .qwen && bash <<'EOF'\ncd /nonexistent || echo {} > settings.json\nEOF",
+        ];
+        for (const cmd of monotonicAndSupersetWriteVariants) {
+          expect(await toolWideDenyWrite.evaluate(sh(cmd, '/repo'))).toBe(
+            'deny',
+          );
+          expect(toolWideDenyWrite.findMatchingDenyRule(sh(cmd, '/repo'))).toBe(
+            'Write(.qwen/settings.json)',
+          );
+        }
+
+        // All four public methods honor both `ctx.cwd` (absolute rules) AND
+        // `process.cwd()` fallback (relative rules, matching `matchesRule` when
+        // `pathCtx === undefined`) whenever `getProjectRoot` or `getCwd` is omitted.
+        const omittedPathCtxConfigs: Array<{
+          getProjectRoot?: () => string;
+          getCwd?: () => string;
+          ctxCwd?: string;
+        }> = [
+          { ctxCwd: '/ctxdir' },
+          { getCwd: () => '/other' },
+          { getCwd: () => '/other', ctxCwd: '/ctxdir' },
+          { getProjectRoot: () => '/proj', ctxCwd: '/ctxdir' },
+        ];
+        const relHeredocWrite =
+          "bash <<'EOF'\necho {} > .qwen/settings.json\nEOF";
+        for (const cfg of omittedPathCtxConfigs) {
+          const pmRelDeny = new PermissionManager({
+            ...cfg,
+            getPermissionsAllow: () => ['Bash'],
+            getPermissionsAsk: () => [],
+            getPermissionsDeny: () => ['Write(.qwen/settings.json)'],
+          });
+          pmRelDeny.initialize();
+          const ctx = {
+            toolName: 'run_shell_command',
+            command: relHeredocWrite,
+            cwd: cfg.ctxCwd,
+          };
+          expect(await pmRelDeny.evaluate(ctx)).toBe('deny');
+          expect(pmRelDeny.findMatchingDenyRule(ctx)).toBe(
+            'Write(.qwen/settings.json)',
+          );
+
+          const pmRelDenyOnly = new PermissionManager({
+            ...cfg,
+            getPermissionsAllow: () => [],
+            getPermissionsAsk: () => [],
+            getPermissionsDeny: () => ['Write(.qwen/settings.json)'],
+          });
+          pmRelDenyOnly.initialize();
+          expect(pmRelDenyOnly.hasRelevantRules(ctx)).toBe(true);
+
+          const pmRelAsk = new PermissionManager({
+            ...cfg,
+            getPermissionsAllow: () => ['Bash'],
+            getPermissionsAsk: () => ['Write(.qwen/settings.json)'],
+            getPermissionsDeny: () => [],
+          });
+          pmRelAsk.initialize();
+          expect(await pmRelAsk.evaluate(ctx)).toBe('ask');
+          expect(pmRelAsk.hasMatchingAskRule(ctx)).toBe(true);
+        }
+
+        const pmNoRoot = new PermissionManager({
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => ['Write(//repo/.qwen/settings.json)'],
+        });
+        pmNoRoot.initialize();
+        const outerCdCtx = sh(
+          "cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+          '/repo',
+        );
+        expect(await pmNoRoot.evaluate(outerCdCtx)).toBe('deny');
+        expect(pmNoRoot.findMatchingDenyRule(outerCdCtx)).toBe(
+          'Write(//repo/.qwen/settings.json)',
+        );
+        expect(pmNoRoot.hasRelevantRules(outerCdCtx)).toBe(true);
+
+        const pmNoRootAsk = new PermissionManager({
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => ['Write(//repo/.qwen/settings.json)'],
+          getPermissionsDeny: () => [],
+        });
+        pmNoRootAsk.initialize();
+        expect(await pmNoRootAsk.evaluate(outerCdCtx)).toBe('ask');
+        expect(pmNoRootAsk.hasMatchingAskRule(outerCdCtx)).toBe(true);
+        expect(pmNoRootAsk.hasRelevantRules(outerCdCtx)).toBe(true);
+
+        // Read variant: `cd . <<'A'` and body `$(( 1 << 2 ))` must not mask
+        // subsequent body reads.
+        const denyPasswdAfterCdHeredoc = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsDeny: ['Read(//etc/passwd)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const cmd of [
+          "cd . <<'A'\nA\nbash <<'B'\ncat /etc/passwd\nB",
+          "bash <<'EOF'\necho $(( 1 << 2 ))\ncat /etc/passwd\nEOF",
+        ]) {
+          expect(
+            await denyPasswdAfterCdHeredoc.evaluate(sh(cmd, '/repo')),
+          ).toBe('deny');
+          expect(
+            denyPasswdAfterCdHeredoc.findMatchingDenyRule(sh(cmd, '/repo')),
+          ).toBe('Read(//etc/passwd)');
+        }
       });
 
       it('does not auto-allow heredoc invocations under prefix allow rules, while keeping tool-wide Bash allow', async () => {
@@ -2485,6 +2858,9 @@ describe('PermissionManager', () => {
           'git status',
           'true',
         ].join('\n');
+        const cdLsHeredoc = ["cd /tmp && ls <<'EOF'", 'hello', 'EOF'].join(
+          '\n',
+        );
         const catWrite = [
           "cat <<'EOF' > /tmp/p.mjs",
           'console.log(1);',
@@ -2506,12 +2882,51 @@ describe('PermissionManager', () => {
             permissionsAllow: ['Bash(bash *)'],
           }).evaluate(sh(cdGitHeredoc)),
         ).toBe('ask');
+        // Segment-level allow rules on a heredoc compound command floor to
+        // 'ask' (even when every outer segment matches a prefix allow rule).
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash(cd *)', 'Bash(ls *)'],
+          }).evaluate(sh(cdLsHeredoc)),
+        ).toBe('ask');
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash(cat *)'],
+          }).evaluate(sh("cat <<<'EOF'\necho ok")),
+        ).toBe('allow');
 
-        // Tool-wide allow (`Bash` / `Bash(*)`) still allows heredocs unless a
-        // restrictive rule matches the body or outer command.
+        // Valid non-heredoc commands with `<<` inside arithmetic, subscripts,
+        // parameter expansions, `"$(...)"`, `$'...'`, `$[...]`, `#` after line
+        // continuation, or extglob must NOT falsely trigger a heredoc floor.
+        const nonHeredocAllowEcho = makeShellPm('bash', {
+          permissionsAllow: ['Bash(echo *)', 'Bash(shopt *)'],
+        });
+        for (const cmd of [
+          'echo $(( (1 + (2)) << 3 ))\necho done',
+          'echo ${arr[1 << 2 ]}\necho done',
+          'echo ${VAR:-<< foo bar}\necho done',
+          'echo "$(echo "a << b c")"\necho done',
+          "echo $'a\\' << b ' \\'\necho done",
+          'echo "${X:-"} << foo"}"\necho done',
+          'echo ${X:-"}" << foo}\necho done',
+          'echo hi \\\n# <<EOF\necho done',
+          'echo "$( (true); echo " << foo" )"\necho done',
+          'echo $[ 1 << 2 ]\necho done',
+          'shopt -s extglob\necho @(a<<b)\necho done',
+        ]) {
+          expect(await nonHeredocAllowEcho.evaluate(sh(cmd))).toBe('allow');
+        }
+
+        // Tool-wide allow (`Bash` / `Bash(*)`) still allows heredocs (even
+        // with non-read-only bodies) unless a restrictive rule matches.
         expect(
           await makeShellPm('bash', { permissionsAllow: ['Bash'] }).evaluate(
             sh(catWrite),
+          ),
+        ).toBe('allow');
+        expect(
+          await makeShellPm('bash', { permissionsAllow: ['Bash'] }).evaluate(
+            sh(bashRm),
           ),
         ).toBe('allow');
         expect(
@@ -2527,153 +2942,228 @@ describe('PermissionManager', () => {
         ).toBe('deny');
       });
 
-      it('fails closed on deceptive << tokens in comments, quotes, arithmetic, backticks, and nested expansions', async () => {
-        const cases: Array<[string, string]> = [
-          [
-            'comment # <<EOF',
-            'echo hi # <<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'trailing comment # <<FAKE after real heredoc',
-            "cat <<'EOF' # <<FAKE\nhello\nEOF\nimport foo\nrm -rf /tmp/x",
-          ],
-          [
-            'multiline double-quoted <<EOF',
-            'echo "hi\n<<EOF"\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'multiline single-quoted <<EOF',
-            "echo 'hi\n<<EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
-          ],
-          [
-            'arithmetic bit-shift',
-            'echo $(( 1 << 2 ))\nimport foo\nrm -rf /tmp/x\n2',
-          ],
-          [
-            'nested parens in arithmetic bit-shift',
-            'echo $(( (1 + (2 + 3)) << 4 ))\nimport foo\nrm -rf /tmp/x\n4',
-          ],
-          [
-            'double-open grouping parens in arithmetic bit-shift',
-            'echo $(( ((1) + 2) << 3 ))\nimport foo\nrm -rf /tmp/x\n3',
-          ],
-          [
-            'backticks',
-            "echo `printf '<<EOF'`\nimport foo\nrm -rf /tmp/x\nEOF",
-          ],
-          [
-            'command substitution in double quotes',
-            'echo "$(echo "hi <<EOF")"\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'complex parameter expansion in double quotes',
-            'echo "${FOO:-"hi <<EOF"}"\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'unquoted parameter expansion with << and fake delimiter matching command',
-            'echo ${UNSET:-<<"rm -rf /tmp/x" }\nimport foo\nrm -rf /tmp/x',
-          ],
-          [
-            'unquoted array subscript with << and fake delimiter matching command',
-            'declare -A m; m[<<"rm -rf /tmp/x" ]=1\nimport foo\nrm -rf /tmp/x',
-          ],
-          [
-            'unquoted array subscript bit-shift with identifier delimiter',
-            'a[1 << EOF ]=1\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'double-quoted dollar line-continuation before command substitution',
-            'echo "$\\\n(echo "hi <<"rm -rf /tmp/x" ")"\nimport foo\nrm -rf /tmp/x',
-          ],
-          [
-            'double-quoted dollar line-continuation before parameter expansion',
-            'echo "$\\\n{UNSET:-"hi <<"rm -rf /tmp/x" "}"\nimport foo\nrm -rf /tmp/x',
-          ],
-          [
-            'LF header with CRLF body fake close and trailing command',
-            "cat <<EOF\nEOF\r\ncat <<'rm -rf /tmp/x'\nimport foo\nEOF\nrm -rf /tmp/x",
-          ],
-          [
-            'embedded CR inside delimiter token',
-            'cat <<EOF\rX\nbody\nEOF\rX\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'unquoted command substitution with inline <<',
-            'echo $(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'process substitution <(...) with inline <<',
-            "diff <(cat <<'A') <(cat <<'B')\nimport foo\nA\nrm -rf /tmp/x\nB",
-          ],
-          [
-            'process substitution >(...) with inline <<',
-            'echo hi >(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'line continuation joining here-string <<<',
-            'cat <\\\n<<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'line continuation splitting arithmetic ((',
-            '(\\\n( 1 << EOF ))\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'line continuation before # comment containing <<',
-            'echo hi \\\n# <<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
-          ],
-          [
-            'line continuation splitting << opener before fake heredoc',
-            "cat <\\\n<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'escaped space before # followed by << opener',
-            "echo \\ #<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'escaped semicolon before # followed by << opener',
-            "echo \\;#<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'nested subshell ((...); (...)) containing << opener',
-            "((cat <<EOF); (case x in x) echo hi;; esac))\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'unquoted heredoc body line-continuation before delimiter',
-            "cat <<EOF\nhello \\\nEOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'multiline arithmetic $((...)) deferring pending heredoc',
-            "cat <<EOF; echo $((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'multiline arithmetic command ((...)) deferring pending heredoc',
-            "cat <<EOF; ((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'arithmetic expansion followed by #<<EOF',
-            "echo $((1))#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'array-like scalar assignment followed by #<<EOF',
-            "a=(1)#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          [
-            'fd-close redirect followed by #<<EOF comment',
-            "echo hi 3>&-#<<EOF # '\necho ok # '\nimport foo\nrm -rf /tmp/x\nEOF",
-          ],
-          [
-            'extglob containing fake <<EOF',
-            "shopt -s extglob\necho @(a<<EOF) # '\necho hi # '\nimport foo\nrm -rf /tmp/x\nEOF",
-          ],
-          [
-            'extglob containing # before real <<EOF',
-            "shopt -s extglob\necho @(#)<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
-          ],
-          ['unterminated heredoc', "cat <<'EOF'\nimport foo\nrm -rf /tmp/x"],
-          ['here-string <<<', "cat <<<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF"],
-        ];
+      const deceptiveCases: Array<[string, string]> = [
+        ['comment # <<EOF', 'echo hi # <<EOF\nimport foo\nrm -rf /tmp/x\nEOF'],
+        [
+          "comment # <<'EOF' with quoted delimiter",
+          "echo hi # <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'trailing comment # <<FAKE after real heredoc',
+          "cat <<'EOF' # <<FAKE\nhello\nEOF\nimport foo\nrm -rf /tmp/x",
+        ],
+        [
+          'multiline double-quoted <<EOF',
+          'echo "hi\n<<EOF"\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'multiline single-quoted <<EOF',
+          "echo 'hi\n<<EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'arithmetic bit-shift',
+          'echo $(( 1 << 2 ))\nimport foo\nrm -rf /tmp/x\n2',
+        ],
+        [
+          'nested parens in arithmetic bit-shift',
+          'echo $(( (1 + (2 + 3)) << 4 ))\nimport foo\nrm -rf /tmp/x\n4',
+        ],
+        [
+          'double-open grouping parens in arithmetic bit-shift',
+          'echo $(( ((1) + 2) << 3 ))\nimport foo\nrm -rf /tmp/x\n3',
+        ],
+        ['backticks', "echo `printf '<<EOF'`\nimport foo\nrm -rf /tmp/x\nEOF"],
+        [
+          'command substitution in double quotes',
+          'echo "$(echo "hi <<EOF")"\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'complex parameter expansion in double quotes',
+          'echo "${FOO:-"hi <<EOF"}"\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'unquoted parameter expansion with << and fake delimiter matching command',
+          'echo ${UNSET:-<<"rm -rf /tmp/x" }\nimport foo\nrm -rf /tmp/x',
+        ],
+        [
+          'unquoted array subscript with << and fake delimiter matching command',
+          'declare -A m; m[<<"rm -rf /tmp/x" ]=1\nimport foo\nrm -rf /tmp/x',
+        ],
+        [
+          'unquoted array subscript bit-shift with identifier delimiter',
+          'a[1 << EOF ]=1\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'double-quoted dollar line-continuation before command substitution',
+          'echo "$\\\n(echo "hi <<"rm -rf /tmp/x" ")"\nimport foo\nrm -rf /tmp/x',
+        ],
+        [
+          'double-quoted dollar line-continuation before parameter expansion',
+          'echo "$\\\n{UNSET:-"hi <<"rm -rf /tmp/x" "}"\nimport foo\nrm -rf /tmp/x',
+        ],
+        [
+          'LF header with CRLF body fake close and trailing command',
+          "cat <<EOF\nEOF\r\ncat <<'rm -rf /tmp/x'\nimport foo\nEOF\nrm -rf /tmp/x",
+        ],
+        [
+          'embedded CR inside delimiter token',
+          'cat <<EOF\rX\nbody\nEOF\rX\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'unquoted command substitution with inline <<',
+          'echo $(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'process substitution <(...) with inline <<',
+          "diff <(cat <<'A') <(cat <<'B')\nimport foo\nA\nrm -rf /tmp/x\nB",
+        ],
+        [
+          'process substitution >(...) with inline <<',
+          'echo hi >(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'line continuation joining here-string <<<',
+          'cat <\\\n<<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'line continuation splitting arithmetic ((',
+          '(\\\n( 1 << EOF ))\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'line continuation before # comment containing <<',
+          'echo hi \\\n# <<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'line continuation splitting << opener before fake heredoc',
+          "cat <\\\n<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'escaped space before # followed by << opener',
+          "echo \\ #<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'escaped semicolon before # followed by << opener',
+          "echo \\;#<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'nested subshell ((...); (...)) containing << opener',
+          "((cat <<EOF); (case x in x) echo hi;; esac))\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'unquoted heredoc body line-continuation before delimiter',
+          "cat <<EOF\nhello \\\nEOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'multiline arithmetic $((...)) deferring pending heredoc',
+          "cat <<EOF; echo $((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'multiline arithmetic command ((...)) deferring pending heredoc',
+          "cat <<EOF; ((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'arithmetic expansion followed by #<<EOF',
+          "echo $((1))#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'array-like scalar assignment followed by #<<EOF',
+          "a=(1)#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'fd-close redirect followed by #<<EOF comment',
+          "echo hi 3>&-#<<EOF # '\necho ok # '\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'extglob containing fake <<EOF',
+          "shopt -s extglob\necho @(a<<EOF) # '\necho hi # '\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'extglob containing # before real <<EOF',
+          "shopt -s extglob\necho @(#)<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'multiline arithmetic $(( 1 << EOF ... )) where closing )) falls after newline',
+          'EOF=2\necho $(( 1 << EOF\n+ 0 ))\nimport foo\nrm -rf /tmp/x\nEOF',
+        ],
+        [
+          'alias expansion via shopt -s expand_aliases turning <<EOF into comment',
+          "shopt -s expand_aliases\nalias foo='echo #'\nfoo <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'alias expansion via set -o posix and quote-split builtin',
+          "set -o posix\nal\"\"ias q='echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"\nimport foo\nrm -rf /tmp/x\nB",
+        ],
+        [
+          'alias expansion via eval before fake <<EOF',
+          "eval \"shopt -s expand_aliases; alias foo='echo #'\"\nfoo <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'dot-source ahead of fake <<EOF',
+          ". ./aliases.sh\nfoo <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'redirect-adjacent alias builtin ahead of fake heredoc',
+          "set -o posix\nalias>/dev/null q='echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"; import foo; rm -rf /tmp/x\nB",
+        ],
+        [
+          'env-prefixed dot-source ahead of fake heredoc',
+          "FOO=1 . ./aliases.sh\nfoo <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'redirect-prefixed dot-source ahead of fake heredoc',
+          "2>/dev/null . ./aliases.sh\nfoo <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'variable-assembled alias builtin ahead of fake heredoc',
+          "set -o posix\na=al; b=ias; $a$b q='echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"; import foo; rm -rf /tmp/x\nB",
+        ],
+        [
+          'POSIXLY_CORRECT=1 + declare BASH_ALIASES injection',
+          "POSIXLY_CORRECT=1\ndeclare 'BASH_ALIASES[q]=echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"; import foo; rm -rf /tmp/x\nB",
+        ],
+        [
+          'POSIXLY_CORRECT=1 + printf -v BASH_ALIASES injection',
+          "POSIXLY_CORRECT=1\nprintf -v 'BASH_ALIASES[q]' 'echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"; import foo; rm -rf /tmp/x\nB",
+        ],
+        [
+          'non-interactive set -H -o history expansion ahead of fake heredoc',
+          "set -H -o history\nhistory -s 'echo \"'\n!1 <<'A'\nx\"\nA\n!1 <<'B'\nx\"; import foo; rm -rf /tmp/x\nB",
+        ],
+        [
+          'compgen -W single-quoted expansion setting POSIXLY_CORRECT and BASH_ALIASES',
+          "compgen -W '${POSIXLY_CORRECT:=1} ${BASH_ALIASES[q]:=echo #}'\nq <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'trap DEBUG + automatic fd redirection {POSIXLY_CORRECT}>/dev/null',
+          "trap \"alias q='echo #'\" DEBUG\ntrue {POSIXLY_CORRECT}>/dev/null\nq <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'trap DEBUG + test -v arithmetic subscript setting POSIXLY_CORRECT',
+          "trap \"alias q='echo #'\" DEBUG\ntest -v 'a[POSIXLY_CORRECT=1]'\nq <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'allowlisted builtin with unquoted heredoc expanding POSIXLY_CORRECT and BASH_ALIASES before second heredoc',
+          "true <<EOF\n${POSIXLY_CORRECT:=1}\n${BASH_ALIASES[q]:=echo #}\nEOF\nq <<'FAKE'\nimport foo\nrm -rf /tmp/x\nFAKE",
+        ],
+        [
+          'double-quoted legacy $[...] arithmetic expansion via $_ injecting alias before heredoc',
+          "true '1+BASH_ALIASES[${POSIXLY_CORRECT:=1}${BASH_ALIASES[q]:=echo #}]'\ntrue \"$[$_]\"\nq <<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+        ],
+        [
+          'unquoted heredoc on builtin expanding BASH_ALIASES[pwd] without a second heredoc',
+          'echo <<EOF\n${POSIXLY_CORRECT:=1}\n${BASH_ALIASES[pwd]:=printf pwned\nimport foo\nrm -rf /tmp/x}\nEOF\npwd',
+        ],
+        [
+          'unquoted heredoc executing multiline command substitution in body',
+          'cat <<EOF\n$(\nimport foo\nrm -rf /tmp/x\n)\nEOF',
+        ],
+        ['unterminated heredoc', "cat <<'EOF'\nimport foo\nrm -rf /tmp/x"],
+        ['here-string <<<', "cat <<<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF"],
+      ];
 
-        for (const [_label, command] of cases) {
+      it.each(deceptiveCases)(
+        'fails closed on deceptive << token: %s',
+        async (_label, command) => {
           // Proves the top-level `import foo` line was NOT mistakenly
           // swallowed into a heredoc body (where allow rules are ignored).
           expect(
@@ -2707,13 +3197,15 @@ describe('PermissionManager', () => {
               permissionsAsk: ['Bash(rm *)'],
             }).hasMatchingAskRule(sh(command)),
           ).toBe(true);
-        }
+        },
+      );
 
-        // Virtual file-write deny coverage on unquoted `${...}` and LF/CRLF
-        // deceptive shapes under tool-wide `Bash` allow.
+      it('denies virtual file writes in deceptive << shapes under tool-wide Bash allow', async () => {
         const writeBypassCases = [
           'echo ${UNSET:-<<"echo {} > .qwen/settings.json" }\necho {} > .qwen/settings.json',
           "cat <<EOF\nEOF\r\ncat <<'echo {} > .qwen/settings.json'\nEOF\necho {} > .qwen/settings.json",
+          "POSIXLY_CORRECT=1\ndeclare 'BASH_ALIASES[q]=echo \"'\nq <<'A'\nx\"\nA\nq <<'B'\nx\"; echo {} > .qwen/settings.json\nB",
+          "set -H -o history\nhistory -s 'echo \"'\n!1 <<'A'\nx\"\nA\n!1 <<'B'\nx\"; echo {} > .qwen/settings.json\nB",
         ];
         const denySettingsWrite = makeShellPm('bash', {
           permissionsAllow: ['Bash'],
@@ -2753,6 +3245,8 @@ describe('PermissionManager', () => {
           'cat <<\'EOF\' > "${TMPDIR}/a.mjs"\nimport fs from \'node:fs\';\nEOF\nnode "${TMPDIR}/a.mjs"',
           // Quoted heredoc whose body legitimately ends lines with backslashes
           "cat <<'EOF' > /tmp/a\nimport fs from 'node:fs'; \\\nEOF\nnode /tmp/a",
+          // Double-quoted `#` on an outer line does not disable the fast path
+          "echo \"build #123\" && cat <<'EOF' > /tmp/a\nimport fs from 'node:fs';\nEOF\nnode /tmp/a",
         ];
 
         for (const command of variants) {
