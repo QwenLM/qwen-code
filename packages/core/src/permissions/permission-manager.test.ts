@@ -2259,6 +2259,528 @@ describe('PermissionManager', () => {
       expect(await allowed('safe-cmd a && unknown-cmd')).toBe('ask');
       expect(await allowed('safe-cmd a && evil-cmd b')).toBe('deny');
     });
+
+    describe('compound default-permission memoization and heredoc partitioning (#18857)', () => {
+      type PrivatePm = {
+        resolveDefaultPermission(
+          command: string,
+          cwd?: string,
+        ): Promise<'allow' | 'ask'>;
+      };
+
+      it('memoizes full-command resolveDefaultPermission when changesDirectory is true', async () => {
+        pm = makeShellPm('bash', { permissionsAllow: ['Bash(cd *)'] });
+        const spy = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+
+        // All subsequent commands are read-only, so memoization prevents
+        // re-parsing the full command on every `'default'` segment.
+        const readOnlyCmd = 'cd /tmp && ls && pwd && echo ok';
+        expect(await pm.evaluate(sh(readOnlyCmd, process.cwd()))).toBe('allow');
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy).toHaveBeenCalledWith(readOnlyCmd, process.cwd());
+
+        spy.mockClear();
+
+        // Non-readonly full command resolves to 'ask' once and still checks
+        // trailing segments for deny rules.
+        pm = makeShellPm('bash', {
+          permissionsAllow: ['Bash(cd *)'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        const spy2 = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+        const deniedCmd = 'cd /tmp && cmd1 && cmd2 && cmd3 && rm -rf /tmp/x';
+        expect(await pm.evaluate(sh(deniedCmd, process.cwd()))).toBe('deny');
+        expect(spy2).toHaveBeenCalledTimes(1);
+        expect(spy2).toHaveBeenCalledWith(deniedCmd, process.cwd());
+      });
+
+      it('skips resolveDefaultPermission after mostRestrictive reaches ask while still enforcing trailing deny', async () => {
+        pm = makeShellPm('bash', { permissionsDeny: ['Bash(rm *)'] });
+        const spy = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+
+        expect(
+          await pm.evaluate(sh('unknown1 && unknown2 && unknown3 && unknown4')),
+        ).toBe('ask');
+        expect(spy).toHaveBeenCalledTimes(1);
+
+        spy.mockClear();
+        expect(
+          await pm.evaluate(
+            sh('unknown1 && unknown2 && unknown3 && rm -rf /tmp/x'),
+          ),
+        ).toBe('deny');
+        expect(spy).toHaveBeenCalledTimes(1);
+      });
+
+      it('skips resolveDefaultPermission entirely once an explicit ask rule matches', async () => {
+        pm = makeShellPm('bash', {
+          permissionsAsk: ['Bash(first *)'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        const spy = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+
+        expect(await pm.evaluate(sh('first arg && unknown1 && unknown2'))).toBe(
+          'ask',
+        );
+        expect(spy).not.toHaveBeenCalled();
+
+        expect(
+          await pm.evaluate(sh('first arg && unknown1 && rm -rf /tmp/x')),
+        ).toBe('deny');
+        expect(spy).not.toHaveBeenCalled();
+      });
+
+      it('does not let a large quoted heredoc trigger allow-rule relevance or WASM parses (with or without outer cd)', async () => {
+        const bodyLines = [
+          "import fs from 'node:fs';",
+          'cd /work/mini-repo',
+          ...Array.from(
+            { length: 420 },
+            (_, idx) => `const v${idx} = ${idx}; console.log(v${idx});`,
+          ),
+        ];
+        const command = [
+          "cat <<'EOF' > /tmp/probe.mjs",
+          ...bodyLines,
+          'EOF',
+          'node /tmp/probe.mjs',
+        ].join('\n');
+
+        pm = makeShellPm('bash', {
+          permissionsAllow: ['Bash(import *)'],
+        });
+        expect(pm.hasRelevantRules(sh(command, process.cwd()))).toBe(false);
+
+        const spy = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+        expect(await pm.evaluate(sh(command, process.cwd()))).toBe('ask');
+        expect(spy).not.toHaveBeenCalled();
+
+        // Even with a real top-level `cd` ahead of the heredoc, any unmatched
+        // outer command floors non-deny heredoc verdicts at 'ask', so no
+        // full-command WASM parse is needed.
+        const outerCdCommand = `cd /tmp && ${command}`;
+        pm = makeShellPm('bash', {
+          permissionsAllow: ['Bash(cd *)'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        const spyOuterCd = vi.spyOn(
+          pm as unknown as PrivatePm,
+          'resolveDefaultPermission',
+        );
+        expect(await pm.evaluate(sh(outerCdCommand, process.cwd()))).toBe(
+          'ask',
+        );
+        expect(spyOuterCd).not.toHaveBeenCalled();
+      });
+
+      // Security invariants pinned from PR #16667 (P1–P7 and Q2): partitioning
+      // heredoc bodies must NEVER drop deny or ask coverage for interpreter
+      // heredocs (both Bash rules and virtual file-operation rules).
+      it('preserves Bash deny/ask coverage on interpreter heredoc bodies (P1–P7)', async () => {
+        const bashHeredoc = ["bash <<'EOF'", 'rm -rf /tmp/x', 'EOF'].join('\n');
+        const shHeredoc = ["sh -s <<'EOF'", 'rm -rf /tmp/x', 'EOF'].join('\n');
+        const unquotedHeredoc = ['bash <<EOF', 'rm -rf /tmp/x', 'EOF'].join(
+          '\n',
+        );
+
+        // P1 & P4: allow Bash(bash *) + deny Bash(rm *)
+        const p1 = makeShellPm('bash', {
+          permissionsAllow: ['Bash(bash *)'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        expect(await p1.evaluate(sh(bashHeredoc))).toBe('deny');
+        expect(p1.findMatchingDenyRule(sh(bashHeredoc))).toBe('Bash(rm *)');
+
+        // P2 & P5: deny Bash(rm *) only
+        const p2 = makeShellPm('bash', { permissionsDeny: ['Bash(rm *)'] });
+        expect(await p2.evaluate(sh(bashHeredoc))).toBe('deny');
+        expect(p2.hasRelevantRules(sh(bashHeredoc))).toBe(true);
+        expect(p2.findMatchingDenyRule(sh(bashHeredoc))).toBe('Bash(rm *)');
+
+        // P3: allow Bash(bash *) + ask Bash(rm *)
+        const p3 = makeShellPm('bash', {
+          permissionsAllow: ['Bash(bash *)'],
+          permissionsAsk: ['Bash(rm *)'],
+        });
+        expect(await p3.evaluate(sh(bashHeredoc))).toBe('ask');
+        expect(p3.hasMatchingAskRule(sh(bashHeredoc))).toBe(true);
+
+        // P6: sh -s <<'EOF'
+        const p6 = makeShellPm('bash', {
+          permissionsAllow: ['Bash(sh *)'],
+          permissionsDeny: ['Bash(rm *)'],
+        });
+        expect(await p6.evaluate(sh(shHeredoc))).toBe('deny');
+
+        // P7: unquoted bash <<EOF
+        expect(await p1.evaluate(sh(unquotedHeredoc))).toBe('deny');
+      });
+
+      it('preserves path-based virtual-op deny/ask coverage on heredoc bodies (Q2 + cd + nested)', async () => {
+        const directWrite = [
+          "bash <<'EOF'",
+          'echo {} > .qwen/settings.json',
+          'EOF',
+        ].join('\n');
+        const cdWrite = [
+          "bash <<'EOF'",
+          'cd .qwen',
+          'echo {} > settings.json',
+          'EOF',
+        ].join('\n');
+        const nestedHeredocWrite = [
+          "bash <<'OUTER'",
+          "bash <<'INNER'",
+          'echo {} > .qwen/settings.json',
+          'INNER',
+          'OUTER',
+        ].join('\n');
+
+        const denyWrite = makeShellPm('bash', {
+          permissionsDeny: ['Write(.qwen/settings.json)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const cmd of [directWrite, cdWrite, nestedHeredocWrite]) {
+          expect(await denyWrite.evaluate(sh(cmd, '/repo'))).toBe('deny');
+          expect(denyWrite.findMatchingDenyRule(sh(cmd, '/repo'))).toBe(
+            'Write(.qwen/settings.json)',
+          );
+          expect(denyWrite.hasRelevantRules(sh(cmd, '/repo'))).toBe(true);
+        }
+
+        const askWrite = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsAsk: ['Write(.qwen/settings.json)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const cmd of [directWrite, cdWrite, nestedHeredocWrite]) {
+          expect(await askWrite.evaluate(sh(cmd, '/repo'))).toBe('ask');
+          expect(askWrite.hasMatchingAskRule(sh(cmd, '/repo'))).toBe(true);
+        }
+      });
+
+      it('does not auto-allow heredoc invocations under prefix allow rules, while keeping tool-wide Bash allow', async () => {
+        const bashRm = ["bash <<'EOF'", 'rm -rf /tmp/x', 'EOF'].join('\n');
+        const catSubst = ['cat <<EOF', '$(rm -rf /tmp/x)', 'EOF'].join('\n');
+        const cdGitHeredoc = [
+          "bash <<'true'",
+          'cd /tmp',
+          'git status',
+          'true',
+        ].join('\n');
+        const catWrite = [
+          "cat <<'EOF' > /tmp/p.mjs",
+          'console.log(1);',
+          'EOF',
+        ].join('\n');
+
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash(bash *)'],
+          }).evaluate(sh(bashRm)),
+        ).toBe('ask');
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash(cat *)'],
+          }).evaluate(sh(catSubst)),
+        ).toBe('ask');
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash(bash *)'],
+          }).evaluate(sh(cdGitHeredoc)),
+        ).toBe('ask');
+
+        // Tool-wide allow (`Bash` / `Bash(*)`) still allows heredocs unless a
+        // restrictive rule matches the body or outer command.
+        expect(
+          await makeShellPm('bash', { permissionsAllow: ['Bash'] }).evaluate(
+            sh(catWrite),
+          ),
+        ).toBe('allow');
+        expect(
+          await makeShellPm('bash', { permissionsAllow: ['Bash(*)'] }).evaluate(
+            sh(catWrite),
+          ),
+        ).toBe('allow');
+        expect(
+          await makeShellPm('bash', {
+            permissionsAllow: ['Bash'],
+            permissionsDeny: ['Bash(rm *)'],
+          }).evaluate(sh(bashRm)),
+        ).toBe('deny');
+      });
+
+      it('fails closed on deceptive << tokens in comments, quotes, arithmetic, backticks, and nested expansions', async () => {
+        const cases: Array<[string, string]> = [
+          [
+            'comment # <<EOF',
+            'echo hi # <<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'trailing comment # <<FAKE after real heredoc',
+            "cat <<'EOF' # <<FAKE\nhello\nEOF\nimport foo\nrm -rf /tmp/x",
+          ],
+          [
+            'multiline double-quoted <<EOF',
+            'echo "hi\n<<EOF"\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'multiline single-quoted <<EOF',
+            "echo 'hi\n<<EOF'\nimport foo\nrm -rf /tmp/x\nEOF",
+          ],
+          [
+            'arithmetic bit-shift',
+            'echo $(( 1 << 2 ))\nimport foo\nrm -rf /tmp/x\n2',
+          ],
+          [
+            'nested parens in arithmetic bit-shift',
+            'echo $(( (1 + (2 + 3)) << 4 ))\nimport foo\nrm -rf /tmp/x\n4',
+          ],
+          [
+            'double-open grouping parens in arithmetic bit-shift',
+            'echo $(( ((1) + 2) << 3 ))\nimport foo\nrm -rf /tmp/x\n3',
+          ],
+          [
+            'backticks',
+            "echo `printf '<<EOF'`\nimport foo\nrm -rf /tmp/x\nEOF",
+          ],
+          [
+            'command substitution in double quotes',
+            'echo "$(echo "hi <<EOF")"\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'complex parameter expansion in double quotes',
+            'echo "${FOO:-"hi <<EOF"}"\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'unquoted parameter expansion with << and fake delimiter matching command',
+            'echo ${UNSET:-<<"rm -rf /tmp/x" }\nimport foo\nrm -rf /tmp/x',
+          ],
+          [
+            'unquoted array subscript with << and fake delimiter matching command',
+            'declare -A m; m[<<"rm -rf /tmp/x" ]=1\nimport foo\nrm -rf /tmp/x',
+          ],
+          [
+            'unquoted array subscript bit-shift with identifier delimiter',
+            'a[1 << EOF ]=1\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'double-quoted dollar line-continuation before command substitution',
+            'echo "$\\\n(echo "hi <<"rm -rf /tmp/x" ")"\nimport foo\nrm -rf /tmp/x',
+          ],
+          [
+            'double-quoted dollar line-continuation before parameter expansion',
+            'echo "$\\\n{UNSET:-"hi <<"rm -rf /tmp/x" "}"\nimport foo\nrm -rf /tmp/x',
+          ],
+          [
+            'LF header with CRLF body fake close and trailing command',
+            "cat <<EOF\nEOF\r\ncat <<'rm -rf /tmp/x'\nimport foo\nEOF\nrm -rf /tmp/x",
+          ],
+          [
+            'embedded CR inside delimiter token',
+            'cat <<EOF\rX\nbody\nEOF\rX\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'unquoted command substitution with inline <<',
+            'echo $(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'process substitution <(...) with inline <<',
+            "diff <(cat <<'A') <(cat <<'B')\nimport foo\nA\nrm -rf /tmp/x\nB",
+          ],
+          [
+            'process substitution >(...) with inline <<',
+            'echo hi >(cat <<EOF)\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'line continuation joining here-string <<<',
+            'cat <\\\n<<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'line continuation splitting arithmetic ((',
+            '(\\\n( 1 << EOF ))\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'line continuation before # comment containing <<',
+            'echo hi \\\n# <<EOF\nimport foo\nrm -rf /tmp/x\nEOF',
+          ],
+          [
+            'line continuation splitting << opener before fake heredoc',
+            "cat <\\\n<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'escaped space before # followed by << opener',
+            "echo \\ #<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'escaped semicolon before # followed by << opener',
+            "echo \\;#<<EOF\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'nested subshell ((...); (...)) containing << opener',
+            "((cat <<EOF); (case x in x) echo hi;; esac))\ncat <<'FAKE'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'unquoted heredoc body line-continuation before delimiter',
+            "cat <<EOF\nhello \\\nEOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'multiline arithmetic $((...)) deferring pending heredoc',
+            "cat <<EOF; echo $((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'multiline arithmetic command ((...)) deferring pending heredoc',
+            "cat <<EOF; ((\n1 +\nEOF\n))\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'arithmetic expansion followed by #<<EOF',
+            "echo $((1))#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'array-like scalar assignment followed by #<<EOF',
+            "a=(1)#<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          [
+            'fd-close redirect followed by #<<EOF comment',
+            "echo hi 3>&-#<<EOF # '\necho ok # '\nimport foo\nrm -rf /tmp/x\nEOF",
+          ],
+          [
+            'extglob containing fake <<EOF',
+            "shopt -s extglob\necho @(a<<EOF) # '\necho hi # '\nimport foo\nrm -rf /tmp/x\nEOF",
+          ],
+          [
+            'extglob containing # before real <<EOF',
+            "shopt -s extglob\necho @(#)<<EOF\ncat <<'FAKE' # '\n'\nEOF\nimport foo\nrm -rf /tmp/x\nFAKE",
+          ],
+          ['unterminated heredoc', "cat <<'EOF'\nimport foo\nrm -rf /tmp/x"],
+          ['here-string <<<', "cat <<<'EOF'\nimport foo\nrm -rf /tmp/x\nEOF"],
+        ];
+
+        for (const [_label, command] of cases) {
+          // Proves the top-level `import foo` line was NOT mistakenly
+          // swallowed into a heredoc body (where allow rules are ignored).
+          expect(
+            makeShellPm('bash', {
+              permissionsAllow: ['Bash(import *)'],
+            }).hasRelevantRules(sh(command)),
+          ).toBe(true);
+
+          const allowOnly = makeShellPm('bash', {
+            permissionsAllow: ['Bash(echo *)', 'Bash(cat *)'],
+          });
+          expect(await allowOnly.evaluate(sh(command))).toBe('ask');
+
+          // Tool-wide `Bash` allow must NOT let a fake delimiter swallow a
+          // denied top-level command, and deny/ask lookups must stay true.
+          const toolWideAndDeny = makeShellPm('bash', {
+            permissionsAllow: ['Bash'],
+            permissionsDeny: ['Bash(rm *)'],
+          });
+          expect(await toolWideAndDeny.evaluate(sh(command))).toBe('deny');
+          expect(toolWideAndDeny.findMatchingDenyRule(sh(command))).toBe(
+            'Bash(rm *)',
+          );
+          expect(
+            makeShellPm('bash', {
+              permissionsDeny: ['Bash(rm *)'],
+            }).hasRelevantRules(sh(command)),
+          ).toBe(true);
+          expect(
+            makeShellPm('bash', {
+              permissionsAsk: ['Bash(rm *)'],
+            }).hasMatchingAskRule(sh(command)),
+          ).toBe(true);
+        }
+
+        // Virtual file-write deny coverage on unquoted `${...}` and LF/CRLF
+        // deceptive shapes under tool-wide `Bash` allow.
+        const writeBypassCases = [
+          'echo ${UNSET:-<<"echo {} > .qwen/settings.json" }\necho {} > .qwen/settings.json',
+          "cat <<EOF\nEOF\r\ncat <<'echo {} > .qwen/settings.json'\nEOF\necho {} > .qwen/settings.json",
+        ];
+        const denySettingsWrite = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsDeny: ['Write(.qwen/settings.json)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const command of writeBypassCases) {
+          expect(await denySettingsWrite.evaluate(sh(command, '/repo'))).toBe(
+            'deny',
+          );
+          expect(
+            denySettingsWrite.findMatchingDenyRule(sh(command, '/repo')),
+          ).toBe('Write(.qwen/settings.json)');
+        }
+      });
+
+      it('handles standard Bash heredoc delimiter variants while keeping trailing outer commands visible', async () => {
+        const allowImport = makeShellPm('bash', {
+          permissionsAllow: ['Bash(import *)'],
+        });
+        const allowNode = makeShellPm('bash', {
+          permissionsAllow: ['Bash(node *)'],
+        });
+
+        const variants = [
+          // Tab-stripping <<- with tabbed delimiter
+          "cat <<-'EOF' > /tmp/a\n\timport fs from 'node:fs';\n\tEOF\nnode /tmp/a",
+          // Double-quoted delimiter
+          'cat <<"EOF" > /tmp/a\nimport fs from \'node:fs\';\nEOF\nnode /tmp/a',
+          // Backslash-escaped delimiter
+          "cat <<\\EOF > /tmp/a\nimport fs from 'node:fs';\nEOF\nnode /tmp/a",
+          // Multiple heredocs queued on one line (valid Bash FIFO order)
+          "cat <<'A'; cat <<'B'\nimport a from 'a';\nA\nimport b from 'b';\nB\nnode /tmp/a",
+          "paste /dev/fd/3 /dev/fd/4 3<<'A' 4<<'B'\nimport a from 'a';\nA\nimport b from 'b';\nB\nnode /tmp/a",
+          // Plain ${VAR} inside double quotes on the header line
+          'cat <<\'EOF\' > "${TMPDIR}/a.mjs"\nimport fs from \'node:fs\';\nEOF\nnode "${TMPDIR}/a.mjs"',
+          // Quoted heredoc whose body legitimately ends lines with backslashes
+          "cat <<'EOF' > /tmp/a\nimport fs from 'node:fs'; \\\nEOF\nnode /tmp/a",
+        ];
+
+        for (const command of variants) {
+          expect(allowImport.hasRelevantRules(sh(command))).toBe(false);
+          // Proves the trailing `node` command after the closing delimiter was
+          // preserved as an outer segment rather than swallowed.
+          expect(allowNode.hasRelevantRules(sh(command))).toBe(true);
+        }
+
+        // Non-bash shells and monitor stay on the conservative splitter.
+        const heredoc = [
+          "cat <<'EOF' > /tmp/a",
+          "import fs from 'node:fs';",
+          'EOF',
+          'node /tmp/a',
+        ].join('\n');
+        expect(
+          makeShellPm('cmd', {
+            permissionsAllow: ['Bash(import *)'],
+          }).hasRelevantRules(sh(heredoc)),
+        ).toBe(true);
+        expect(
+          makeShellPm('bash', {
+            permissionsAllow: ['Bash(import *)'],
+          }).hasRelevantRules(mon(heredoc)),
+        ).toBe(true);
+      });
+    });
   });
 
   describe('file path evaluation', () => {
