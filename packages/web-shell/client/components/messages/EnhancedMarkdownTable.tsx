@@ -221,6 +221,7 @@ const OVERFLOW_TOOLTIP_OPEN_DELAY_MS = 300;
 const OVERFLOW_TOOLTIP_CLOSE_DELAY_MS = 150;
 const OVERFLOW_TOOLTIP_TOLERANCE_PX = 1;
 const OVERFLOW_TOOLTIP_COLLISION_PADDING_PX = 12;
+const OVERFLOW_TOOLTIP_CLICK_SLOP_PX = 4;
 const TABLE_DATA_CELL_SELECTOR = 'td[data-row-index][data-column-index]';
 
 function autoScrollStep(distanceIntoEdge: number): number {
@@ -247,6 +248,19 @@ function isInteractiveSelectionTarget(target: EventTarget | null): boolean {
       ),
     )
   );
+}
+
+function tableElementAtPoint(
+  shell: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+): Element | undefined {
+  if (!shell) return undefined;
+  const root = shell.getRootNode();
+  const hitTestRoot = root instanceof ShadowRoot ? root : shell.ownerDocument;
+  return hitTestRoot
+    .elementsFromPoint?.(clientX, clientY)
+    .find((element) => shell.contains(element));
 }
 
 function preventMenuTriggerDismiss(
@@ -1525,6 +1539,7 @@ interface TableOverflowTooltipProps {
   dataRef: RefObject<TableOverflowTooltipData>;
   disabled: boolean;
   resetKey: string;
+  onCoveredCellClick: (rowIndex: number, columnIndex: number) => void;
 }
 
 function resolveOverflowTooltipData(
@@ -1566,7 +1581,14 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
   /* @__PURE__ */
   forwardRef<TableOverflowTooltipHandle, TableOverflowTooltipProps>(
     function TableOverflowTooltip(
-      { shellRef, scrollerRef, dataRef, disabled, resetKey },
+      {
+        shellRef,
+        scrollerRef,
+        dataRef,
+        disabled,
+        resetKey,
+        onCoveredCellClick,
+      },
       ref,
     ) {
       const [active, setActive] = useState<ActiveOverflowTooltip | null>(null);
@@ -1581,6 +1603,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
       const pendingTargetRef = useRef<HTMLElement | null>(null);
       const pointerInTooltipRef = useRef(false);
       const pointerDownInTooltipRef = useRef(false);
+      const cellClickStartRef = useRef<{ x: number; y: number } | null>(null);
 
       const clearOpenTimer = useCallback(() => {
         if (openTimerRef.current) {
@@ -1602,6 +1625,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
         clearCloseTimer();
         pointerInTooltipRef.current = false;
         pointerDownInTooltipRef.current = false;
+        cellClickStartRef.current = null;
         if (activeRef.current !== null) {
           activeRef.current = null;
           setActive(null);
@@ -1667,6 +1691,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
           clearCloseTimer();
           pointerInTooltipRef.current = false;
           pointerDownInTooltipRef.current = false;
+          cellClickStartRef.current = null;
           const nextActive: ActiveOverflowTooltip = {
             target: targetElement,
             content: resolved.content,
@@ -1800,6 +1825,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
           if (content && event.composedPath().includes(content)) {
             return;
           }
+          cellClickStartRef.current = null;
           pointerInTooltipRef.current = false;
           scheduleClose();
         };
@@ -1807,6 +1833,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
           if (!pointerDownInTooltipRef.current) return;
           pointerDownInTooltipRef.current = false;
           pointerInTooltipRef.current = false;
+          cellClickStartRef.current = null;
           scheduleClose();
         };
         const handleVisibilityChange = () => {
@@ -1872,20 +1899,25 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
                 clearCloseTimer();
               }}
               onPointerMove={(event) => {
-                const shell = shellRef.current;
-                if (
-                  !shell ||
-                  pointerDownInTooltipRef.current ||
-                  isInteractiveSelectionTarget(event.target)
-                ) {
+                if (pointerDownInTooltipRef.current) {
+                  const start = cellClickStartRef.current;
+                  if (
+                    start &&
+                    Math.hypot(
+                      event.clientX - start.x,
+                      event.clientY - start.y,
+                    ) > OVERFLOW_TOOLTIP_CLICK_SLOP_PX
+                  ) {
+                    cellClickStartRef.current = null;
+                  }
                   return;
                 }
-                const root = shell.getRootNode();
-                const hitTestRoot =
-                  root instanceof ShadowRoot ? root : shell.ownerDocument;
-                const tableTarget = hitTestRoot
-                  .elementsFromPoint?.(event.clientX, event.clientY)
-                  .find((element) => shell.contains(element));
+                if (isInteractiveSelectionTarget(event.target)) return;
+                const tableTarget = tableElementAtPoint(
+                  shellRef.current,
+                  event.clientX,
+                  event.clientY,
+                );
                 if (tableTarget && isInteractiveSelectionTarget(tableTarget)) {
                   // Let the browser hit the control on the next pointerdown.
                   flushSync(closeImmediately);
@@ -1897,11 +1929,44 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
                   scheduleClose();
                 }
               }}
-              onPointerDown={() => {
+              onPointerDown={(event) => {
                 pointerDownInTooltipRef.current = true;
+                cellClickStartRef.current =
+                  event.button === 0 &&
+                  !isInteractiveSelectionTarget(event.target) &&
+                  !hasSelectionInside(tooltipContentRef.current)
+                    ? { x: event.clientX, y: event.clientY }
+                    : null;
                 clearCloseTimer();
               }}
               onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                const start = cellClickStartRef.current;
+                cellClickStartRef.current = null;
+                if (
+                  !start ||
+                  isInteractiveSelectionTarget(event.target) ||
+                  hasSelectionInside(tooltipContentRef.current)
+                ) {
+                  return;
+                }
+                const tableTarget = tableElementAtPoint(
+                  shellRef.current,
+                  event.clientX,
+                  event.clientY,
+                );
+                const cell = tableTarget?.closest<HTMLTableCellElement>(
+                  TABLE_DATA_CELL_SELECTOR,
+                );
+                if (!cell || isInteractiveSelectionTarget(tableTarget ?? null))
+                  return;
+                // Reveal the cell before the second press of a double-click.
+                closeImmediately();
+                onCoveredCellClick(
+                  Number(cell.dataset.rowIndex),
+                  Number(cell.dataset.columnIndex),
+                );
+              }}
             >
               <div
                 className={`${styles.overflowTooltipBody} select-text`}
@@ -3139,25 +3204,46 @@ export function EnhancedTable({
     );
   };
 
+  const setSingleCellSelection = useCallback(
+    (rowIndex: number, columnIndex: number) => {
+      setOpenFilterMenu(null);
+      setActiveColumn(null);
+      setSelection({
+        anchorRow: rowIndex,
+        anchorCol: columnIndex,
+        focusRow: rowIndex,
+        focusCol: columnIndex,
+      });
+    },
+    [],
+  );
+
+  const focusCellSelection = useCallback(() => {
+    const scroller = containerRef.current;
+    if (scroller) {
+      scroller.focus({ preventScroll: true });
+      scroller.dataset.pointerFocus = 'true';
+    }
+  }, []);
+
+  const selectCoveredCell = useCallback(
+    (rowIndex: number, columnIndex: number) => {
+      focusCellSelection();
+      setSingleCellSelection(rowIndex, columnIndex);
+    },
+    [focusCellSelection, setSingleCellSelection],
+  );
+
   const startSelectionAtCell = (
     rowIndex: number,
     columnIndex: number,
     pointer: { x: number; y: number },
   ) => {
-    if (openFilterMenu !== null) {
-      setOpenFilterMenu(null);
-    }
-    setActiveColumn(null);
+    setSingleCellSelection(rowIndex, columnIndex);
     draggingRef.current = true;
     setIsDragging(true);
     pointerRef.current = pointer;
     startAutoScroll();
-    setSelection({
-      anchorRow: rowIndex,
-      anchorCol: columnIndex,
-      focusRow: rowIndex,
-      focusCol: columnIndex,
-    });
   };
 
   const startSelection = (
@@ -3168,11 +3254,7 @@ export function EnhancedTable({
     if (event.button !== 0 || isInteractiveSelectionTarget(event.target))
       return;
     event.preventDefault();
-    const scroller = containerRef.current;
-    if (scroller) {
-      scroller.focus({ preventScroll: true });
-      scroller.dataset.pointerFocus = 'true';
-    }
+    focusCellSelection();
     startSelectionAtCell(rowIndex, columnIndex, {
       x: event.clientX,
       y: event.clientY,
@@ -3764,6 +3846,7 @@ export function EnhancedTable({
                     className={`${styles.headerCell} ${
                       isFrozenColumn ? styles.frozenHeaderCell : ''
                     } ${isActiveColumn ? styles.activeHeaderCell : ''}`}
+                    aria-label={header.text ? undefined : columnName}
                     aria-sort={ariaSort}
                     onContextMenu={(event) =>
                       openColumnContextMenu(event, columnIndex)
@@ -4009,6 +4092,7 @@ export function EnhancedTable({
         shellRef={shellRef}
         scrollerRef={containerRef}
         dataRef={overflowTooltipDataRef}
+        onCoveredCellClick={selectCoveredCell}
         disabled={
           isDragging ||
           resizingColumn !== null ||

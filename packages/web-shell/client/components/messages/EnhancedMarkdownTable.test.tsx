@@ -4259,7 +4259,7 @@ describe('EnhancedMarkdownTable', () => {
       });
       Object.defineProperty(el, 'scrollWidth', {
         configurable: true,
-        value: overflowing ? 240 : 120,
+        value: overflowing ? 240 : 121,
       });
     }
 
@@ -4270,7 +4270,7 @@ describe('EnhancedMarkdownTable', () => {
       });
       Object.defineProperty(el, 'scrollHeight', {
         configurable: true,
-        value: overflowing ? 64 : 20,
+        value: overflowing ? 64 : 21,
       });
     }
 
@@ -4348,9 +4348,15 @@ describe('EnhancedMarkdownTable', () => {
       click(button(container, 'Sort by Note'));
       expect(dataCell(container, 0, 0).textContent).toBe('Alpha');
       expect(tooltip()).toBeNull();
+
+      hoverTarget(cell);
+      expect(tooltip()).not.toBeNull();
+      click(button(container, 'Sort by Note, ascending'));
+      expect(dataCell(container, 1, 0).textContent).toBe('Alpha');
+      expect(tooltip()).toBeNull();
     });
 
-    it.each(['pointercancel', 'blur'])(
+    it.each(['pointercancel', 'blur', 'visibilitychange'])(
       'closes after %s interrupts a tooltip press',
       (eventType) => {
         vi.useFakeTimers();
@@ -4363,7 +4369,15 @@ describe('EnhancedMarkdownTable', () => {
         act(() => {
           body.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
           body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-          window.dispatchEvent(new Event(eventType));
+          if (eventType === 'visibilitychange') {
+            Object.defineProperty(document, 'hidden', {
+              configurable: true,
+              value: true,
+            });
+            document.dispatchEvent(new Event(eventType));
+          } else {
+            window.dispatchEvent(new Event(eventType));
+          }
           vi.advanceTimersByTime(150);
         });
         expect(
@@ -4371,6 +4385,26 @@ describe('EnhancedMarkdownTable', () => {
         ).toBeNull();
       },
     );
+
+    it('names an empty column header without requiring hover', () => {
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th />
+            <th>Note</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>Alpha</td>
+            <td>First note</td>
+          </tr>
+        </tbody>,
+      ]);
+      expect(
+        container.querySelector('th[aria-sort]')?.getAttribute('aria-label'),
+      ).toBe('Column 1');
+    });
 
     it('renders zero tooltip DOM nodes or native titles while idle', () => {
       const longText =
@@ -4553,13 +4587,22 @@ describe('EnhancedMarkdownTable', () => {
           <tr>
             <td>{longText}</td>
           </tr>
+          <tr>
+            <td>
+              This second note also wraps beyond the collapsed cell and can
+              display its own Tooltip.
+            </td>
+          </tr>
         </tbody>,
       ]);
 
-      const cellText = container.querySelector<HTMLElement>(
+      const cells = container.querySelectorAll<HTMLElement>(
         '[data-overflow-tooltip="cell"]',
-      )!;
+      );
+      const cellText = cells[0]!;
+      const otherCell = cells[1]!;
       setVerticalOverflow(cellText, true);
+      setVerticalOverflow(otherCell, true);
       hoverTarget(cellText);
 
       const body = container.querySelector<HTMLElement>(
@@ -4586,6 +4629,10 @@ describe('EnhancedMarkdownTable', () => {
           new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
         );
       });
+      hoverTarget(otherCell, 0);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]')?.textContent,
+      ).toBe(longText);
       const textNode = body.firstChild!;
       const range = document.createRange();
       range.setStart(textNode, 0);

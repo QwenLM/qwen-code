@@ -175,6 +175,51 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
+  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      width: 1000,
+      markdown: tooltipFixture,
+    });
+    const target = page.locator(
+      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+    );
+    const covered = page.locator(
+      'td[data-row-index="1"][data-column-index="0"]',
+    );
+    const tooltip = page.locator('[data-overflow-tooltip-content]');
+
+    const openCoveringTooltip = async () => {
+      await target.hover();
+      await expect(tooltip).toBeInViewport();
+      await expect
+        .poll(() =>
+          covered.evaluate((cell) => {
+            const { x, y, width, height } = cell.getBoundingClientRect();
+            return Boolean(
+              document
+                .elementFromPoint(x + width / 2, y + height / 2)
+                ?.closest('[data-overflow-tooltip-content]'),
+            );
+          }),
+        )
+        .toBe(true);
+    };
+
+    await openCoveringTooltip();
+    await clickAtCenter(page, covered);
+    await expect(covered).toHaveClass(/selectedCell/);
+    await expect(tooltip).toHaveCount(0);
+
+    await openCoveringTooltip();
+    const box = (await covered.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole('dialog', { name: 'Current field value', exact: true }),
+    ).toContainText('Team 2 Additional project ownership');
+  });
+
   test('fills the viewport, scrolls both axes, and restores inline focus and position', async ({
     page,
   }, testInfo) => {
