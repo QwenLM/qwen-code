@@ -247,8 +247,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       to classify these notes is deleted; supporting bold-wrapped colons
       `**[P1] R1-1:**`, Markdown link labels `[R1-1](url)`, and table
       `Finding ID`/`#`/`发现编号` columns in any column position while ignoring
-      `Related`/`See also` cross-reference columns) conflict, and allowing
-      positional prose mirroring only when both sides have equal length.
+      `Related`/`See also` cross-reference columns) conflict, and requiring
+      positive identity evidence (a shared valid finding ID or a shared
+      non-generic technical token) even on equal-length mirrors rather than
+      collapsing token-less prose purely by list position.
       Identity is claimed **per source** (`explicit` finding-ID column,
       `generic` `#`/`ID` column, `description`-leading id) and two findings
       conflict when any source they both state disagrees, because no single
@@ -257,8 +259,8 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       annotation must not merge rows whose explicit `Finding ID` cells read
       `BUG-1`/`BUG-2`. A numbered ID column (`#`, `ID`, `No.`, `编号`,
       `Finding ID`) supplies the row's item number as its generic claim, so
-      rows `1` and `2` stay distinct while two languages both numbering the
-      same item `1` still merge. An additional `idColumn` claim (`explicit`
+      rows `1` and `2` stay distinct, while bare row ordinals never supply
+      positive pairing identity on their own without a shared technical token. An additional `idColumn` claim (`explicit`
       else `generic`) compares the current identifier across languages even
       when they name the column differently (`Finding ID` vs `编号`). Identifier
       and reference columns — explicit/generic ID, any other business
@@ -325,7 +327,18 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     that filename) without creating an extra out-of-clone `context.json`; the
     round's own artifact `context.json` carries the head/base coordinates,
     `reviewSha256`, and validated `trustClassification` for
-    `reviewStateAdvanced`. Outside `--publish-lane`, the CLI rejects any
+    `reviewStateAdvanced`. On the CI lane, `verify` canonicalizes its
+    `review-threads.json` snapshot through Node `JSON.stringify` + JS `trim()`
+    so `review_sha256` (passed via `VERIFY_REVIEW_SHA256` to `publish-verify`)
+    is byte-identical to `writePublishReviewContext` even on `U+007F` or
+    Unicode-whitespace-only bodies; both the normal success path and the
+    recovered path in `publish-verify` invoke
+    `verify-pr-review-state.js --advanced` using ONLY the trusted host-recorded
+    64-hex `VERIFY_REVIEW_SHA256` (never falling back to PR-writable
+    `roundDir/context.json`) and require every ` error` line in
+    `verify-pr-check.log` to be a new-review omission or window-truncation
+    refusal (failing closed on missing/empty log paths or security/artifact
+    defects). Outside `--publish-lane`, the CLI rejects any
     `--context` carrying `reviewSha256` without `trustClassification` — adding
     extra decorative fields never bypasses execution-class enforcement — while
     CI `--publish-lane` keeps its 4-field live review context written after
@@ -340,53 +353,96 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       any `not-measured` entry matching a blocking item).
     - Treat a `DISMISSED` maintainer review body as snapshot context only, never
       as a blocking item: the maintainer withdrew it, so no `reviewCoverage` row
-      is owed. `CHANGES_REQUESTED`, `COMMENTED` and `APPROVED` bodies still block.
+      is owed. `CHANGES_REQUESTED`, `COMMENTED` and `APPROVED` bodies still
+      block.
     - Accept the structured `assertions.json notCovered: [{ kind, detail }]`
-      entry as the **only** disclosure for a detected 100-item window truncation;
-      prose under _Not covered_ is advisory and never satisfies the gate.
-    - Refuse `merge-ready` when no host `--context` was supplied at all (no
-      review-coverage rule could run), or when `boundary-gate.json` records
-      `uid: 0` without a per-axis `{ kind: "root-only", axis, detail }` entry
-      disclosing concrete non-root ownership/permission gaps. These declarations
-      do not discharge the protocol's non-root requirement and cannot substitute
-      for the `sparse-layout` measurement.
+      entry as the **only** disclosure for a detected 100-item window
+      truncation; prose under _Not covered_ is advisory and never satisfies the
+      gate.
+    - Refuse `merge-ready` on `--publish-lane` when no host `--context` was
+      supplied at all (no review-coverage rule could run), or on any lane when
+      `assertions.json notCovered` is present and non-array, when
+      `boundary-gate.json` (including `ci-lane`) carries a non-integer `uid`, or
+      when `boundary-gate.json` records `uid: 0` without valid per-axis `{ kind: "root-only", axis, detail }`
+      entries (every `root-only` entry must name an exact non-sparse canonical
+      axis with non-empty detail — one valid entry cannot mask an invalid
+      sibling). These declarations do not discharge the protocol's non-root
+      requirement and cannot substitute for the `sparse-layout` measurement.
     - Select the transform protocol through the machine-readable
-      `assertions.json transform` field, not prose or a raw file census:
-      `extract-repack` measures all five axes; `full-differential-oracle` instead
-      uses the source-anchored full differential oracle described below. Every
-      extract-repack axis has `{ axis, measured: true, logicalBytes }` with
-      `logicalBytes > 0`;
-      `sparse-layout` additionally has `{ sparse: true, sparseBytes }`, with
-      positive sparse bytes below logical bytes (e.g. 64 / 1936). Merely counting
-      regular files, declaring `sparse: false`, or pointing at a different sparse
-      volume does not measure that axis. `transform` is trimmed, lowercased and
-      has `_` normalized to `-`; only the two kinds above are accepted. Empty,
-      non-string or unknown values are errors. `transform` is mandatory for every
-      report claiming extract-repack and whenever `fidelityAxes` are present;
-      no omission or spelling variant acts as an opt-out.
-      `fixed`, `resolved`, `closed` and `verified` count completed dispositions,
-      not open findings; only an explicitly named open column or a generic
-      quantity column can establish a zero-open summary without losing a defect
-      description. A `None at this time` line under a blocking heading is filler:
-      it does not delete a following real list, while an actually empty section
-      still produces no finding.
+      `assertions.json transform` field (`none`, `extract-repack`, or
+      `full-differential-oracle`), normalized via trim/lowercase/`_`→`-`. Empty,
+      non-string, or unknown values are errors, and a present `fidelityAxes`
+      field is strictly validated element-by-element (rejecting non-arrays,
+      empty arrays under `merge-ready`, non-objects, non-canonical/unknown axis
+      names, and duplicate axes rather than silently overwriting or dropping).
+      When a report affirmatively describes extract-repack or filesystem/image
+      derivation (`extract-repack` / `extract/repack`, explicit
+      `mkfs.ext* -d` / `mke2fs -d` / `debugfs -R|-f|-w` flags, or unordered
+      paragraph co-occurrence of `debugfs`/`e2fsprogs`/`rdump` with
+      `mkfs`/`mke2fs`/`repack`/`reassemble`/`rootfs image`, ignoring fenced
+      code, bare inline-code label references inside doc-edit clauses with no
+      execution verb, usage/status-column table denial rows whose sibling cells
+      carry no affirmative usage or command, and negated clauses split at
+      sentence/contrastive boundaries in English and Chinese) or carries
+      `fidelityAxes`, omitting `transform` or declaring `"none"` is refused.
+      Both `extract-repack` and `full-differential-oracle` require all five
+      exact axes (`file-type`, `inode-topology`, `metadata`, `content`,
+      `sparse-layout`) to be declared with
+      `{ axis, measured: true, logicalBytes }` (`logicalBytes > 0`), and
+      `sparse-layout` additionally requires `{ sparse: true, sparseBytes }` with
+      `0 < sparseBytes < logicalBytes`. Neither transform label may waive the
+      five-axis measurements.
+    - Treat any visible `P0`, `P1`, `Critical`, or `Blocker` token outside
+      fenced code, HTML comments, URLs, and closed inline code spans as blocking
+      by default unless a closed exemption predicate applies (explicit zero/none
+      statement, immediate negation — never exempting missing-fix or zero-fixed
+      statements like `No P1 fix landed` or `0 P1 bugs resolved` — terminal zero
+      count, resolved disposition row or Previous-findings item, zero-count
+      summary, mid-sentence non-colon Markdown link label `[P1](url)`, decimal
+      `P1.5` or hyphenated identifier `p1-compat`, benign compound noun
+      `critical paths`/`P1 teams`, completed-fix confirmation clause without
+      negation or trailing contrastive active-defect cue, or bare dotted
+      heading); split GFM table rows on unescaped `|` before inline code spans
+      per GFM §4.10; never collapse token-less bilingual rows or non-identity
+      IDs (row ordinals, round labels, versions, commit SHAs, `#r<id>`, generic
+      hyphenated prose terms) by list position without a shared valid finding ID
+      or non-generic technical token, and reject translation `<summary>` lines
+      carrying standalone blocking tags. Never exempt standing
+      `CHANGES_REQUESTED` reviews as clean verify reports; recognize
+      `qwen-code-ci-bot` and `Verdict: ✅ merge-ready` (including bold variants)
+      only when the visible non-fenced headline declares a clean verdict and
+      neither a non-clean verdict anywhere in the body nor an open blocking
+      prose/table defect appears; require every review-snapshot entry to carry a
+      string `body`. `fixed`, `resolved`, `closed` and `verified` count
+      completed dispositions, not open findings; only an explicitly named open
+      column or a generic quantity column can establish a zero-open summary
+      without losing a defect description. A `None at this time` line under a
+      blocking heading is filler: it does not delete a following real list,
+      while an actually empty section still produces no finding.
     - Refuse `no-defect-claimed` on every open blocking item, irrespective of
       authorship: only fresh `not-reproduced` evidence on the verified head for
       that exact finding discharges it; a measurement attributed to another
       comment cannot close this one. On resolved maintainer blocking threads not
-      tied to a standing change request, require
-      either a commit-introduced OID (`commit <7-40 hex>` or a full 40-hex SHA)
-      in `reason` or a published citation in `report.md`.
+      tied to a standing change request, require either a commit-introduced OID
+      (`commit <7-40 hex>` or a full 40-hex SHA) in `reason` or a published
+      citation in `report.md`.
     - Refuse `merge-ready` if any blocking finding marked `not-reproduced` lacks
-      a matching visible citation (ignoring pasted checker diagnostic lines —
-      including inside fenced/indented blocks — and HTML comments, and enforcing
-      a trailing non-digit boundary on anchor IDs) — plus explicit per-finding
-      number disclosure (supporting atomic Markdown link labels
-      `[finding 2](urlB)`, Oxford commas, findings-first comma clauses,
-      immediately enclosing finding headings without crossing intervening
-      paragraphs, real GFM table masks, and snapshot-anchored foreign IDs —
-      including `comment.review` URLs — rather than arbitrary dates) — in **both
-      `report.md` and `comment.md` (when present)**.
+      a matching visible citation (ignoring fenced/indented code blocks, pasted
+      checker diagnostic lines, HTML comments, negated table status cells,
+      preceding negated list intros, and grammatical negated/omission citation
+      clauses targeting reviews/findings/anchors/pronouns without false-firing
+      on bug descriptions such as `ignores`/`does not verify` or inverting
+      coordinated `Verified A and did not verify B`, respecting real
+      thematic-break vs Setext heading boundaries, and enforcing a trailing
+      non-digit boundary on anchor IDs) — plus explicit per-finding number
+      disclosure (supporting atomic Markdown link labels `[finding 2](urlB)`,
+      Oxford commas, findings-first comma clauses, immediately enclosing finding
+      headings without crossing intervening paragraphs, real GFM table masks,
+      and foreign anchor isolation across `#issuecomment-`, `#discussion_r`,
+      `#pullrequestreview-`, `/files#r`, `/changes#r`, `/commits/<sha>#r`,
+      query-string URLs, standalone 6+-digit `#r<id>`, and snapshot-known IDs
+      rather than arbitrary dates or short `#r1`/`#r2`) — in **both `report.md`
+      and `comment.md` (when present)**.
 
 ### 3. Skill Protocol Hardening (`.qwen/skills/verify-pr/SKILL.md`)
 

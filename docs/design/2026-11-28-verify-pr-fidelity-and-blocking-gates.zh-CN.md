@@ -187,15 +187,16 @@
       `R1-1.5` 是小数而非 `R1-1`。原先用于分类这些说明的状态词表已删除。兼容加粗内冒号
       `**[P1] R1-1:**`、
       链接标签 `[R1-1](url)` 以及表格中位于任意列序的 `Finding ID`/`#`/`发现编号`
-      列，同时排除 `Related`/`See also` 交叉引用列）判断冲突并禁止合并，且仅在两侧
-      条目数量完全相等时允许纯文本镜像吸收。身份**按来源分别声明**（`explicit`
+      列，同时排除 `Related`/`See also` 交叉引用列）判断冲突并禁止合并，且即使两侧
+      条目数量相等也必须具备正面身份证据（共享合法发现编号或共享非泛型技术
+      token），不再仅凭列表位置合并无 token 纯散文。身份**按来源分别声明**（`explicit`
       显式发现编号列、`generic` 通用 `#`/`ID` 列、`description` 描述领起编号），
       两条发现只要任一双方都给出的来源不一致即判为不同——单一优先级顺序无法同时
       满足两个方向：共用的账户号（`acct-42`）不得合并描述分别以 `R1-1`、`R1-2`
       领起的两项，共用的批注也不得合并显式 `Finding ID` 列写着 `BUG-1`、`BUG-2`
       的两项。带序号的编号列（`#`、`ID`、`No.`、`编号`、`Finding ID`）以该行条目
-      序号作为 generic 声明，故编号 `1` 与 `2` 的两行保持独立，而两种语言同为第
-      `1` 项的真实译文仍合并为一项。另设 `idColumn` 声明（`explicit` 优先、否则
+      序号作为 generic 声明，故编号 `1` 与 `2` 的两行保持独立，但裸行序号自身永不作
+      为无技术 token 时的正面配对证据。另设 `idColumn` 声明（`explicit` 优先、否则
       `generic`），使两种语言以不同表头（`Finding ID` 与 `编号`）给出当前编号时仍
       互相比较。编号列与引用列——显式/通用编号列、任何其他业务 `… ID`/`… 编号`
       表头（`Account ID`、`账户编号`）、`Related`/`关联`，以及处置表之外或与发现编号
@@ -240,7 +241,16 @@
     快照旁写入完全相同的评审字节（`pr<N>-review-threads.json`，且拒绝
     `--context-out` 与之同名），不在 clone 外多写精简 `context.json`；round 产
     物目录内的 `context.json` 同时携带 head/base 坐标、`reviewSha256` 与已验证
-    的 `trustClassification` 供 `reviewStateAdvanced` 使用。在非 `--publish-lane`
+    的 `trustClassification`。在 CI 车道上，`verify` 作业将 `review-threads.json`
+    经 Node `JSON.stringify` + JS `trim()` 规范化后再算 `review_sha256`（经
+    `VERIFY_REVIEW_SHA256` 透传到 `publish-verify`），从而与
+    `writePublishReviewContext` 在 `U+007F` 及 Unicode 空白正文上也保持字节级一致；
+    `publish-verify` 的正常成功路径与失败恢复路径**均**调用
+    `verify-pr-review-state.js --advanced`，仅信任宿主记录的 64 位十六进制
+    `VERIFY_REVIEW_SHA256`（永不回退读取 PR 可写的 `roundDir/context.json`），且
+    要求 `verify-pr-check.log` 存在且每条 ` error` 行均属新增阻塞评审遗漏或窗口截断
+    类拒绝（空日志路径、安全违规或本轮产物自身缺陷一律 fail-closed 归为
+    `check-refused`）。在非 `--publish-lane`
     路径上，CLI 拒绝任何携带 `reviewSha256` 却缺少 `trustClassification` 的
     `--context`（附加无关字段无法绕过执行类门禁）；CI `--publish-lane` 在
     `authorize` 已完成信任路由之后保留其 4 字段实时评审上下文。
@@ -255,20 +265,44 @@
     - 检测到 100 条窗口截断时，**只**承认 `assertions.json`
       `notCovered: [{ kind, detail }]` 结构化条目；_Not covered_ 散文仅供阅读，
       永不满足门禁。
-    - 完全没有宿主 `--context`（任何评审覆盖规则都无法运行），或
-      `boundary-gate.json` 记 `uid: 0` 而无逐轴
-      `{ kind: "root-only", axis, detail }` 明确披露非 root 权限/所有权缺口时，均
-      拒绝 `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
+    - 在 `--publish-lane` 上完全没有宿主 `--context`（任何评审覆盖规则都无法运
+      行），或在任意车道上 `assertions.json` `notCovered` 非数组、
+      `boundary-gate.json`（含 `ci-lane`）出现非整数 `uid`，或
+      `boundary-gate.json` 记 `uid: 0` 而无合法的逐轴
+      `{ kind: "root-only", axis, detail }`（每条 `root-only` 条目均须为精确的非稀
+      疏规范轴名与非空说明，合法条目不可掩盖同数组非法条目）时，均拒绝
+      `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
       `sparse-layout` 的测量。
-    - 通过 `assertions.json` 的机读 `transform` 字段选择变换协议，不由散文或原始
-      文件计数决定：`extract-repack` 要测量五轴；`full-differential-oracle` 则采用
-      下述源锚定全量差分 Oracle。每个解包重打包轴都有
-      `{ axis, measured: true, logicalBytes }`，且 `logicalBytes > 0`；`sparse-layout` 还需
-      `{ sparse: true, sparseBytes }`，且稀疏字节数为正、小于逻辑字节数（例如
-      64 / 1936）。只统计普通文件、声明 `sparse: false`、或引用另一稀疏卷均不算
-      测量这一轴。`transform` 会先 trim、变小写并把 `_` 归一为 `-`，仅接受上述两种
-      类型；空值、非字符串及未知类型均拒绝。报告声称 extract-repack 或已经提供
-      `fidelityAxes` 而无此字段时，不能藉缺省字段绕过门禁。
+    - 通过 `assertions.json` 的机读 `transform` 字段选择变换协议（`none`、
+      `extract-repack` 或 `full-differential-oracle`，先 trim、小写并把 `_` 归一
+      为 `-`）；空值、非字符串及未知值一律报错，`fidelityAxes` 存在时逐项严格校验
+      （拒绝非数组、`merge-ready` 下的空数组、非对象元素、非精确规范轴名与重复轴，
+      避免静默覆盖或丢弃）。当报告正文肯定地描述解包重打包或镜像派生
+      （`extract-repack`/`extract/repack`、显式 `mkfs.ext* -d`/`mke2fs -d`/
+      `debugfs -R|-f|-w` 命令参数，或同段无序共现 `debugfs`/`e2fsprogs`/`rdump`
+      与 `mkfs`/`mke2fs`/`repack`/`reassemble`/`rootfs image`，屏蔽围栏代码、
+      无执行动词的文档编辑语境裸行内代码标签、同表无肯定用法格且无真实命令的使用/
+      状态列表格否定行，以及在中英文句子与转折边界切分的否定子句）
+      或携带 `fidelityAxes` 时，省略 `transform` 或声明 `"none"` 均拒绝。
+      `extract-repack` 与 `full-differential-oracle` **均**要求提供全部五个精确轴
+      标识符（`file-type`、`inode-topology`、`metadata`、`content`、
+      `sparse-layout`），每轴具 `{ axis, measured: true, logicalBytes }`
+      （`logicalBytes > 0`），且 `sparse-layout` 另需
+      `{ sparse: true, sparseBytes }`（`0 < sparseBytes < logicalBytes`），任何标
+      签均不可豁免五轴实测。
+    - 围栏代码、HTML 注释、URL 和已闭合行内代码之外的可见 `P0`、`P1`、`Critical`、
+      `Blocker` 默认视为阻塞，仅命中封闭豁免集合（零/无声明、紧前否定——但绝不豁免
+      `No P1 fix landed` / `0 P1 bugs resolved` 等缺失修复或零修复语句——终结态零计
+      数、已解决状态行或历史发现区已修项、零计数汇总、非行首且无冒号的 Markdown 链接
+      标签 `[P1](url)`、小数 `P1.5` 与连字符标识符 `p1-compat`、良性复合名词
+      `critical paths`/`P1 teams`、无否定词且同句后续转折子句不含活跃缺陷线索的
+      已完成修复确认子句、光秃句点标题）时豁免；表格行按 GFM §4.10 先依未转义 `|` 切分再解行内反引号；无共享合法 finding
+      ID 且无共享非泛型技术 token 的双语条目永不凭列表位置合并（排除行序号、轮次、版
+      本号、commit SHA、`#r<id>` 与常见泛型连字符词），并拒绝丢弃自身携带阻塞标签的
+      `<summary>` 折叠头；站立 `CHANGES_REQUESTED` 永不按干净报告豁免，
+      `qwen-code-ci-bot` 与 `Verdict: ✅ merge-ready`（含加粗变体）仅在可见非围栏
+      首段声明干净判定且全文无非干净判定、无未解决阻塞散文/表格缺陷时豁免；快照条目
+      强制校验 `body` 为字符串。
       `fixed`、`resolved`、`closed`、`verified` 是已完成处置数，不是开放发现数；
       必须依具名开放列或一般数量列判断零开放汇总，不能因此丢掉缺陷描述。
       阻塞标题下的 `None at this time` 是占位行，不会丢弃后续真实列表；真正空的
@@ -280,12 +314,15 @@
       `reason` 含提交关键字引导的 OID（`commit <7-40 hex>` 或 40 位完整 SHA）或
       `report.md` 已引用该线程时允许 `no-defect-claimed`；
     - 对 `not-reproduced` 项在 **`report.md` 与 `comment.md`（存在时）两处可见正文**
-      核对引用（清零包括围栏/缩进代码块在内的所有粘贴门禁报错行与 HTML 注释，并对
-      锚点数字 ID 要求非数字尾边界），支持原子 Markdown 链接标签
-      `[finding 2](urlB)`、牛津逗号、发现编号在前的逗号并列子句、仅紧贴正文上方的
-      发现小标题（不跨越中间段落）、真实 GFM 表格掩码（避免普通段落中的 `a|b` 截
-      断）以及基于快照已知锚点集合（含 `comment.review` URL）的隔离（不把 8 位日
-      期 `20251129` 误判为外来锚点）。
+      核对引用（屏蔽围栏/缩进代码块、粘贴门禁报错行、HTML 注释、表格否定状态格、前导
+      否定列表引导行以及针对评审/发现/锚点/代词的语法否定引用子句——不误伤缺陷描述中
+      的 `ignores`/`does not verify` 且不颠倒并列 `Verified A and did not verify B`
+      ——区分真实分隔线与 Setext 标题边界，并对锚点数字 ID 要求非数字尾边界），支持原
+      子 Markdown 链接标签 `[finding 2](urlB)`、牛津逗号、发现编号在前的逗号并列子句、
+      仅紧贴正文上方的发现小标题（不跨越中间段落）、真实 GFM 表格掩码，以及覆盖
+      `#issuecomment-`、`#discussion_r`、`#pullrequestreview-`、`/files#r`、
+      `/changes#r`、`commits/<sha>#r`、带查询串 URL、6 位以上独立 `#r<id>` 和快照已
+      知 ID（不误判 8 位日期或短 `#r1`/`#r2`）的外来锚点隔离。
 
 ### 3. Skill 规程加固（`.qwen/skills/verify-pr/SKILL.md`）
 

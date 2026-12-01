@@ -3107,6 +3107,7 @@ jobs:
       # checkout: publish-verify stamps it into the report header so the
       # next round's deepen step reads it as data, not report prose.
       head_oid: '${{ steps.pr.outputs.head_oid }}'
+      review_sha256: '${{ steps.pr.outputs.review_sha256 }}'
       # steps.run sets the verdict for a real agent run; steps.prepare sets
       # 'fail' when install/build dies; steps.pr sets 'skipped'/'n/a'. All
       # empty -> the job broke before deciding (publish reports infra).
@@ -3494,6 +3495,30 @@ jobs:
             [ ! -s "$RUNNER_TEMP/verify-context/review-threads.json" ]; then
             rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
             echo "::warning::Could not snapshot the PR's review threads; the round reports them as not covered."
+          else
+            # Canonicalize through Node JSON.stringify + JS trim() so the hash
+            # is byte-identical to publish-verify's verify-pr-review-state.js
+            # even on U+007F DEL or Unicode-whitespace-only (e.g. U+FEFF) bodies.
+            review_sha256="$(node - "$RUNNER_TEMP/verify-context/review-threads.json" <<'REVHASH' || true
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const p = process.argv[2];
+          const s = JSON.parse(fs.readFileSync(p, 'utf8'));
+          if (Array.isArray(s.reviewBodies)) {
+            s.reviewBodies = s.reviewBodies.filter(
+              (r) => typeof r?.body === 'string' && r.body.trim() !== '',
+            );
+          }
+          const canonical = `${JSON.stringify(s, null, 2)}\n`;
+          fs.writeFileSync(p, canonical);
+          process.stdout.write(
+            crypto.createHash('sha256').update(canonical, 'utf8').digest('hex'),
+          );
+          REVHASH
+            )"
+            if [[ "$review_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "review_sha256=${review_sha256}" >> "$GITHUB_OUTPUT"
+            fi
           fi
           # How far back 'Deepen history for the verify round' fetches: the
           # oldest date among the PR's commits AND their parents. A fetch cut
@@ -6490,6 +6515,7 @@ jobs:
           VERIFY_CLI_VERSION: '${{ needs.verify.outputs.cli_version }}'
           VERIFY_SKILL_HASH: '${{ needs.verify.outputs.skill_hash }}'
           VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
+          VERIFY_REVIEW_SHA256: '${{ needs.verify.outputs.review_sha256 }}'
           FLAKE_VERDICT: '${{ needs.verify.outputs.flake_verdict }}'
           FLAKE_SUMMARY: '${{ needs.verify.outputs.flake_summary }}'
           SKIP_REASON: '${{ needs.verify.outputs.skip_reason }}'
@@ -7036,7 +7062,7 @@ jobs:
                 # When the PR gained review items after the round started, the
                 # artifacts are fine and the review state moved: say so instead
                 # of reporting a correct round as broken.
-                if [ "$ROUND_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$ROUND_DIR_PROBE" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" 2>/dev/null || true)" = 'yes' ]; then
+                if [ "$ROUND_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$ROUND_DIR_PROBE" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" "${RUNNER_TEMP:-/tmp}/verify-pr-check.log" "${VERIFY_REVIEW_SHA256:-}" 2>/dev/null || true)" = 'yes' ]; then
                   ROUND_VERDICT_UNTRUSTED='review-state-advanced'
                 fi
                 ROUND_VERDICT=''
@@ -7072,7 +7098,7 @@ jobs:
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
-              printf '. The PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
+              printf '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7406,6 +7432,9 @@ jobs:
               # Same checker, same declarations, same states as the
               # recovered path — one implementation, run_artifact_check.
               ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$REPORT")" "$AGENT_VERDICT")"
+              if [ "$ARTIFACT_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$(dirname "$REPORT")" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" "${RUNNER_TEMP:-/tmp}/verify-pr-check.log" "${VERIFY_REVIEW_SHA256:-}" 2>/dev/null || true)" = 'yes' ]; then
+                ARTIFACT_CHECK='review-state-advanced'
+              fi
             fi
             # The agent's own verdict is only honoured for a run that
             # actually completed AND left consistent evidence: an early
@@ -7517,6 +7546,10 @@ jobs:
             if [ "$TRUST_AGENT_VERDICT" != true ] &&
                ! { [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "${A_FAIL:-0}" != '0' ]; }; then
               case "$ARTIFACT_CHECK" in
+                review-state-advanced)
+                  CHECK_NOTE='the PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
+                  CHECK_NOTE_ZH='本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮'
+                  ;;
                 refused)
                   CHECK_NOTE='its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
                   CHECK_NOTE_ZH='其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'

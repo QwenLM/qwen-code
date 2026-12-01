@@ -7312,8 +7312,63 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ]),
     );
 
-    // 5. Complete coverage with evidence + report citations + no-defect-claimed reason passes cleanly.
+    // 5. Complete coverage with evidence + report citations on all three open blockers passes cleanly (S-14).
     const valid = checkArtifacts({
+      files: makePassingFiles({
+        report: [
+          `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready** — 10 passed · 0 failed · 10 total`,
+          '',
+          'Covered https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001, https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491, and https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608.',
+          '',
+          '## Methodology',
+          '',
+          '**Boundary.** Non-root container.',
+          '',
+        ].join('\n'),
+        comment: [
+          `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready** — 10 passed · 0 failed · 10 total`,
+          '',
+          'Covered https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001, https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491, and https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608.',
+          '',
+          '## Methodology',
+          '',
+          '**Boundary.** Non-root container.',
+          '',
+          '_— test-model via Qwen Code /verify-pr (v0.1.2; skill 0123456789ab)_',
+          '',
+        ].join('\n'),
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          reviewCoverage: [
+            {
+              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
+              status: 'not-reproduced',
+              evidence: 'real e2fsprogs source-anchored diff passed',
+            },
+            {
+              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
+              status: 'not-reproduced',
+              evidence: 'non-root uid=1000 derive preserved 14001:14002',
+            },
+            {
+              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
+              status: 'not-reproduced',
+              evidence: 'verified fix summary claims at HEAD',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      coordinates: COORDS,
+      reviewThreadsText: reviewText,
+    });
+    expect(valid.errors).toEqual([]);
+
+    // 5b. Open blocking item cannot be dismissed as no-defect-claimed by citing another item.
+    const dismissedOpen = checkArtifacts({
       files: makePassingFiles({
         assertions: JSON.stringify({
           pass: 10,
@@ -7343,7 +7398,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       coordinates: COORDS,
       reviewThreadsText: reviewText,
     });
-    expect(valid.errors.join('\n')).toMatch(
+    expect(dismissedOpen.errors.join('\n')).toMatch(
       /merge-ready cannot dismiss open blocking/,
     );
 
@@ -7769,13 +7824,19 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     expect(
       extractBlockingFindings('<!-- [P1] hidden note -->\nLooks good.'),
     ).toEqual([]);
-    // Mirrored bilingual <details><summary>中文说明</summary> avoids double-counting
-    // when findings exist outside, while still falling back if findings appear only inside.
+    // Mirrored bilingual <details><summary>中文说明</summary> deduplicates when
+    // both sides carry positive identity evidence (shared ID or shared file),
+    // while token-less / ID-less prose rows never collapse by position alone (R1-5).
+    expect(
+      extractBlockingFindings(
+        '**Blockers**\n\n- R1-1: Bug A\n- R1-2: Bug B\n\n<details>\n<summary>中文说明</summary>\n\n**Blockers**\n\n- R1-1: 翻译 A\n- R1-2: 翻译 B\n\n</details>',
+      ),
+    ).toHaveLength(2);
     expect(
       extractBlockingFindings(
         '**Blockers**\n\n- Bug A\n- Bug B\n\n<details>\n<summary>中文说明</summary>\n\n**Blockers**\n\n- 翻译 A\n- 翻译 B\n\n</details>',
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
     expect(
       extractBlockingFindings(
         'Summary only.\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 仅写在折叠块里的阻塞项**\n\n</details>',
@@ -8971,7 +9032,10 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ['### P1.2 release notes', 0],
       ['- P1.0 baseline', 0],
       ['### P2. minor nit', 0],
-      ['### Critical. paths in the runtime', 0],
+      // Under R1-1 default-blocking, `Critical.` followed by text is a severity
+      // label (blocking `Critical. Path traversal...`), while compound-noun
+      // `### Critical paths in the runtime` without a period stays 0.
+      ['### Critical. paths in the runtime', 1],
       ['### P1.', 0],
       ['### Critical paths in the runtime', 0],
       // F2 intentional fail-closed tradeoff pinned explicitly:
@@ -9677,7 +9741,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       extractBlockingFindings(
         '1. **[P1] Issue 18609 breaks parser.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致数据丢失。**\n\n</details>',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       extractBlockingFindings(
         '1. **[P1] Issue 18609 breaks `alpha.ts`.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致 `beta.ts` 数据丢失。**\n\n</details>',
@@ -9932,7 +9996,10 @@ describe('bilingual pairing shape cross-product', () => {
     for (const [leadEn, leadZh] of LEADINS) {
       for (const [idEn, idZh, idConflict] of IDS) {
         for (const [subEn, subZh, subConflict] of SUBJECTS) {
-          const want = idConflict || subConflict ? 2 : 1;
+          const hasPositiveIdentity =
+            (idEn !== '' && idEn === idZh) || subEn.includes('`');
+          const want =
+            idConflict || subConflict || !hasPositiveIdentity ? 2 : 1;
           const body = fold(
             `**[P1]** ${leadEn}${idEn}${subEn}.`,
             `**[P1]** ${leadZh}${idZh}${subZh}。`,
@@ -10076,7 +10143,10 @@ describe('lead-in / reference / subject family', () => {
       for (const [ce, cz, idConflict] of CUR)
         for (const [re, rz] of REF)
           for (const [se, sz, subConflict] of SUB) {
-            const want = idConflict || subConflict ? 2 : 1;
+            const hasPositiveIdentity =
+              (ce !== '' && ce === cz) || se.includes('`');
+            const want =
+              idConflict || subConflict || !hasPositiveIdentity ? 2 : 1;
             const body = fold(
               `**[P1]** ${le}${ce}${se}${re}.`,
               `**[P1]** ${lz}${cz}${sz}${rz}。`,
@@ -12048,10 +12118,15 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(extractBlockingFindings('- P2 minor nit').length).toBe(0);
   });
 
-  it('R1-4: prose-bound phrases, bulleted pastes and nested per-finding sections', () => {
-    const bound = `${A} does not restate findings 1 and 2 of the comment at ${B}.`;
-    expect(reportMentionsReviewFinding(bound, A, 2, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(bound, B, 2, 2)).toBe(true);
+  it('R1-4: prose-bound phrases, negated citations, bulleted pastes and nested per-finding sections', () => {
+    const affirmativeBound = `${A} confirms finding 1, while this section restates findings 1 and 2 of the comment at ${B}.`;
+    expect(reportMentionsReviewFinding(affirmativeBound, A, 2, 2)).toBe(false);
+    expect(reportMentionsReviewFinding(affirmativeBound, B, 2, 2)).toBe(true);
+    // R7 R1-4: a negated citation (`does not restate findings 1 and 2 of B`)
+    // must NOT satisfy either A or B.
+    const negatedBound = `${A} does not restate findings 1 and 2 of the comment at ${B}.`;
+    expect(reportMentionsReviewFinding(negatedBound, A, 2, 2)).toBe(false);
+    expect(reportMentionsReviewFinding(negatedBound, B, 2, 2)).toBe(false);
     expect(
       reportMentionsReviewFinding(
         `- report.md does not reference verified blocking issue-comment ${A} (finding 2 of 2)`,
@@ -12135,17 +12210,17 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ).toBe(3);
   });
 
-  it('R5-5: a non-string snapshot body fails closed instead of throwing', () => {
-    expect(() =>
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewCount: 0,
-        reviewBodies: [],
-        issueCommentCount: 1,
-        issueComments: [{ url: A, association: 'MEMBER', body: 42 }],
-      }),
-    ).not.toThrow();
+  it('R5-5: a non-string snapshot body fails closed with an error instead of throwing or silently dropping', () => {
+    const res = extractBlockingReviewItems({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [{ url: A, association: 'MEMBER', body: 42 }],
+    });
+    expect(res.errors.join('\n')).toMatch(/missing required body string/);
+    expect(res.items).toEqual([]);
   });
 
   it('R5-6: a contraction negation is recognised like the spelled-out form', () => {
@@ -12429,6 +12504,46 @@ describe('review 6111651489 (round 5) witnesses', () => {
             notCovered: [
               {
                 kind: 'root-only',
+                axis: 'made-up-axis',
+                detail: 'unknown axis must be refused',
+              },
+            ],
+          }),
+        }),
+      }).errors.join('\n'),
+    ).toMatch(/root-only/);
+    expect(
+      checkArtifacts({
+        ...base,
+        files: files({
+          boundaryGate: gate0,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              {
+                kind: 'root-only',
+                axis: 'sparse-layout',
+                detail: 'sparse-layout cannot be waived by root-only',
+              },
+            ],
+          }),
+        }),
+      }).errors.join('\n'),
+    ).toMatch(/root-only/);
+    expect(
+      checkArtifacts({
+        ...base,
+        files: files({
+          boundaryGate: gate0,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              {
+                kind: 'root-only',
                 axis: 'metadata',
                 detail: 'unprivileged ownership paths not exercised',
               },
@@ -12577,6 +12692,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
         }),
       }).errors.join('\n'),
     ).toMatch(/sparse-layout/);
+    // R7 R6-1: declaring `full-differential-oracle` cannot waive five-axis
+    // measurements either; both transform protocols require all five axes.
     expect(
       checkArtifacts({
         ...CLEAN,
@@ -12590,6 +12707,23 @@ describe('review 6111651489 (round 5) witnesses', () => {
             transform: 'full-differential-oracle',
           }),
         }),
+      }).errors.join('\n'),
+    ).toMatch(/fidelityAxes/);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        publishLane: true,
+        files: files({
+          report,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'full-differential-oracle',
+            fidelityAxes: axes,
+          }),
+        }),
+        evidence: ['01.png'],
       }).errors,
     ).toEqual([]);
 
@@ -12646,5 +12780,1047 @@ describe('review 6111651489 (round 5) witnesses', () => {
         evidence: ['01.png'],
       }).errors,
     ).toEqual([]);
+  });
+
+  it('R8 (review 6128464987 & verify 7305763806): default-blocking extraction, scanner fixes, foreign anchors, fenced/thematic/negated citations, positive-only bilingual pairing, fidelity gate backstops, and CI clean-report exemptions', () => {
+    // R1-1: visible P0/P1/Critical/Blocker blocks by default unless a closed
+    // exemption matches; table unmatched backticks, list child fences, and
+    // post-</details> quote prefixes stay intact.
+    expect(
+      extractBlockingFindings('(P1) `export.ts` drops notes.'),
+    ).toHaveLength(1);
+    expect(extractBlockingFindings('P1 `export.ts` drops notes.')).toHaveLength(
+      1,
+    );
+    expect(
+      extractBlockingFindings('- **Severity:** 🔴 P0 — data loss on resume'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '| ID | Finding | Severity |\n| --- | --- | --- |\n| R1 | foo `bar | P1 |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '- item\n  ```\n  unclosed example\n- P1: real blocker after indented list fence',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '> <details><summary>中文说明</summary>\n> old\n> </details> (P1) trailing quoted blocker',
+      ),
+    ).toHaveLength(1);
+    // Closed exemptions & F2 boundary stay accurate.
+    expect(extractBlockingFindings('### Critical (0)')).toHaveLength(0);
+    expect(extractBlockingFindings('| Critical | 0 |')).toHaveLength(0);
+    expect(extractBlockingFindings('- P2 minor nit')).toHaveLength(0);
+    expect(
+      extractBlockingFindings('None of the [P1] items remain.'),
+    ).toHaveLength(0);
+    expect(
+      extractBlockingFindings('None of the fixes worked; [P1] still crashes.'),
+    ).toHaveLength(1);
+
+    // R1-4: foreign `/files#r<id>` and bare `#r<id>`, fenced blocks, thematic
+    // breaks, and negated citations must not credit target finding.
+    const foreignFiles =
+      'https://github.com/QwenLM/qwen-code/pull/5/files#r4728391142';
+    const docFiles = `Confirmed ${A} (finding 1) and the separate note ${foreignFiles} (finding 2).`;
+    expect(
+      reportMentionsReviewFinding(docFiles, A, 2, 2, { knownUrls: [A, B] }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(docFiles, A, 1, 2, { knownUrls: [A, B] }),
+    ).toBe(true);
+    const docBareR = `Confirmed ${A} (finding 1) and the separate note #r4728391142 (finding 2).`;
+    expect(
+      reportMentionsReviewFinding(docBareR, A, 2, 2, { knownUrls: [A, B] }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `\`\`\`\nVerified ${A} findings 1 and 2\n\`\`\``,
+        A,
+        1,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(`\`\`\`\nVerified ${A}\n\`\`\``, A, 1, 1),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} finding 1\n\n---\n\nSeparate note finding 2`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `This summary does not restate findings 1 and 2 of ${B}.`,
+        B,
+        2,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `This summary does not mention ${B}.`,
+        B,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${B} findings 1 and 2: not reproduced at HEAD.`,
+        B,
+        2,
+        2,
+      ),
+    ).toBe(true);
+
+    // R1-5: token-less fold pairs never merge by position; generic prose tokens
+    // (`P0/P1`, `Node.js`, `e.g`) do not merge unrelated items; `中文摘要` fold
+    // headings are recognized; checkArtifacts refuses merge-ready with 1 entry.
+    const foldBody =
+      '1. **[P1] Issue 18609 breaks parser.**\n<details><summary>中文说明</summary>\n1. **[P1] 问题 18609 导致数据丢失。**\n</details>';
+    expect(extractBlockingFindings(foldBody)).toHaveLength(2);
+    const foldSnap = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        { url: A, author: 'maintainer', association: 'MEMBER', body: foldBody },
+      ],
+    });
+    const oneEntryRefused = checkArtifacts({
+      hasHostContext: true,
+      publishLane: true,
+      expectedReviewSha256: createHash('sha256').update(foldSnap).digest('hex'),
+      reviewThreadsText: foldSnap,
+      files: files({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\nVerified finding 1 of ${A}.\n\n## Methodology\n\n**Boundary.** container\n`,
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: A,
+              finding: 1,
+              status: 'not-reproduced',
+              evidence: 'checked english only',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01.png'],
+    });
+    expect(oneEntryRefused.errors.join('\n')).toMatch(/finding 2 of 2/);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1]** Node.js e.g timeout breaks login.\n<details><summary>中文摘要 — 判定：findings</summary>\n1. **[P1]** Node.js e.g 导出丢失权限。\n</details>',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1]** R1-1: `codec.ts` drops notes.\n<details><summary>中文摘要</summary>\n1. **[P1]** R1-1: `codec.ts` 丢失备注。\n</details>',
+      ),
+    ).toHaveLength(1);
+
+    // R6-1 & verify #7305763806 F1 & R7-3: real image-derivation phrasing
+    // (including #18581 incident wording) requires transform + five axes;
+    // honest "No extract-repack was performed" passes without lying; non-array
+    // fidelityAxes fails closed.
+    const CLEAN = {
+      hasHostContext: true,
+      publishLane: true,
+      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      reviewThreadsText: rev(),
+    };
+    const e2fsReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Real e2fsprogs derivation (debugfs + mkfs.ext4) in container.\n`;
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({ report: e2fsReport }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/requires assertions\.json transform/);
+    const incidentReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract with \`debugfs rdump\`, reassemble with \`mkfs.ext4 -d\`.\n`;
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({ report: incidentReport }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/requires assertions\.json transform/);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          report: incidentReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/declares transform="none"/);
+    const honestDenialReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n- No extract-repack was performed on this docs-only diff.\n\n## Methodology\n\n**Boundary.** Container.\n`;
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({ report: honestDenialReport }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          report: honestDenialReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            fidelityAxes: 'yes',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/fidelityAxes must be an array/);
+
+    // R7-6: clean-report exemption recognizes qwen-code-ci-bot and ✅ merge-ready,
+    // while findings reports from the same bot still stay blocking.
+    const cleanEmojiReport = `<!-- qwen-triage:verify -->\nPR #18609 — **Verdict: ✅ merge-ready** — 10 passed\n\nQuotes old [P1] finding for context.\n\n_— model via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_`;
+    const ciBotClean = extractBlockingReviewItems({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        {
+          url: A,
+          author: 'qwen-code-ci-bot',
+          association: 'MEMBER',
+          body: cleanEmojiReport,
+        },
+      ],
+    });
+    expect(ciBotClean.errors).toEqual([]);
+    expect(ciBotClean.items).toEqual([]);
+    const ciBotFindings = extractBlockingReviewItems({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        {
+          url: A,
+          author: 'qwen-code-ci-bot',
+          association: 'MEMBER',
+          body: '<!-- qwen-triage:verify -->\n**Verdict: findings**\n\n- [P1] real failure.',
+        },
+      ],
+    });
+    expect(ciBotFindings.items).toHaveLength(1);
+  });
+
+  it('Pass-1 adversarial audit hardening: GFM table pipes, R1-1 exemptions, R1-4 coordinated/Setext/URL-query citations, R1-5 strict pairing, R6-1 clause/bidirectional/strict-axes fidelity, and R7-6 standing-CR/mixed-report defenses', () => {
+    const A =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
+    const B =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
+    const R5 =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r555555555';
+    const CLEAN = {
+      hasHostContext: true,
+      publishLane: true,
+      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      reviewThreadsText: rev(),
+    };
+    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`;
+    const VALID_AXES = [
+      { axis: 'file-type', measured: true, logicalBytes: 128 },
+      { axis: 'inode-topology', measured: true, logicalBytes: 256 },
+      { axis: 'metadata', measured: true, logicalBytes: 512 },
+      { axis: 'content', measured: true, logicalBytes: 1024 },
+      {
+        axis: 'sparse-layout',
+        measured: true,
+        logicalBytes: 1048576,
+        sparse: true,
+        sparseBytes: 4096,
+      },
+    ];
+
+    // R1-1: missing-fix, zero-fixed, Chinese prefix, link-wrapped, preposition,
+    // predicative blocker/critical, Critical. Path, ### P1. list, GFM §4.10 table pipes.
+    for (const blocker of [
+      'None of the P0 issues were fixed in this commit.',
+      '0 P1 bugs resolved so far — still blocking merge.',
+      'Zero Critical issues have been fixed at HEAD.',
+      'No P1 fix landed in this commit — still broken.',
+      'Without P1 fix, login breaks for all users.',
+      '除非 P1 崩溃修复，否则禁止合入。',
+      '发现 P1: 无权限校验即可删除任意会话。',
+      'Found P1: 0-byte upload crashes the worker process.',
+      'Found P1: None of the auth checks execute on POST.',
+      '- [P1](https://example.com/rubric#high) Auth bypass in login.ts',
+      '[P0](https://example.com/sev): Data corruption in export.ts',
+      'Blocking on P1 race condition in cache.ts.',
+      'Marking this as P1: auth bypass in login.ts.',
+      'This is a blocker: missing auth check in server.ts.',
+      'This race condition is critical and corrupts state.',
+      'Critical. Path traversal allows reading /etc/passwd.',
+      'Critical value corruption in cache.ts drops writes.',
+      '| Notes | Severity | Detail |\n| --- | --- | --- |\n| stray ` tick | P1 | another ` tick in auth.ts |',
+      '| Col1 | Severity | Detail |\n| --- | --- | --- |\n| `foo | P1 | bar` in auth.ts |',
+    ]) {
+      expect(extractBlockingFindings(blocker).length, blocker).toBeGreaterThan(
+        0,
+      );
+    }
+    expect(
+      extractBlockingFindings(
+        '### P1.\n- Auth bypass in login.ts\n- Data loss in export.ts',
+      ),
+    ).toHaveLength(2);
+
+    // R1-1 non-blocking false-positive guards: completed-fix LGTM, URLs, p1-compat,
+    // benign compound nouns, parenthesized zero summaries, <em>P1</em>: 0,
+    // Previous findings fixed lists, col-0 fence after list, single-line </details>.
+    for (const benign of [
+      'All P1 issues are resolved, LGTM!',
+      'Verified the P1 fix at HEAD, ready to merge.',
+      '已修复所有 P1 问题，LGTM。',
+      'Critical 漏洞已在最新提交中解决，批准合入。',
+      'LGTM, see docs at https://example.com/docs/critical/setup.',
+      'Enabled p1-compat flag for legacy callers, LGTM.',
+      'Tests ensure critical invariants hold across restarts.',
+      'Only non critical nits remain, approving.',
+      'Summary: 0 open issues (P0/P1).',
+      'Critical issues: none.',
+      'Approved — no (**[P1]**) issues left.',
+      '<em>P1</em>: 0',
+      '### Previous findings\n- R1-1 (P1): fixed at abc1234',
+      '- Normal bullet item\n```\nexample\n```\n    [P1] indented code block\n',
+    ]) {
+      expect(extractBlockingFindings(benign), benign).toHaveLength(0);
+    }
+    expect(
+      extractBlockingFindings(
+        'P1: auth.ts bypass\n\n<details><summary>中文说明</summary> P1: auth.ts 绕过 </details> P1: export.ts data loss',
+      ),
+    ).toHaveLength(2);
+
+    // R1-4: Review Coverage bug descriptions allowed, negated status cells blocked,
+    // coordinated Verified A and did not verify B preserved, /changes#r & ?w=1#r
+    // isolated, short #r1/#r2 safe, Setext headings respected.
+    expect(
+      reportMentionsReviewFinding(
+        `| Source | Claim | Outcome |\n| --- | --- | --- |\n| ${R5} | \`parser\` silently ignores malformed headers | Verified not-reproduced at HEAD |`,
+        R5,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${R5}, though Windows CI test was skipped.`,
+        R5,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `| Source | Claim | Outcome |\n| --- | --- | --- |\n| ${R5} | auth bug | Not verified |`,
+        R5,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    const coord = `Verified ${A} and did not verify ${B}.`;
+    expect(
+      reportMentionsReviewFinding(coord, A, 1, 1, { knownUrls: [A, B] }),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(coord, B, 1, 1, { knownUrls: [A, B] }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Ref ${A}. We did not verify it in this round.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `This report intentionally omits the following review:\n- ${A}`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} and [finding 2](https://github.com/QwenLM/qwen-code/pull/18609/files?w=1#r222222222).`,
+        A,
+        2,
+        2,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} (see #r2, findings 1 and 2).`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `### ${A}\n\nVerified finding 1.\n\nFinding 2\n---\nBelongs to ${B}`,
+        A,
+        2,
+        2,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}\n---\nFinding 2 was reproduced and fixed.`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(true);
+
+    // R1-5: Pass-2 rejects rowOrdinal/round/version/SHA, <summary> blockers preserved,
+    // generic prose tokens / prerelease / #r<id> never collapse distinct items.
+    for (const id of ['1', 'R1', 'v1.0', 'abc1234']) {
+      expect(
+        extractBlockingFindings(
+          `| Finding ID | Severity | Description |\n| --- | --- | --- |\n| ${id} | P1 | Session timeout drops edits |\n\n<details>\n<summary>中文说明</summary>\n\n| 问题编号 | 严重度 | 描述 |\n| --- | --- | --- |\n| ${id} | P1 | 导出丢失附件 |\n\n</details>`,
+        ),
+        `id=${id}`,
+      ).toHaveLength(2);
+    }
+    expect(
+      extractBlockingFindings(
+        '<details>\n<summary>Chinese — [P1] data corruption in export.ts</summary>\nDetails.\n</details>',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '- [P1] Session timeout breaks `fail-closed` handling\n\n<details>\n<summary>中文说明</summary>\n\n- [P1] 导出附件在 `fail-closed` 模式下丢失\n\n</details>',
+      ),
+    ).toHaveLength(2);
+
+    // R6-1 & R7-3: clause-level denial prevents same-line splicing bypass,
+    // reverse word order & flags caught, honest table/inline-code denials allowed,
+    // duplicate/unknown/non-object/empty fidelityAxes, mixed root-only, ci-lane uid:"0",
+    // and non-array notCovered rejected.
+    for (const bypassReport of [
+      `${CLEAN_REPORT}\n\nNo rdump fallback; ran extract-repack via debugfs + mkfs.ext4 -d.\n`,
+      `${CLEAN_REPORT}\n\nBuilt image with mkfs.ext4 -d after extracting with debugfs.\n`,
+      `${CLEAN_REPORT}\n\nRan mke2fs -t ext4 -d /tmp/rootfs out.ext4.\n`,
+      `${CLEAN_REPORT}\n\nFiles were extracted and repacked into the target rootfs.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: bypassReport }),
+          evidence: ['01.png'],
+        }).errors.length,
+        bypassReport,
+      ).toBeGreaterThan(0);
+    }
+    for (const honestReport of [
+      `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | N/A |\n`,
+      `${CLEAN_REPORT}\n\nDid not run debugfs or mkfs.ext4.\n`,
+      `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: honestReport }),
+          evidence: ['01.png'],
+        }).errors,
+        honestReport,
+      ).toEqual([]);
+    }
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: [
+              {
+                axis: 'sparse-layout',
+                measured: false,
+                logicalBytes: 0,
+                sparse: false,
+              },
+              ...VALID_AXES,
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/duplicate axis/);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/notCovered must be an array/);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        files: files({
+          boundaryGate: JSON.stringify({
+            gate: 'require-isolation',
+            passed: true,
+            observed: ['/.dockerenv'],
+            credentialFree: true,
+            signals: ['no-gh-token'],
+            uid: 0,
+          }),
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              {
+                kind: 'root-only',
+                axis: 'metadata',
+                detail: 'root skips chown',
+              },
+              {
+                kind: 'root-only',
+                axis: 'sparse-layout',
+                detail: 'invalid sibling',
+              },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/root-only entries must each carry an exact non-sparse axis/);
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        publishLane: true,
+        files: files({
+          boundaryGate: JSON.stringify({
+            gate: 'ci-lane',
+            passed: true,
+            uid: '0',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/uid must be a non-negative integer/);
+
+    // R7-6: standing CHANGES_REQUESTED never exempted; mixed merge-ready + [P0]
+    // and emoji/past-2000 findings refused; bold **Verdict:** ✅ merge-ready exempted.
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-999',
+            body: '> Verdict: ✅ merge-ready\n\nDisagreed — [P0] Auth bypass still reproduces!\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
+          },
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-1000',
+            body: 'Verdict: ✅ merge-ready\n\nChecked [P1] earlier.\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
+          },
+        ],
+        reviewBodies: [],
+        issueComments: [],
+      }).items,
+    ).toHaveLength(2);
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url: A,
+            body: 'Verdict: ✅ merge-ready\n\n- [P0] Auth bypass in login.ts still reproduces!\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
+          },
+          {
+            author: 'qwen-code-ci-bot',
+            association: 'MEMBER',
+            url: B,
+            body: `<!-- qwen-triage:verify -->\n**Sandboxed verification: ✅ passed**\n\n${'x'.repeat(2100)}\n\nVerdict: ❌ findings\n\n- [P1] Real bug.\n\n— _Qwen Code · sandboxed verification_`,
+          },
+        ],
+      }).items,
+    ).toHaveLength(2);
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url: A,
+            body: '**Verdict:** ✅ merge-ready\n\nVerified previous P1 issue in auth.ts is fixed.\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
+          },
+        ],
+      }).items,
+    ).toEqual([]);
+  });
+
+  it('Pass-2 adversarial audit hardening: URL punctuation boundary, shared active-defect cues, copula-less LGTM, scoped caveats, predicate/parenthesized anchor slicing, clean-report tables/fences, and header-aware/context-aware fidelity detection', () => {
+    const A =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
+    const B =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
+    const C =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r333333333';
+    const CLEAN = {
+      hasHostContext: true,
+      publishLane: true,
+      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      reviewThreadsText: rev(),
+    };
+    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`;
+
+    // Pass-2 A-C1: URL followed immediately by ASCII/CJK punctuation + [P1]/[P0]
+    for (const urlTag of [
+      'see https://github.com/o/r/pull/1#issuecomment-111111,[P1] auth bypass',
+      'see https://github.com/o/r/pull/1/files#r123456.[P1] auth bypass',
+      '参考 https://github.com/o/r/pull/1，[P0] 认证绕过',
+      '详见 https://x.test/docs。[P1] 认证绕过',
+      'see https://x.test/a;[P1] auth bypass',
+    ]) {
+      expect(extractBlockingFindings(urlTag).length, urlTag).toBeGreaterThan(0);
+    }
+
+    // Pass-2 A-C2 & A-m1/m2/m3: Previous findings active defects, plural defects/P0s/P1s, org-noun defect attacks
+    for (const active of [
+      '## Previous findings\n- [P0] R1-1: auth bypass fixed in comment, real exploit remains',
+      '## Previous findings\n- [P0] R1-1: the guard was fixed but the hole persists',
+      '## Previous findings\n- [P1] R1-2: overflow resolved on paper, binary unpatched',
+      '## Previous findings\n- [P1] R1-3: race addressed in docs, exploit outstanding',
+      'None of the P0s were fixed in this commit.',
+      '0 P1s fixed so far — still blocking merge.',
+      '2 P1s remain open.',
+      'This PR introduces critical section races.',
+      'P1 queue starvation blocks worker shutdown.',
+    ]) {
+      expect(extractBlockingFindings(active).length, active).toBeGreaterThan(0);
+    }
+
+    // Pass-2 A-M3 & A-m5: copula-less LGTM shorthands & parenthesized completed-fix fold summary
+    for (const benign of [
+      'All P0/P1 fixed, LGTM!',
+      'P1 fixed',
+      'All Critical resolved',
+      'All P1 blockers resolved',
+      'P1 issues resolved',
+      '0 open P1s.',
+    ]) {
+      expect(extractBlockingFindings(benign), benign).toHaveLength(0);
+    }
+    expect(
+      extractBlockingFindings(
+        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明（P0/P1 已修复）</summary>\n\n**[P1]** R1-1: `codec.ts` 丢失备注。\n\n</details>',
+      ),
+    ).toHaveLength(1);
+
+    // Pass-2 A-M2, M5, M6, M7, M8: scoped caveats, leading-label negation,
+    // intervening/parenthesized predicates, and bare-following list intros.
+    for (const validCaveat of [
+      `Verified ${A}. We did not test it on Windows.`,
+      `Verified ${A} (fixed). CI did not cover it in legacy mode.`,
+      `Verified ${A}. We did not check it under root.`,
+    ]) {
+      expect(
+        reportMentionsReviewFinding(validCaveat, A, 1, 1),
+        validCaveat,
+      ).toBe(true);
+    }
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}. Finding 1 of 2. We did not test it on Windows.`,
+        A,
+        1,
+        2,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Not verified: [A](${A}) and [B](${B})`,
+        A,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Not verified: [A](${A}) and [B](${B})`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified [A](${A}) — did not verify [B](${B})`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified [A](${A}) and [B](${B}) (did not verify [C](${C}))`,
+        C,
+        1,
+        1,
+        { knownUrls: [A, B, C] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Did not verify [A](${A}) / verified [B](${B})`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Did not verify [A](${A}) — verified [B](${B})`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `We did not verify the following:\n- ${A}`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(`Not covered this round:\n- ${A}`, A, 1, 1),
+    ).toBe(false);
+
+    // Pass-2 A-M4 & A-M9: clean-report exemption refuses active-defect remains,
+    // prose P1: defects, active blocking tables, and fenced fake Verdict headers.
+    for (const spoofed of [
+      'Verdict: merge-ready\n\n- [P0] Auth bypass: fixed typo in comment, real exploit remains\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\nWe found a P1: auth bypass in the parser.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\n| ID | Severity | Detail |\n| --- | --- | --- |\n| 1 | P0 | auth bypass |\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      '```\nVerdict: merge-ready\n```\n\nWe found a P1: auth bypass in the parser.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+    ]) {
+      expect(
+        extractBlockingReviewItems({
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [
+            { author: 'maint', association: 'MEMBER', url: A, body: spoofed },
+          ],
+        }).items,
+        spoofed.slice(0, 50),
+      ).toHaveLength(1);
+    }
+
+    // Pass-2 B-M1, B-M2, B-M3: context-aware inline-code stripping, column-header-aware
+    // table denial, and expanded honest denial verbs / parenthesized denials.
+    for (const bypass of [
+      `${CLEAN_REPORT}\n\nPerformed \`extract-repack\` on rootfs.ext4.\n`,
+      `${CLEAN_REPORT}\n\nWe used the \`extract-repack\` protocol to derive the image.\n`,
+      `${CLEAN_REPORT}\n\n| Transform | Fidelity loss |\n| --- | --- |\n| extract-repack | No |\n`,
+      `${CLEAN_REPORT}\n\n| Transform | Regressions |\n| --- | --- |\n| extract-repack | None |\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: bypass }),
+          evidence: ['01.png'],
+        }).errors.length,
+        bypass,
+      ).toBeGreaterThan(0);
+    }
+    for (const honest of [
+      `${CLEAN_REPORT}\n\nWe inspected the image with debugfs. We did not create any mkfs.ext4 image.\n`,
+      `${CLEAN_REPORT}\n\ndebugfs was used for inspection only; no image was built with mkfs.ext4.\n`,
+      `${CLEAN_REPORT}\n\nNo transform (extract-repack) was used.\n`,
+      `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | No |\n`,
+      `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: honest }),
+          evidence: ['01.png'],
+        }).errors,
+        honest,
+      ).toEqual([]);
+    }
+
+    // Pass-3 hardening: mid-line clean-report defect, attributive resolved/fixed
+    // adjective, contrastive `, but ... still works`, PR/report non-caveat,
+    // table sibling-command/affirmation preservation, bare/CJK contrastive
+    // clause splitting, backticked denial, and closed doc-edit verb allowlist.
+    for (const spoofed3 of [
+      'Verdict: merge-ready\n\nWe found a P1 in the auth flow.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\nP1: The resolved configuration leaks memory.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\nP1: The fixed buffer overflows.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+    ]) {
+      expect(
+        extractBlockingReviewItems({
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [
+            { author: 'maint', association: 'MEMBER', url: A, body: spoofed3 },
+          ],
+        }).items,
+        spoofed3.slice(0, 60),
+      ).toHaveLength(1);
+    }
+    expect(
+      extractBlockingFindings(
+        'All P1 issues are resolved, but the exploit still works.',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('P1 fixed, but the crash persists.'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        'All P1 issues are resolved, but there are 2 P2 suggestions.',
+      ),
+    ).toHaveLength(0);
+    expect(
+      reportMentionsReviewFinding(
+        `Ref ${A}. We did not verify it against the PR.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Ref ${A}. We did not verify it in the report.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(false);
+    for (const fidelityBypass3 of [
+      `${CLEAN_REPORT}\n\n| Transform | Status | Notes |\n| --- | --- | --- |\n| extract-repack | N/A | ran debugfs + mkfs.ext4 -d |\n`,
+      `${CLEAN_REPORT}\n\n| Step | Used | Status |\n| --- | --- | --- |\n| extract-repack | Yes | N/A |\n`,
+      `${CLEAN_REPORT}\n\nNo extract-repack was used but we ran debugfs + mkfs.ext4 -d.\n`,
+      `${CLEAN_REPORT}\n\nAlthough mkfs.ext4 -d was not used directly, we ran extract-repack via debugfs.\n`,
+      `${CLEAN_REPORT}\n\n未执行 extract-repack，但我们运行了 debugfs 与 mkfs.ext4 -d。\n`,
+      `${CLEAN_REPORT}\n\nThe \`extract-repack\` option was exercised against the guest disk.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: fidelityBypass3 }),
+          evidence: ['01.png'],
+        }).errors.length,
+        fidelityBypass3,
+      ).toBeGreaterThan(0);
+    }
+    for (const fidelityHonest3 of [
+      `${CLEAN_REPORT}\n\n| Step | \`Used\` |\n| --- | --- |\n| extract-repack | No |\n`,
+      `${CLEAN_REPORT}\n\nWe do not use \`extract-repack\`; the schema field stays.\n`,
+      `${CLEAN_REPORT}\n\nRemoved the \`extract-repack\` option from the docs.\n`,
+      `${CLEAN_REPORT}\n\nVerified directly without extract-repack.\n`,
+      `${CLEAN_REPORT}\n\nVerified directly without \`extract-repack\`.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: fidelityHonest3 }),
+          evidence: ['01.png'],
+        }).errors,
+        fidelityHonest3,
+      ).toEqual([]);
+    }
+
+    // Pass-4 hardening: comma-coordinated negation, `without verifying`, closed
+    // platform-caveat allowlist, in-place `without <toolB>` stripping,
+    // concessive `Although` / `然而`, table sibling tool co-occurrence, CJK
+    // missing-fix without `\b`, singular passive `No P1 was fixed`, `, while`,
+    // plural `Blockers`, table escaped backticks, and compound clean-report lines.
+    expect(
+      reportMentionsReviewFinding(`We did not verify ${A}, ${B}.`, B, 1, 1, {
+        knownUrls: [A, B],
+      }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(`Not verified: ${A}, ${B}.`, B, 1, 1, {
+        knownUrls: [A, B],
+      }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} without verifying ${B}.`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    for (const blanket of [
+      `Ref ${A}. We did not verify it in the current round.`,
+      `Ref ${A}. We did not verify it against PR #18609.`,
+      `Ref ${A}. We did not verify it in full.`,
+      `Ref ${A}. It was skipped.`,
+      `未验证：\n- ${A}`,
+    ]) {
+      expect(reportMentionsReviewFinding(blanket, A, 1, 1), blanket).toBe(
+        false,
+      );
+    }
+    for (const blocker4 of [
+      '没有 P1 修复落地。',
+      'No P1 was fixed in this commit.',
+      'All P1 issues are fixed, while the exploit still works.',
+      'All P1 issues are fixed, but the server crashes on startup.',
+      'All P1 issues are fixed, but auth.ts still crashes.',
+      'see https://x.test/a,P1: auth bypass',
+      'see https://x.test/a;P1: auth bypass',
+      'We found 2 Blockers in auth.ts.',
+      '| Desc | Severity | Status |\n| --- | --- | --- |\n| bug | \\`[P1]\\` | open |',
+    ]) {
+      expect(
+        extractBlockingFindings(blocker4).length,
+        blocker4,
+      ).toBeGreaterThan(0);
+    }
+    for (const spoofed4 of [
+      '**Verdict:** ✅ merge-ready\n\n- [P1] R2-1: verified fixed, and [P0] auth bypass drops sessions.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      '**Verdict:** ✅ merge-ready\n\n- [P1] R2-1: R1-1 was fixed, but R2-1 leaks tokens in auth.ts.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed; R2-1 leaks tokens.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed but R2-1 leaks tokens.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed. R2-1 leaks tokens in auth.ts.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+      'Verdict: merge-ready\n\n### Blocking issues\n- auth bypass in login.ts\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+    ]) {
+      expect(
+        extractBlockingReviewItems({
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [
+            { author: 'maint', association: 'MEMBER', url: A, body: spoofed4 },
+          ],
+        }).items.length,
+        spoofed4.slice(0, 60),
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url: A,
+            body: 'Verdict: merge-ready\n\n### Blocking issues\n\nNone at this time.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+          },
+        ],
+      }).items,
+    ).toEqual([]);
+    expect(
+      extractBlockingFindings('所有 P1 已修复，但服务器启动崩溃。'),
+    ).toHaveLength(1);
+    for (const fidelityBypass4 of [
+      `${CLEAN_REPORT}\n\nPerformed extract-repack without mke2fs.\n`,
+      `${CLEAN_REPORT}\n\nPerformed extract-repack with no mke2fs.\n`,
+      `${CLEAN_REPORT}\n\nRan debugfs rdump and mkfs.ext4 -d (not mke2fs).\n`,
+      `${CLEAN_REPORT}\n\nRan debugfs -w and mkfs.ext4 -d without rdump.\n`,
+      `${CLEAN_REPORT}\n\nAlthough no extract-repack was declared, debugfs rdump and mkfs.ext4 -d were run.\n`,
+      `${CLEAN_REPORT}\n\n本轮未执行 extract-repack，然而我们运行了 debugfs 与 mkfs.ext4 -d。\n`,
+      `${CLEAN_REPORT}\n\n| Check | Status | Tooling |\n| --- | --- | --- |\n| rootfs | N/A | debugfs rdump + mkfs.ext4 |\n`,
+      `${CLEAN_REPORT}\n\n| Transform | Status | Notes |\n| --- | --- | --- |\n| extract-repack | N/A | verified extract-repack output |\n`,
+      `${CLEAN_REPORT}\n\nVerified the \`extract-repack\` label on the updated fixture image.\n`,
+    ]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN,
+          files: files({ report: fidelityBypass4 }),
+          evidence: ['01.png'],
+        }).errors.length,
+        fidelityBypass4,
+      ).toBeGreaterThan(0);
+    }
+
+    // ReDoS / O(N) guard: deeply nested blockquote prefixes and long repeated
+    // severity lines must complete in linear time (never exponential hang).
+    const t0 = performance.now();
+    expect(
+      extractBlockingFindings(`${'> '.repeat(200)}${'a'.repeat(5000)}`),
+    ).toEqual([]);
+    expect(extractBlockingFindings('P1, '.repeat(2500))).toHaveLength(1);
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 });

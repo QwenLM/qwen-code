@@ -7,7 +7,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { isEntryPoint } from './entry-point.js';
 
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -185,21 +184,49 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
   return { ctxSha, reviewSha256 };
 }
 
+// Only refusal lines that genuinely arise when a PR gains new review items or
+// crosses the 100-item GraphQL window AFTER the round started. Security
+// violations (e.g. PR-writable review-threads.json), malformed assertions,
+// missing report citations for already-recorded reviewCoverage entries, and
+// invalid no-defect-claimed dismissals stay classified as check-refused.
+const REVIEW_COVERAGE_ERROR_RE =
+  /^ {2}error (?:merge-ready omits (?:open|resolved) blocking |merge-ready (?:is not allowed when --review-threads snapshot is truncated|requires \{ kind: "(?:issueComments|reviews)", detail \} in assertions\.json notCovered for the detected window truncation:))/;
+
+function checkLogOnlyReviewErrors(checkLogPath) {
+  if (typeof checkLogPath !== 'string' || checkLogPath.trim() === '') {
+    return false;
+  }
+  const text = readFileSync(checkLogPath, 'utf8');
+  const errorLines = text
+    .split('\n')
+    .filter((line) => line.startsWith('  error '));
+  return (
+    errorLines.length > 0 &&
+    errorLines.every((line) => REVIEW_COVERAGE_ERROR_RE.test(line))
+  );
+}
+
 // A round is judged against a snapshot fetched at publish time. When the PR
 // gained review items after the round started, its artifacts are consistent and
 // the review state moved — a distinct reason, not "artifacts fail the check".
-export function reviewStateAdvanced(roundDir, liveShaPath) {
+// Trust ONLY the host-recorded 64-hex SHA (never a PR-writable artifact file)
+// and require checkLogPath to exist with every error line matching a new-review
+// or window-truncation refusal.
+export function reviewStateAdvanced(
+  _roundDir,
+  liveShaPath,
+  { recordedSha = '', checkLogPath = '' } = {},
+) {
   try {
-    const recorded = JSON.parse(
-      readFileSync(join(roundDir, 'context.json'), 'utf8'),
-    );
+    const startSha =
+      typeof recordedSha === 'string' &&
+      /^[0-9a-f]{64}$/.test(recordedSha.trim())
+        ? recordedSha.trim()
+        : '';
+    if (startSha === '') return false;
     const live = readFileSync(liveShaPath, 'utf8').trim();
-    return (
-      typeof recorded?.reviewSha256 === 'string' &&
-      recorded.reviewSha256 !== '' &&
-      live !== '' &&
-      recorded.reviewSha256 !== live
-    );
+    if (!/^[0-9a-f]{64}$/.test(live) || startSha === live) return false;
+    return checkLogOnlyReviewErrors(checkLogPath);
   } catch {
     return false;
   }
@@ -208,7 +235,12 @@ export function reviewStateAdvanced(roundDir, liveShaPath) {
 if (isEntryPoint(import.meta.url, process.argv[1])) {
   if (process.argv[2] === '--advanced') {
     process.stdout.write(
-      reviewStateAdvanced(process.argv[3], process.argv[4]) ? 'yes' : 'no',
+      reviewStateAdvanced(process.argv[3], process.argv[4], {
+        checkLogPath: process.argv[5] ?? '',
+        recordedSha: process.argv[6] ?? '',
+      })
+        ? 'yes'
+        : 'no',
     );
     process.exit(0);
   }

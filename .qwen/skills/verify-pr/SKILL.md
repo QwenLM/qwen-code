@@ -573,8 +573,10 @@ guard snapshots are never mounted into the container.
 
    prepare resolves the tree from its cwd, so the trusted copy runs with
    `cwd=<pr-clone>` and still verifies that this tree is the PR head. The
-   artifact directory's `context.json` carries only the four coordinates; the
-   round reads the full gh snapshot (title, body, author, commits) from
+   artifact directory's `context.json` carries six fields — the four
+   coordinates (`repo`, `pr`, `baseRefOid`, `headRefOid`) plus the validated
+   `trustClassification` and `reviewSha256`; the round reads the full gh
+   snapshot (title, body, author, commits) from
    `$QWEN_VERIFY_CONTEXT`, prepare's review snapshot lands beside it as
    `review-threads.json` (absent when its fetch failed, as in CI), and the
    newest substantive verify comment lands
@@ -1918,27 +1920,31 @@ secondary claims. Budget by value:
      leaving both the symlink and newly injected `opt/poc/init` owned by the
      build user instead of `14001:14002` and `0:0`.
 
-   Set `"transform": "extract-repack"` in `assertions.json` when using this
-   protocol; prose mentioning a transform does not switch on the checker.
-   Values are trimmed, lowercased and have `_` normalized to `-`;
-   `extract-repack` and `full-differential-oracle` are the only accepted kinds.
-   Empty, non-string, or unknown values refuse the round. When the report claims
-   extract-repack or there are `fidelityAxes`, omitting this field also refuses:
-   a legacy artifact must not silently opt out. If no such claim is made, the
-   field remains optional. Each of the five axes carries
-   `{ axis, measured: true, logicalBytes }`
-   where the count is from the actual fixture measurement, and is positive
-   for every axis. `sparse-layout`
-   additionally carries `{ sparse: true, sparseBytes }`: these must be positive
-   and smaller than `logicalBytes` (for example 64 / 1936), measured on the
-   fixture itself. A zero-hole input, `sparse: false`, another volume's
-   sparseness, or a raw count of regular files does not satisfy that axis.
-   When the diff instead has the source-anchored full differential oracle
-   described above, use `"transform": "full-differential-oracle"` rather than
-   claiming extract-repack results. A container-only run still needs a
-   per-axis `{ kind: "root-only", axis, detail }` disclosure in `notCovered`;
-   it does not waive the sparse axis or replace an input protocol that requires
-   non-root execution.
+   Set `"transform": "extract-repack"` (or `"full-differential-oracle"`) in
+   `assertions.json` when using this protocol, or `"transform": "none"` when
+   explicitly confirming no image/filesystem derivation ran. Values are
+   trimmed, lowercased and have `_` normalized to `-`; `none`,
+   `extract-repack`, and `full-differential-oracle` are the only accepted
+   kinds. Empty, non-string, or unknown values refuse the round. When the
+   report affirmatively describes extract-repack or image derivation
+   (`extract-repack`, `debugfs`/`e2fsprogs` + `mkfs`/`rdump`/`reassemble`) or
+   carries `fidelityAxes`, omitting `transform` or declaring `"none"` refuses;
+   an honest denial such as `"No extract-repack was performed"` in _Not
+   covered_ does not trigger the gate. Both `"extract-repack"` and
+   `"full-differential-oracle"` require `assertions.json` `fidelityAxes` to
+   measure all five exact checker axis identifiers — `file-type`,
+   `inode-topology`, `metadata`, `content`, and `sparse-layout` — each with
+   `{ axis, measured: true, logicalBytes }` where `logicalBytes > 0` comes from
+   the actual fixture measurement. `sparse-layout` additionally carries
+   `{ sparse: true, sparseBytes }`: positive and smaller than `logicalBytes`
+   (for example 64 / 1936), measured on the fixture itself. A non-array
+   `fidelityAxes`, a zero-hole input, `sparse: false`, another volume's
+   sparseness, or a raw count of regular files fails closed. A root-only
+   container run (`uid: 0`) still needs a per-axis
+   `{ kind: "root-only", axis, detail }` disclosure in `notCovered` naming a
+   non-sparse axis from that same identifier list; it does not waive
+   `sparse-layout` or replace an input protocol that requires non-root
+   execution.
 
 2. **One or two wire-oracle harnesses** on the changed surface.
 3. **Targeted gates**: tests/typecheck of the affected workspace(s) only.

@@ -123,15 +123,225 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
   `${LINE_PREFIX_SOURCE}${EMPHASIS_OPEN_SOURCE}(?:\\[|【)\\s*${SEVERITY_WORD}\\s*(?:\\]|】)(?!\\()`,
   'iu',
 );
-// A mid-line bracketed tag is a label too, UNLESS the clause negates it:
-// `Approved — no [P1] issues remaining` reports the ABSENCE of blockers, while
-// a tag after an inline code span on the same line still names one.
+// A mid-line severity token is blocking UNLESS the clause right before it
+// negates it (`no [P1]`, `not a P1`, `without P1`) or it states a terminal
+// zero count (`Critical (0)`, `P1: 0`, `0 open P1s`). Never exempt missing-fix
+// or zero-fixed statements (`No P1 fix landed`, `0 P1 bugs resolved`).
 const NEGATED_TAG_CUE_RE =
-  /(?:\b(?:no|none|zero|without|neither|nor|cannot)\b|\bnot\b|\b\w+n['\u2019]t\b|没有|无任何|无|不存在|未见)\s*(?:\*\*|__|\*|_)?\s*(?:(?:any|more|further|remaining|left|open)\s+)*$/i;
+  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有|无任何|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking)\s+)*$/iu;
+const VISIBLE_BLOCKING_SEVERITY_RE =
+  /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])/giu;
+const ZERO_BEFORE_SEVERITY_RE =
+  /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real)\s+)*$/i;
+const MISSING_OR_ZERO_FIX_AFTER_RE =
+  /^\s*(?:(?:\*\*|__|`|\]|】|\)|）|<\/(?:b|strong|em|i)>)\s*)*(?:(?:fix|fixes|patch|patches|remediation|resolution|mitigation)\b|修复|解决|(?:(?:issues?|bugs?|defects?|findings?|items?|blockers?|vulnerabilit(?:y|ies)|regressions?)\s+)?(?:have\s+been\s+|has\s+been\s+|were\s+|was\s+|are\s+|is\s+|got\s+)?(?:fixed|resolved|addressed|landed|closed)\b)/i;
+const ZERO_AFTER_SEVERITY_RE =
+  /^\s*(?:(?:\*\*|__|`|\]|】|\)|）|<\/(?:b|strong|em|i)>)\s*)*(?:(?:\s*(?:issues?|findings?|items?|bugs?|blockers?))?\s*[:：=—–-]\s*(?:(?:\*\*|__|`|<(?:b|strong|em|i)>)\s*)*(?:0|none|n\/a|无)(?:(?:\*\*|__|`|<\/(?:b|strong|em|i)>)\s*)*(?=$|[.,;。，；、)\]）】]|\s*(?:open|remaining|blocking|issues?|findings?|items?|blockers?)?(?:\s*[.,;。，；、)\]）】]|\s*$))|\(\s*0\s*\)|（\s*0\s*）)/i;
+const ZERO_SUMMARY_BEFORE_PAREN_RE =
+  /(?:\b(?:0|zero|no)\s+(?:(?:open|new|remaining|blocking|unresolved|active)\s+)*(?:issues?|findings?|items?|bugs?|blockers?)|(?:0|无)\s*(?:个|条|项)?\s*(?:未解决|开放|阻塞)?(?:问题|发现|项))\s*$/i;
+const CRITICAL_COMPOUND_NOUN_RE =
+  /^\s+(?:path|paths|section|sections|mass|region|regions|value|values|step|steps|part|parts|role|roles|check|checks|invariant|invariants)\b(?!\s+(?:bugs?|issues?|defects?|errors?|failures?|crash(?:es)?|leaks?|lock\s+leaks?|corruptions?|deadlocks?|races?|bypass(?:es|ed)?|flaws?|vulnerabilit(?:y|ies)|regressions?|traversals?)\b)/i;
+const P0_P1_ORG_NOUN_RE =
+  /^\s+(?:teams?|on-?call|rotation|sla|tier|bucket|queue|category|label|tag|rubric)\b(?!\s*(?:[:：]|(?:starvation|injection|bypass(?:es|ed)?|leaks?|overflows?|crash(?:es)?|errors?|failures?|corruptions?|deadlocks?|bugs?|issues?|flaws?|races?)\b))/i;
+// Shared active/unpatched defect cue used across completed-fix confirmations,
+// Previous findings list filtering, and clean-verify-report exemptions so a
+// "fixed typo in comment, real exploit remains" item never washes out a P0/P1.
+const ACTIVE_DEFECT_CUE_SOURCE = String.raw`\b(?:still|open|reopen\w*|unfixed|unresolved|unpatched|outstanding|remains?|persists?|exploitable|present|broken|fail\w*|not\s+(?:fixed|resolved|addressed))\b|(?<!not[- ])\breproduc\w*\b|仍|漏洞仍在|仍存在|未打补丁|仍可利用|未修复|未解决|重开`;
+const ACTIVE_DEFECT_RE = new RegExp(ACTIVE_DEFECT_CUE_SOURCE, 'i');
+const COMPLETED_FIX_NEGATION_OR_OPEN_RE = new RegExp(
+  String.raw`\b(?:0|zero|no|none|not|never|neither|nor|without|remaining|left|yet|crash\w*|leak\w*|missing)\b|(?:未|没有|并未|尚未|依然|还是|继续|失败|崩溃|遗漏|缺少)|${ACTIVE_DEFECT_CUE_SOURCE}`,
+  'i',
+);
+const COMPLETED_FIX_CONFIRMATION_RE =
+  /\b(?:thanks\s+for\s+fixing|(?:have|has)\s+(?:all\s+)?been\s+(?:fixed|resolved|addressed|closed)|(?:are|were|is)\s+(?:all\s+)?(?:fixed|resolved|addressed|closed)|verified\s+(?:the\s+|that\s+the\s+|all\s+)?(?:P0(?:\s*\/\s*P1)?|P1|Critical|Blocker)s?\s+(?:fix|fixes|patch|remediation|resolution)|confirmed\s+(?:the\s+)?(?:P0(?:\s*\/\s*P1)?|P1|Critical|Blocker)s?\s+(?:fix|fixes|patch)\s+works)\b|(?:^|[\s,(（—–-])(?:all\s+)?(?:P0(?:\s*\/\s*P1)?|P1|Critical|Blockers?)s?(?:\s+(?:issues?|findings?|items?|bugs?|blockers?))?\s+(?:fixed|resolved|addressed|closed)\b|(?:已修复|均已修复|全部修复|已经修复|已解决|均已解决|已在[^。；;\n]{0,20}(?:修复|解决))/i;
+
+function unwrapLeadingFormatting(prefix) {
+  let out = prefix;
+  for (;;) {
+    const next = out.replace(
+      /(?:\*\*|__|[*_]|\[|【|\(|（|<\/?(?:b|strong|em|i)>)\s*$/gi,
+      '',
+    );
+    if (next === out) return out;
+    out = next;
+  }
+}
+
+function isNegatedBlockingMention(before, after) {
+  if (MISSING_OR_ZERO_FIX_AFTER_RE.test(after)) return false;
+  const unwrapped = unwrapLeadingFormatting(before);
+  return (
+    NEGATED_TAG_CUE_RE.test(before) ||
+    NEGATED_TAG_CUE_RE.test(unwrapped) ||
+    ZERO_BEFORE_SEVERITY_RE.test(before) ||
+    ZERO_BEFORE_SEVERITY_RE.test(unwrapped)
+  );
+}
+
+function stripUrlsForSeverityScan(line) {
+  // Replace only the URL destination inside Markdown links `[text](https://...)`
+  // (preserving any optional title and the link brackets) and bare URLs
+  // stopping before brackets/quotes/commas/semicolons/CJK punctuation and
+  // trimming trailing ASCII punctuation so `https://x.test/docs，[P1]`,
+  // `https://x.test/a,[P1]`, or `https://x.test/a,P1: bug` never swallows an
+  // adjacent blocking tag.
+  return line
+    .replace(/(\]\(\s*)https?:\/\/[^)\s]+/gi, '$1url')
+    .replace(
+      /https?:\/\/[^\s<>()[\]"',;\u3000-\u303f\uff00-\uffef]+/gi,
+      (match) => {
+        const trailing = /[.:!?]+$/.exec(match)?.[0] ?? '';
+        return ` ${trailing}`;
+      },
+    );
+}
+
+const CLAUSE_SPLIT_RE =
+  /(?:[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)|[,，]\s*(?:(?:but|however|while|yet|still)\b|但|但是|不过|然而|仍))/gi;
+
+function computeClauseBreaks(text) {
+  const breaks = [];
+  for (const m of text.matchAll(CLAUSE_SPLIT_RE)) {
+    breaks.push({ start: m.index, end: m.index + m[0].length });
+  }
+  return breaks;
+}
+
+function localClauseAroundIndex(text, index, breaks) {
+  // Binary search the precomputed break list in O(log B) so lines with
+  // thousands of severity tokens stay O(N) instead of O(N^2).
+  let lo = 0;
+  let hi = breaks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (breaks[mid].start < index) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const start = lo > 0 ? breaks[lo - 1].end : 0;
+  const end = lo < breaks.length ? breaks[lo].start : text.length;
+  return { clause: text.slice(start, end), end };
+}
+
+function findUnexemptedBlockingSeverityMatches(
+  line,
+  { limit = Infinity } = {},
+) {
+  const sanitized = stripUrlsForSeverityScan(line);
+  const matches = [];
+  const re = new RegExp(VISIBLE_BLOCKING_SEVERITY_RE.source, 'giu');
+  let clauseBreaks = null;
+  for (const m of sanitized.matchAll(re)) {
+    const before = sanitized.slice(0, m.index);
+    const after = sanitized.slice(m.index + m[0].length);
+    // Mid-sentence Markdown link `[P1](url)` without a following colon/dash
+    // references external documentation; line/list-leading `[P1](url) bug` or
+    // `[P0](url): bug` stays blocking.
+    const isMarkdownLink =
+      /(?:\[|【)\s*$/.test(before) && /^\s*(?:\]|】)\(/.test(after);
+    if (isMarkdownLink) {
+      const beforeLink = before.replace(/(?:\[|【)\s*$/, '');
+      const afterLink = after.replace(/^\s*(?:\]|】)\([^)]*\)/, '');
+      const startsLineOrList =
+        /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\[[ xX]\]\s+)?(?:\*\*|__|[*_]|<(?:b|strong|em|i)>)*\s*$/i.test(
+          beforeLink,
+        );
+      const introducesDefect =
+        /^\s*(?:\*\*|__|[*_]|<\/(?:b|strong|em|i)>)*\s*[:：—–-]/i.test(
+          afterLink,
+        );
+      if (!startsLineOrList && !introducesDefect) {
+        continue;
+      }
+    }
+    if (isNegatedBlockingMention(before, after)) {
+      continue;
+    }
+    if (ZERO_AFTER_SEVERITY_RE.test(after)) {
+      continue;
+    }
+    // Parenthesized zero-count summary (`0 open issues (P0/P1)`, `No remaining
+    // blocking issues (P0/P1/Critical)`).
+    const parenOpen = Math.max(
+      before.lastIndexOf('('),
+      before.lastIndexOf('（'),
+    );
+    if (
+      parenOpen !== -1 &&
+      !/[)）]/.test(before.slice(parenOpen + 1)) &&
+      /[)）]/.test(after) &&
+      ZERO_SUMMARY_BEFORE_PAREN_RE.test(before.slice(0, parenOpen))
+    ) {
+      continue;
+    }
+    const unformatted =
+      !/(?:\*\*|__|[*_]|\[|【|\(|（|<\/?(?:b|strong|em|i)>)\s*$/i.test(before);
+    if (
+      /^critical$/i.test(m[0]) &&
+      unformatted &&
+      (/\bnon\s+$/i.test(before) || CRITICAL_COMPOUND_NOUN_RE.test(after))
+    ) {
+      continue;
+    }
+    if (/^p[01]$/i.test(m[0]) && unformatted && P0_P1_ORG_NOUN_RE.test(after)) {
+      continue;
+    }
+    // Bare dotted heading with no defect statement (`### P1.`).
+    if (/^\s*(?:>\s*)*#{1,6}\s+$/.test(before) && /^\.\s*$/.test(after)) {
+      continue;
+    }
+    // Completed-fix / approval confirmation clause (`All P1 issues are
+    // resolved, LGTM!`, `All P0/P1 fixed`, `中文说明（P0/P1 已修复）`) with no
+    // negation/open/repro cue. Also verify no trailing contrastive clause in
+    // the same sentence (`..., but the exploit still works`) carries an active
+    // defect cue.
+    const inParenCompletedFix = unformatted || /(?:[(（])\s*$/.test(before);
+    if (inParenCompletedFix) {
+      if (clauseBreaks === null) clauseBreaks = computeClauseBreaks(sanitized);
+      const { clause, end: clauseEnd } = localClauseAroundIndex(
+        sanitized,
+        m.index,
+        clauseBreaks,
+      );
+      const restOfLine = sanitized.slice(clauseEnd);
+      const sentenceEndIdx = restOfLine.search(
+        /[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)/,
+      );
+      const trailingSameSentence =
+        sentenceEndIdx === -1
+          ? restOfLine
+          : restOfLine.slice(0, sentenceEndIdx);
+      const trailingHasContrastiveActiveDefect =
+        /^\s*[,，]\s*(?:(?:but|however|while|yet|still|though)\b|但|但是|不过|然而|仍)/i.test(
+          trailingSameSentence,
+        ) &&
+        (ACTIVE_DEFECT_RE.test(trailingSameSentence) ||
+          /\b(?:crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|bypass(?:es|ed|ing)?|deadlocks?|drops?\s+\w+|regressions?)\b|崩溃|泄漏|绕过|丢失|损坏|死锁/i.test(
+            trailingSameSentence,
+          ));
+      if (
+        !COMPLETED_FIX_NEGATION_OR_OPEN_RE.test(clause) &&
+        COMPLETED_FIX_CONFIRMATION_RE.test(clause) &&
+        !trailingHasContrastiveActiveDefect
+      ) {
+        continue;
+      }
+    }
+    matches.push(m);
+    if (matches.length >= limit) break;
+  }
+  return matches;
+}
+
 function hasUnnegatedInlineBlockingTag(line) {
+  const sanitized = stripUrlsForSeverityScan(line);
   const re = new RegExp(BRACKET_BLOCKING_TAG_RE.source, 'giu');
-  for (const m of line.matchAll(re)) {
-    if (!NEGATED_TAG_CUE_RE.test(line.slice(0, m.index))) return true;
+  for (const m of sanitized.matchAll(re)) {
+    const before = sanitized.slice(0, m.index);
+    const after = sanitized.slice(m.index + m[0].length);
+    if (!isNegatedBlockingMention(before, after)) return true;
   }
   return false;
 }
@@ -153,13 +363,13 @@ const LIST_P0_P1_TAG_RE = new RegExp(
   'iu',
 );
 const TRANSLATION_SUMMARY_RE =
-  /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
+  /^\s*<summary>\s*(?:中文说明|中文摘要|中文译文|中文|Chinese(?:\s+(?:summary|translation))?)(?:\s*(?:[—–\-:：].*|[（(][^）)]*[）)]))?\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
   `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)))`,
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
-  `${String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers|Blocking)(?:\s+(?:issues?|findings?|items?))?(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$`}|${String.raw`^\s*(?:>\s*)*(?:#{1,6}\s+)?(?:阻塞|缺陷|严重|关键)(?:问题|项|发现|缺陷|清单)\s*[:：]?\s*$`}`,
+  `${String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers|Blocking)(?:\s+(?:issues?|findings?|items?))?(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：.]?\s*$`}|${String.raw`^\s*(?:>\s*)*(?:#{1,6}\s+)?(?:阻塞|缺陷|严重|关键)(?:问题|项|发现|缺陷|清单)\s*[:：]?\s*$`}`,
   'iu',
 );
 const EMPTY_BLOCKING_PARAGRAPH_RE =
@@ -247,7 +457,22 @@ const NUMERIC_OR_ZERO_COUNT_CELL_RE = /^(?:\d+|none|n\/a|无|-|—)?$/i;
 const LIST_ITEM_RE = /^(\s*(?:>\s*)*)(?:[-*+]\s+|\d+[.)]\s+)/;
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const REVIEW_ANCHOR_TOKEN_RE =
-  /(?:issuecomment-|discussion_r|pullrequestreview-)\d+/g;
+  /(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?:\/(?:files|changes|commits\/[0-9a-f]{7,40})(?:\?[^)#\s]*)?#r|(?<![\w/])#r)\d{6,}(?!\d)/g;
+const THEMATIC_BREAK_LINE_RE =
+  /^\s*(?:>\s*)*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them|this|that|those|these)\b)`;
+const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|include|quote|report|discuss|list|audit|inspect)`;
+const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|skipped|ignores?|ignored|excludes?|excluded|leaves?\s+out|left\s+out)`;
+const NEGATED_CITATION_ACTIVE_RE = new RegExp(
+  String.raw`(?:(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|testing|including)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)?(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  'i',
+);
+const NEGATED_CITATION_PASSIVE_RE = new RegExp(
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:is|was|were|are|remains?)\s+(?:not\s+(?:restated|cited|mentioned|referenced|covered|addressed|verified|checked|tested|included)|unmentioned|uncited|unaddressed|unverified|omitted|skipped|ignored|excluded|left\s+out)\b|[:：—–-]\s*(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned)|unverified|omitted|skipped|ignored|excluded)\b|(?:未|没有|并未)(?:验证|核验|覆盖|处理|提及|复述|引用|检查)|(?:已|被)(?:跳过|忽略|略过))`,
+  'i',
+);
+const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
+  /^(?:\*\*|__|`)?(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated)|unverified|omitted|skipped|ignored|excluded|left\s+out|未验证|未核验|未覆盖|未处理|跳过|已跳过|被忽略|忽略)(?:\*\*|__|`)?(?:\s*[.,!。]?|\s*\([^)]*\))$/i;
 const PASTED_CHECKER_ERROR_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
 // Project-wide test/build/lint commands without a specific file target: kept in
@@ -573,14 +798,14 @@ function gateRecordErrors(gateText, { publishLane = false } = {}) {
     if (!Array.isArray(gate.signals) || gate.signals.length === 0) {
       return ['boundary-gate.json records no isolation signals'];
     }
-    if (
-      gate.uid !== undefined &&
-      (!Number.isInteger(gate.uid) ||
-        gate.uid < 0 ||
-        gate.uid > Number.MAX_SAFE_INTEGER)
-    ) {
-      return ['boundary-gate.json uid must be a non-negative integer'];
-    }
+  }
+  if (
+    gate.uid !== undefined &&
+    (!Number.isInteger(gate.uid) ||
+      gate.uid < 0 ||
+      gate.uid > Number.MAX_SAFE_INTEGER)
+  ) {
+    return ['boundary-gate.json uid must be a non-negative integer'];
   }
   return [];
 }
@@ -1933,37 +2158,18 @@ function splitMarkdownTableRow(line) {
   if (!stripped.includes('|')) return null;
   const cells = [];
   let current = '';
-  let inBackticks = 0;
   for (let i = 0; i < stripped.length; i++) {
     const ch = stripped[i];
-    // CommonMark backslash escape: `\` before any ASCII punctuation yields that
-    // literal character. Honouring only `\|` let an escaped backtick (`\``) open
-    // a code span that swallowed the rest of the row and collapsed its cells.
-    if (
-      ch === '\\' &&
-      inBackticks === 0 &&
-      i + 1 < stripped.length &&
-      /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(stripped[i + 1])
-    ) {
-      current += stripped[i + 1];
+    // GFM §4.10: pipe delimiters split cells BEFORE inline code spans are
+    // parsed inside each cell; only `\|` escapes a pipe. Leave other backslash
+    // escapes such as `\`` intact so downstream inline-code stripping still
+    // treats `\`[P1]\`` as literal backticks rather than a hidden code span.
+    if (ch === '\\' && i + 1 < stripped.length && stripped[i + 1] === '|') {
+      current += '|';
       i++;
       continue;
     }
-    if (ch === '`') {
-      let tickLen = 0;
-      while (i + tickLen < stripped.length && stripped[i + tickLen] === '`') {
-        tickLen++;
-      }
-      if (inBackticks === 0) {
-        inBackticks = tickLen;
-      } else if (inBackticks === tickLen) {
-        inBackticks = 0;
-      }
-      current += '`'.repeat(tickLen);
-      i += tickLen - 1;
-      continue;
-    }
-    if (ch === '|' && inBackticks === 0) {
+    if (ch === '|') {
       cells.push(current.trim());
       current = '';
       continue;
@@ -2002,6 +2208,7 @@ function normalizeTableCellToken(cell) {
       .replace(/^__(.*)__$/, '$1')
       .replace(/^\*(.*)\*$/, '$1')
       .replace(/^_(.*)_$/, '$1')
+      .replace(/^\\`(.*)\\`$/, '$1')
       .replace(/^`(.*)`$/, '$1')
       .replace(/^\[(.*)\]$/, '$1')
       .replace(/^【(.*)】$/, '$1')
@@ -2037,6 +2244,8 @@ function scanMarkdownVisibility(body) {
   // 'block-end' | 'blank' | 'indented-code' | 'paragraph' | 'list'
   let prevLineKind = 'block-end';
   let listContentCol = 0;
+  let listItemIndent = null;
+  let fenceListContentCol = null;
   let prevQuoted = false;
 
   const hasNonFencedInlineCloser = (startLine, startCol) => {
@@ -2102,16 +2311,19 @@ function scanMarkdownVisibility(body) {
       fenceChar = null;
       fenceLen = 0;
       fenceQuoted = false;
+      fenceListIndent = null;
+      fenceListContentCol = null;
     }
 
     const curQuoted = /^\s*>/.test(line);
     if (prevQuoted && !curQuoted) {
       listContentCol = 0;
+      listItemIndent = null;
       if (prevLineKind === 'list') prevLineKind = 'block-end';
     }
     // CommonMark §5.1: each `>` blockquote marker consumes at most one optional
     // space, preserving any further indentation (e.g. `>     code` -> 4 spaces).
-    const unquotedLine = line.replace(/^(?: {0,3}> ?)+/, '');
+    const unquotedLine = line.replace(/^ {0,3}>(?: {0,4}>)* ?/, '');
     const unquotedLeading = /^([ \t]*)/.exec(unquotedLine)?.[1] ?? '';
     const unquotedIndent = lineIndentWidth(unquotedLeading);
     const isUnquotedBlank = unquotedLine.trim() === '';
@@ -2136,16 +2348,27 @@ function scanMarkdownVisibility(body) {
       continue;
     }
 
-    // A fence opened as a list item's first child ends when a sibling item at
-    // the same (or shallower) indent starts: `- ``` ` must not hide the rest of
-    // the list, which is how a following `- P0: …` blocker disappeared.
+    // CommonMark §5.2: a fence opened inside a list item (either as its first
+    // child `- ``` ` or indented inside its body) ends when the list item ends
+    // — at a sibling/shallower list item or any non-blank line dedented below
+    // the list item's content column — so an unclosed fence inside one item
+    // cannot swallow a subsequent blocker.
     if (fenceChar !== null && fenceListIndent !== null && !inInlineComment) {
       const sibling = LIST_ITEM_RE.exec(line);
-      if (sibling && lineIndentWidth(sibling[1]) <= fenceListIndent) {
+      const siblingCloses =
+        sibling && lineIndentWidth(sibling[1]) <= fenceListIndent;
+      const dedentCloses =
+        !isUnquotedBlank &&
+        fenceListContentCol !== null &&
+        unquotedIndent < fenceListContentCol;
+      if (siblingCloses || dedentCloses) {
         fenceChar = null;
         fenceLen = 0;
         fenceQuoted = false;
         fenceListIndent = null;
+        fenceListContentCol = null;
+        listContentCol = 0;
+        listItemIndent = null;
         prevLineKind = 'block-end';
       }
     }
@@ -2155,10 +2378,11 @@ function scanMarkdownVisibility(body) {
       // the active container content column (never at 4+ spaces after a
       // paragraph, which renders as paragraph text), or as the first child of
       // a list item (`- ``` `).
-      const directFence = /^((?: {0,3}> ?)*)([ \t]*)(`{3,}|~{3,})/.exec(line);
+      const directFence =
+        /^((?: {0,3}>(?: {0,4}>)* ?)?)([ \t]*)(`{3,}|~{3,})/.exec(line);
       const listFirstChildFence =
         fenceChar === null
-          ? /^((?: {0,3}> ?)*)([ \t]*(?:[-*+]\s+|\d+[.)]\s+))(`{3,}|~{3,})/.exec(
+          ? /^((?: {0,3}>(?: {0,4}>)* ?)?)([ \t]*(?:[-*+]\s+|\d+[.)]\s+))(`{3,}|~{3,})/.exec(
               line,
             )
           : null;
@@ -2179,18 +2403,25 @@ function scanMarkdownVisibility(body) {
           if (allowedOpenIndent && (marker[0] !== '`' || !rest.includes('`'))) {
             if (isListFence) {
               listContentCol = fenceCol;
-            } else if (
-              (prevLineKind === 'blank' || prevLineKind === 'block-end') &&
-              unquotedIndent < listContentCol
-            ) {
+              listItemIndent = lineIndentWidth(
+                /^([ \t]*)/.exec(fenceMatch[2])?.[1] ?? '',
+              );
+            } else if (unquotedIndent < listContentCol) {
               listContentCol = 0;
+              listItemIndent = null;
             }
             fenceChar = marker[0];
             fenceLen = marker.length;
             fenceQuoted = prefix.includes('>');
-            fenceListIndent = isListFence
-              ? lineIndentWidth(/^([ \t]*)/.exec(fenceMatch[2])?.[1] ?? '')
+            const insideListItem =
+              isListFence ||
+              (listContentCol > 0 && unquotedIndent >= listContentCol);
+            fenceListIndent = insideListItem
+              ? isListFence
+                ? lineIndentWidth(/^([ \t]*)/.exec(fenceMatch[2])?.[1] ?? '')
+                : (listItemIndent ?? 0)
               : null;
+            fenceListContentCol = insideListItem ? listContentCol : null;
             lines.push(line);
             fenced.push(true);
             prevQuoted = curQuoted;
@@ -2202,10 +2433,16 @@ function scanMarkdownVisibility(body) {
           rest.trim() === '' &&
           unquotedIndent <= listContentCol + 3
         ) {
+          const wasListFence = fenceListIndent !== null;
           fenceChar = null;
           fenceLen = 0;
           fenceQuoted = false;
           fenceListIndent = null;
+          fenceListContentCol = null;
+          if (!wasListFence) {
+            listContentCol = 0;
+            listItemIndent = null;
+          }
           lines.push(line);
           fenced.push(true);
           prevLineKind = 'block-end';
@@ -2294,7 +2531,7 @@ function scanMarkdownVisibility(body) {
     fenced.push(false);
 
     // Update CommonMark block & active list-content-column tracking.
-    const visUnquoted = rebuilt.replace(/^(?: {0,3}> ?)+/, '');
+    const visUnquoted = rebuilt.replace(/^ {0,3}>(?: {0,4}>)* ?/, '');
     if (visUnquoted.trim() === '') {
       prevLineKind = 'blank';
     } else {
@@ -2306,6 +2543,7 @@ function scanMarkdownVisibility(body) {
       );
       if (listMarkerMatch) {
         const markerIndent = lineIndentWidth(listMarkerMatch[1]);
+        listItemIndent = markerIndent;
         listContentCol = markerIndent + listMarkerMatch[2].length;
         prevLineKind = 'list';
       } else if (
@@ -2314,6 +2552,7 @@ function scanMarkdownVisibility(body) {
         )
       ) {
         listContentCol = 0;
+        listItemIndent = null;
         prevLineKind = 'block-end';
       } else {
         if (
@@ -2321,6 +2560,7 @@ function scanMarkdownVisibility(body) {
           visIndent < listContentCol
         ) {
           listContentCol = 0;
+          listItemIndent = null;
         }
         prevLineKind = 'paragraph';
       }
@@ -2411,7 +2651,17 @@ function splitTranslationDetailsBlocks(lines, fenced) {
   const translationFoldIds = [];
   let foldSerial = 0;
   const translationSourceIdx = [];
+  const afterCloseBodyByIdx = new Map();
   let inTranslationDepth = 0;
+
+  const isPureTranslationSummary = (summaryLine) => {
+    if (!TRANSLATION_SUMMARY_RE.test(summaryLine)) return false;
+    const inner = summaryLine
+      .replace(/^\s*<summary>/i, '')
+      .replace(/<\/summary>\s*$/i, '')
+      .trim();
+    return !isStandaloneBlockingLine(inner);
+  };
 
   const hasClosingDetails = (fromIndex) => {
     let depth = 1;
@@ -2441,31 +2691,48 @@ function splitTranslationDetailsBlocks(lines, fenced) {
       continue;
     }
     const unquoted = line.replace(/^\s*(?:>\s*)+/, '');
+    const quotePrefix = (line.match(/^\s*(?:>\s*)+/) ?? [''])[0];
     if (inTranslationDepth === 0) {
       foldSerial += 1;
       const inlineDetails =
         /^\s*<details\b[^>]*>\s*(<summary>[\s\S]*?<\/summary>)([\s\S]*)$/i.exec(
           unquoted,
         );
-      if (inlineDetails && TRANSLATION_SUMMARY_RE.test(inlineDetails[1])) {
+      if (inlineDetails && isPureTranslationSummary(inlineDetails[1])) {
         const restAfterSummary = inlineDetails[2];
         const { opens, closes } = countDetailsTagDelta(restAfterSummary);
         const netAfterLine = 1 + opens - closes;
         if (netAfterLine <= 0) {
-          const inner = restAfterSummary.replace(/<\/details>\s*$/i, '');
-          if (inner.trim() !== '') {
-            translationLines.push(inner);
+          const lastClose = restAfterSummary
+            .toLowerCase()
+            .lastIndexOf('</details>');
+          const beforeClose =
+            lastClose >= 0
+              ? restAfterSummary.slice(0, lastClose)
+              : restAfterSummary;
+          const afterClose =
+            lastClose >= 0
+              ? restAfterSummary.slice(lastClose + '</details>'.length)
+              : '';
+          if (beforeClose.trim() !== '') {
+            translationLines.push(`${quotePrefix}${beforeClose}`);
             translationSectionStates.push(false);
             translationSourceIdx.push(i);
             translationFoldIds.push(foldSerial);
             translationFenced.push(false);
+          }
+          if (afterClose.trim() !== '') {
+            const trailing = `${quotePrefix}${afterClose}`;
+            mainLines.push(trailing);
+            mainFenced.push(false);
+            afterCloseBodyByIdx.set(i, trailing);
           }
           continue;
         }
         if (hasClosingDetails(i + 1)) {
           inTranslationDepth = netAfterLine;
           if (restAfterSummary.trim() !== '') {
-            translationLines.push(restAfterSummary);
+            translationLines.push(`${quotePrefix}${restAfterSummary}`);
             translationSectionStates.push(false);
             translationSourceIdx.push(i);
             translationFoldIds.push(foldSerial);
@@ -2490,7 +2757,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
         if (
           nextIdx < lines.length &&
           !fenced[nextIdx] &&
-          TRANSLATION_SUMMARY_RE.test(nextUnquoted) &&
+          isPureTranslationSummary(nextUnquoted) &&
           hasClosingDetails(nextIdx + 1)
         ) {
           inTranslationDepth = 1;
@@ -2511,15 +2778,17 @@ function splitTranslationDetailsBlocks(lines, fenced) {
             ? unquoted.slice(lastClose + '</details>'.length)
             : '';
         if (beforeClose.trim() !== '') {
-          translationLines.push(beforeClose);
+          translationLines.push(`${quotePrefix}${beforeClose}`);
           translationSectionStates.push(false);
           translationSourceIdx.push(i);
           translationFoldIds.push(foldSerial);
           translationFenced.push(false);
         }
         if (afterClose.trim() !== '') {
-          mainLines.push(afterClose);
+          const trailing = `${quotePrefix}${afterClose}`;
+          mainLines.push(trailing);
           mainFenced.push(false);
+          afterCloseBodyByIdx.set(i, trailing);
         }
         continue;
       }
@@ -2539,6 +2808,9 @@ function splitTranslationDetailsBlocks(lines, fenced) {
   for (const idx of translationSourceIdx) {
     // Keep the quote prefix: dropping `>` would read as leaving the blockquote.
     bodyOnly[idx] = (lines[idx].match(/^\s*(?:>\s*)+/) ?? [''])[0];
+  }
+  for (const [idx, trailing] of afterCloseBodyByIdx) {
+    bodyOnly[idx] = trailing;
   }
   const bodyStates = historySectionStates(bodyOnly, fenced);
   for (let k = 0; k < translationSectionStates.length; k++) {
@@ -2636,7 +2908,8 @@ function isStandaloneBlockingLine(rawLine) {
       hasUnnegatedInlineBlockingTag(stripped) ||
       SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
       LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
-      LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine))
+      LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) ||
+      findUnexemptedBlockingSeverityMatches(stripped, { limit: 1 }).length > 0)
   );
 }
 
@@ -3657,8 +3930,12 @@ function extractBlockingFindingsFromSection(
       // If a bare tag line (`  - P1:`, `  P0:`) has a deeper continuation
       // body (`    R2-2: ...`) rather than a list, fall through to step 3 so
       // its continuation body is collected instead of emitting an empty tag.
+      // A bare dotted heading (`### P1.`) with no list/table/body beneath it
+      // carries no defect statement and is skipped.
       if (!hasDeeperContinuationLine(lines, fenced, i, startsMarkdownTableAt)) {
-        findings.push(buildFindingRecord(line));
+        if (!/^\s*(?:>\s*)*#{1,6}\s+(?:P0|P1)\.\s*$/i.test(stripped)) {
+          findings.push(buildFindingRecord(line));
+        }
         continue;
       }
     }
@@ -3666,6 +3943,17 @@ function extractBlockingFindingsFromSection(
     // 3. Inline / bulleted / numbered / heading blocking line.
     if (isStandaloneBlockingLine(line)) {
       const isList = LIST_ITEM_RE.test(line);
+      const isPreviousFixedItem = (itemText) => {
+        if (!inPreviousFindingSection) return false;
+        const cleanItem = normalizeFullwidthSeverity(
+          stripInlineCodeSpans(itemText),
+        );
+        const hasTerminalDisposition =
+          /\b(?:fixed|resolved|verified|addressed|not[- ]reproduced|superseded|declined[- ]with[- ]rationale)\b|已修复|已解决|未复现|已被取代|已取代/i.test(
+            cleanItem,
+          );
+        return hasTerminalDisposition && !ACTIVE_DEFECT_RE.test(cleanItem);
+      };
       // One item per blocking tag on the line: `- [P1] A. [P1] B.` states two
       // blockers, and a single record would let one citation cover both.
       const tagCount = Math.max(
@@ -3684,15 +3972,18 @@ function extractBlockingFindingsFromSection(
         const { itemLines, endIdx } = collectIndentedContinuationLines(i, {
           isList,
         });
-        for (let k = 0; k < tagCount; k++) {
-          findings.push(
-            buildFindingRecord(itemLines.join('\n'), {
-              excerptLine: formatMultiLineExcerpt(itemLines),
-            }),
-          );
+        const joined = itemLines.join('\n');
+        if (!isPreviousFixedItem(joined)) {
+          for (let k = 0; k < tagCount; k++) {
+            findings.push(
+              buildFindingRecord(joined, {
+                excerptLine: formatMultiLineExcerpt(itemLines),
+              }),
+            );
+          }
         }
         i = endIdx - 1;
-      } else {
+      } else if (!isPreviousFixedItem(normalizedLine)) {
         for (let k = 0; k < tagCount; k++) {
           findings.push(buildFindingRecord(normalizedLine));
         }
@@ -3786,7 +4077,7 @@ function stripLeadingSeverity(text) {
     .replace(/^\[[ xX]\]\s+/, '')
     .trim();
   rest = rest.replace(LEADING_DECORATION_PREFIX_RE, '').trim();
-  rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
+  rest = rest.replace(/^(?:\*\*|__|[*_]|<(?:b|strong|em|i)>)+/i, '').trim();
   rest = rest
     .replace(
       /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:\[|【)?\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)?(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blockers?)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*(?:$|[（(]))))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
@@ -3986,17 +4277,60 @@ function currentStatement(text, { allowEmpty = false } = {}) {
   return { text: finalText, id: null };
 }
 
+const NON_IDENTITY_PROSE_TOKENS = new Set([
+  'e.g',
+  'i.e',
+  'etc',
+  'etc.',
+  'vs',
+  'vs.',
+  'node.js',
+  'next.js',
+  'react.js',
+  'vue.js',
+  'nuxt.js',
+  'true/false',
+  'yes/no',
+  'and/or',
+  'on/off',
+  'read/write',
+  'input/output',
+  'base/head',
+  'en/zh',
+  'p0/p1',
+  'p1/p2',
+  'p2/p3',
+  'uid/gid',
+  'merge-ready',
+  'fail-closed',
+  'fail-open',
+  'utf-8',
+  'non-blocking',
+  'read-only',
+  'end-to-end',
+  'in-place',
+]);
+
 function isPairingToken(tok) {
-  if (!tok || GENERIC_SEVERITY_TOKENS.has(tok)) return false;
+  if (!tok) return false;
+  const norm = tok.toLowerCase();
+  if (GENERIC_SEVERITY_TOKENS.has(norm)) return false;
+  if (NON_IDENTITY_PROSE_TOKENS.has(norm)) return false;
+  if (/^p[0-9]\s*\/\s*p[0-9]$/.test(norm)) return false;
   // Bare non-blocking severities (`P2`..`P9`) and bare round labels (`R1`,
   // `R2`) never identify a specific defect and must not pair unrelated items.
-  if (/^p[2-9]$/.test(tok) || /^r\d+$/.test(tok)) return false;
-  if (/^\d+$/.test(tok) || /^#\d+$/.test(tok)) return false;
+  if (/^p[2-9]$/.test(norm) || /^r\d+$/.test(norm)) return false;
+  if (/^\d+$/.test(norm) || /^#\d+$/.test(norm)) return false;
+  // Version numbers (`v0.29`, `v0.29.1`, `v0.29.0-rc1`, `22.12`) are
+  // environment metadata, not defect identities.
+  if (/^v?\d+(?:\.\d+)+(?:-[0-9a-z.-]+)?$/.test(norm)) return false;
   // A bare commit OID identifies a revision, not a defect: two findings that
   // only share the commit an earlier item was fixed in are still distinct.
-  if (/^[0-9a-f]{7,40}$/.test(tok)) return false;
-  if (tok.includes('://') || tok.includes('/pull/')) return false;
-  if (/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/.test(tok)) {
+  if (/^[0-9a-f]{7,40}$/.test(norm)) return false;
+  if (norm.includes('://') || norm.includes('/pull/')) return false;
+  if (
+    /(?:issuecomment-|discussion_r|pullrequestreview-)\d+|^#r\d{6,}$/.test(norm)
+  ) {
     return false;
   }
   return true;
@@ -4136,7 +4470,11 @@ function collectFindingIdentity(rawText, tableMeta) {
   // not a finding identity, and never pairs.
   return {
     leadingFindingId: canonical ?? null,
-    pairingFindingId: canonical ?? claims.explicit ?? null,
+    pairingFindingId:
+      canonical ??
+      (claims.explicit && isPairingToken(claims.explicit)
+        ? claims.explicit
+        : null),
     identityClaims: claims,
     currentText,
     ledgerIds,
@@ -4177,7 +4515,10 @@ function buildFindingRecord(
   // findings. Only the finding's own leading identity participates in pairing.
   const withoutUrls = currentText
     .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
+    .replace(
+      /(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)/gi,
+      ' ',
+    )
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
 
   const tokens = new Set();
@@ -4226,6 +4567,7 @@ function buildFindingRecord(
     fileTokens,
     ledgerIds,
     leadingFindingId,
+    pairingFindingId,
     identityClaims,
     descriptionCells,
   };
@@ -4435,15 +4777,19 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
         if (!severitiesCompatible(m, t)) continue;
         if (!rowsHaveBilingualDescriptionEvidence(m, t)) continue;
         if (findingsExplicitlyConflict(m, t)) continue;
-        // Positional pairing needs positive evidence on BOTH sides. When one
-        // side names technical tokens and the other names none, the token-less
-        // item is an independent prose blocker, not this item's translation.
-        if (m.tokens.size > 0 !== t.tokens.size > 0) continue;
-        if (
+        // Positional pairing needs positive identity evidence on BOTH sides —
+        // either a shared valid pairing finding ID or a shared token (such as a
+        // broken command in an equal-length mirror). Bare row ordinals, round
+        // labels, versions, or commit SHAs never collapse unrelated rows.
+        const sharesFindingId =
+          typeof m.pairingFindingId === 'string' &&
+          isPairingToken(m.pairingFindingId) &&
+          m.pairingFindingId === t.pairingFindingId;
+        const sharesToken =
           m.tokens.size > 0 &&
           t.tokens.size > 0 &&
-          tokenOverlapCount(m.tokens, t.tokens) === 0
-        ) {
+          tokenOverlapCount(m.tokens, t.tokens) > 0;
+        if (!sharesFindingId && !sharesToken) {
           continue;
         }
         matchedMain.add(mIdx);
@@ -4523,9 +4869,12 @@ function isIgnoredTopLevelReviewComment(comment) {
       : '';
   const isAutomation =
     /\[bot\]$/.test(author) ||
-    ['github-actions', 'qwen-code-review-bot', 'qwen-code-dev-bot'].includes(
-      author,
-    );
+    [
+      'github-actions',
+      'qwen-code-review-bot',
+      'qwen-code-dev-bot',
+      'qwen-code-ci-bot',
+    ].includes(author);
   const body =
     typeof comment?.body === 'string' ? normalizeNewlines(comment.body) : '';
   const rawLines = body.split('\n');
@@ -4555,28 +4904,164 @@ function isIgnoredTopLevelReviewComment(comment) {
     .filter((line) => line !== '');
   if (nonEmptyLines.length === 0) return true;
   const remainder = rawLines.slice(cursor).join('\n').trimStart();
-  const headlineParagraph = remainder.split(/\n\s*\n/)[0] ?? '';
   const lastLine = nonEmptyLines[nonEmptyLines.length - 1] ?? '';
   const isVerifyReport =
     FOOTER.test(lastLine) ||
     (CI_VERIFY_FOOTER.test(lastLine) && isAutomation) ||
     hasVerifyHeader;
   // Exempt ONLY clean merge-ready / passed-without-findings /verify-pr reports.
-  // Reports concluding findings, blocked, or inconclusive — including CI
-  // "passed with findings" reports — must stay in scope like any other
-  // maintainer comment.
+  // Inspect visible non-fenced, non-quoted lines across the FULL body (no
+  // 2000-char cap): fenced/blockquoted headers, emoji/later non-clean verdicts,
+  // blocking table rows, or open blocking defect lines outside Previous
+  // findings refuse the exemption.
   if (isVerifyReport) {
-    if (/\bVerdict:\s*merge-ready\b/.test(headlineParagraph)) {
-      return true;
+    const { lines: visLines, fenced: visFenced } =
+      scanMarkdownVisibility(remainder);
+    const { states: prevStates } = historySectionStates(visLines, visFenced);
+    const tableMask = computeGfmTableLineMask(visLines, visFenced);
+    const nonQuotedVisible = [];
+    const firstParagraphLines = [];
+    let startedParagraph = false;
+    for (let idx = 0; idx < visLines.length; idx++) {
+      if (visFenced[idx]) {
+        if (startedParagraph) break;
+        continue;
+      }
+      const ln = visLines[idx];
+      if (ln.trim() === '') {
+        if (startedParagraph) break;
+        continue;
+      }
+      startedParagraph = true;
+      if (!/^\s*>/.test(ln)) {
+        firstParagraphLines.push(stripInlineCodeSpans(ln));
+      }
     }
-    if (
-      /\*\*Sandboxed verification:\s*✅\s*passed\b/i.test(headlineParagraph) &&
-      !/passed with findings/i.test(headlineParagraph) &&
-      !/\bVerdict:\s*(?:findings|blocked|inconclusive)\b/.test(
-        remainder.slice(0, 2000),
-      )
-    ) {
-      return true;
+    for (let idx = 0; idx < visLines.length; idx++) {
+      if (visFenced[idx]) continue;
+      const ln = visLines[idx];
+      if (/^\s*>/.test(ln)) continue;
+      nonQuotedVisible.push({
+        idx,
+        line: ln,
+        stripped: normalizeFullwidthSeverity(stripInlineCodeSpans(ln)),
+        inPrevious: prevStates[idx],
+        inTable: tableMask[idx],
+      });
+    }
+    const headlineNonQuoted = firstParagraphLines.join('\n');
+    const cleanMergeReadyHeadline =
+      /(?:^|[^\w])(?:\*\*|__)?Verdict(?:\*\*|__)?\s*[:：](?:\*\*|__)?\s*(?:\*\*|__)?(?:✅\s*)?merge-ready(?:\*\*|__)?(?=$|[^\w-])/iu.test(
+        headlineNonQuoted,
+      );
+    const cleanCiPassedHeadline =
+      /\*\*Sandboxed verification:\s*✅\s*passed\b/i.test(headlineNonQuoted) &&
+      !/passed with findings/i.test(headlineNonQuoted);
+    if (cleanMergeReadyHeadline || cleanCiPassedHeadline) {
+      const hasNonCleanVerdict = nonQuotedVisible.some(({ stripped }) =>
+        /(?:^|[^\w])(?:\*\*|__)?Verdict(?:\*\*|__)?\s*[:：](?:\*\*|__)?\s*(?:\*\*|__)?(?:[^\w\s]\s*)*(?:findings|blocked|inconclusive)(?:\*\*|__)?(?=$|[^\w-])/iu.test(
+          stripped,
+        ),
+      );
+      // Require a grammatical predicate (`is fixed`, `verified not reproduced`,
+      // `: resolved`) rather than an attributive adjective before a noun (`The
+      // resolved configuration leaks memory`, `The fixed buffer overflows`).
+      // Never short-circuit a line that carries >= 2 unexempted severity tags
+      // or a contrastive/compound clause introducing another defect (`R1-1 was
+      // fixed, but R2-1 leaks tokens`, `verified fixed, and [P0] auth bypass`).
+      const hasCompoundFollowupClause = (stripped) =>
+        findUnexemptedBlockingSeverityMatches(stripped, { limit: 2 }).length >=
+          2 ||
+        /(?:[;；]|(?:(?<![A-Za-z]\.[A-Za-z])\.\s+|。)\S|(?:[,，]\s*|\s+)(?:(?:but|however|while|yet)\b|但|但是|不过|然而)|[,，]\s*and\s+(?:(?:also|still|now)\s+)?(?:(?:\[|【)?(?:P0|P1|Critical|Blocker)|R\d+-|F\d+))/i.test(
+          stripped,
+        );
+      const isResolvedOutcomeLine = (stripped) =>
+        !hasCompoundFollowupClause(stripped) &&
+        /(?:(?:^|[\s,(:：—–-])(?:(?:is|was|were|are|already|been|verified|confirmed|marked)\s+)+(?:not[- ]reproduced|fixed|resolved|addressed|superseded)\b|(?:[:：—–-]\s*)(?:verified\s+)?(?:not[- ]reproduced|fixed|resolved|addressed|superseded)\b|未复现|已修复|已解决)/i.test(
+          stripped,
+        ) &&
+        !ACTIVE_DEFECT_RE.test(stripped);
+      // Benign historical back-references in clean verify reports (`Checked
+      // [P1] earlier.`, `Quotes old [P1] finding for context.`).
+      const isBenignBackReferenceLine = (stripped) =>
+        !hasCompoundFollowupClause(stripped) &&
+        /^\s*(?:Checked|Quotes?|Quoted|Referencing|See)\s+(?:old|prior|previous|earlier)?\s*(?:\[|【)?(?:P0(?:\s*\/\s*P1)?|P1|Critical|Blocker)(?:\]|】)?/i.test(
+          stripped,
+        ) &&
+        !ACTIVE_DEFECT_RE.test(stripped);
+      const hasBlockingProseDefect = nonQuotedVisible.some(
+        ({ idx, line: ln, stripped, inPrevious, inTable }) => {
+          if (inPrevious || inTable || isZeroOrNoneBlockingLine(ln)) {
+            return false;
+          }
+          // A blocking section heading (`### Blocking issues`, `### 阻塞问题`)
+          // followed by non-empty real items refuses the clean-report exemption.
+          if (BLOCKING_SECTION_HEADING_RE.test(stripped)) {
+            let nextIdx = idx + 1;
+            while (
+              nextIdx < visLines.length &&
+              !visFenced[nextIdx] &&
+              isBlankOrQuoteBlank(visLines[nextIdx])
+            ) {
+              nextIdx++;
+            }
+            if (
+              nextIdx < visLines.length &&
+              !visFenced[nextIdx] &&
+              !/^\s*>/.test(visLines[nextIdx]) &&
+              !/^\s*#{1,6}\s+/.test(visLines[nextIdx]) &&
+              !NONE_ONLY_LINE_RE.test(visLines[nextIdx]) &&
+              !EMPTY_BLOCKING_PARAGRAPH_RE.test(visLines[nextIdx]) &&
+              !FOOTER.test(visLines[nextIdx].trim()) &&
+              !CI_VERIFY_FOOTER.test(visLines[nextIdx].trim())
+            ) {
+              return true;
+            }
+            return false;
+          }
+          if (
+            isResolvedOutcomeLine(stripped) ||
+            isBenignBackReferenceLine(stripped)
+          ) {
+            return false;
+          }
+          const norm = normalizeFullwidthSeverity(ln);
+          return (
+            LEADING_BACKTICK_BRACKET_TAG_RE.test(norm) ||
+            LEADING_FORMATTED_BLOCKING_TAG_RE.test(norm) ||
+            LIST_P0_P1_TAG_RE.test(norm) ||
+            LEADING_BRACKET_BLOCKING_TAG_RE.test(stripped) ||
+            SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
+            LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
+            LINE_LEADING_BLOCKING_TAG_RE.test(norm) ||
+            findUnexemptedBlockingSeverityMatches(stripped, { limit: 1 })
+              .length > 0
+          );
+        },
+      );
+      // Also detect active blocking table rows outside Previous findings.
+      let hasBlockingTableDefect = false;
+      for (let idx = 0; idx < visLines.length; idx++) {
+        if (!tableMask[idx] || visFenced[idx] || prevStates[idx]) continue;
+        let end = idx;
+        while (end + 1 < visLines.length && tableMask[end + 1]) end++;
+        const tableChunk = visLines
+          .slice(idx, end + 1)
+          .filter((l) => !/^\s*>/.test(l))
+          .join('\n');
+        if (extractBlockingFindings(tableChunk).length > 0) {
+          hasBlockingTableDefect = true;
+          break;
+        }
+        idx = end;
+      }
+      if (
+        !hasNonCleanVerdict &&
+        !hasBlockingProseDefect &&
+        !hasBlockingTableDefect
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -4697,6 +5182,15 @@ export function extractBlockingReviewItems(
     }
     return true;
   };
+  const requireBody = (entry, label) => {
+    if (typeof entry.body !== 'string') {
+      errors.push(
+        `--review-threads ${label} entry is missing required body string`,
+      );
+      return false;
+    }
+    return true;
+  };
 
   const standingChangeRequestUrls = new Set();
   for (const request of reviewData.changeRequests) {
@@ -4715,9 +5209,12 @@ export function extractBlockingReviewItems(
       knownUrls.add(requestUrl);
     }
     if (!requireAssociation(request, 'changeRequests')) continue;
+    if (!requireBody(request, 'changeRequests')) continue;
+    // Standing CHANGES_REQUESTED reviews are never exempted as top-level bot or
+    // clean-verify comments — quoting an old report inside a change request
+    // must not silence its blocking findings.
     if (
       MAINTAINER_ASSOCIATIONS.has(request.association) &&
-      !isIgnoredTopLevelReviewComment(request) &&
       extractBlockingFindings(request.body, { verifiedHead }).length > 0
     ) {
       if (requestUrl === '') {
@@ -4747,6 +5244,7 @@ export function extractBlockingReviewItems(
     const reviewUrl = typeof review.url === 'string' ? review.url.trim() : '';
     if (reviewUrl !== '') knownUrls.add(reviewUrl);
     if (!requireAssociation(review, 'reviewBodies')) continue;
+    if (!requireBody(review, 'reviewBodies')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(review.association)) continue;
     // A DISMISSED review is withdrawn by its author: keeping it as an open
     // blocking item would force the round to certify a finding the maintainer
@@ -4807,6 +5305,7 @@ export function extractBlockingReviewItems(
         typeof comment.review === 'string' ? comment.review.trim() : '';
       if (commentReviewUrl !== '') knownUrls.add(commentReviewUrl);
       if (!requireAssociation(comment, 'thread comment')) continue;
+      if (!requireBody(comment, 'thread comment')) continue;
       if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
       if (extractBlockingFindings(comment.body, { verifiedHead }).length === 0)
         continue;
@@ -4840,6 +5339,7 @@ export function extractBlockingReviewItems(
       typeof comment.url === 'string' ? comment.url.trim() : '';
     if (commentUrl !== '') knownUrls.add(commentUrl);
     if (!requireAssociation(comment, 'issueComments')) continue;
+    if (!requireBody(comment, 'issueComments')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
     if (isIgnoredTopLevelReviewComment(comment)) continue;
     if (extractBlockingFindings(comment.body, { verifiedHead }).length === 0)
@@ -4927,7 +5427,14 @@ function textMentionsReviewTokens(text, tokens) {
 
 function lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds = null) {
   const matches = line.match(REVIEW_ANCHOR_TOKEN_RE);
-  if (matches && matches.some((token) => token !== ownTokens.fragment)) {
+  if (
+    matches &&
+    matches.some((token) => {
+      if (token === ownTokens.fragment) return false;
+      const num = /(\d{6,})$/.exec(token)?.[1] ?? null;
+      return !ownTokens.digits || num !== ownTokens.digits;
+    })
+  ) {
     return true;
   }
   // Match bare numeric IDs ONLY against known review IDs from the snapshot (or
@@ -5027,8 +5534,12 @@ function splitTopLevelCommas(text) {
 
 // Match Markdown links `[label](review-url)` as ONE atomic span so finding
 // numbers inside a link label (`[finding 2](urlB)`) bind strictly to that link's
-// target URL rather than leaking to a preceding comment anchor.
-const STRUCTURAL_REVIEW_ANCHOR_SOURCE = String.raw`\[[^\]]*\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+\)|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?:issuecomment-|discussion_r|pullrequestreview-)\d+`;
+// target URL rather than leaking to a preceding comment anchor. Recognise every
+// GitHub review anchor spelling (`#issuecomment-`, `#discussion_r`,
+// `#pullrequestreview-`, `/files#r`, `/changes#r`, `/commits/<sha>#r`, optional
+// query strings, and standalone 6+-digit `#r<id>`).
+const GITHUB_PR_ANCHOR_URL_SOURCE = String.raw`https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:\/(?:files|changes|commits\/[0-9a-f]{7,40}))?(?:\?[^)#\s]*)?#(?:issuecomment-|discussion_r|pullrequestreview-|r)\d+`;
+const STRUCTURAL_REVIEW_ANCHOR_SOURCE = String.raw`\[[^\]]*\]\(${GITHUB_PR_ANCHOR_URL_SOURCE}\)|${GITHUB_PR_ANCHOR_URL_SOURCE}|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)`;
 
 function findReviewAnchorSpans(text, ownTokens, knownReviewIds = null) {
   const spans = [];
@@ -5122,6 +5633,37 @@ function splitTopLevelCommasPreservingAnchors(
   return grouped;
 }
 
+const CLAUSE_PREDICATE_LOOKAHEAD_SOURCE = String.raw`(?=(?:(?:we|this\s+(?:report|round)|the\s+(?:report|round)|it)\s+)?(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b)`;
+const COORDINATED_VERB_CONJUNCTION_RE = new RegExp(
+  String.raw`(?:\s+(?:and|but|however|while|whereas|yet)\s+|\s*(?:—|–)\s*|\s+\/\s+|\s+(?=without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)\b))${CLAUSE_PREDICATE_LOOKAHEAD_SOURCE}|(?:\s*[,，]\s*|\s*)(?:但|但是|不过|然而|而|并且|且)(?=(?:本轮|本报告|报告|我们)?(?:未|没有|并未|不|跳过|忽略|略过|已验证|已核验|确认))`,
+  'i',
+);
+const INTERVENING_PREDICATE_RE =
+  /\b(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b|(?:未|没有|并未|跳过|忽略|已验证|已核验|确认)/i;
+
+function splitParenthesizedAnchorClauses(segment, ownTokens, knownReviewIds) {
+  // Split parenthesized sub-clauses that contain BOTH a review anchor and an
+  // independent verb/negation (`Verified A and B (did not verify C)`) so the
+  // parenthesized predicate stays attached to its own anchor instead of being
+  // dropped or leaking to outer anchors.
+  const parts = [];
+  let last = 0;
+  for (const m of segment.matchAll(/\(([^()]*)\)|（([^（）]*)）/g)) {
+    const inner = m[1] ?? m[2] ?? '';
+    if (
+      hasAnyReviewAnchor(inner, ownTokens, knownReviewIds) &&
+      INTERVENING_PREDICATE_RE.test(inner)
+    ) {
+      if (m.index > last) parts.push(segment.slice(last, m.index));
+      parts.push(inner);
+      last = m.index + m[0].length;
+    }
+  }
+  if (last === 0) return [segment];
+  if (last < segment.length) parts.push(segment.slice(last));
+  return parts;
+}
+
 function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
   const spans = findReviewAnchorSpans(segment, ownTokens, knownReviewIds);
   const ownIndices = spans
@@ -5129,9 +5671,9 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
     .filter((idx) => idx !== -1);
   if (ownIndices.length === 0) return segment;
   const firstSpan = spans[0];
+  const leadPredicate = segment.slice(0, firstSpan.start);
   const findingsPrecedeAnchors =
-    extractReferencedFindingIntervals(segment.slice(0, firstSpan.start))
-      .length > 0;
+    extractReferencedFindingIntervals(leadPredicate).length > 0;
   const kept = [];
   for (const idx of ownIndices) {
     const own = spans[idx];
@@ -5145,12 +5687,11 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
     const prevOtherEnd = prevOtherIdx >= 0 ? spans[prevOtherIdx].end : 0;
     const nextOtherStart =
       nextOtherIdx < spans.length ? spans[nextOtherIdx].start : segment.length;
+    const betweenPrev = segment.slice(prevOtherEnd, own.start);
     // Direction is decided per anchor, not once for the whole segment: a phrase
     // ending in `of`/`见` right before THIS anchor binds to it, even when an
     // earlier anchor opened the sentence (`See [A](A) and findings 1 and 2 of [B](B)`).
-    const boundBackward = FINDINGS_PHRASE_BOUND_FORWARD_RE.test(
-      segment.slice(prevOtherEnd, own.start),
-    );
+    const boundBackward = FINDINGS_PHRASE_BOUND_FORWARD_RE.test(betweenPrev);
     if (findingsPrecedeAnchors || boundBackward) {
       kept.push(segment.slice(prevOtherEnd, own.end));
     } else {
@@ -5170,7 +5711,15 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
         }
         if (cut > 0) forward = forward.slice(0, cut);
       }
-      kept.push(forward);
+      // If the text between the previous foreign anchor and this anchor carries
+      // its own predicate (`— did not verify`, `/ verified`, `(did not verify `),
+      // use THAT local predicate instead of propagating the leading predicate
+      // from before the first anchor.
+      if (prevOtherIdx >= 0 && INTERVENING_PREDICATE_RE.test(betweenPrev)) {
+        kept.push(`${betweenPrev}${forward}`);
+      } else {
+        kept.push(leadPredicate ? `${leadPredicate}${forward}` : forward);
+      }
     }
   }
   return kept.join(' ');
@@ -5180,9 +5729,12 @@ function isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds = null) {
   if (!lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds)) {
     return line;
   }
-  const sentences = line.split(
-    /(?:[;；。!?！？]+|(?<![A-Za-z]\.[A-Za-z])\.(?=\s+))/,
-  );
+  const sentences = line
+    .split(/(?:[;；。！？]+|[!?](?=\s|$)|(?<![A-Za-z]\.[A-Za-z])\.(?=\s+))/)
+    .flatMap((s) =>
+      splitParenthesizedAnchorClauses(s, ownTokens, knownReviewIds),
+    )
+    .flatMap((s) => s.split(COORDINATED_VERB_CONJUNCTION_RE));
   const owned = [];
   for (const sentence of sentences) {
     if (!textMentionsReviewTokens(sentence, ownTokens)) continue;
@@ -5190,11 +5742,49 @@ function isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds = null) {
       owned.push(sentence);
       continue;
     }
-    const commaParts = splitTopLevelCommasPreservingAnchors(
+    const allCommaParts = splitTopLevelCommasPreservingAnchors(
       sentence,
       ownTokens,
       knownReviewIds,
-    ).filter((part) => textMentionsReviewTokens(part, ownTokens));
+    );
+    // Preserve a leading predicate before the first anchor in a comma-listed
+    // clause (`We did not verify A, B.`, `Not verified: A, B.`, `本轮未验证 A，B。`)
+    // when a subsequent comma item carries no predicate of its own.
+    const firstSentenceSpan = findReviewAnchorSpans(
+      sentence,
+      ownTokens,
+      knownReviewIds,
+    )[0];
+    const sentenceLeadPredicate =
+      firstSentenceSpan &&
+      extractReferencedFindingIntervals(
+        sentence.slice(0, firstSentenceSpan.start),
+      ).length === 0
+        ? sentence.slice(0, firstSentenceSpan.start)
+        : '';
+    const commaParts = allCommaParts
+      .map((part, partIdx) => {
+        if (
+          partIdx === 0 ||
+          !sentenceLeadPredicate ||
+          !textMentionsReviewTokens(part, ownTokens)
+        ) {
+          return part;
+        }
+        const firstPartSpan = findReviewAnchorSpans(
+          part,
+          ownTokens,
+          knownReviewIds,
+        )[0];
+        const beforeAnchor = firstPartSpan
+          ? part.slice(0, firstPartSpan.start)
+          : part;
+        if (INTERVENING_PREDICATE_RE.test(beforeAnchor)) {
+          return part;
+        }
+        return `${sentenceLeadPredicate}${part}`;
+      })
+      .filter((part) => textMentionsReviewTokens(part, ownTokens));
     const refined =
       commaParts.length > 0
         ? commaParts.map((part) =>
@@ -5227,6 +5817,31 @@ function computeGfmTableLineMask(lines, fenced) {
   return inTable;
 }
 
+function setextHeadingLevelAt(lines, idx, tableMask) {
+  if (idx < 0 || idx + 1 >= lines.length) return 0;
+  if (tableMask[idx] || tableMask[idx + 1]) return 0;
+  const unquoted = lines[idx].replace(/^\s*(?:>\s*)+/, '');
+  if (
+    unquoted.trim() === '' ||
+    unquoted.includes('|') ||
+    /^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/.test(unquoted)
+  ) {
+    return 0;
+  }
+  const nextUnquoted = lines[idx + 1].replace(/^\s*(?:>\s*)+/, '');
+  if (!/^\s*(?:=+|-+)\s*$/.test(nextUnquoted)) return 0;
+  const quoteDepth = (raw) =>
+    (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
+  if (quoteDepth(lines[idx]) !== quoteDepth(lines[idx + 1])) return 0;
+  return nextUnquoted.trim()[0] === '=' ? 1 : 2;
+}
+
+function isRealThematicBreakAt(lines, idx, tableMask) {
+  if (tableMask[idx]) return false;
+  if (!THEMATIC_BREAK_LINE_RE.test(lines[idx])) return false;
+  return setextHeadingLevelAt(lines, idx - 1, tableMask) === 0;
+}
+
 function scopedCitationBlockForLine(
   lines,
   idx,
@@ -5243,20 +5858,28 @@ function scopedCitationBlockForLine(
   if (lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds)) {
     return isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds);
   }
-  // 3. Markdown heading naming the comment (e.g. "### issuecomment-7231584332"):
+  // 3. Markdown heading (ATX or Setext) naming the comment:
   const headingMatch = /^\s*(#{1,6})\s+/.exec(line);
-  if (headingMatch) {
-    const level = headingMatch[1].length;
+  const setextLevel = headingMatch
+    ? 0
+    : setextHeadingLevelAt(lines, idx, tableMask);
+  if (headingMatch || setextLevel > 0) {
+    const level = headingMatch ? headingMatch[1].length : setextLevel;
     const block = [line];
-    for (let j = idx + 1; j < lines.length; j++) {
+    const startNext = setextLevel > 0 ? idx + 2 : idx + 1;
+    for (let j = startNext; j < lines.length; j++) {
       const next = lines[j];
       const nextHeading = /^\s*(#{1,6})\s+/.exec(next);
+      const nextSetext = nextHeading
+        ? 0
+        : setextHeadingLevelAt(lines, j, tableMask);
+      const nextLevel = nextHeading ? nextHeading[1].length : nextSetext;
       // A deeper heading normally stays inside the section, but one that
       // announces its OWN finding numbers opens a sibling finding section and
       // must close this one — otherwise `### Finding 1 of 2 — A` absorbs the
       // `#### Finding 2 of 2` below it and credits A with finding 2.
-      if (nextHeading) {
-        if (nextHeading[1].length <= level) break;
+      if (nextLevel > 0) {
+        if (nextLevel <= level) break;
         const nextClaimsNumbers =
           extractReferencedFindingIntervals(next).length > 0;
         const thisClaimsNumbers =
@@ -5268,6 +5891,9 @@ function scopedCitationBlockForLine(
         ) {
           break;
         }
+      }
+      if (isRealThematicBreakAt(lines, j, tableMask)) {
+        break;
       }
       if (lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)) break;
       block.push(next);
@@ -5283,7 +5909,10 @@ function scopedCitationBlockForLine(
         prev.trim() === '' ||
         /^\s*>\s*$/.test(prev) ||
         /^\s*#{1,6}\s+/.test(prev) ||
+        setextHeadingLevelAt(lines, start - 1, tableMask) > 0 ||
+        setextHeadingLevelAt(lines, start - 2, tableMask) > 0 ||
         tableMask[start - 1] ||
+        isRealThematicBreakAt(lines, start - 1, tableMask) ||
         lineMentionsOtherReviewAnchor(prev, ownTokens, knownReviewIds)
       ) {
         break;
@@ -5301,8 +5930,11 @@ function scopedCitationBlockForLine(
     const next = lines[end + 1];
     if (
       next.trim() === '' ||
+      /^\s*>\s*$/.test(next) ||
       /^\s*#{1,6}\s+/.test(next) ||
+      setextHeadingLevelAt(lines, end + 1, tableMask) > 0 ||
       tableMask[end + 1] ||
+      isRealThematicBreakAt(lines, end + 1, tableMask) ||
       lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)
     ) {
       break;
@@ -5332,6 +5964,12 @@ function scopedCitationBlockForLine(
       extractReferencedFindingIntervals(prev).length > 0
     ) {
       block.unshift(prev);
+    } else if (
+      setextHeadingLevelAt(lines, h - 1, tableMask) > 0 &&
+      !lineMentionsOtherReviewAnchor(lines[h - 1], ownTokens, knownReviewIds) &&
+      extractReferencedFindingIntervals(lines[h - 1]).length > 0
+    ) {
+      block.unshift(lines[h - 1]);
     }
     break;
   }
@@ -5366,6 +6004,8 @@ function scopedCitationBlockForLine(
         }
         if (
           /^\s*#{1,6}\s+/.test(cur) ||
+          setextHeadingLevelAt(lines, j, tableMask) > 0 ||
+          isRealThematicBreakAt(lines, j, tableMask) ||
           lineMentionsOtherReviewAnchor(cur, ownTokens, knownReviewIds)
         ) {
           break;
@@ -5378,6 +6018,64 @@ function scopedCitationBlockForLine(
   return block.join('\n');
 }
 
+function isNegatedCitationClause(clause) {
+  return (
+    NEGATED_CITATION_ACTIVE_RE.test(clause) ||
+    NEGATED_CITATION_PASSIVE_RE.test(clause)
+  );
+}
+
+function isNegatedCitationTableRow(line) {
+  const cells = splitMarkdownTableRow(line);
+  if (!cells || cells.length < 2) return false;
+  return cells.some((cell) =>
+    NEGATED_CITATION_TABLE_STATUS_CELL_RE.test(cell.trim()),
+  );
+}
+
+function listIntroNegatesBullet(lines, idx) {
+  if (!LIST_ITEM_RE.test(lines[idx])) return false;
+  let j = idx - 1;
+  while (j >= 0 && (lines[j].trim() === '' || LIST_ITEM_RE.test(lines[j]))) {
+    j--;
+  }
+  if (j < 0) return false;
+  const intro = lines[j].trim();
+  if (!/[:：]\s*$/.test(intro)) return false;
+  return (
+    isNegatedCitationClause(intro) ||
+    /^(?:(?:\*\*|__|#{1,6}\s+)*)(?:(?:not\s+(?:verified|covered|checked|tested|addressed|included)|unverified|omitted|skipped|ignored)\b|未验证|未核验|未覆盖|未处理)/i.test(
+      intro,
+    )
+  );
+}
+
+// Closed allowlist of genuine platform/OS/runtime/mode caveats (`on Windows`,
+// `in legacy mode`, `under root`, `on macOS`, `in CI`). Blanket scope phrases
+// (`in the current round`, `against PR #18609`, `in full`, `in our report`,
+// `for now`) never match and stay blanket-negated.
+const SCOPED_ENV_CAVEAT_RE =
+  /\b(?:on|in|under|for|with)\s+(?:(?:the|a|an)\s+)?(?:windows|macos|darwin|linux|ubuntu|debian|ios|android|safari|webkit|firefox|chrome|chromium|edge|arm64|x64|x86|amd64|root|non-root|uid\s*0|docker|podman|bwrap|microvm|vm|firecracker|vfkit|ci|legacy|strict|dark|light|headless|interactive|offline|sandbox(?:ed)?|container|host|local|remote|staging|prod(?:uction)?|mobile|desktop)\b(?:\s+(?:mode|ci|runner|lane|build|env(?:ironment)?|host|container|browsers?|tests?))?/i;
+
+function stripNegatedCitationClauses(block) {
+  const sentences = block.split(/(?<=[。；\n])|(?<=[.;])(?=\s)/);
+  // If a follow-up sentence in the same block explicitly negates `it`/`them`/
+  // `this`/`that` (or bare `本轮未验证`) without narrowing to a specific finding
+  // index OR a platform/mode/environment caveat (`Ref #issuecomment-111. We did
+  // not verify it in this round.`), the entire citation block is negated.
+  const hasBlanketPronounNegation = sentences.some(
+    (part) =>
+      extractReferencedFindingIntervals(part).length === 0 &&
+      !SCOPED_ENV_CAVEAT_RE.test(part) &&
+      /(?:\b(?:it|them|this|that|these|those)\b|(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核))/i.test(
+        part,
+      ) &&
+      isNegatedCitationClause(part),
+  );
+  if (hasBlanketPronounNegation) return '';
+  return sentences.filter((part) => !isNegatedCitationClause(part)).join('');
+}
+
 export function reportMentionsReviewFinding(
   reportText,
   url,
@@ -5387,21 +6085,57 @@ export function reportMentionsReviewFinding(
 ) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
   const { lines, fenced } = scanMarkdownVisibility(reportText);
-  // Ignore pasted checker diagnostic lines everywhere — including inside fenced
-  // or indented code blocks where pasted logs usually sit — so echoing a gate
-  // failure message cannot satisfy the citation check.
-  const filteredLines = lines.map((line) =>
-    PASTED_CHECKER_ERROR_LINE_RE.test(line) ? '' : line,
+  // Ignore fenced/indented code blocks and pasted checker diagnostic lines so
+  // code examples or echoed gate errors can never satisfy the citation check.
+  const filteredLines = lines.map((line, idx) =>
+    fenced[idx] || PASTED_CHECKER_ERROR_LINE_RE.test(line) ? '' : line,
   );
   const visible = filteredLines.join('\n');
   const tokens = reviewUrlTokens(url);
   if (!textMentionsReviewTokens(visible, tokens)) return false;
-  if (findingCount <= 1) return true;
 
   const knownReviewIds = buildKnownReviewIdSet(knownUrls);
   const tableMask = computeGfmTableLineMask(filteredLines, fenced);
+  if (findingCount <= 1) {
+    for (let i = 0; i < filteredLines.length; i++) {
+      if (!textMentionsReviewTokens(filteredLines[i], tokens)) continue;
+      if (tableMask[i] && isNegatedCitationTableRow(filteredLines[i])) {
+        continue;
+      }
+      if (listIntroNegatesBullet(filteredLines, i)) continue;
+      const clause = isolateClauseForReviewAnchor(
+        filteredLines[i],
+        tokens,
+        knownReviewIds,
+      );
+      if (
+        !textMentionsReviewTokens(stripNegatedCitationClauses(clause), tokens)
+      ) {
+        continue;
+      }
+      // Also check follow-up sentences in the same non-table paragraph that
+      // negate `it`/`this`/`that` without introducing another review anchor.
+      if (!tableMask[i]) {
+        const block = scopedCitationBlockForLine(
+          filteredLines,
+          i,
+          tokens,
+          tableMask,
+          knownReviewIds,
+        );
+        if (stripNegatedCitationClauses(block) === '') continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   for (let i = 0; i < filteredLines.length; i++) {
     if (!textMentionsReviewTokens(filteredLines[i], tokens)) continue;
+    if (tableMask[i] && isNegatedCitationTableRow(filteredLines[i])) {
+      continue;
+    }
+    if (listIntroNegatesBullet(filteredLines, i)) continue;
     const block = scopedCitationBlockForLine(
       filteredLines,
       i,
@@ -5409,7 +6143,8 @@ export function reportMentionsReviewFinding(
       tableMask,
       knownReviewIds,
     );
-    const intervals = extractReferencedFindingIntervals(block);
+    const positiveBlock = stripNegatedCitationClauses(block);
+    const intervals = extractReferencedFindingIntervals(positiveBlock);
     if (intervals.some(([lo, hi]) => finding >= lo && finding <= hi)) {
       return true;
     }
@@ -5649,6 +6384,168 @@ function checkReviewCoverage(
  * self-check (which a base-pinned skill still instructs) must not see a
  * false error for a file only the later job writes.
  */
+const FIDELITY_TOOL_OR_TERM_SOURCE = String.raw`(?:extract[-_/\s]+repack|image\s+derivation|rdump|debugfs|mkfs(?:\.\w+)?|mke2fs|e2fsprogs)`;
+// Strip targeted tool-denial phrases (`without <tool>`, `with no <tool>`,
+// `no <toolA> [+ <toolB>]`, `not <tool>`) in place BEFORE whole-clause denial
+// filtering so honest denials become empty while mixed same-clause claims
+// (`Performed extract-repack with no mke2fs.`, `Ran debugfs rdump and
+// mkfs.ext4 -d (not mke2fs).`) keep the affirmative tools intact.
+const REPORT_FIDELITY_WITHOUT_PHRASE_RE = new RegExp(
+  String.raw`(?:\bwithout\s+(?:(?:performing|running|using|executing|invoking|creating|building)\s+)?(?:(?:an?|any|the)\s+)?\`?${FIDELITY_TOOL_OR_TERM_SOURCE}\`?(?:\s*(?:\+|and|or|\/)\s*\`?${FIDELITY_TOOL_OR_TERM_SOURCE}\`?)*|\b(?:(?:with\s+)?no|not(?:\s+an?)?)\s+\`?${FIDELITY_TOOL_OR_TERM_SOURCE}\`?(?:\s*(?:\+|and|or|\/)\s*\`?${FIDELITY_TOOL_OR_TERM_SOURCE}\`?)*)`,
+  'gi',
+);
+const REPORT_FIDELITY_DENIAL_CLAUSE_RE = new RegExp(
+  String.raw`(?:\bno\s+(?:transform|derivation|repack|protocol)\s*\([^)]*${FIDELITY_TOOL_OR_TERM_SOURCE}[^)]*\)|\bno\s+(?:image|rootfs|filesystem)\s+(?:was\s+|were\s+)?(?:built|created|made|derived|produced|generated|constructed)\s+(?:with|using|via)\s+${FIDELITY_TOOL_OR_TERM_SOURCE}\b|\b${FIDELITY_TOOL_OR_TERM_SOURCE}\b[^.;\n]{0,40}\b(?:was\s+not|were\s+not|is\s+not|are\s+not|not)\s+(?:performed|used|run|executed|invoked|applicable|needed|built|created|made|produced|declared)\b|\b(?:did\s+not|didn['\u2019]t|does\s+not|doesn['\u2019]t|do\s+not|don['\u2019]t|never|skipped?|omitted?)\s+(?:(?:perform|run|use|execute|invoke|create|build|make|produce|generate|construct)(?:ing)?\s+)?(?:(?:an?|any|the)\s+)?${FIDELITY_TOOL_OR_TERM_SOURCE}\b|\bneither\s+${FIDELITY_TOOL_OR_TERM_SOURCE}\s+nor\b|\b${FIDELITY_TOOL_OR_TERM_SOURCE}\b\s*[:：=—–-]\s*(?:n\/a|none|no|skipped|not\s+applicable|无|不适用|未执行)\b|(?:未|没有|并未|不)(?:执行|进行|使用|做|运行|适用|构建|创建)[^。；;\n]{0,30}${FIDELITY_TOOL_OR_TERM_SOURCE}|${FIDELITY_TOOL_OR_TERM_SOURCE}[^。；;\n]{0,20}(?:不适用|未执行|未使用))`,
+  'i',
+);
+const REPORT_FIDELITY_TABLE_DENIAL_CELL_RE =
+  /^(?:\*\*|__|`)?(?:no|none|n\/a|not\s+(?:used|run|performed|applicable|executed|needed)|skipped|omitted|无|否|不适用|未执行|未使用)(?:\*\*|__|`)?\.?$/i;
+const REPORT_FIDELITY_TABLE_AFFIRMATIVE_CELL_RE =
+  /^(?:\*\*|__|`)?(?:yes|true|used|performed|executed|applied|ran|run|done|pass(?:ed)?|是|已执行|已使用|适用)(?:\*\*|__|`)?\.?$/i;
+const REPORT_FIDELITY_USAGE_HEADER_RE =
+  /^(?:\*\*|__|`)?(?:used?|usage|status|performed|executed|applied|ran|run|applicable|required|needed|enabled|active|使用|是否使用|状态|执行|适用|是否)(?:\*\*|__|`)?[:：?？]?$/i;
+const REPORT_FIDELITY_DOC_LABEL_CONTEXT_RE =
+  /(?:\b(?:doc(?:umentation|s)?|wording|schema|label|field|enum|property|option|value|string|name|key|type|comment|spec)\b|文档|措辞|字段|标签|协议名|枚举)/i;
+const REPORT_FIDELITY_DOC_EDIT_VERB_RE =
+  /(?:\b(?:updat\w*|renam\w*|remov\w*|delet\w*|document\w*|describ\w*|mention\w*|clarif\w*|rewrot\w*|rewrit\w*|edit\w*|format\w*|spell\w*|wording|typo|stay(?:s|ed)?|unchanged|kept)\b|更新|改名|删除|移除|修改|文档|措辞|说明|保持)/i;
+const REPORT_FIDELITY_EXEC_VERB_RE =
+  /(?:\b(?:perform\w*|ran|run|running|us(?:e|ed|ing)|execut\w*|invok\w*|appli\w*|apply|deriv\w*|repack\w*|reassembl\w*|built|build\w*|exercis\w*|validat\w*|verif(?:y|ied|ying)|check(?:ed|ing)?|test\w*|carr(?:y|ied|ying)\s+out)\b|执行|运行|使用|进行|派生|验证|核验)/i;
+const REPORT_FIDELITY_EXPLICIT_CMD_RE =
+  /\b(?:mkfs\.ext[234]|mke2fs)\b[^\n]{0,80}\s-d\b|\bdebugfs\b[^\n]{0,80}\s-(?:R|f|w)\b/i;
+const REPORT_FIDELITY_PHRASE_RE =
+  /\bextract[-_/\s]+repack\b|\bextract(?:ed|ing)?\s+and\s+repack(?:ed|ing)?\b/i;
+const REPORT_FIDELITY_EXTRACT_FAMILY_RE = /\b(?:debugfs|e2fsprogs|rdump)\b/i;
+const REPORT_FIDELITY_PACK_FAMILY_RE =
+  /\b(?:mkfs(?:\.\w+)?|mke2fs|repack\w*|reassembl\w*|rebuild\w*|rebuilt|rootfs\s+image)\b/i;
+
+function reportClaimsFidelityTransform(reportText) {
+  if (typeof reportText !== 'string' || reportText.trim() === '') return false;
+  const { lines, fenced } = scanMarkdownVisibility(reportText);
+  const tableMask = computeGfmTableLineMask(lines, fenced);
+  // Map each GFM table data line to its header cells so a denial cell (`No` /
+  // `None` / `N/A`) drops the row ONLY when that column states usage/status,
+  // NO other usage/status column affirms execution (`Yes`), and NO sibling
+  // cell carries an actual command, tool co-occurrence, or execution verb.
+  const tableHeaderCellsByLine = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    if (!tableMask[i]) continue;
+    const hdrCells = splitMarkdownTableRow(lines[i]) ?? [];
+    let end = i;
+    while (end + 1 < lines.length && tableMask[end + 1]) end++;
+    for (let r = i + 2; r <= end; r++) {
+      tableHeaderCellsByLine.set(r, hdrCells);
+    }
+    i = end;
+  }
+  const keptLines = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    if (fenced[idx]) {
+      keptLines.push('');
+      continue;
+    }
+    const line = lines[idx];
+    if (tableMask[idx]) {
+      const hdrCells = tableHeaderCellsByLine.get(idx);
+      const cells = splitMarkdownTableRow(line);
+      if (hdrCells && cells) {
+        let hasUsageDenial = false;
+        let hasUsageAffirmation = false;
+        let hasSiblingCommandOrExec = false;
+        for (let colIdx = 0; colIdx < cells.length; colIdx++) {
+          const cell = cells[colIdx].trim();
+          const isUsageCol = REPORT_FIDELITY_USAGE_HEADER_RE.test(
+            (hdrCells[colIdx] ?? '').trim(),
+          );
+          if (isUsageCol) {
+            if (REPORT_FIDELITY_TABLE_DENIAL_CELL_RE.test(cell)) {
+              hasUsageDenial = true;
+            } else if (REPORT_FIDELITY_TABLE_AFFIRMATIVE_CELL_RE.test(cell)) {
+              hasUsageAffirmation = true;
+            }
+          } else if (
+            REPORT_FIDELITY_EXPLICIT_CMD_RE.test(cell) ||
+            (REPORT_FIDELITY_EXTRACT_FAMILY_RE.test(cell) &&
+              REPORT_FIDELITY_PACK_FAMILY_RE.test(cell)) ||
+            (/\b(?:debugfs|e2fsprogs)\b/i.test(cell) &&
+              /\brdump\b/i.test(cell)) ||
+            (REPORT_FIDELITY_EXEC_VERB_RE.test(
+              cell.replace(REPORT_FIDELITY_PHRASE_RE, ' '),
+            ) &&
+              (REPORT_FIDELITY_EXTRACT_FAMILY_RE.test(cell) ||
+                REPORT_FIDELITY_PACK_FAMILY_RE.test(cell) ||
+                REPORT_FIDELITY_PHRASE_RE.test(cell)))
+          ) {
+            hasSiblingCommandOrExec = true;
+          }
+        }
+        if (
+          hasUsageDenial &&
+          !hasUsageAffirmation &&
+          !hasSiblingCommandOrExec
+        ) {
+          keptLines.push('');
+          continue;
+        }
+      }
+    }
+    // Split on sentence, concessive (`Although ..., <main>` / `虽然…，…`), and
+    // contrastive boundaries (English without comma + CJK without `\b`) so a
+    // leading denial drops ONLY the negated clause, never a following claim.
+    const rawClauses = line.split(
+      /[。；;]+|(?<=[.!?])\s+|\s*(?:[,，]\s*)?\b(?:but|however|while|whereas|instead|yet)\b|\s*(?:,\s*)?\band\s+(?:(?:we|then)\s+)?(?=(?:ran|performed|used|executed|derived|rebuilt|reassembled|applied|invoked)\b)|,\s*(?=(?:we|it|the\s+round)\s+(?:ran|performed|used|executed|derived|rebuilt|reassembled|repacked|applied|invoked)\b)|(?:[，,]\s*|\s*)(?:但是|而是|不过|然而|但)/i,
+    );
+    const clauses = rawClauses.flatMap((c) =>
+      /^\s*(?:(?:although|though|even\s+though)\b|虽然|尽管)/i.test(c)
+        ? c.split(/[,，]\s*/)
+        : [c],
+    );
+    const affirmativeClauses = clauses
+      .map((clause) => clause.replace(REPORT_FIDELITY_WITHOUT_PHRASE_RE, ' '))
+      .filter(
+        (clause) =>
+          !REPORT_FIDELITY_DENIAL_CLAUSE_RE.test(clause.replace(/`/g, '')),
+      )
+      .map((clause) => {
+        // Strip bare inline-code schema/doc label ONLY when the clause carries
+        // both a doc/schema noun AND a closed doc-edit verb with no execution
+        // verb — fail closed on every other verb (`exercised`, `validated`, etc.).
+        const strippedLabel = clause.replace(
+          /`\s*(?:extract[-_/\s]+repack|full-differential-oracle)\s*`/gi,
+          ' ',
+        );
+        if (
+          strippedLabel !== clause &&
+          REPORT_FIDELITY_DOC_LABEL_CONTEXT_RE.test(strippedLabel) &&
+          REPORT_FIDELITY_DOC_EDIT_VERB_RE.test(strippedLabel) &&
+          !REPORT_FIDELITY_EXEC_VERB_RE.test(strippedLabel)
+        ) {
+          return strippedLabel;
+        }
+        return clause;
+      });
+    keptLines.push(affirmativeClauses.join(' '));
+  }
+  const paragraphs = keptLines.join('\n').split(/\n\s*\n/);
+  for (const para of paragraphs) {
+    if (para.trim() === '') continue;
+    // Standalone command-flag invocations (`mkfs.ext4 -d`, `debugfs -R`) count
+    // even inside inline code spans.
+    if (REPORT_FIDELITY_EXPLICIT_CMD_RE.test(para)) return true;
+    if (REPORT_FIDELITY_PHRASE_RE.test(para)) return true;
+    // Unordered paragraph co-occurrence: debugfs/e2fsprogs/rdump alongside
+    // mkfs/mke2fs/repack/reassemble/rootfs image in EITHER word order, OR
+    // debugfs/e2fsprogs alongside rdump.
+    if (
+      (REPORT_FIDELITY_EXTRACT_FAMILY_RE.test(para) &&
+        REPORT_FIDELITY_PACK_FAMILY_RE.test(para)) ||
+      (/\b(?:debugfs|e2fsprogs)\b/i.test(para) && /\brdump\b/i.test(para))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function checkArtifacts({
   files,
   evidence = [],
@@ -5702,6 +6599,7 @@ export function checkArtifacts({
   let reviewCoverage = undefined;
   let notCoveredEntries = null;
   let fidelityAxes = null;
+  let fidelityAxesMalformed = false;
   let transform = null;
   let transformError = null;
   if (files.assertions && files.assertions.trim() !== '') {
@@ -5725,11 +6623,24 @@ export function checkArtifacts({
       );
     } else if (parsedOk) {
       reviewCoverage = parsed.reviewCoverage;
-      if (Array.isArray(parsed.notCovered)) {
-        notCoveredEntries = parsed.notCovered;
+      if (parsed.notCovered !== undefined) {
+        if (Array.isArray(parsed.notCovered)) {
+          notCoveredEntries = parsed.notCovered;
+        } else {
+          errors.push(
+            'assertions.json notCovered must be an array of { kind, ... } entries',
+          );
+        }
       }
-      if (Array.isArray(parsed.fidelityAxes)) {
-        fidelityAxes = parsed.fidelityAxes;
+      if (parsed.fidelityAxes !== undefined) {
+        if (Array.isArray(parsed.fidelityAxes)) {
+          fidelityAxes = parsed.fidelityAxes;
+        } else {
+          fidelityAxesMalformed = true;
+          errors.push(
+            'assertions.json fidelityAxes must be an array of { axis, measured, logicalBytes } entries',
+          );
+        }
       }
       if (parsed.transform !== undefined) {
         if (
@@ -5744,7 +6655,9 @@ export function checkArtifacts({
             .toLowerCase()
             .replace(/[\s_]+/g, '-');
           if (
-            !['extract-repack', 'full-differential-oracle'].includes(normalized)
+            !['none', 'extract-repack', 'full-differential-oracle'].includes(
+              normalized,
+            )
           ) {
             transformError = `assertions.json has unknown transform ${JSON.stringify(parsed.transform)}`;
           } else {
@@ -6190,20 +7103,27 @@ export function checkArtifacts({
         // Root execution stays permitted (documented non-goal), but it silently
         // skips the ownership paths this PR family exists to prove, so the round
         // must declare that gap structurally before it can be merge-ready.
-        const rootOnlyDeclared =
-          Array.isArray(notCoveredEntries) &&
-          notCoveredEntries.some(
-            (e) =>
-              e &&
-              typeof e === 'object' &&
-              e.kind === 'root-only' &&
-              typeof e.axis === 'string' &&
-              FIDELITY_AXES.includes(e.axis) &&
-              e.axis !== 'sparse-layout' &&
-              typeof e.detail === 'string' &&
-              e.detail.trim() !== '',
+        // Every `kind: "root-only"` entry must name an exact canonical non-sparse
+        // axis with a non-empty detail — one valid entry cannot mask an invalid
+        // sibling entry (`sparse-layout` or an unknown axis).
+        const rootOnlyEntries = Array.isArray(notCoveredEntries)
+          ? notCoveredEntries.filter(
+              (e) => isPlainObject(e) && e.kind === 'root-only',
+            )
+          : [];
+        const invalidRootOnly = rootOnlyEntries.filter(
+          (e) =>
+            typeof e.axis !== 'string' ||
+            !FIDELITY_AXES.includes(e.axis) ||
+            e.axis === 'sparse-layout' ||
+            typeof e.detail !== 'string' ||
+            e.detail.trim() === '',
+        );
+        if (verdict === 'merge-ready' && invalidRootOnly.length > 0) {
+          errors.push(
+            'assertions.json notCovered root-only entries must each carry an exact non-sparse axis (file-type | inode-topology | metadata | content) and a non-empty detail string',
           );
-        if (verdict === 'merge-ready' && !rootOnlyDeclared) {
+        } else if (verdict === 'merge-ready' && rootOnlyEntries.length === 0) {
           errors.push(
             'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis, detail } in assertions.json notCovered for each unmeasured non-sparse-axis: root skips non-root permission, chown and ownership-warning paths; sparse-layout must be measured with real sparse bytes on every lane',
           );
@@ -6214,39 +7134,77 @@ export function checkArtifacts({
     }
   }
 
-  if (
-    verdict === 'merge-ready' &&
-    transformError === null &&
-    transform === null &&
-    ((Array.isArray(fidelityAxes) && fidelityAxes.length > 0) ||
-      (typeof readableReportText === 'string' &&
-        /extract[-_\s]+repack|rdump[\s\S]{0,80}repack/i.test(
-          readableReportText,
-        )))
-  ) {
-    errors.push(
-      'merge-ready on an extract-repack or fidelity-preserving round requires assertions.json transform="extract-repack" (or its explicit full-differential-oracle alternative)',
-    );
+  // Validate every entry in assertions.json fidelityAxes strictly whenever the
+  // array is present: reject non-objects, non-canonical/unknown axis names,
+  // duplicate axes (no silent Map overwrite), and empty arrays under merge-ready.
+  const declaredAxes = new Map();
+  let fidelityAxesEntriesValid = true;
+  if (Array.isArray(fidelityAxes)) {
+    if (verdict === 'merge-ready' && fidelityAxes.length === 0) {
+      fidelityAxesEntriesValid = false;
+      errors.push(
+        'assertions.json fidelityAxes must not be an empty array: omit it when transform="none" or record all five axes',
+      );
+    }
+    for (const entry of fidelityAxes) {
+      if (!isPlainObject(entry)) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          'assertions.json fidelityAxes entries must each be an object with { axis, measured, logicalBytes }',
+        );
+        continue;
+      }
+      if (
+        typeof entry.axis !== 'string' ||
+        !FIDELITY_AXES.includes(entry.axis)
+      ) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          `assertions.json fidelityAxes has invalid axis ${JSON.stringify(entry.axis)}: expected exact identifier (${FIDELITY_AXES.join(' | ')})`,
+        );
+        continue;
+      }
+      if (declaredAxes.has(entry.axis)) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          `assertions.json fidelityAxes lists duplicate axis ${JSON.stringify(entry.axis)}`,
+        );
+        continue;
+      }
+      declaredAxes.set(entry.axis, entry);
+    }
   }
 
-  // A fidelity transform declares its claim in assertions.json; prose like
-  // "root-only" and a raw file census are not a decreasing fidelity measure.
-  if (verdict === 'merge-ready' && transform === 'extract-repack') {
-    const axes = FIDELITY_AXES;
-    const declared = new Map(
-      (Array.isArray(fidelityAxes) ? fidelityAxes : [])
-        .filter(
-          (a) =>
-            a &&
-            typeof a === 'object' &&
-            typeof a.axis === 'string' &&
-            a.measured === true,
-        )
-        .map((a) => [a.axis.trim().toLowerCase(), a]),
-    );
-    const missing = axes.filter((axis) => {
-      const row = declared.get(axis);
-      if (!row) return true;
+  const claimsFidelityTransform =
+    reportClaimsFidelityTransform(readableReportText) ||
+    (Array.isArray(fidelityAxes) && fidelityAxes.length > 0);
+  if (
+    verdict === 'merge-ready' &&
+    claimsFidelityTransform &&
+    !fidelityAxesMalformed
+  ) {
+    if (transformError === null && transform === null) {
+      errors.push(
+        'merge-ready on an extract-repack or fidelity-preserving round requires assertions.json transform="extract-repack" (or "full-differential-oracle") with five-axis fidelityAxes measurements',
+      );
+    } else if (transform === 'none') {
+      errors.push(
+        'assertions.json declares transform="none", but the report or assertions claim an extract-repack or image-derivation transform',
+      );
+    }
+  }
+
+  // Both transform protocols (`extract-repack` and `full-differential-oracle`)
+  // prove image fidelity, so neither label may waive the five-axis measurements.
+  if (
+    verdict === 'merge-ready' &&
+    !fidelityAxesMalformed &&
+    fidelityAxesEntriesValid &&
+    (transform === 'extract-repack' || transform === 'full-differential-oracle')
+  ) {
+    const missing = FIDELITY_AXES.filter((axis) => {
+      const row = declaredAxes.get(axis);
+      if (!row || row.measured !== true) return true;
       if (
         typeof row.logicalBytes !== 'number' ||
         !Number.isSafeInteger(row.logicalBytes) ||
@@ -6264,7 +7222,7 @@ export function checkArtifacts({
     });
     if (missing.length > 0) {
       errors.push(
-        `merge-ready on an extract-repack round requires assertions.json fidelityAxes to measure a real difference on every axis (including sparse-layout); missing or vacuous: ${missing.join(', ')}`,
+        `merge-ready on a ${transform} round requires assertions.json fidelityAxes to measure a real difference on every axis (including sparse-layout); missing or vacuous: ${missing.join(', ')}`,
       );
     }
   }

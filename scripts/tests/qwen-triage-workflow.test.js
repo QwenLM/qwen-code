@@ -5,6 +5,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -15911,5 +15912,213 @@ describe('qwen-triage workflow-command containment', () => {
     // The assembled form still has to produce the real marker, or the guard
     // tests above would be asserting against a string nothing ever emits.
     expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
+
+  it('R7-2 & S-13: review-state-advanced wires host review_sha256 on both success and recovery paths, rejects forged context.json & security/artifact errors, and matches jq+Node SHA-256 byte-for-byte', async () => {
+    const wf = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+    expect(wf).toContain(
+      "review_sha256: '${{ steps.pr.outputs.review_sha256 }}'",
+    );
+    expect(wf).toContain(
+      "VERIFY_REVIEW_SHA256: '${{ needs.verify.outputs.review_sha256 }}'",
+    );
+    expect(wf).toContain(
+      '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮',
+    );
+    // Ensure the Chinese recovery branch no longer leaks the English sentence.
+    const zhStart = wf.indexOf('验证轮次在作业结束前已生成报告');
+    const zhEnd = wf.indexOf('</details>', zhStart);
+    expect(zhStart).toBeGreaterThan(-1);
+    expect(wf.slice(zhStart, zhEnd)).not.toContain(
+      'The PR gained blocking review items',
+    );
+    // Normal success path must also wire --advanced and review-state-advanced.
+    const mainStart = wf.indexOf("ARTIFACT_CHECK=''");
+    const mainEnd = wf.indexOf('MISSING_REPORT_NOTE=', mainStart);
+    expect(mainStart).toBeGreaterThan(-1);
+    expect(mainEnd).toBeGreaterThan(mainStart);
+    const mainSlice = wf.slice(mainStart, mainEnd);
+    expect(mainSlice).toContain('--advanced');
+    expect(mainSlice).toContain("ARTIFACT_CHECK='review-state-advanced'");
+    expect(mainSlice).toContain('review-state-advanced)');
+
+    const { reviewState, reviewStateAdvanced } = await import(
+      '../lib/verify-pr-review-state.js'
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'r7-2-adv-'));
+    try {
+      const startSha = 'a'.repeat(64);
+      const liveSha = 'b'.repeat(64);
+      const livePath = join(dir, 'live.sha256');
+      writeFileSync(livePath, `${liveSha}\n`);
+      // Plant a forged PR-writable context.json inside roundDir: must NEVER be trusted.
+      writeFileSync(
+        join(dir, 'context.json'),
+        JSON.stringify({ reviewSha256: 'forged-not-even-hex' }),
+      );
+      const reviewOnlyLog = join(dir, 'review-only.log');
+      writeFileSync(
+        reviewOnlyLog,
+        'verify-pr check: round\n  error merge-ready omits open blocking issue-comment https://github.com/QwenLM/qwen-code/pull/1#issuecomment-1\n  failed: verdict=merge-ready\n',
+      );
+      const brokenArtifactLog = join(dir, 'broken.log');
+      writeFileSync(
+        brokenArtifactLog,
+        'verify-pr check: round\n  error report.md is missing ## Methodology\n  error merge-ready omits open blocking issue-comment https://github.com/QwenLM/qwen-code/pull/1#issuecomment-1\n  failed: verdict=merge-ready\n',
+      );
+      const plantedThreadsLog = join(dir, 'planted.log');
+      writeFileSync(
+        plantedThreadsLog,
+        'verify-pr check: round\n  error review-threads.json must not reside inside the PR-writable artifact directory: pass the host-held review snapshot via --review-threads\n  failed: verdict=merge-ready\n',
+      );
+      const missingCitationLog = join(dir, 'missing-cite.log');
+      writeFileSync(
+        missingCitationLog,
+        'verify-pr check: round\n  error report.md does not reference verified blocking thread https://github.com/QwenLM/qwen-code/pull/1#discussion_r1 recorded as not-reproduced in assertions.json reviewCoverage\n  failed: verdict=merge-ready\n',
+      );
+
+      // CI lane passes host-recorded SHA via the real 4-arg CLI entry.
+      expect(
+        execFileSync(
+          process.execPath,
+          [
+            'scripts/lib/verify-pr-review-state.js',
+            '--advanced',
+            dir,
+            livePath,
+            reviewOnlyLog,
+            startSha,
+          ],
+          { encoding: 'utf8' },
+        ),
+      ).toBe('yes');
+      // Empty recordedSha must fail closed even with a planted roundDir/context.json.
+      expect(
+        execFileSync(
+          process.execPath,
+          [
+            'scripts/lib/verify-pr-review-state.js',
+            '--advanced',
+            dir,
+            livePath,
+            reviewOnlyLog,
+            '',
+          ],
+          { encoding: 'utf8' },
+        ),
+      ).toBe('no');
+      // Empty checkLogPath must fail closed.
+      expect(
+        reviewStateAdvanced(dir, livePath, {
+          recordedSha: startSha,
+          checkLogPath: '',
+        }),
+      ).toBe(false);
+      // Unchanged SHA -> false.
+      expect(
+        reviewStateAdvanced(dir, livePath, {
+          recordedSha: liveSha,
+          checkLogPath: reviewOnlyLog,
+        }),
+      ).toBe(false);
+      // Non-review artifact errors, security violations, and own-artifact citation
+      // omissions never pass as "review-state-advanced".
+      for (const badLog of [
+        brokenArtifactLog,
+        plantedThreadsLog,
+        missingCitationLog,
+      ]) {
+        expect(
+          reviewStateAdvanced(dir, livePath, {
+            recordedSha: startSha,
+            checkLogPath: badLog,
+          }),
+          badLog,
+        ).toBe(false);
+      }
+
+      // Verify steps.pr canonicalization produces the exact same SHA-256 bytes
+      // as verify-pr-review-state.js even with U+007F DEL and U+FEFF-only body.
+      const snippet = wf
+        .match(/\n( {10}if ! gh api graphql[\s\S]*?\n {10}fi)\n/)?.[1]
+        ?.replace(/^ {10}/gm, '');
+      expect(snippet).toBeTruthy();
+      const pages = [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                reviews: {
+                  totalCount: 2,
+                  nodes: [
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:00:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-1',
+                      body: '\uFEFF  \uFEFF',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:01:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-2',
+                      body: 'DEL byte: \x7f end',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                  ],
+                },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [],
+                },
+              },
+            },
+          },
+        },
+      ];
+      const expectedJson = `${JSON.stringify(reviewState(pages), null, 2)}\n`;
+      const expectedSha = createHash('sha256')
+        .update(expectedJson, 'utf8')
+        .digest('hex');
+      const snapDir = join(dir, 'snap');
+      const binDir = join(snapDir, 'bin');
+      const ctxDir = join(snapDir, 'verify-context');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(ctxDir, { recursive: true });
+      writeFileSync(join(snapDir, 'pages.json'), JSON.stringify(pages));
+      writeFileSync(
+        join(binDir, 'gh'),
+        `#!/usr/bin/env bash\ncat "${join(snapDir, 'pages.json')}"\n`,
+        { mode: 0o755 },
+      );
+      const ghOut = join(snapDir, 'gh.out');
+      writeFileSync(ghOut, '');
+      const runRes = spawnSync('bash', ['-euo', 'pipefail', '-c', snippet], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: snapDir,
+          GITHUB_REPOSITORY: 'o/r',
+          PR_NUMBER: '1',
+          GITHUB_OUTPUT: ghOut,
+        },
+        encoding: 'utf8',
+      });
+      expect(runRes.status, runRes.stderr).toBe(0);
+      expect(readFileSync(ghOut, 'utf8')).toContain(
+        `review_sha256=${expectedSha}`,
+      );
+      expect(readFileSync(join(ctxDir, 'review-threads.json'), 'utf8')).toBe(
+        expectedJson,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
