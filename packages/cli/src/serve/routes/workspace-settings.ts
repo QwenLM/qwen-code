@@ -244,6 +244,7 @@ function buildSettingsResponse(
     ? readSettingsSnapshot(boundWorkspace, {
         environment: snapshotEnvironment,
         workspaceTrusted,
+        processCwd: boundWorkspace,
       })
     : loadSettings(boundWorkspace, {
         skipLoadEnvironment: true,

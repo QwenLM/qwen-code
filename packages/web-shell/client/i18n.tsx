@@ -2713,6 +2713,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.trustingWorkspace': 'Trusting…',
   'sidebar.reloadWorkspace': 'Reload runtime',
   'sidebar.reloadWorkspaceFailed': 'Failed to reload workspace runtime',
+  'sidebar.reloadGeneratedUiRestart':
+    'Create a new session in the reloaded workspace to enable Generated UI.',
   'sidebar.workspaceCount': (v) => `${v?.count ?? 0} workspaces`,
   'sidebar.sessionsRunning': (v) =>
     `${v?.count ?? 0} running session${v?.count === 1 ? '' : 's'}`,

@@ -10537,6 +10537,13 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  modelConfigurations(): Promise<{
+    workspaceCwd: string;
+    models: DaemonModelConfiguration[];
+  }> {
+    return this.get('/models', 'GET /workspaces/:workspace/models');
+  }
+
   setWorkspaceSetting(
     // The workspace-qualified settings route is workspace-only (see
     // QUALIFIED_WRITE_SCOPES); only the primary DaemonClient writes user scope.

@@ -1185,13 +1185,15 @@ export function loadSettings(
  * some of these. `environment` locates the user and system files and is the
  * only source for `${VAR}` placeholders; without one, nothing is read. It is
  * read as a spawned session host receives it, and one that the host would not
- * receive as it is throws.
+ * receive as it is throws. Pass the host's `processCwd` when it differs from
+ * the reader's cwd so relative settings paths resolve the same way.
  */
 export function readSettingsSnapshot(
   workspaceDir: string,
   options: {
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
+    processCwd?: string;
   },
 ): LoadedSettings {
   const { environment } = options;
@@ -1206,7 +1208,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment },
+    { environment, processCwd: options.processCwd },
   );
 }
 
@@ -1222,13 +1224,17 @@ export function resolveHomeDirectory(home: string = homedir()): string {
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
-  snapshotOf?: { readonly environment: Readonly<NodeJS.ProcessEnv> },
+  snapshotOf?: {
+    readonly environment: Readonly<NodeJS.ProcessEnv>;
+    readonly processCwd?: string;
+  },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
   const snapshotEnvironment = snapshotOf?.environment;
+  const snapshotCwd = snapshotOf?.processCwd;
   // Apply any QWEN_HOME / QWEN_RUNTIME_DIR set in user-level `.env` files
   // BEFORE any code reads a path derived from them. After this call, the
   // lazy `getUserSettingsPath()` / `Storage.getGlobalQwenDir()` getters
@@ -1240,7 +1246,10 @@ function readSettingsLayers(
     ? undefined
     : readOperatorSandboxSettings().tools?.executionSandbox;
   const userSettingsPath = snapshot
-    ? path.join(getGlobalQwenDirLite(snapshotEnvironment), 'settings.json')
+    ? path.join(
+        getGlobalQwenDirLite(snapshotEnvironment, snapshotCwd),
+        'settings.json',
+      )
     : getUserSettingsPath();
   const qwenHomeRedirectWarning = snapshot
     ? null
@@ -1251,8 +1260,14 @@ function readSettingsLayers(
   let userSettings: Settings = {};
   let workspaceSettings: Settings = {};
   const settingsErrors: SettingsError[] = [];
-  const systemSettingsPath = getSystemSettingsPath(snapshotEnvironment);
-  const systemDefaultsPath = getSystemDefaultsPath(snapshotEnvironment);
+  const resolveSettingsPath = (file: string) =>
+    snapshotCwd === undefined ? file : path.resolve(snapshotCwd, file);
+  const systemSettingsPath = resolveSettingsPath(
+    getSystemSettingsPath(snapshotEnvironment),
+  );
+  const systemDefaultsPath = resolveSettingsPath(
+    getSystemDefaultsPath(snapshotEnvironment),
+  );
   const migratedInMemoryScopes = new Set<SettingScope>();
 
   // Resolve paths to their canonical representation to handle symlinks

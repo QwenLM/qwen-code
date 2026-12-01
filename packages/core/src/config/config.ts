@@ -3050,6 +3050,7 @@ export class Config {
   private bundledGeneratedUiActive = false;
   // The live `experimental.generatedUi` value; a settings reload can change it.
   private bundledGeneratedUiSetting: boolean;
+  private bundledGeneratedUiDisabledByInitialization = false;
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
   private mcpAppHostSupported = false;
@@ -9454,10 +9455,15 @@ export class Config {
     return this.mcpAppHostSupported && this.sessionSourceType !== 'channel';
   }
 
-  private generatedUiUnavailableReason(): BundledGeneratedUiStatus['reason'] {
-    if (!this.bundledGeneratedUiSetting) return 'setting-disabled';
+  private generatedUiUnavailableReason(
+    forRestart = false,
+  ): BundledGeneratedUiStatus['reason'] {
+    if (!forRestart && !this.bundledGeneratedUiSetting) {
+      return 'setting-disabled';
+    }
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
+      this.bundledGeneratedUiDisabledByInitialization ||
       this.getBareMode() ||
       this.isSafeMode() ||
       this.sandbox ||
@@ -9473,7 +9479,11 @@ export class Config {
     if (this.bundledGeneratedUi.unavailableReason) {
       return this.bundledGeneratedUi.unavailableReason;
     }
-    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
+    // A session that started with the setting off never looked up the assets.
+    if (
+      (!forRestart || this.bundledGeneratedUi.enabled) &&
+      (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir)
+    ) {
       return 'assets-missing';
     }
     if (
@@ -9506,12 +9516,10 @@ export class Config {
   private initializeBundledGeneratedUi(
     options?: ConfigInitializeOptions,
   ): void {
-    const reason =
-      this.bundledGeneratedUi.enabled &&
-      this.rendersMcpApps() &&
-      (options?.disableBundledGeneratedUi || options?.skipSkillManager)
-        ? 'unsupported-runtime'
-        : this.generatedUiUnavailableReason();
+    this.bundledGeneratedUiDisabledByInitialization = Boolean(
+      options?.disableBundledGeneratedUi || options?.skipSkillManager,
+    );
+    const reason = this.generatedUiUnavailableReason();
     this.bundledGeneratedUiActive = reason === undefined;
     this.bundledGeneratedUiStatus = {
       version: 1,
@@ -9545,8 +9553,8 @@ export class Config {
   /**
    * Applies a reloaded `experimental.generatedUi`. Only a session that started
    * with the feature active can change its status, reconnecting or
-   * disconnecting the bundled server; one that started with the setting off
-   * never prepared the server or skill, so turning it on needs a new session.
+   * disconnecting the bundled server. An eligible session that didn't start
+   * the provider needs to be recreated to prepare it.
    */
   async applyGeneratedUiSetting(
     enabled: boolean,
@@ -9555,8 +9563,7 @@ export class Config {
       return {
         changed: false,
         restartRequired:
-          enabled &&
-          this.bundledGeneratedUiStatus.reason === 'setting-disabled',
+          enabled && this.generatedUiUnavailableReason(true) === undefined,
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;

@@ -134,6 +134,7 @@ interface Card {
 
 interface HarnessProps {
   cards?: Card[];
+  sessionId?: string;
   source?: McpAppGeneratedUiOwnerSource | null;
   receipt?: McpAppGeneratedUi | null;
   messages?: McpAppMessages | null;
@@ -196,7 +197,9 @@ function setup(strict = false) {
     const tree = (
       <I18nProvider language="en">
         <McpAppHostContext.Provider value="http://127.0.0.1:4170">
-          <McpAppSessionContext.Provider value={source.sessionId}>
+          <McpAppSessionContext.Provider
+            value={props.sessionId ?? source.sessionId}
+          >
             <McpAppGeneratedUiContext.Provider
               value={
                 props.receipt === null ? undefined : (props.receipt ?? receipt)
@@ -466,6 +469,40 @@ describe('GeneratedUiRuntimeProvider lifecycle', () => {
     expect(bridge.sendToolResult).toHaveBeenCalledTimes(1);
     expect(await message(bridge)).toEqual({});
     expect(h.requestMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a newly attached session card after an older parked policy read', async () => {
+    const h = setup();
+    const disabled = Promise.withResolvers<void>();
+    const observePolicy = vi.fn<
+      NonNullable<McpAppGeneratedUiOwnerSource['observePolicy']>
+    >(async (_signal, captureRevocation) => {
+      const revoke = captureRevocation();
+      await disabled.promise;
+      revoke();
+    });
+    h.source.observePolicy = observePolicy;
+    await h.render();
+    const parkedFrame = h.surface().querySelector('iframe')!;
+    await h.render({ cards: [], source: null });
+    expect(h.parking().contains(parkedFrame)).toBe(true);
+    expect(observePolicy).toHaveBeenCalledOnce();
+
+    const sessionId = 'session-b';
+    await h.render({
+      sessionId,
+      source: { ...h.source, sessionId },
+      receipt: { ...h.receipt, sessionId },
+      messages: null,
+    });
+    const activeFrame = h.surface().querySelector('iframe')!;
+    expect(activeFrame).toBeTruthy();
+
+    await act(async () => disabled.resolve());
+
+    expect(parkedFrame.isConnected).toBe(false);
+    expect(h.surface().querySelector('iframe')).toBe(activeFrame);
+    expect(observePolicy.mock.calls[0]?.[0].aborted).toBe(true);
   });
 
   it('retains a populated shadow portal across parked rerenders and StrictMode remounts', async () => {

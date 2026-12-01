@@ -102,7 +102,10 @@ export interface McpAppGeneratedUiOwnerSource {
   workspaceCwd: string;
   eventEpoch?: string;
   captureOwner(): { isCurrent(): boolean };
-  observePolicy?(signal: AbortSignal, revoke: () => void): Promise<void>;
+  observePolicy?(
+    signal: AbortSignal,
+    captureRevocation: () => () => void,
+  ): Promise<void>;
 }
 
 export interface McpAppGeneratedUiInvalidation {

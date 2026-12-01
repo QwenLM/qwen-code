@@ -16940,13 +16940,14 @@ class QwenAgent implements Agent {
           }
         }
 
-        await this.reloadGeneratedUiSetting();
+        const { restartRequired } = await this.reloadGeneratedUiSetting();
 
         return {
           env: envResult,
           changedKeys: [...changed],
           sessionsRefreshed: refreshed,
           sessionsSkipped: skipped,
+          ...(restartRequired ? { restartRequired: true } : {}),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh: {

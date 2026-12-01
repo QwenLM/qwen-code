@@ -870,6 +870,8 @@ export const RU_PART3: Record<
   'sidebar.reloadWorkspace': 'Перезагрузить среду',
   'sidebar.reloadWorkspaceFailed':
     'Не удалось перезагрузить среду рабочей области',
+  'sidebar.reloadGeneratedUiRestart':
+    'Создайте новую сессию в перезагруженной рабочей области, чтобы включить Generated UI.',
   'sidebar.workspaceCount': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'рабочая область', 'рабочие области', 'рабочих областей')}`,
   'sidebar.sessionsRunning': (v) =>

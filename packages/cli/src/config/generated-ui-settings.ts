@@ -18,15 +18,16 @@ export function prepareBundledGeneratedUi(
   value: unknown,
   supported: boolean,
 ): BundledGeneratedUiConfig {
-  if (!isGeneratedUiSettingEnabled(value)) return { enabled: false };
+  const enabled = isGeneratedUiSettingEnabled(value);
   const requested = value === true ? { explicit: true } : {};
   if (!supported) {
     return {
-      enabled: true,
+      enabled,
       unavailableReason: 'unsupported-runtime',
       ...requested,
     };
   }
+  if (!enabled) return { enabled: false };
   let directory = resolveBundleDir(import.meta.url);
   let assetsDir = join(directory, 'generated-ui');
   let entry = 'main.js';

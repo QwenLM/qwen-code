@@ -11,11 +11,21 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import type { WorkspaceSettingsWrite } from '../workspace-service/types.js';
-import { registerWorkspaceModelsRoutes } from './workspace-models.js';
+import {
+  registerWorkspaceModelsRoutes,
+  registerWorkspaceQualifiedModelsRoutes,
+} from './workspace-models.js';
 import { updateModelContextWindow } from '../model-configuration.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  SETTINGS_VERSION,
+} from '../../config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
-import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import {
+  WorkspaceGenerationClosedError,
+  type WorkspaceRegistry,
+} from '../workspace-registry.js';
 import * as jsoncEditor from '../../utils/jsonc-editor.js';
 
 // The DELETE route resolves the User-scope selection env from the real home
@@ -144,6 +154,117 @@ afterEach(() => {
   mockedHome.dir = '';
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+describe('GET /workspaces/:workspace/models', () => {
+  it('reads role selectors and purposes from the selected workspace snapshot', async () => {
+    writeUserSettings({
+      $version: SETTINGS_VERSION,
+      modelProviders: { openai: [{ id: 'primary-chat' }] },
+    });
+    const selectedHome = path.join(workspace, 'runtime-home');
+    fs.mkdirSync(selectedHome);
+    fs.writeFileSync(
+      path.join(selectedHome, 'settings.json'),
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        modelProviders: {
+          openai: [
+            { id: 'secondary-chat', baseUrl: '${TARGET_MODEL_URL}' },
+            {
+              id: 'secondary-image',
+              baseUrl: '${TARGET_MODEL_URL}',
+              envKey: 'IMAGE_API_KEY',
+              imageOnly: true,
+              supportsImageGeneration: true,
+            },
+          ],
+        },
+      }),
+    );
+    const runtime = { workspaceCwd: workspace, trusted: true };
+    const workspaceRegistry = {
+      getEntryByWorkspaceId: (id: string) =>
+        id === 'secondary'
+          ? { state: 'active', current: { runtime } }
+          : undefined,
+    } as unknown as WorkspaceRegistry;
+    const baseUrl = 'https://secondary.example/v1';
+    const getEnv = vi.fn(() => ({
+      QWEN_HOME: 'runtime-home',
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(home, 'system.json'),
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(home, 'defaults.json'),
+      TARGET_MODEL_URL: baseUrl,
+    }));
+    const app = express();
+    registerWorkspaceQualifiedModelsRoutes(app, { workspaceRegistry, getEnv });
+    const route = '/workspaces/secondary/models';
+
+    const response = await request(app).get(route);
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      workspaceCwd: workspace,
+      models: [
+        expect.objectContaining({
+          modelId: 'secondary-chat',
+          purpose: 'chat',
+          advisorModel: `openai:secondary-chat\0${baseUrl}`,
+        }),
+        expect.objectContaining({
+          modelId: 'secondary-image',
+          purpose: 'image',
+          imageModel: `openai:secondary-image\0${baseUrl}`,
+        }),
+      ],
+    });
+    expect(getEnv).toHaveBeenCalledExactlyOnceWith(runtime);
+
+    const invalid = '{"modelProviders":';
+    writeWorkspaceSettings({});
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(settingsPath, invalid);
+    expect((await request(app).get(route)).status).toBe(500);
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe(invalid);
+    expect(fs.readdirSync(path.dirname(settingsPath))).toEqual([
+      'settings.json',
+    ]);
+  });
+
+  it.each([
+    { trusted: false, code: 'untrusted_workspace', status: 403 },
+    { trusted: true, code: 'workspace_runtime_unavailable', status: 503 },
+  ])(
+    'rejects $code before reading settings',
+    async ({ trusted, code, status }) => {
+      const runtime = {
+        workspaceCwd: workspace,
+        trusted,
+        generationGuard: {
+          assertOpen: () => {
+            throw new WorkspaceGenerationClosedError();
+          },
+        },
+      };
+      const workspaceRegistry = {
+        getEntryByWorkspaceId: () => ({
+          state: 'active',
+          current: { runtime },
+        }),
+      } as unknown as WorkspaceRegistry;
+      const getEnv = vi.fn();
+      const app = express();
+      registerWorkspaceQualifiedModelsRoutes(app, {
+        workspaceRegistry,
+        getEnv,
+      });
+      const response = await request(app).get('/workspaces/secondary/models');
+      expect(response.status).toBe(status);
+      expect(response.body.code).toBe(code);
+      expect(getEnv).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('DELETE /workspace/models', () => {

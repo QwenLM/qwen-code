@@ -156,10 +156,11 @@ export function isFullyQualifiedPath(location: string): boolean {
 
 export function getGlobalQwenDirLite(
   env: Readonly<NodeJS.ProcessEnv> = process.env,
+  cwd?: string,
 ): string {
   const envDir = readEnvironmentVariable(env, 'QWEN_HOME');
   if (envDir) {
-    return resolveConfigPathLite(envDir);
+    return resolveConfigPathLite(envDir, cwd);
   }
   const homeDir = os.homedir();
   if (!homeDir) {

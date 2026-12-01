@@ -1698,12 +1698,14 @@ export function createDaemonWorkspaceService(
       let changedKeys: string[] = [];
       let sessionsRefreshed: string[] | undefined;
       let sessionsSkipped: string[] | undefined;
+      let restartRequired: true | undefined;
       let childError: string | undefined;
       type ChildReloadResult = {
         env: { updatedKeys: string[]; removedKeys: string[] };
         changedKeys: string[];
         sessionsRefreshed: string[];
         sessionsSkipped: string[];
+        restartRequired?: true;
       };
       const applyChildResult = (childResult: ChildReloadResult) => {
         childReloaded = true;
@@ -1711,6 +1713,8 @@ export function createDaemonWorkspaceService(
         changedKeys = childResult.changedKeys;
         sessionsRefreshed = childResult.sessionsRefreshed;
         sessionsSkipped = childResult.sessionsSkipped;
+        restartRequired =
+          childResult.restartRequired === true ? true : undefined;
       };
       try {
         applyChildResult(
@@ -1736,23 +1740,7 @@ export function createDaemonWorkspaceService(
       }
 
       assertActiveGeneration();
-      publishWorkspaceEvent({
-        type: 'settings_reloaded',
-        data: {
-          env,
-          changedKeys,
-          childReloaded,
-          sessionsRefreshed,
-          sessionsSkipped,
-          childError,
-          ...(runtimeEnvironmentApplied === undefined
-            ? {}
-            : { runtimeEnvironmentApplied }),
-        },
-        originatorClientId: ctx.originatorClientId,
-      });
-
-      return {
+      const result = {
         env,
         changedKeys,
         childReloaded,
@@ -1762,7 +1750,14 @@ export function createDaemonWorkspaceService(
         ...(runtimeEnvironmentApplied === undefined
           ? {}
           : { runtimeEnvironmentApplied }),
+        ...(restartRequired ? { restartRequired } : {}),
       };
+      publishWorkspaceEvent({
+        type: 'settings_reloaded',
+        data: result,
+        originatorClientId: ctx.originatorClientId,
+      });
+      return result;
     },
 
     async reloadModelProviders(_ctx: WorkspaceRequestContext, options) {

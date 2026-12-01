@@ -21,6 +21,7 @@ import {
 import {
   LoadedSettings,
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
 } from '../../config/settings.js';
 import { buildRuntimeEnvironment } from '../../config/environment.js';
@@ -44,7 +45,14 @@ import {
   type WorkspaceSettingsWrite,
 } from '../workspace-service/types.js';
 import type { ServeModelProviderRuntimeSyncResult } from '../types.js';
-import { sendGenerationClosedError } from '../workspace-route-runtime.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  resolveTrustedRuntime,
+  sendGenerationClosedError,
+} from '../workspace-route-runtime.js';
 
 type PersistSettings = (
   workspace: string,
@@ -139,6 +147,34 @@ function parseTarget(
     modelId: modelId.trim(),
     ...(trimmedBaseUrl ? { baseUrl: trimmedBaseUrl } : {}),
   };
+}
+
+export function registerWorkspaceQualifiedModelsRoutes(
+  app: Application,
+  deps: {
+    workspaceRegistry: WorkspaceRegistry;
+    getEnv: (runtime: WorkspaceRuntime) => Readonly<NodeJS.ProcessEnv>;
+  },
+): void {
+  app.get('/workspaces/:workspace/models', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
+    if (!runtime) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+      const { workspaceCwd } = runtime;
+      const loaded = readSettingsSnapshot(workspaceCwd, {
+        environment: deps.getEnv(runtime),
+        workspaceTrusted: true,
+        processCwd: workspaceCwd,
+      });
+      res.json({ workspaceCwd, models: listModelConfigurations(loaded) });
+    } catch (error) {
+      if (sendGenerationClosedError(res, error)) return;
+      writeStderrLine('qwen serve: GET /workspaces/:workspace/models failed');
+      res.status(500).json({ error: 'Unable to load model configurations' });
+    }
+  });
 }
 
 /**

@@ -776,6 +776,7 @@ interface WebShellSidebarProps {
     meta?: { attachedSessionId?: string },
   ) => void;
   onError: (error: unknown, fallback: string) => void;
+  onWorkspaceReloadNotice?: (message: string) => void;
   theme: WebShellTheme;
   onThemeChange: (theme: WebShellTheme) => void;
   mobileOpen?: boolean;
@@ -1428,6 +1429,7 @@ export function WebShellSidebar({
   onSessionRenameConfirmed,
   onSessionsDeleted,
   onError,
+  onWorkspaceReloadNotice,
   theme,
   onThemeChange,
   mobileOpen,
@@ -4228,16 +4230,19 @@ export function WebShellSidebar({
       // through onError instead of throwing out of the menu handler.
       void Promise.resolve()
         .then(() => workspace.client.workspaceByCwd(candidate.cwd).reload())
-        .then(() => {
+        .then((result) => {
           // A reload re-reads settings and may restart the child; refetch the
           // per-workspace lists and chips instead of waiting a poll interval.
           setWorkspaceSessionsReloadToken((token) => token + 1);
+          if (result.restartRequired === true) {
+            onWorkspaceReloadNotice?.(t('sidebar.reloadGeneratedUiRestart'));
+          }
         })
         .catch((error: unknown) => {
           onError(error, t('sidebar.reloadWorkspaceFailed'));
         });
     },
-    [onError, t, workspace.client],
+    [onError, onWorkspaceReloadNotice, t, workspace.client],
   );
 
   const handleNewSession = useCallback(

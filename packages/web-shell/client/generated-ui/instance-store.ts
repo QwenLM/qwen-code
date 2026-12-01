@@ -474,6 +474,25 @@ export class GeneratedUiInstanceStore {
     this.changed();
   }
 
+  captureParkedRevocation(scopeId: string): () => void {
+    const parked = this.snapshot
+      .filter(
+        (entry) => entry.scopeId === scopeId && entry.parkedAt !== undefined,
+      )
+      .map((entry) => ({ entry, generation: entry.leaseGeneration }));
+    return () => {
+      for (const { entry, generation } of parked) {
+        if (
+          this.records.get(entry.key)?.entry === entry &&
+          entry.parkedAt !== undefined &&
+          entry.leaseGeneration === generation
+        ) {
+          this.dispose(entry.key, 'policy');
+        }
+      }
+    };
+  }
+
   invalidate = (event: McpAppGeneratedUiInvalidation) => {
     for (const [key, record] of this.records) {
       if (

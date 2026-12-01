@@ -1930,6 +1930,23 @@ describe('DaemonClient', () => {
   });
 
   describe('model configuration', () => {
+    it('loads model configurations from the selected workspace', async () => {
+      const workspaceCwd = '/work/secondary';
+      const payload = { workspaceCwd, models: [] };
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, payload));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client.workspaceByCwd(workspaceCwd).modelConfigurations(),
+      ).resolves.toEqual(payload);
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        method: 'GET',
+        url: 'http://daemon/workspaces/%2Fwork%2Fsecondary/models',
+      });
+    });
+
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),

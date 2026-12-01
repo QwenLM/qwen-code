@@ -4033,14 +4033,23 @@ describe('Server Config (config.ts)', () => {
     });
 
     it('keeps a disabled setting ahead of the client check', async () => {
-      expectUnavailable(
-        await (async () => {
-          const config = create({ bundledGeneratedUi: undefined }, false);
-          await config.initialize();
-          return config;
-        })(),
-        'setting-disabled',
-      );
+      const config = create({ bundledGeneratedUi: { enabled: false } }, false);
+      await config.initialize();
+      expectUnavailable(config, 'setting-disabled');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+    });
+
+    it('keeps the disabled setting receipt in runtimes that cannot restart with Generated UI', async () => {
+      const config = create({ bundledGeneratedUi: { enabled: false } });
+      await config.initialize({ disableBundledGeneratedUi: true });
+      expectUnavailable(config, 'setting-disabled');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
     });
 
     it('registers one independent binding after initialization and retains it across reloads', async () => {
@@ -4182,14 +4191,22 @@ describe('Server Config (config.ts)', () => {
       ],
     ] as const)(
       'preserves a manual %s provider and does not activate later',
-      async (_label, overrides) => {
+      async (label, overrides) => {
         const config = await ready(overrides);
         expectUnavailable(config, 'provider-conflict');
         expect(config.getMcpServers()?.['generated-ui']?.command).toBe(
           'manual',
         );
+        await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+          changed: false,
+          restartRequired: false,
+        });
         config.setMcpServers({});
         expectUnavailable(config, 'provider-conflict');
+        await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+          changed: false,
+          restartRequired: label === 'settings',
+        });
       },
     );
 

@@ -274,7 +274,10 @@ import {
   registerWorkspaceVoiceRoutes,
   type WorkspaceVoiceRouteDeps,
 } from './routes/workspace-voice.js';
-import { registerWorkspaceModelsRoutes } from './routes/workspace-models.js';
+import {
+  registerWorkspaceModelsRoutes,
+  registerWorkspaceQualifiedModelsRoutes,
+} from './routes/workspace-models.js';
 import { registerWorkspaceModelPreferencesRoutes } from './routes/workspace-model-preferences.js';
 import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.js';
 import { registerA2uiActionRoutes } from './routes/a2ui-action.js';
@@ -3752,6 +3755,10 @@ export function createServeApp(
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
       syncModelProvidersRuntime: (writeScope, method) =>
         syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+    });
+    registerWorkspaceQualifiedModelsRoutes(app, {
+      workspaceRegistry,
+      getEnv: (runtime) => getRuntimeEffectiveEnv(runtime.env) ?? daemonEnv,
     });
   }
 

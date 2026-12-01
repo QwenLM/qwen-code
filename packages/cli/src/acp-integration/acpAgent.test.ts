@@ -8020,7 +8020,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         applyGeneratedUiSetting: vi
           .fn()
           .mockResolvedValueOnce({ changed: true, restartRequired: false })
-          .mockResolvedValueOnce({ changed: false, restartRequired: true }),
+          .mockResolvedValue({ changed: false, restartRequired: true }),
       },
     );
     vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
@@ -8105,6 +8105,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenLastCalledWith(
         true,
       );
+      vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+        makeSessionSettings({ experimental: { generatedUi: true } }),
+      );
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+        }),
+      ).resolves.toMatchObject({ restartRequired: true });
       expect(extNotification).not.toHaveBeenCalled();
     } finally {
       mockConnectionState.resolve();

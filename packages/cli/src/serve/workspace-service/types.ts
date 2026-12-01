@@ -333,6 +333,7 @@ export interface ReloadResponse {
   childReloaded: boolean;
   childError?: string;
   runtimeEnvironmentApplied?: boolean;
+  restartRequired?: true;
 }
 
 export interface WorkspaceAcpPreheatResult {

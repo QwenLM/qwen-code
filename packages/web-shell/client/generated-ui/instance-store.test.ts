@@ -673,6 +673,37 @@ describe('Generated UI retention budgets', () => {
 });
 
 describe('Generated UI invalidation and cleanup', () => {
+  it('applies a delayed setting read only to instances still parked since that read', () => {
+    const { store } = setup();
+    const parked = slot('parked');
+    const resumed = slot('resumed');
+    for (const host of [parked, resumed]) {
+      store.attach(host.value);
+      store.release(host.value.key, host.value.token);
+    }
+    const revoke = store.captureParkedRevocation('daemon-a');
+
+    const newOwner = source({ sessionId: 'session-b' }).value;
+    const active = slot('active', newOwner);
+    const activeEntry = store.attach(active.value)!;
+    const newlyParked = slot('newly-parked', newOwner);
+    const newlyParkedEntry = store.attach(newlyParked.value)!;
+    store.release(newlyParked.value.key, newlyParked.value.token);
+    const resumedEntry = store.attach(resumed.value)!;
+    store.release(resumed.value.key, resumed.value.token);
+
+    revoke();
+
+    expect(store.getRecord(parked.value.key)?.reason).toBe('policy');
+    expect(store.getRecord(parked.value.key)?.entry).toBeUndefined();
+    expect(store.getRecord(resumed.value.key)?.entry).toBe(resumedEntry);
+    expect(store.getRecord(newlyParked.value.key)?.entry).toBe(
+      newlyParkedEntry,
+    );
+    expect(store.getRecord(active.value.key)?.entry).toBe(activeEntry);
+    expect(activeEntry.runtime.isVisible()).toBe(true);
+  });
+
   it('parks cleared attachments without losing parked or released records', async () => {
     const { store, parking } = setup();
     const attached = slot('attached');

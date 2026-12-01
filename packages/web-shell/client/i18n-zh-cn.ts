@@ -2628,6 +2628,8 @@ export const ZH: Messages = {
   'sidebar.trustingWorkspace': '正在信任…',
   'sidebar.reloadWorkspace': '重新加载运行时',
   'sidebar.reloadWorkspaceFailed': '重新加载工作区运行时失败',
+  'sidebar.reloadGeneratedUiRestart':
+    '请在重新加载的工作区中创建新会话，以启用 Generated UI。',
   'sidebar.workspaceCount': (v) => `${v?.count ?? 0} 个工作区`,
   'sidebar.sessionsRunning': (v) => `${v?.count ?? 0} 个会话运行中`,
   'sidebar.sessionsAttention': (v) => `${v?.count ?? 0} 个会话等待处理`,

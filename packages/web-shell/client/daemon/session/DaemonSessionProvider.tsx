@@ -901,7 +901,7 @@ async function observeParkedGeneratedUiPolicy(
   workspaceCwd: string,
   primaryWorkspaceCwd: string | undefined,
   signal: AbortSignal,
-  revoke: () => void,
+  captureRevocation: () => () => void,
 ) {
   const target =
     workspaceCwd === primaryWorkspaceCwd
@@ -911,6 +911,7 @@ async function observeParkedGeneratedUiPolicy(
   let failures = 0;
   while (!signal.aborted) {
     try {
+      const revoke = captureRevocation();
       const status = await target.generatedUiSetting(signal);
       const setting = status.settings.find(
         ({ key }) => key === GENERATED_UI_SETTING_KEY,
@@ -921,7 +922,6 @@ async function observeParkedGeneratedUiPolicy(
         setting?.values.effective === false
       ) {
         revoke();
-        return;
       }
       failures = 0;
     } catch (error) {
@@ -6511,14 +6511,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       clientId: generatedUiClientId,
       workspaceCwd,
       eventEpoch: generatedUiEventEpoch,
-      observePolicy: (signal, revoke) =>
+      observePolicy: (signal, captureRevocation) =>
         observeParkedGeneratedUiPolicy(
           appSession.client,
           workspaceCwd,
           workspaceCapabilitiesRef.current?.workspaceCwd ??
             sessionCapabilitiesRef.current?.workspaceCwd,
           signal,
-          revoke,
+          captureRevocation,
         ),
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });

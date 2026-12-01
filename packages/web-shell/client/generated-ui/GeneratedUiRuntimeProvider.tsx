@@ -89,10 +89,10 @@ export function GeneratedUiRuntimeProvider({
       const observer = new AbortController();
       parkedObservers.set(scopeId, observer);
       void observePolicy(observer.signal, () => {
-        if (!observer.signal.aborted) {
-          observer.abort();
-          store.invalidate({ scopeId, reason: 'policy' });
-        }
+        const revoke = store.captureParkedRevocation(scopeId);
+        return () => {
+          if (!observer.signal.aborted) revoke();
+        };
       });
     }
     for (const [key, observer] of parkedObservers) {

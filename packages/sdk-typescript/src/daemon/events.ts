@@ -1188,6 +1188,7 @@ export interface DaemonSettingsReloadedData {
   sessionsSkipped?: string[];
   childError?: string;
   runtimeEnvironmentApplied?: boolean;
+  restartRequired?: true;
   [key: string]: unknown;
 }
 export type DaemonSettingsReloadedEvent = DaemonEventEnvelope<

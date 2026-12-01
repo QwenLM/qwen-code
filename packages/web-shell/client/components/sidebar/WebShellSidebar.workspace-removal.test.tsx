@@ -384,6 +384,7 @@ function renderSidebar(
     splitSessionIds?: readonly string[];
     onLoadStandaloneSession?: (sessionId: string) => void;
     onStandaloneNotice?: (message: string) => void;
+    onWorkspaceReloadNotice?: (message: string) => void;
     workspaces?: DaemonWorkspaceCapability[];
     lockedWorkspaceCwd?: string;
     lockedWorkspace?: {
@@ -438,6 +439,7 @@ function renderSidebar(
           onLoadSession={overrides.onLoadSession ?? (() => {})}
           onLoadStandaloneSession={overrides.onLoadStandaloneSession}
           onStandaloneNotice={overrides.onStandaloneNotice}
+          onWorkspaceReloadNotice={overrides.onWorkspaceReloadNotice}
           onError={overrides.onError ?? (() => {})}
           selectedWorkspaceCwd={overrides.selectedWorkspaceCwd}
           onSelectWorkspace={overrides.onSelectWorkspace}
@@ -3765,47 +3767,61 @@ describe('WebShellSidebar workspace removal', () => {
     expect(document.querySelector('#workspace-display-name')).toBeNull();
   });
 
-  it('reloads a workspace runtime through its qualified client', async () => {
-    const reload = vi.fn().mockResolvedValue({
-      env: { updatedKeys: [], removedKeys: [] },
-      changedKeys: [],
-      childReloaded: true,
-    });
-    const previous = workspace.client.workspaceByCwd.getMockImplementation();
-    // Only the clicked workspace's handle carries `reload`, so a call routed
-    // through any other cwd cannot find it.
-    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
-      ...(previous?.(cwd) ?? {}),
-      ...(cwd === '/tmp/other' ? { reload } : {}),
-    }));
-    const onError = vi.fn();
-    renderSidebar({ onError });
-    const handleCallsBefore = workspace.client.workspaceByCwd.mock.calls.filter(
-      ([cwd]) => cwd === '/tmp/other',
-    ).length;
-    act(() => click(workspaceAction('/tmp/other')!));
-    const item = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((element) => element.textContent === 'Reload runtime');
-    expect(item).toBeDefined();
-    await act(async () => {
-      click(item!);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-    // A successful reload bumps the reload token, so the row's per-workspace
-    // queries (sessions, git, overview) refetch instead of waiting a tick.
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(
-      workspace.client.workspaceByCwd.mock.calls.filter(
-        ([cwd]) => cwd === '/tmp/other',
-      ).length,
-    ).toBeGreaterThan(handleCallsBefore + 1);
-  });
+  it.each([undefined, true] as const)(
+    'reloads the qualified workspace and shows its requested restart guidance (%s)',
+    async (restartRequired) => {
+      const reload = vi.fn().mockResolvedValue({
+        env: { updatedKeys: [], removedKeys: [] },
+        changedKeys: [],
+        childReloaded: true,
+        restartRequired,
+      });
+      const previous = workspace.client.workspaceByCwd.getMockImplementation();
+      // Only the clicked workspace's handle carries `reload`, so a call routed
+      // through any other cwd cannot find it.
+      workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+        ...(previous?.(cwd) ?? {}),
+        ...(cwd === '/tmp/other' ? { reload } : {}),
+      }));
+      const onError = vi.fn();
+      const onWorkspaceReloadNotice = vi.fn();
+      renderSidebar({ onError, onWorkspaceReloadNotice });
+      const handleCallsBefore =
+        workspace.client.workspaceByCwd.mock.calls.filter(
+          ([cwd]) => cwd === '/tmp/other',
+        ).length;
+      act(() => click(workspaceAction('/tmp/other')!));
+      const item = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((element) => element.textContent === 'Reload runtime');
+      expect(item).toBeDefined();
+      await act(async () => {
+        click(item!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onWorkspaceReloadNotice).toHaveBeenCalledTimes(
+        restartRequired ? 1 : 0,
+      );
+      if (restartRequired) {
+        expect(onWorkspaceReloadNotice).toHaveBeenCalledWith(
+          'Create a new session in the reloaded workspace to enable Generated UI.',
+        );
+      }
+      // A successful reload bumps the reload token, so the row's per-workspace
+      // queries (sessions, git, overview) refetch instead of waiting a tick.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        workspace.client.workspaceByCwd.mock.calls.filter(
+          ([cwd]) => cwd === '/tmp/other',
+        ).length,
+      ).toBeGreaterThan(handleCallsBefore + 1);
+    },
+  );
 
   it('reports a runtime reload the client cannot perform', async () => {
     // The default fixture handle has no reload method (older SDK).

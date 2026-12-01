@@ -111,7 +111,10 @@ vi.mock('../../../utils/stdioHelpers.js', () => ({
 }));
 
 const { createDaemonWorkspaceService } = await import('../index.js');
-import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  SessionNotFoundError,
+  WorkspaceChangePartiallyAppliedError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   BridgeChannelClosedError,
   type ServeWorkspaceSkillsStatus,
@@ -4527,6 +4530,39 @@ describe('createDaemonWorkspaceService', () => {
   });
 
   describe('reload', () => {
+    it.each([false, true])(
+      'returns and broadcasts Generated UI restart guidance after reload (partially applied: %s)',
+      async (partial) => {
+        const publishWorkspaceEvent = vi.fn();
+        const childResult = {
+          env: { updatedKeys: [], removedKeys: [] },
+          changedKeys: ['experimental'],
+          sessionsRefreshed: ['session-1'],
+          sessionsSkipped: ['session-2'],
+          restartRequired: true,
+        };
+        const invokeWorkspaceCommand = vi.fn();
+        const error = new WorkspaceChangePartiallyAppliedError(
+          1,
+          'settings',
+          ['child-2'],
+          childResult,
+        );
+        if (partial) invokeWorkspaceCommand.mockRejectedValue(error);
+        else invokeWorkspaceCommand.mockResolvedValue(childResult);
+        const svc = createDaemonWorkspaceService(
+          makeDeps({ invokeWorkspaceCommand, publishWorkspaceEvent }),
+        );
+
+        const result = await svc.reload(makeCtx());
+        expect(result).toMatchObject({ ...childResult, childReloaded: true });
+        expect(result.childError).toBe(partial ? error.message : undefined);
+        expect(publishWorkspaceEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'settings_reloaded', data: result }),
+        );
+      },
+    );
+
     it('surfaces a parent runtime environment reload failure', async () => {
       const publishWorkspaceEvent = vi.fn();
       const invokeWorkspaceCommand = vi.fn().mockResolvedValue({
@@ -4547,10 +4583,12 @@ describe('createDaemonWorkspaceService', () => {
         }),
       );
 
-      await expect(svc.reload(makeCtx())).resolves.toMatchObject({
+      const result = await svc.reload(makeCtx());
+      expect(result).toMatchObject({
         childReloaded: true,
         runtimeEnvironmentApplied: false,
       });
+      expect(result).not.toHaveProperty('restartRequired');
       expect(publishWorkspaceEvent).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'settings_reloaded',

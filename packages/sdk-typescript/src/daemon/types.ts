@@ -5517,6 +5517,7 @@ export interface DaemonReloadResponse {
   sessionsSkipped?: string[];
   childError?: string;
   runtimeEnvironmentApplied?: boolean;
+  restartRequired?: true;
 }
 
 /** A bounded, credential-redacted adapter startup diagnostic. */

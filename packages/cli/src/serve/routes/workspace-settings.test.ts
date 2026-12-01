@@ -254,6 +254,7 @@ function makeQualifiedApp(
     ssh?: boolean;
     trusted?: boolean;
     workspaceCwd?: string;
+    secondaryWorkspaceCwd?: string;
     generatedUiEnvironment?: Parameters<
       typeof registerWorkspaceQualifiedSettingsRoutes
     >[1]['generatedUiEnvironment'];
@@ -298,7 +299,7 @@ function makeQualifiedApp(
       selector === 'primary'
         ? entryFor(overrides.workspaceCwd ?? '/workspace')
         : selector === 'secondary'
-          ? entryFor('/selected-workspace')
+          ? entryFor(overrides.secondaryWorkspaceCwd ?? '/selected-workspace')
           : undefined,
   };
 
@@ -329,33 +330,55 @@ function makeQualifiedApp(
 describe('GET workspace Generated UI setting snapshot', () => {
   it.each([
     { route: '/workspace/settings/generated-ui', qualified: false },
-    { route: '/workspaces/primary/settings/generated-ui', qualified: true },
+    { route: '/workspaces/secondary/settings/generated-ui', qualified: true },
   ])(
-    'reads only Generated UI without touching files at $route',
+    'resolves settings from the target ACP directory without touching files at $route',
     async ({ route, qualified }) => {
       const root = mkdtempSync(join(tmpdir(), 'qwen-generated-ui-setting-'));
       try {
         const workspaceCwd = join(root, 'workspace');
         const settingsDir = join(workspaceCwd, '.qwen');
         const settingsPath = join(settingsDir, 'settings.json');
-        const systemPath = join(root, 'system.json');
+        const profile = 'qwen-generated-ui-test-profile';
+        const userDir = join(workspaceCwd, profile, 'user');
+        const systemPath = join(profile, 'system.json');
+        const systemDefaultsPath = join(profile, 'system-defaults.json');
         mkdirSync(settingsDir, { recursive: true });
+        mkdirSync(userDir, { recursive: true });
         const generatedUiEnvironment = vi.fn(() => ({
-          QWEN_HOME: join(root, 'home'),
+          QWEN_HOME: join(profile, 'user'),
           QWEN_CODE_SYSTEM_SETTINGS_PATH: systemPath,
-          QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(root, 'system-defaults.json'),
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemDefaultsPath,
         }));
-        writeFileSync(
-          systemPath,
+        const generatedUiSettings = (generatedUi: boolean) =>
           JSON.stringify({
             $version: SETTINGS_VERSION,
-            experimental: { generatedUi: false },
-          }),
-        );
+            experimental: { generatedUi },
+          });
         const { app } = qualified
-          ? makeQualifiedApp({ workspaceCwd, generatedUiEnvironment })
+          ? makeQualifiedApp({
+              workspaceCwd: join(root, 'primary'),
+              secondaryWorkspaceCwd: workspaceCwd,
+              generatedUiEnvironment,
+            })
           : makeApp({ boundWorkspace: workspaceCwd, generatedUiEnvironment });
         vi.mocked(loadSettings).mockClear();
+        writeFileSync(
+          join(workspaceCwd, systemDefaultsPath),
+          generatedUiSettings(false),
+        );
+        const defaults = await request(app).get(route);
+        expect(defaults.status).toBe(200);
+        expect(defaults.body.settings[0].values.effective).toBe(false);
+
+        writeFileSync(
+          join(userDir, 'settings.json'),
+          generatedUiSettings(false),
+        );
+        writeFileSync(
+          join(workspaceCwd, systemPath),
+          generatedUiSettings(false),
+        );
         writeFileSync(
           settingsPath,
           JSON.stringify({
@@ -371,7 +394,7 @@ describe('GET workspace Generated UI setting snapshot', () => {
           settings: [
             {
               key: 'experimental.generatedUi',
-              values: { workspace: true, effective: false },
+              values: { user: false, workspace: true, effective: false },
             },
           ],
         });

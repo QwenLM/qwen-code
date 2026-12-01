@@ -50,8 +50,8 @@ directory; the setting becomes a live flag. Applying a new value:
 - in a session that started with the feature active, makes the status
   `setting-disabled` (off) or `enabled` (on), then reconciles MCP servers so
   the bundled server disconnects or reconnects;
-- in a session that started with the status `setting-disabled`, changes
-  nothing and reports that turning it on needs a new session.
+- in a compatible session that started with the setting disabled, keeps the
+  feature off and reports that turning it on needs a new session.
 
 ### ACP agent
 
@@ -64,10 +64,10 @@ changes, the agent refreshes the model's tool declarations, sends the updated
 skills and commands, and notifies `mcp-changed`, as the MCP reload does.
 
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
-the `modelPreferencesOnly` precedent. A full reload also applies it, so an
-edited settings file reaches running sessions through `/reload`. The live
-reader uses a read-only settings snapshot. If parsing fails, the session keeps
-its last applied value and the settings file stays intact.
+the `modelPreferencesOnly` precedent. A full reload also applies it and
+reports when any compatible session needs to be recreated. The live reader
+uses a read-only settings snapshot. If parsing fails, the session keeps its
+last applied value and the settings file stays intact.
 
 ### Daemon
 
@@ -85,18 +85,21 @@ recreated to turn the feature on.
 `experimental.generatedUi` joins the keys whose `settings_changed` makes Web
 Shell read the session context again. While a detached workspace has parked
 cards, Web Shell checks its effective setting through a read-only endpoint
-without holding a session open. Disabling the setting releases the cards,
-history shows the summary, and saved view state is kept. The settings page
-reads and writes the selected workspace and shows its restart notice only
-when the route asks for it.
+without holding a session open. The endpoint resolves relative settings paths
+from the selected runtime's startup directory. A disabled response releases
+only the instances that stayed parked since the request began. History shows
+their summaries and retains saved state. The Settings panel reads and writes
+its selected workspace. Model dialogs opened from that panel use the selected
+workspace's model catalog and save there. Both the panel and the full reload
+action show a notice when a session needs to be recreated.
 
 ## Non-goals
 
 - Renaming the setting.
 - Preparing the bundled server and skill inside a session that started with
   the feature off.
-- TUI and headless clients: they do not render cards, so their status is
-  `unsupported-client` either way.
+- Support for rendering cards in TUI and headless clients. These clients can
+  keep running when the setting is turned on.
 
 ## Risks
 

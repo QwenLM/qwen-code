@@ -7,7 +7,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import express, { type Request, type Response } from 'express';
 import request from 'supertest';
-import { registerWorkspaceQualifiedLifecycleRoutes } from './workspace-lifecycle.js';
+import {
+  registerWorkspaceLifecycleRoutes,
+  registerWorkspaceQualifiedLifecycleRoutes,
+} from './workspace-lifecycle.js';
 import {
   createSingleWorkspaceRegistry,
   createWorkspaceGenerationGuard,
@@ -41,17 +44,46 @@ function createTestRuntime(overrides?: {
 function createTestApp(runtime: WorkspaceRuntime) {
   const app = express();
   app.use(express.json());
-  registerWorkspaceQualifiedLifecycleRoutes(app, {
-    workspaceRegistry: createSingleWorkspaceRegistry(runtime),
+  const deps = {
     mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
-    safeBody: (req) => (req.body ?? {}) as Record<string, unknown>,
-    sendBridgeError: (res, error) => {
+    safeBody: (req: Request) => (req.body ?? {}) as Record<string, unknown>,
+    sendBridgeError: (res: Response, error: unknown) => {
       res.status(500).json({ error: String(error) });
     },
     invalidateServeFeaturesCache: vi.fn(),
+  };
+  registerWorkspaceLifecycleRoutes(app, {
+    ...deps,
+    boundWorkspace: runtime.workspaceCwd,
+    workspace: runtime.workspaceService,
+    parseAndValidateClientId: () => undefined,
+  });
+  registerWorkspaceQualifiedLifecycleRoutes(app, {
+    ...deps,
+    workspaceRegistry: createSingleWorkspaceRegistry(runtime),
   });
   return app;
 }
+
+it.each(['/workspace/reload', '/workspaces/workspace-id/reload'])(
+  'preserves restart guidance and partial reload details at %s',
+  async (route) => {
+    const result = {
+      env: { updatedKeys: [], removedKeys: [] },
+      changedKeys: ['experimental'],
+      childReloaded: true,
+      sessionsSkipped: ['session-1'],
+      childError: 'Another child did not acknowledge the reload',
+      restartRequired: true,
+    };
+    const { runtime } = createTestRuntime({
+      reload: vi.fn().mockResolvedValue(result),
+    });
+    const response = await request(createTestApp(runtime)).post(route).send({});
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(result);
+  },
+);
 
 describe('workspace-qualified lifecycle routes', () => {
   it('reconciles trust on reload but not on init', async () => {

@@ -2555,6 +2555,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.trustingWorkspace': '正在信任…',
   'sidebar.reloadWorkspace': '重新載入執行時',
   'sidebar.reloadWorkspaceFailed': '重新載入工作區執行時失敗',
+  'sidebar.reloadGeneratedUiRestart':
+    '請在重新載入的工作區中建立新工作階段，以啟用 Generated UI。',
   'sidebar.workspaceCount': (v) => `${v?.count ?? 0} 個工作區`,
   'sidebar.sessionsRunning': (v) => `${v?.count ?? 0} 個會話執行中`,
   'sidebar.sessionsAttention': (v) => `${v?.count ?? 0} 個會話等待處理`,

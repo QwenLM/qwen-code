@@ -62,6 +62,10 @@ describe('bundled Generated UI candidate', () => {
   });
 
   it('does not search assets for an unsupported runtime', () => {
+    expect(prepareBundledGeneratedUi(false, false)).toEqual({
+      enabled: false,
+      unavailableReason: 'unsupported-runtime',
+    });
     expect(prepareBundledGeneratedUi(true, false)).toEqual({
       enabled: true,
       unavailableReason: 'unsupported-runtime',
