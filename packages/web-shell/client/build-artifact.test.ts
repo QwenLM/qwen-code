@@ -788,6 +788,15 @@ describe('build artifact — transcript entry (#11031)', () => {
     );
   });
 
+  it('keeps sidebar Activity messages in the interactive entry only', () => {
+    expect(readTranscriptBundle()).not.toMatch(/["'`]activity\./);
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('activity.archiveRunning');
+    expect(interactive).toContain(
+      'Running work in these conversations will stop. Undo restores conversations but does not restart work.',
+    );
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
