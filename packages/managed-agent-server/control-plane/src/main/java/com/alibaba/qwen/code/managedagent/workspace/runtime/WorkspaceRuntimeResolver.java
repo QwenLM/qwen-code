@@ -391,7 +391,7 @@ public final class WorkspaceRuntimeResolver {
     /** Resolves and authorizes a shared external Workspace scope without an owning Session. */
     public RuntimeScope resolveExternalWorkspace(
             String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
-        if (managedExtensions.isEnabled() || externalRegistrations == null
+        if (externalRegistrations == null
                 || !Set.of("session", "workspace").contains(boundSessionIsolationClass)
                 || tenantId == null || workspaceId == null || actorId == null || workspaceGeneration <= 0) {
             throw WorkspaceExecutionStore.unavailable();

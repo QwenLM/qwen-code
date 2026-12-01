@@ -24,6 +24,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
+import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
@@ -188,6 +189,46 @@ class ExternalWorkspaceSessionlessWarmTest {
         assertThat(secondAcquired.getBindingId()).isEqualTo(warmed.getBindingId());
         assertThat(secondAcquired.getRuntimeGeneration()).isEqualTo(warmed.getGeneration());
         assertThat(externalClient.provisions).hasSize(1);
+    }
+
+    @Test
+    void warmsSharedExternalWorkspaceWhenManagedExtensionsAreEnabled() {
+        String workspaceId = "ws-shared-ext-enabled";
+        registerAndMaterialize(workspaceId, "workspace", OWNER);
+        ManagedAgentProperties extProps = externalWorkspaceProperties();
+        extProps.getHarness().setWorkspaceShellEnabled(true);
+        extProps.getExtensions().setEnabled(true);
+        extProps.getManagedExtensions().setEnabled(true);
+        extProps.getManagedExtensions().setMode("developer-process-group");
+        extProps.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+        extProps.getToolPublication().setEnabled(true);
+
+        var extRegistry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var extExecutionStore = new JdbcWorkspaceExecutionStore(jdbc, txManager);
+        ReflectionTestUtils.setField(extExecutionStore, "externalAdmission", extRegistry);
+        var extAgentStore = VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, extRegistry, extProps, new SdkHarnessRules());
+        var extClient = new RecordingExternalClient();
+        try (EmbeddedRuntimeBroker extBroker = new EmbeddedRuntimeBroker(
+                extAgentStore, extProps, bindingRepository, sessionRepository, executionRepository,
+                extExecutionStore, null, null, jdbc, txManager, null, extClient, stubTransport())) {
+            wireExternalFilesAdmission(extRegistry, extProps, registrations, extBroker);
+
+            RuntimeBindingRecord warmed = extBroker.service()
+                    .warmExternalWorkspace(TENANT, workspaceId, 1L, OWNER)
+                    .toCompletableFuture().join();
+
+            assertThat(warmed.getState()).isEqualTo(RuntimeBindingRecord.State.READY);
+            assertThat(warmed.getRequest().getScope().getCapabilityDigest())
+                    .isEqualTo(WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+            assertThat(extClient.provisions).hasSize(1);
+
+            String sessionId = createExternalFilesSession(workspaceId, OWNER, "agents/a/ext-s1", "k-ext-s1");
+            RuntimeBindingRecord sessionWarm = extBroker.service().warm(sessionId).toCompletableFuture().join();
+            assertThat(sessionWarm.getBindingId()).isEqualTo(warmed.getBindingId());
+            assertThat(sessionWarm.getGeneration()).isEqualTo(warmed.getGeneration());
+            assertThat(extClient.provisions).hasSize(1);
+        }
     }
 
     @Test
@@ -430,7 +471,8 @@ class ExternalWorkspaceSessionlessWarmTest {
     }
 
     private WorkspacePhysicalTransport stubTransport() {
-        WorkspacePhysicalTransport transport = mock(WorkspacePhysicalTransport.class);
+        HttpRuntimeTransport transport = mock(HttpRuntimeTransport.class);
+        when(transport.withManagedExtensionCacheDirectory(any(), any())).thenReturn(transport);
         when(transport.attest(any(RuntimeLease.class), any(RuntimeProvisionRequest.class),
                 any(RuntimeProvisionSeed.class)))
                 .thenAnswer(invocation -> {
