@@ -311,6 +311,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ### Harness
 
+- `packages/cli/src/serve/hosted-harness-session/session-open.ts`：在 `mcpManagementOnly` 常驻重附着白名单中放行 `hosted-workspace-files/1` 与 `hosted-workspace-files/3`，使拉取认领后（或冷控制面上）的 client-files 注册不会触发 `hosted_tool_profile_conflict`，同时 `/mcp/management` 仍各自校验 shell/MCP profile 白名单（P5.3）。
 - `packages/cli/src/serve/hosted-harness-work-poll.ts`：在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，以及上报被自身加载拒绝的认领（P5.4）。
 
 ### 测试

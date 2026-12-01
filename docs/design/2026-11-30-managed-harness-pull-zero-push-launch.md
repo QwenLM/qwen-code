@@ -311,6 +311,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Harness
 
+- `packages/cli/src/serve/hosted-harness-session/session-open.ts`: admit `hosted-workspace-files/1` and `hosted-workspace-files/3` on `mcpManagementOnly` resident reattachment so a client-files registration after a pull claim (or on a cold control plane) can attach without hitting `hosted_tool_profile_conflict`, while `/mcp/management` still enforces its own shell/MCP profile allowlist (P5.3).
 - `packages/cli/src/serve/hosted-harness-work-poll.ts`: awaiting an in-flight local claim load before running channel requests for the same Session, and reporting a claim its own load refused (P5.4).
 
 ### Tests
