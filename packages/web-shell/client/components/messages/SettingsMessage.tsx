@@ -1221,15 +1221,16 @@ export function SettingsMessage({
       );
     }
 
-    if (setting.key === AUTO_COMPACT_THRESHOLD_KEY) {
+    if (
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+    ) {
       return (
         <PercentThresholdInput
           name={setting.key}
           label={formatSettingLabel(setting, t)}
           value={value}
-          defaultValue={
-            typeof setting.default === 'number' ? setting.default : 0.85
-          }
+          defaultValue={setting.default}
           disabled={disabled}
           onCommit={(next) => handleSetValue(setting.key, next)}
           onInvalid={() =>

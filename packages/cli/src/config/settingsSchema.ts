@@ -2586,6 +2586,7 @@ const SETTINGS_SCHEMA = {
         category: 'Context',
         requiresRestart: false,
         default: undefined as number | undefined,
+        // Match the published JSON schema when validating settings writes.
         minimum: 0.01,
         maximum: 1,
         description:
