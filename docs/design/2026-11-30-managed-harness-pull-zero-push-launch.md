@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-Status: proposed design, 2026-11-30. P5.0 and P5.1 are implemented; §4, §5 and §12 record how P5.1 was built. Current-state claims are checked against `main` at `1948bd1f21`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
+Status: proposed design, 2026-11-30. P5.0, P5.1 and the P5.5 gauges are implemented; §4, §5 and §12 record how P5.1 was built, and §11 and §15 how the gauges were. Current-state claims are checked against `main` at `1948bd1f21`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
 
 ## 1. Problem and current state
 
@@ -175,7 +175,7 @@ At each checkpoint, record both placement epochs and owners, the Runtime binding
 - `managed.harness.claim.demand`: Sessions with recorded demand and no live reservation.
 - `managed.harness.claim.oldest_age`: milliseconds since the oldest such demand, in database time, or 0 when there is none.
 
-Both come from one query on the demand index, cached for 5 s on each instance, and are registered on the Spring `MeterRegistry`. Micrometer core already reaches the classpath through the actuator starter. The server POM declares it, as the module rules require for a library used directly. The actuator's web exposure stays `health,info` by default, and a deployment exposes the gauges through its own management endpoint.
+Both come from one query on the demand index, cached for 5 s on each instance, and are registered on the Spring `MeterRegistry`. Micrometer core already reaches the classpath through the actuator starter. The server POM declares it, as the module rules require for a library used directly, and keeps it optional like the actuator. The gauges are registered only with work pull enabled and Micrometer present. The oldest age is a time gauge, so each registry reports it in its base time unit, such as seconds for Prometheus. The actuator's web exposure stays `health,info` by default, and a deployment exposes the gauges through its own management endpoint.
 
 ### Deployment
 
@@ -246,7 +246,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 - `server/.../config/HarnessConfiguration.java`: pull-only validation, the mode passed to the connector, and the `harnessContract` contributor, registered only when the actuator is present.
 - `server/src/main/resources/application.yml` and the module's `configuration-descriptions.json`: `qwen.managed-agent.harness-pull.claim-deadline`.
-- `server/pom.xml`: `micrometer-core`.
+- `server/pom.xml`: `micrometer-core`, optional.
 - `adapters/.../harness/HarnessPoolConnector.java`: the mode, the contract from pollers and holders, the gate, lifecycle selection, close routing, the side-query target, client-files selection, `supportsSideQueries`, and the readiness contributor.
 - `contracts/.../harness/HarnessConnector.java`, `adapters/.../harness/QwenHostedHarnessConnector.java`, `SdkHarnessBoundary.java` and `UnavailableHarnessConnector.java`: `prepareSideQuery(tenant, session)`.
 - `contracts/.../harness/HolderRequestCredentials.java`: the three added fields.
@@ -258,7 +258,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 - `control-plane/.../session/ClientFilesRelayService.java`: the derived registration token.
 - `persistence/.../ManagedSideQueryStore.java`: the derived claim token.
 - `persistence/.../JdbcHarnessPlacementStore.java` and `contracts/.../repository/HarnessPlacementStore.java`: lifecycle candidates and claims, and the gauge query.
-- A new gauge binder in `control-plane/.../session/`.
+- `server/.../config/HarnessClaimDemandGauges.java`: the gauge binder, registered by `HarnessConfiguration` next to the `harnessContract` contributor.
 
 ### Deployment
 

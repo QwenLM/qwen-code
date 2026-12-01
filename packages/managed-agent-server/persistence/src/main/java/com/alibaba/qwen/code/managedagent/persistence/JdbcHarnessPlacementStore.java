@@ -47,6 +47,8 @@ public class JdbcHarnessPlacementStore
             + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
             + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
             + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
+    private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
+            + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
     private final JdbcTemplate jdbc;
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -298,9 +300,13 @@ public class JdbcHarnessPlacementStore
 
     public DemandMark unreservedDemand() {
         return jdbc.queryForObject("SELECT COUNT(*), COALESCE(MAX(harness_claim_requested_at), 0) FROM ma_session"
-                + " WHERE harness_claim_requested_at IS NOT NULL AND (harness_claim_reserved_until IS NULL"
-                + " OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")",
-                (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+                + UNRESERVED_DEMAND, (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+    }
+
+    public DemandBacklog demandBacklog() {
+        return jdbc.queryForObject("SELECT COUNT(*), MIN(harness_claim_requested_at), " + ManagedSchemaTime.SQL_NOW
+                + " FROM ma_session" + UNRESERVED_DEMAND, (row, index) -> new DemandBacklog(row.getLong(1),
+                        row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */

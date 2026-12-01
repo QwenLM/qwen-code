@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
@@ -734,6 +735,20 @@ public class HarnessPlacementStoreTest {
                 .containsEntry("harness_claim_reserved_until", null);
         assertThat(placements.findClaimCandidates(10)).isEmpty();
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+    }
+
+    @Test
+    void demandBacklogCountsUnreservedDemandAndAgesItsOldestInDatabaseTime() {
+        assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, harness_claim_requested_at,"
+                + " harness_claim_reserved_until, gmt_create, gmt_modified) VALUES"
+                + " (?, 'reserved', 'qwen-code', ?, ?, 1, 1), (?, 'older', 'qwen-code', ?, NULL, 1, 1),"
+                + " (?, 'lapsed', 'qwen-code', ?, ?, 1, 1)",
+                TENANT, now - 60_000, now + 60_000, TENANT, now - 5_000, TENANT, now - 1_000, now - 1);
+        var backlog = placements.demandBacklog();
+        assertThat(backlog.count()).isEqualTo(2);
+        assertThat(backlog.oldestAgeMillis()).isBetween(5_000L, 55_000L);
     }
 
     @Test
