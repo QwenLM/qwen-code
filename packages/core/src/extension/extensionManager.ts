@@ -1329,9 +1329,13 @@ export class ExtensionManager {
   }
 
   private findExtensionById(extensionId: string): Extension {
-    const extension = this.getAllLoadedExtensions().find(
-      (candidate) => candidate.id === extensionId,
-    );
+    const extension =
+      this.getAllLoadedExtensions().find(
+        (candidate) => candidate.id === extensionId,
+      ) ??
+      this.getLoadedExtensions().find(
+        (candidate) => candidate.id === extensionId,
+      );
     if (!extension) {
       throw new Error(`Extension with id ${extensionId} does not exist.`);
     }

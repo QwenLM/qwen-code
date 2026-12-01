@@ -451,6 +451,7 @@ import {
 } from '../i18n/index.js';
 import {
   createLocalWorkflowAncestorTrustProvider,
+  isWorkspaceTrusted,
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
@@ -8074,13 +8075,13 @@ class QwenAgent implements Agent {
     >;
     const mergedSettings = settings.merged as Record<string, unknown>;
 
-    const extensionManager = new ExtensionManager({
-      workspaceDir: cwd,
-      isWorkspaceTrusted: settings.isTrusted,
-      locale: getCurrentLanguage(),
-    });
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
     try {
+      const extensionManager = new ExtensionManager({
+        workspaceDir: cwd,
+        isWorkspaceTrusted: settings.isTrusted,
+        locale: getCurrentLanguage(),
+      });
       await extensionManager.refreshCache();
       extensions = extensionManager.getLoadedExtensions();
     } catch (error) {
@@ -8092,30 +8093,17 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const settingDefs =
-          extension.versionSlot && !settings.isTrusted
-            ? []
-            : (extension.settings ?? []);
-        const pathOptions =
-          extension.versionSlot && settings.isTrusted
-            ? extensionManager.getExtensionSettingsPathOptions(extension)
-            : undefined;
-        const userEnv = !settingDefs.length
-          ? {}
-          : await getScopedEnvContents(
-              extension.config,
-              extension.id,
-              ExtensionSettingScope.USER,
-              pathOptions,
-            );
-        const workspaceEnv = !settingDefs.length
-          ? {}
-          : await getScopedEnvContents(
-              extension.config,
-              extension.id,
-              ExtensionSettingScope.WORKSPACE,
-              pathOptions,
-            );
+        const userEnv = await getScopedEnvContents(
+          extension.config,
+          extension.id,
+          ExtensionSettingScope.USER,
+        );
+        const workspaceEnv = await getScopedEnvContents(
+          extension.config,
+          extension.id,
+          ExtensionSettingScope.WORKSPACE,
+        );
+        const settingDefs = extension.settings ?? [];
         return {
           id: extension.id,
           name: extension.name,
@@ -16468,7 +16456,8 @@ class QwenAgent implements Agent {
         const settings = this.loadRequestSettings(settingsCwd);
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
-          isWorkspaceTrusted: settings.isTrusted,
+          isWorkspaceTrusted:
+            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();
@@ -16477,12 +16466,6 @@ class QwenAgent implements Agent {
           .find((item) => item.id === extensionId || item.name === extensionId);
         if (!extension) {
           throw RequestError.invalidParams(undefined, 'Extension not found');
-        }
-        if (extension.versionSlot && !settings.isTrusted) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Trust this workspace before configuring a workspace extension.',
-          );
         }
         const extScope =
           toSettingsScope(params['scope']) === SettingScope.Workspace
@@ -16494,9 +16477,6 @@ class QwenAgent implements Agent {
           settingKey,
           async () => value,
           extScope,
-          extension.versionSlot
-            ? extensionManager.getExtensionSettingsPathOptions(extension)
-            : undefined,
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,
