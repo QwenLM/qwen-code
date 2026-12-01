@@ -916,6 +916,9 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
       .join('\n'),
   ),
   SESSION_TITLE_MAX_LENGTH: 200,
+  sessionTitleLength: (
+    await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
+  ).sessionTitleLength,
   tokenLimit: vi.fn().mockReturnValue(128_000),
   buildBackgroundEntryLabel: vi.fn(
     (entry: { description: string; subagentType?: string }) =>
@@ -30364,6 +30367,73 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
       titleSource: 'auto',
       persisted: false,
     });
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('accepts a 200-code-point title with astral characters on both ACP gates', async () => {
+    const recording = makeRecordingService();
+    recording.recordCustomTitle.mockResolvedValue(false);
+    const innerConfig = makeLiveSessionInnerConfig(recording);
+    const { agent, agentPromise } = await bootAgent(innerConfig);
+
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+    // 200 code points but 300 UTF-16 units: the old `.length` gates rejected
+    // this, the code-point gates must accept it.
+    const astralTitle = 'a'.repeat(100) + '\u{1F600}'.repeat(100);
+
+    const renameResult = await agent.extMethod('renameSession', {
+      cwd: '/tmp',
+      sessionId: liveSessionId,
+      title: astralTitle,
+    });
+    expect(renameResult).toEqual({ success: true });
+
+    const titleResult = await agent.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionTitle,
+      {
+        sessionId: liveSessionId,
+        displayName: astralTitle,
+        titleSource: 'auto',
+      },
+    );
+    expect(titleResult).toMatchObject({
+      sessionId: liveSessionId,
+      displayName: astralTitle,
+    });
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('rejects a 201-code-point title on both ACP gates', async () => {
+    const recording = makeRecordingService();
+    const innerConfig = makeLiveSessionInnerConfig(recording);
+    const { agent, agentPromise } = await bootAgent(innerConfig);
+
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+    const tooLongTitle = 'a'.repeat(101) + '\u{1F600}'.repeat(100);
+
+    await expect(
+      agent.extMethod('renameSession', {
+        cwd: '/tmp',
+        sessionId: liveSessionId,
+        title: tooLongTitle,
+      }),
+    ).rejects.toThrow('Title too long');
+
+    await expect(
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+        sessionId: liveSessionId,
+        displayName: tooLongTitle,
+        titleSource: 'auto',
+      }),
+    ).rejects.toThrow('Title too long');
+
+    expect(recording.recordCustomTitle).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;
