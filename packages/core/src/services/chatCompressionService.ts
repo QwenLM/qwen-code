@@ -69,6 +69,7 @@ import {
   RETAINED_COMPACTION_TAIL_REMINDER,
 } from '../core/environmentContext.js';
 import { findRetainedCompactionTail } from './retained-compaction-tail.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 
 const debugLogger = createDebugLogger('COMPRESSION');
 
@@ -533,14 +534,14 @@ const FAILED_ATTEMPT_ERROR_SNIPPET_CHARS = 160;
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
 // The full ANSI grammar, not just simple CSI sequences (#17322 F5): CSI
-// with private-mode and colon parameters (ESC [ [0-?]* [ -/]* [@-~]),
-// OSC strings (ESC ] ... BEL | ESC \), the general two-byte escape form
-// (ESC + optional intermediates + a final byte, covering `ESC c`, `ESC 7`,
-// `ESC M`, ...), and the 8-bit CSI form (U+009B). A trailing catch-all
-// drops any ESC left stranded by an unterminated sequence. The `s` flag is
-// for the OSC branch, the only one with `.`: its terminator may sit on a
-// later line, and without the flag the branch fails there, so the payload
-// and the BEL stay behind.
+// with private-mode and colon parameters (ESC [ [0-?]* [ -/]* [@-~]), OSC
+// strings (ESC ] ... BEL | ESC \), the general two-byte escape form, the
+// 8-bit CSI form (U+009B), and a catch-all for any ESC left stranded by an
+// unterminated sequence. The `s` flag is for the OSC branch, the only one
+// with `.`: its terminator may sit on a later line (after line flattening).
+// This local pattern exists alongside `stripAnsiAndControl` because Node's
+// stripVTControlCharacters drops OSC introducers on payloads ≥ 7 chars and
+// strands the payload and BEL in the text.
 const ANSI_ESCAPE_PATTERN = new RegExp(
   [
     `${ESC}\\[[0-?]*[ -/]*[@-~]`,
@@ -579,15 +580,24 @@ function buildFailedToolAttemptDigest(history: Content[]): string | undefined {
       const error = response?.error;
       if (typeof error !== 'string' || error.length === 0) continue;
       const name = part.functionResponse?.name ?? 'unknown_tool';
+      // Cancellations the user chose (createCancelledResponse's "[Operation
+      // Cancelled]" error text) are not failures: digesting them would spend
+      // the 8 slots and mislabel a deliberate stop as a failed attempt
+      // (#17322 reviewer round).
+      if (error.startsWith('[Operation Cancelled]')) continue;
       // Untrusted error text enters the system-instruction channel, so it
-      // gets the same treatment the PreCompact hook path applies, and in
-      // this order: strip ANSI and flatten every line terminator BEFORE
-      // truncating (a bound-split sequence would otherwise leave a bare
-      // ESC behind), then escape < and > so the text cannot forge
-      // instruction tags (#17322 F2/F5).
-      const safe = error
-        .replaceAll(ANSI_ESCAPE_PATTERN, '')
-        .replaceAll(LINE_TERMINATOR_PATTERN, ' ')
+      // gets the same treatment the PreCompact hook path applies: flatten
+      // every line terminator FIRST so a line-spanning OSC string becomes
+      // single-line, strip ANSI with the local grammar pattern, then scrub
+      // every remaining control byte (8-bit OSC/ST, bare C0/C1) with the
+      // centralised helper — all BEFORE truncating (a bound-split sequence
+      // would otherwise leave a bare ESC behind) — then escape < and > so
+      // the text cannot forge instruction tags (#17322 F2/F5).
+      const safe = stripAnsiAndControl(
+        error
+          .replaceAll(LINE_TERMINATOR_PATTERN, ' ')
+          .replaceAll(ANSI_ESCAPE_PATTERN, ''),
+      )
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
       const snippet =
@@ -600,7 +610,7 @@ function buildFailedToolAttemptDigest(history: Content[]): string | undefined {
   }
   if (entries.length === 0) return undefined;
   return [
-    'Recent tool calls that FAILED (carry these attempts and their failure reasons into the state snapshot so they are not retried blindly):',
+    'Recent tool calls that FAILED or were retried after failing (carry these attempts and their failure reasons into the state snapshot so they are not retried blindly; a later successful call with the same tool name supersedes its earlier failure):',
     ...entries,
   ].join('\n');
 }
