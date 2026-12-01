@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-Status: proposed design, 2026-11-30, amended 2026-12-01. P5.0, P5.1, P5.2, P5.3, P5.4 and the P5.5 gauges are implemented. §4, §5 and §12 describe the P5.1 implementation, §6 describes P5.2, §7 and §8 describe P5.3, §10 describes P5.4, and §11 and §15 describe the gauges. Current-state claims are checked against `main` at `1948bd1f21`, those in §7 and §8 at `56a5c36cb2`, and §10's at `b686d0837a`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
+Status: proposed design, 2026-11-30, amended 2026-12-01. P5.0 to P5.5 are implemented. §4, §5 and §12 describe the P5.1 implementation, §6 describes P5.2, §7 and §8 describe P5.3, §10 describes P5.4, and §11 and §15 describe P5.5's gauges and reference chart. Current-state claims are checked against `main` at `1948bd1f21`, those in §7 and §8 at `56a5c36cb2`, and §10's at `b686d0837a`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
 
 ## 1. Problem and current state
 
@@ -277,6 +277,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 | The claim's load throws or times out, or the report is lost            | Nothing is abandoned; the reservation lapses after 30 s                                                               |
 | A caller enqueues a request after a claim reservation lapsed/abandoned | Enqueue refuses under the Session row lock with `harness_placement_released`; no item is queued                       |
 | A channel request arrives while the claimer's own claim load runs      | The poll client waits for that Session's local claim load to settle before posting the request locally                |
+| The claimer stops while a delivered request waits for its claim load   | Neither run nor answered: its caller sees an unknown outcome, and a successor settles the Turn once                   |
 | A Turn waiting for a claim is cancelled                                | Its drive ends at the next pass; the next drive cancels it before admission                                           |
 
 ## 15. Affected files
@@ -307,7 +308,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Deployment
 
-- `deploy/kubernetes/chart/templates/deployment.yaml`, `deploy/kubernetes/chart/values.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags, the work URL and `harnessContract` in the readiness group.
+- `deploy/kubernetes/chart/templates/deployment.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags, the work URL and `harnessContract` in the readiness group. The values file needs no change, because the mode is not configurable.
 
 ### Harness
 
@@ -347,6 +348,16 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
   - A side query on a held and on a released Session, and a holder release during a query.
   - Client-files registration on a held and on a released Session, and no token in the stored request bodies.
   - Stalled and drained holders (P5.0), and after P5.4 the replacement completes the next Turn with one terminal event while the old writer is refused. In the drained arm, no reservation outlives the refusal. In the stalled arm, no attempt fails with `harness_placement_released` after the claim, and no claimed Session is suspended before its Turn.
+- **Combined gate (P5.6).** One run on the release candidate, on the real-process fixture above with a freshly created MySQL 8.4 schema per case. It runs on demand with `-Dqwen.p5.gate=true`, like P3.0 and P5.0, because the shared Hosted fork has no budget left for it. Besides the P5.1 to P5.3 cases, it adds:
+  - A lost reply to a first placement's claim. The next poll, on either Java instance, is re-offered the same epoch and deadline, the claimer acquires the writer once, both Turns end with one terminal event each, and the public stream resumes from the first Turn's cursor on the other instance.
+  - A create withheld from its claimer until the reservation lapses. Another poller claims the next epoch and serves the Turn, and the withheld create, delivered late, is refused at writer acquisition with `writer_credential_invalid`.
+  - An expired clean suspension of a departed holder, with a wake pending. Wake recovery records demand through the gate, another poller claims the Session at the next epoch, and the old writer's grant is refused.
+  - The P5.0 stalled and drained arms without members. The next Turn must complete with exactly one terminal event, and the old writer's commit must be refused with 403.
+  - A holder stopped while a same-Session request waits for its claim load. The request is neither run nor answered, its caller sees an unknown outcome, and the Turn ends with exactly one terminal event on a successor (§14).
+  - In every case, no direct Java-to-Harness Session call and no private Harness event stream.
+
+  The gate leaves four real-process items above open, tracked in #18514: archive, a lost claim reply or a lapsed operation claim during a lifecycle operation, a holder release during a side query, and Session options right after startup.
+
 - **Load gate.** The §11 targets on the launch topology, with steady and burst load, new and held Sessions, full and draining Harnesses, poll stalls and a period with no free slot. Report p50 and p95, errors, timeouts, the gauges, MySQL query rate and row-lock waits, and use them to tune the claim deadline and the 30-second reservation.
 - **Rollback drill.** Recreate the deployment with pull-held Sessions and live reservations present. Every in-flight Turn ends with one terminal event, and no Session has two effective writers.
 
