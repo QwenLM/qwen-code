@@ -447,6 +447,66 @@ describe('runStatus', () => {
     }
   });
 
+  it('lists the clone watch from a sibling checkout, which the session menu scope test relies on', () => {
+    // Mirror of the case above: the watch is rooted in the MAIN checkout and the
+    // session sits in the linked one. The Web Shell menu compares clone identity
+    // rather than cwd, so this direction must be reachable too.
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.email=t@example.com',
+        '-c',
+        'user.name=t',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        'base',
+      ],
+      { cwd: repo },
+    );
+    const linked = `${repo}-sibling`;
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', linked], {
+      cwd: repo,
+    });
+    const cwdBefore = process.cwd();
+    try {
+      const paths = autofixPrPaths(repo, 7);
+      mkdirSync(dirname(paths.statePath), { recursive: true });
+      writeState(paths.statePath, {
+        version: 1,
+        sessionId: 'session-a',
+        host: 'github.com',
+        owner: 'o',
+        repo: 'r',
+        prNumber: 7,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'feat-7',
+        baseRefName: 'main',
+        branch: paths.branch,
+        worktreePath: paths.worktreePath,
+        viewer: 'me',
+        prAuthor: 'me',
+        lastKnownHeadSha: HEAD,
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: [],
+      });
+      process.chdir(linked);
+      const { watches } = runStatus({ work: false });
+      expect(watches.map(({ pr }) => pr)).toEqual([7]);
+      expect(watches[0]!.worktreePath).toBe(paths.worktreePath);
+    } finally {
+      process.chdir(cwdBefore);
+      execFileSync('git', ['worktree', 'remove', '--force', linked], {
+        cwd: repo,
+      });
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   it('prefers the root with a live worktree when a PR has state in two roots', () => {
     execFileSync(
       'git',
