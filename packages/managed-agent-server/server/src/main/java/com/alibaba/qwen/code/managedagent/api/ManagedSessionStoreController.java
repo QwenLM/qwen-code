@@ -43,6 +43,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -118,7 +119,8 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/user-messages:claim")
-    @Transactional
+    // The claim joins this transaction, so it sets the queue's isolation level.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {

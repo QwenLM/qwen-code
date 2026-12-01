@@ -249,6 +249,31 @@ describe('Managed raw package compiler', () => {
     expect(result.packageDigest).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it('reserves the Python bytecode setting for new archives and reloads existing content', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        settings: [
+          { name: 'Python bytecode', envVar: 'PYTHONDONTWRITEBYTECODE' },
+        ],
+      }),
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    expect(compiled.contributions.settings[0]?.envVar).toBe(
+      'PYTHONDONTWRITEBYTECODE',
+    );
+    await expect(
+      prepareManagedExtensionPackage(
+        { source: root, type: 'local' },
+        { target, destination: path.join(temporary, 'output') },
+      ),
+    ).rejects.toThrow('setting.envVar: PYTHONDONTWRITEBYTECODE is reserved');
+  });
+
   it('refuses an installed copy without a separately supplied original source', async () => {
     await file('.qwen-extension-install.json', '{}');
     await expect(
