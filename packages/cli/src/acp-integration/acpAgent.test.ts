@@ -24113,6 +24113,84 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings/getCore reports invalid args without hiding other hooks in the group', async () => {
+    const settings = makeCoreSettings();
+    const valid = { type: 'command', command: 'node', args: ['check.js'] };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [
+        {
+          hooks: [
+            valid,
+            { type: 'command', command: 'notify', args: 'malformed.js' },
+          ],
+        },
+      ],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{
+            index: number;
+            hook: { hooks: Array<Record<string, unknown>> };
+          }>;
+        };
+      };
+      expect(result.user.hooks).toMatchObject([
+        {
+          index: 0,
+          hook: {
+            hooks: [
+              valid,
+              {
+                type: 'command',
+                command: 'notify',
+                args: null,
+                invalidReason: 'Command hook args must be a list of strings',
+              },
+            ],
+          },
+        },
+      ]);
+      expect(JSON.stringify(result)).not.toContain('malformed.js');
+      const definition = result.user.hooks[0]!.hook;
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          scope: 'user',
+          event: 'PreToolUse',
+          index: 0,
+          hook: definition,
+        }),
+      ).rejects.toThrow(/Command hook args must be a list of strings/);
+      expect(settings.setValue).not.toHaveBeenCalled();
+
+      definition.hooks[1]!['args'] = ['--once'];
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [
+                valid,
+                { type: 'command', command: 'notify', args: ['--once'] },
+              ],
+            },
+          ],
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setMcpServer rejects a missing name and persists a valid one', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);

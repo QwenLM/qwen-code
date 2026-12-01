@@ -1686,7 +1686,9 @@ type QwenMcpServerConfig = {
 type QwenHookConfig = {
   type: 'command' | 'http';
   command?: string;
-  args?: string[];
+  /** The settings read returns null for invalid configured args. */
+  args?: string[] | null;
+  invalidReason?: string;
   url?: string;
   headers?: Record<string, string>;
   allowedEnvVars?: string[];
@@ -2756,21 +2758,26 @@ function normalizeHookConfig(
     if (args === undefined) {
       config.command = command.trim();
     } else {
-      if (!isCommandHookArgs(args)) {
-        throw RequestError.invalidParams(
-          undefined,
-          'Command hook args must be a list of strings',
-        );
-      }
       const configuredCommand = configured?.['command'];
-      const configuredArgs = configured
-        ? (configured['args'] ?? input['argsForDisplay'])
-        : undefined;
       config.command =
         typeof configuredCommand === 'string' ? configuredCommand : command;
-      config.args = [
-        ...(isCommandHookArgs(configuredArgs) ? configuredArgs : args),
-      ];
+      if (!isCommandHookArgs(args)) {
+        const reason = 'Command hook args must be a list of strings';
+        if (configured === undefined) {
+          throw RequestError.invalidParams(undefined, reason);
+        }
+        // Keep the handler visible and prevent an unchanged echo from
+        // turning it into a shell hook.
+        config.args = null;
+        config.invalidReason = reason;
+      } else {
+        const configuredArgs = configured
+          ? (configured['args'] ?? input['argsForDisplay'])
+          : undefined;
+        config.args = [
+          ...(isCommandHookArgs(configuredArgs) ? configuredArgs : args),
+        ];
+      }
     }
     config.env = normalizeStringRecord(input['env']);
     if (typeof input['async'] === 'boolean') config.async = input['async'];

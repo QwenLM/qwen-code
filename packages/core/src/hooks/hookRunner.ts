@@ -78,11 +78,14 @@ function resolveWindowsHookExecutable(
     .sort()
     .find((key) => key.toUpperCase() === 'PATH');
   const searchPath = env[pathKey ?? 'PATH'] ?? process.env['PATH'] ?? '';
-  const directories = searchPath.match(/(?:"[^"]*"|'[^']*'|[^;])+/g) ?? [];
+  // Only a quote at the start of a PATH entry can enclose a semicolon.
+  const directories = searchPath.matchAll(
+    /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
+  );
   const base = command.endsWith('.') ? command : command + '.';
   const suffixed = [base + 'com', base + 'exe'];
   const names = /\..+/.test(command) ? [command, ...suffixed] : suffixed;
-  for (const entry of directories) {
+  for (const [, entry] of directories) {
     const directory = entry.replace(/^(['"])(.*)\1$/, '$2');
     if (!directory) continue;
     for (const name of names) {

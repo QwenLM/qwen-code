@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { statSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,11 @@ vi.mock('node:child_process', async () => {
     spawn: mockSpawn,
     execFile: mockExecFile,
   };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
 });
 
 vi.mock('../utils/debugLogger.js', async (importOriginal) => ({
@@ -1035,6 +1041,32 @@ describe('HookRunner', () => {
       expect(mockSpawn.mock.calls.length).toBe(0);
       expect(result.success).toBe(false);
       expect(String(result.error)).toContain('not found on PATH');
+    });
+
+    it.each([
+      [
+        "C:\\Users\\O'Connor\\bin;C:\\Users\\O'Connor\\tools",
+        "C:\\Users\\O'Connor\\tools",
+      ],
+      [';"C:\\hook; programs";C:\\other', 'C:\\hook; programs'],
+    ])('resolves Windows PATH entries in %s', (path, directory) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const executable = directory + '\\guard.exe';
+      const file = statSync(new URL(import.meta.url));
+      const stat = vi.mocked(statSync);
+      stat.mockImplementation((candidate) =>
+        candidate === executable ? file : undefined,
+      );
+      try {
+        const invocation = hookRunner.commandInvocation(
+          cmd('guard', { args: [] }),
+          createMockInput({ cwd: 'C:\\workspace' }),
+          { PATH: path },
+        );
+        expect(invocation.executable).toBe(executable);
+      } finally {
+        stat.mockReset();
+      }
     });
 
     it('fails a .cmd command on Windows without spawning it', async () => {
