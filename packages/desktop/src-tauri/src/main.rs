@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
 use tauri::{
-    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow,
+    WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -293,46 +294,49 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let (width, height) = default_window_size();
 
-    let window_builder =
-        WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
-            .title("Qwen Code")
-            .inner_size(width, height)
-            .min_inner_size(900.0, 600.0)
-            // The native handler swallows OS file drops before the page sees them;
-            // Web Shell owns drag-and-drop through HTML5 events.
-            .disable_drag_drop_handler()
-            .initialization_script(ZOOM_HOTKEY_SCRIPT)
-            .on_page_load(|webview, payload| {
-                // Re-apply on every document: the bootstrap page and the
-                // daemon-served Web Shell are separate loads of the same webview.
-                if !matches!(payload.event(), PageLoadEvent::Finished) {
-                    return;
-                }
-                if let Some(state) = webview.try_state::<ApplicationState>() {
-                    let _ = webview.set_zoom(state.settings.zoom().unwrap_or(DEFAULT_ZOOM));
-                }
-            })
-            .on_navigation(move |url| is_allowed_navigation(url, &navigation_origin))
-            .on_new_window(|url, _features| {
-                if is_safe_external_url(&url) {
-                    let _ = open::that_detached(url.as_str());
-                }
-                NewWindowResponse::Deny
-            })
-            .on_download(|webview, event| match event {
-                DownloadEvent::Requested { url, .. } => webview
-                    .url()
-                    .ok()
-                    .and_then(|current| origin_of(&current).ok())
-                    .is_some_and(|current_origin| {
-                        url.scheme() == "blob"
-                            && lock(&webview.app_handle().state::<ApplicationState>().origin)
-                                .as_ref()
-                                .is_some_and(|runtime_origin| current_origin == *runtime_origin)
-                    }),
-                DownloadEvent::Finished { .. } => true,
-                _ => false,
-            });
+    let window_builder = WebviewWindowBuilder::new(
+        &handle,
+        "main",
+        WebviewUrl::App("index.html".into()),
+    )
+        .title("Qwen Code")
+        .inner_size(width, height)
+        .min_inner_size(900.0, 600.0)
+        // The native handler swallows OS file drops before the page sees them;
+        // Web Shell owns drag-and-drop through HTML5 events.
+        .disable_drag_drop_handler()
+        .initialization_script(ZOOM_HOTKEY_SCRIPT)
+        .on_page_load(|webview, payload| {
+            // Re-apply on every document: the bootstrap page and the
+            // daemon-served Web Shell are separate loads of the same webview.
+            if !matches!(payload.event(), PageLoadEvent::Finished) {
+                return;
+            }
+            if let Some(state) = webview.try_state::<ApplicationState>() {
+                let _ = webview.set_zoom(state.settings.zoom().unwrap_or(DEFAULT_ZOOM));
+            }
+        })
+        .on_navigation(move |url| is_allowed_navigation(url, &navigation_origin))
+        .on_new_window(|url, _features| {
+            if is_safe_external_url(&url) {
+                let _ = open::that_detached(url.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(|webview, event| match event {
+            DownloadEvent::Requested { url, .. } => webview
+                .url()
+                .ok()
+                .and_then(|current| origin_of(&current).ok())
+                .is_some_and(|current_origin| {
+                    url.scheme() == "blob"
+                        && lock(&webview.app_handle().state::<ApplicationState>().origin)
+                            .as_ref()
+                            .is_some_and(|runtime_origin| current_origin == *runtime_origin)
+                }),
+            DownloadEvent::Finished { .. } => true,
+            _ => false,
+        });
     #[cfg(target_os = "macos")]
     let window_builder = window_builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -488,7 +492,10 @@ fn open_download_page(webview: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_logs(webview: WebviewWindow, state: State<'_, ApplicationState>) -> Result<(), String> {
+fn open_logs(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
     if let Some(parent) = state.log_path.parent() {
         fs::create_dir_all(parent)
@@ -724,7 +731,10 @@ fn default_workspace(app: &AppHandle) -> Result<(PathBuf, bool), String> {
         .path()
         .home_dir()
         .map_err(|error| format!("Failed to resolve the home directory: {error}"))?;
-    Ok((default_workspace_path(&home, override_dir.as_deref()), true))
+    Ok((
+        default_workspace_path(&home, override_dir.as_deref()),
+        true,
+    ))
 }
 
 // An empty override is treated as unset so the ~/Documents/Qwen default wins,
@@ -966,16 +976,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use super::{
+        cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
+        FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
+    };
     use super::{
         bootstrap_workspace, default_workspace_override_dir, default_workspace_path,
         ensure_workspace_dir, failure_event_name, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         updates_disabled_value, BootstrapState, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL,
-    };
-    #[cfg(target_os = "macos")]
-    use super::{
-        cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
-        FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
     use std::ffi::{OsStr, OsString};
     use std::fs;
@@ -1202,7 +1212,9 @@ mod tests {
 
     #[test]
     fn allows_only_the_recorded_origin_once_it_is_set() {
-        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
+        let origin = Mutex::new(Some(
+            Url::parse("http://127.0.0.1:49152/").expect("origin"),
+        ));
         assert!(is_allowed_navigation(
             &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
             &origin,
@@ -1219,7 +1231,9 @@ mod tests {
 
     #[test]
     fn allows_bootstrap_even_after_origin_is_set() {
-        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
+        let origin = Mutex::new(Some(
+            Url::parse("http://127.0.0.1:49152/").expect("origin"),
+        ));
         assert!(is_allowed_navigation(
             &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
             &origin,
