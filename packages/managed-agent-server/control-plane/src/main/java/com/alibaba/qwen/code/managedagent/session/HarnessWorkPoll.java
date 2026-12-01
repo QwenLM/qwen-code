@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredent
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
@@ -34,7 +35,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Work pull: hands released Sessions to the Harness poller that claims them, and its held Sessions' requests.
+ * Work pull: hands released or never-placed Sessions to the Harness poller that claims them, and its held Sessions'
+ * requests.
  * A pull-held Session is reached only through its holder's poll, so with work pull turned off the routes still
  * serve a holder's requests until it holds none.
  */
@@ -49,11 +51,14 @@ public class HarnessWorkPoll {
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final String HOLDER_CHANNEL = "holder-channel/1";
     private static final List<String> HOLDER_FEATURES = List.of(HOLDER_CHANNEL, "event-ingest/1");
+    // A holder-channel poller that takes claims without a load: the caller's create reaches it through its poll.
+    private static final String FIRST_PLACEMENT = "first-placement/1";
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
     private static final List<String> REQUIRED_FEATURES =
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
-            "harness_placement_changed", "harness_placement_not_admitted", "session_not_found");
+            "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
+            "harness_session_scope_ambiguous");
     private static final Logger LOG = LoggerFactory.getLogger(HarnessWorkPoll.class);
 
     private final HarnessPlacementStore placements;
@@ -81,8 +86,14 @@ public class HarnessWorkPoll {
         }
     }
 
+    /** A null {@code load} is a placement-only claim of a Session without a managed head. */
     public record ClaimOffer(String tenantId, String sessionId, long placementEpoch, long reservedUntil,
             Map<String, Object> load) {
+    }
+
+    /** {@code answer}: whether the offers answer a poll at once; a placement-only re-offer alone does not. */
+    private record Offers(List<ClaimOffer> claims, boolean answer) {
+        static final Offers NONE = new Offers(List.of(), false);
     }
 
     public record RequestItem(String requestId, String tenantId, String sessionId, long placementEpoch,
@@ -100,8 +111,12 @@ public class HarnessWorkPoll {
     private record ProcessKey(String instanceId, String bootId) {
     }
 
-    /** {@code holder}: whether this poller's claims are pull-held. */
-    private record Waiter(ProcessKey key, Poll poll, boolean holder, long deadline, CompletableFuture<Reply> reply) {
+    /**
+     * {@code holder}: whether this poller's claims are pull-held. {@code placesNew}: whether it also takes
+     * placement-only claims.
+     */
+    private record Waiter(ProcessKey key, Poll poll, boolean holder, boolean placesNew, long deadline,
+            CompletableFuture<Reply> reply) {
     }
 
     public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
@@ -127,8 +142,10 @@ public class HarnessWorkPoll {
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         authenticate(token, poll);
         byte[] capabilities = holderCapabilities(poll);
+        boolean placesNew = capabilities != null && poll.features().contains(FIRST_PLACEMENT);
         if (capabilities != null) {
-            harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+            harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities,
+                    placesNew && poll.freeSlots() > 0);
         }
         if (!pullEnabled && !placements.holdsPullHeld(poll.instanceId(), poll.bootId())) {
             throw new ManagedAgentException(404, "harness_work_pull_disabled", "Harness work pull is disabled.");
@@ -141,7 +158,7 @@ public class HarnessWorkPoll {
         if (wait > 0) {
             reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
-        var waiter = new Waiter(key, poll, capabilities != null, System.currentTimeMillis() + wait, reply);
+        var waiter = new Waiter(key, poll, capabilities != null, placesNew, System.currentTimeMillis() + wait, reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
@@ -235,13 +252,13 @@ public class HarnessWorkPoll {
                 waiters.remove(waiter.key(), waiter);
                 return true;
             }
-            List<ClaimOffer> offers;
+            Offers offers;
             try {
-                offers = offers(waiter.poll(), waiter.holder());
+                offers = offers(waiter.poll(), waiter.holder(), waiter.placesNew());
             } catch (RuntimeException failure) {
                 LOG.warn("work poll attempt failed instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
-                offers = List.of();
+                offers = Offers.NONE;
             }
             List<Request> delivered = List.of();
             List<RequestItem> items = List.of();
@@ -255,9 +272,9 @@ public class HarnessWorkPoll {
                 delivered = List.of();
                 items = List.of();
             }
-            if (!offers.isEmpty() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            if (offers.answer() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
-                if (!waiter.reply().complete(new Reply(offers, items)) && !delivered.isEmpty()) {
+                if (!waiter.reply().complete(new Reply(offers.claims(), items)) && !delivered.isEmpty()) {
                     undeliver(waiter.poll(), delivered);
                 }
                 return true;
@@ -268,58 +285,80 @@ public class HarnessWorkPoll {
         }
     }
 
-    private List<ClaimOffer> offers(Poll poll, boolean holder) {
+    private Offers offers(Poll poll, boolean holder, boolean placesNew) {
         if (!pullEnabled) {
             // With work pull off, a holder still polls, but only for its requests.
-            return List.of();
+            return Offers.NONE;
         }
         boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
+        boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:
         // a draining or zero-slot member can receive it, but cannot claim more.
         if (harness.acceptsWorkPullReoffers(poll.instanceId(), poll.bootId())) {
             List<Claim> held = placements.findReservedClaims(poll.instanceId(), poll.bootId(), MAX_SLOTS);
             for (Claim claim : held) {
+                if (!claim.hasHead()) {
+                    // The claimer has nothing to do until the caller's create arrives through this poll.
+                    if (placesNew) {
+                        offers.add(offer(claim, null));
+                    }
+                    continue;
+                }
                 Map<String, Object> load = load(claim.placement());
                 if (load != null) {
                     offers.add(offer(claim, load));
+                    answer = true;
                 }
             }
         }
         int remaining = poll.freeSlots() - offers.size();
         if (!acceptsNew || remaining <= 0) {
-            return offers;
+            return new Offers(offers, answer);
         }
-        for (Placement candidate : placements.findClaimCandidates(MAX_SLOTS)) {
+        List<Candidate> candidates = placesNew ? placements.findFirstPlacementCandidates(MAX_SLOTS)
+                : placements.findClaimCandidates(MAX_SLOTS).stream().map(each -> new Candidate(each, true)).toList();
+        for (Candidate candidate : candidates) {
             if (offers.size() >= poll.freeSlots()) {
                 break;
             }
-            // The load is built for the placement the claim will create, so a Session that cannot
-            // be loaded is never claimed; the takeover always advances the epoch by one.
-            Placement next = new Placement(candidate.tenantId(), candidate.sessionId(), candidate.workspaceId(),
-                    poll.instanceId(), poll.bootId(), candidate.epoch() + 1, "ACTIVE");
-            Map<String, Object> load = load(next);
-            if (load == null) {
-                continue;
-            }
-            Claim claim;
-            try {
-                claim = placements.claim(candidate.tenantId(), candidate.sessionId(), candidate,
-                        poll.instanceId(), poll.bootId(), holder);
-            } catch (ManagedAgentException refused) {
-                if (!SKIPPED_CLAIMS.contains(refused.getCode())) {
-                    throw refused;
-                }
-                continue;
-            }
-            if (!claim.placement().equals(next)) {
-                load = load(claim.placement());
-            }
-            if (load != null) {
-                offers.add(offer(claim, load));
+            ClaimOffer offer = claim(poll, holder, candidate);
+            if (offer != null) {
+                offers.add(offer);
+                answer = true;
             }
         }
-        return offers;
+        return new Offers(offers, answer);
+    }
+
+    /** Claims one candidate, or null when it is skipped. A candidate without a managed head is claimed with no load. */
+    private ClaimOffer claim(Poll poll, boolean holder, Candidate candidate) {
+        Placement current = candidate.placement();
+        // The load is built for the placement the claim will create, so a Session that cannot
+        // be loaded is never claimed; the takeover always advances the epoch by one.
+        Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
+                poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
+        Map<String, Object> load = candidate.hasHead() ? load(next) : null;
+        if (candidate.hasHead() && load == null) {
+            return null;
+        }
+        Claim claim;
+        try {
+            claim = placements.claim(current.tenantId(), current.sessionId(), current,
+                    poll.instanceId(), poll.bootId(), holder);
+        } catch (ManagedAgentException refused) {
+            if (!SKIPPED_CLAIMS.contains(refused.getCode())) {
+                throw refused;
+            }
+            return null;
+        }
+        if (claim.hasHead() && (load == null || !claim.placement().equals(next))) {
+            load = load(claim.placement());
+            if (load == null) {
+                return null;
+            }
+        }
+        return offer(claim, load);
     }
 
     private List<Request> deliver(Poll poll) {

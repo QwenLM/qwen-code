@@ -2087,6 +2087,31 @@ describe('touch editing-row keys', () => {
     expect(latest!.mobileComposer!.value).toBe('');
   });
 
+  it('restores draft top tags when paging back down to the shell draft', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['git status']),
+    );
+    await mount({ shellModeEnabled: true });
+    act(() => latest!.setShellMode(true));
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    typeText('ls -la');
+    act(() => latest!.addTags([draftTag]));
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('git status');
+    expect(latest!.composerTags).toEqual([]);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('ls -la');
+    expect(latest!.composerTags).toEqual([draftTag]);
+  });
+
   it('respects arrowKeyHistoryEnabled on touch up/down and restores draft if disabled mid-browse', async () => {
     mockTouchDevice();
     localStorage.setItem(
