@@ -313,6 +313,20 @@ public final class JdbcExternalWorkspaceOwnership {
         return owner.matches(binding, session) && member;
     }
 
+    public static void assertOriginalMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
+            RuntimeSessionRecord session) throws SQLException {
+        boolean isMember = member(connection, binding, session, owner.registration().ownerKey(), false);
+        if (!owner.empty()
+                && (!binding.getBindingId().equals(owner.bindingId())
+                        || !Long.valueOf(binding.getGeneration()).equals(owner.generation())
+                        || isMember && !owner.matches(binding, session))) {
+            throw busy();
+        }
+        if (!hasHolder(connection, owner, binding)) {
+            throw unavailable();
+        }
+    }
+
     private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
         // 同一共享 binding 可持有多个成员；非共享 binding 仍只允许单个成员。
@@ -336,8 +350,21 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void claim(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        held(connection, owner, binding, session, true);
-        if (owner.empty()) {
+        boolean retakeIdleSameBinding = !owner.empty()
+                && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                && binding.getBindingId().equals(owner.bindingId())
+                && Long.valueOf(binding.getGeneration()).equals(owner.generation())
+                && !owner.matches(binding, session)
+                && !hasMembers(connection, owner);
+        if (retakeIdleSameBinding) {
+            if (!hasHolder(connection, owner, binding)) {
+                throw unavailable();
+            }
+            member(connection, binding, session, owner.registration().ownerKey(), true);
+        } else {
+            held(connection, owner, binding, session, true);
+        }
+        if (owner.empty() || retakeIdleSameBinding) {
             try (var statement = connection.prepareStatement("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?,"
                     + " runtime_generation = ?, runtime_session_id = ? WHERE physical_id = ?")) {
                 JdbcRepositorySupport.setIdentity(statement, 1, holderKey(binding, session));
