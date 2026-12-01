@@ -17,7 +17,7 @@ import {
 } from '../stream-guards.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { GoogleGenAI } from '@google/genai';
-import type { GenerateContentConfig, Part } from '@google/genai';
+import type { Content, GenerateContentConfig, Part } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import type { AuthType, ContentGeneratorConfig } from '../contentGenerator.js';
 import {
@@ -1018,6 +1018,40 @@ describe('LlmContentGenerator', () => {
       {
         role: 'user',
         parts: [{ text: 'Summarize this' }, { text: 'body' }],
+      },
+    ]);
+  });
+
+  it('keeps a bare instruction with its media when earlier history holds a Content (R4-1)', async () => {
+    const history: Content = { role: 'model', parts: [{ text: 'ok' }] };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        // A mixed Content/Part list exists only for JS callers — the SDK's
+        // `ContentListUnion` cannot express it in TypeScript.
+        contents: [
+          history as unknown as Part,
+          { text: 'describe this clip' },
+          inline('image/png', 'imgdata'),
+        ],
+      },
+      'prompt-id',
+    );
+    // Contents bound the turns; the bare run between them folds into ONE user
+    // turn, so the instruction stays with the media it describes instead of
+    // being split by unrelated history (R4-1).
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { role: 'model', parts: [{ text: 'ok' }] },
+      {
+        role: 'user',
+        parts: [
+          { text: 'describe this clip' },
+          { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+        ],
       },
     ]);
   });

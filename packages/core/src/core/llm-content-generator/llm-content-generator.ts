@@ -1098,14 +1098,26 @@ export class LlmContentGenerator implements ContentGenerator {
           } as Content,
         ] as GenerateContentParameters['contents'];
       }
-      return normalized.map((entry) =>
-        isContentEntry(entry)
-          ? entry
-          : ({
-              role: 'user',
-              parts: [typeof entry === 'string' ? { text: entry } : entry],
-            } as Content),
-      ) as GenerateContentParameters['contents'];
+      // Contents are the turn boundaries; a maximal run of bare entries between
+      // them is ONE user turn — the same folding the Content-free branch above
+      // performs. Wrapping each entry separately would put an instruction and
+      // the media it describes in different turns whenever unrelated history
+      // happens to carry a Content (R4-1).
+      const turns: Content[] = [];
+      let bare: Part[] = [];
+      for (const entry of normalized) {
+        if (isContentEntry(entry)) {
+          if (bare.length > 0) {
+            turns.push({ role: 'user', parts: bare });
+            bare = [];
+          }
+          turns.push(entry);
+          continue;
+        }
+        bare.push(typeof entry === 'string' ? { text: entry } : entry);
+      }
+      if (bare.length > 0) turns.push({ role: 'user', parts: bare });
+      return turns as GenerateContentParameters['contents'];
     }
 
     const normalized = this.stripContentFieldsList(

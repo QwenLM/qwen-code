@@ -32,6 +32,7 @@ import {
   GeminiRequestTimeoutError,
   LlmContentGenerator,
 } from './llm-content-generator.js';
+import type { ContentListUnion } from '@google/genai';
 import { DISABLED_REQUEST_TIMEOUT_MS } from '../openaiContentGenerator/constants.js';
 
 function okResponse(): Response {
@@ -274,6 +275,28 @@ it('sends a function-free bare Part array as the single turn the real SDK sends'
       ],
     },
   ]);
+});
+
+it('sends a role-less Content entry as the turn the real SDK sends', async () => {
+  // `isContentEntry` mirrors the SDK's private `_isContent`, which keys on
+  // `parts` being an array and does NOT require `role`. Assert on the wire
+  // payload rather than on its input: an SDK bump that changed that classifier
+  // would otherwise ship a Content whose part is empty while the mocked case
+  // stays green (R4-2).
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [{ parts: [{ text: 'a' }] }] as unknown as ContentListUnion,
+    },
+    'prompt-id',
+  );
+
+  expect(runtimeFetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([{ parts: [{ text: 'a' }] }]);
+  // A turn, not a part of one: no nested `parts` anywhere in the payload.
+  expect(JSON.stringify(body.contents)).not.toContain('{"parts":[{"parts"');
 });
 
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {
