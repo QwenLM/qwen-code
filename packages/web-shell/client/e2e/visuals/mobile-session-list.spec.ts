@@ -110,27 +110,18 @@ for (const theme of THEMES) {
         contentType: 'application/json',
       });
 
-      expect(sidebarBox.width).toBeCloseTo(
-        IS_BASE_CAPTURE ? Math.min(Math.max(390 * 0.7, 276), 420) : 390 * 0.85,
-        1,
-      );
+      expect(sidebarBox.width).toBeCloseTo(390 * 0.85, 1);
       if (!IS_BASE_CAPTURE) {
         // Leave room for DejaVu's wider PR-number metrics on the visual runner.
         expect(titleBox.width).toBeGreaterThan(110);
       }
-      if (IS_BASE_CAPTURE) {
-        await expect(
-          row.getByRole('button', { name: 'Pin', exact: true }),
-        ).toBeVisible();
-      } else {
-        await expect(
-          row.getByRole('button', { name: 'Pin', exact: true }),
-        ).toHaveCount(0);
-        await expect(prBadge).toHaveCSS('margin-left', '2px');
-        await expect(prBadge).toHaveCSS('padding-left', '2px');
-        await expect(prBadge).toHaveCSS('padding-right', '2px');
-        await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-      }
+      await expect(
+        row.getByRole('button', { name: 'Pin', exact: true }),
+      ).toHaveCount(0);
+      await expect(prBadge).toHaveCSS('margin-left', '2px');
+      await expect(prBadge).toHaveCSS('padding-left', '2px');
+      await expect(prBadge).toHaveCSS('padding-right', '2px');
+      await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
       await captureScreenshot(page, `iphone-session-list-${theme}`);
       await expect(
         prBadge.locator('svg.lucide-git-pull-request'),
@@ -144,8 +135,7 @@ for (const theme of THEMES) {
         name: 'Pin',
         exact: true,
       });
-      if (IS_BASE_CAPTURE) await expect(pin).toHaveCount(0);
-      else await expect(pin).toBeVisible();
+      await expect(pin).toBeVisible();
       await captureScreenshot(page, `iphone-session-list-menu-${theme}`);
       if (!IS_BASE_CAPTURE) {
         await pin.tap();
@@ -192,18 +182,14 @@ for (const theme of THEMES) {
     await expect(prBadge).toContainText('#52484');
     await expect(more).toBeVisible();
     await expect(more).toHaveCSS('opacity', '1');
-    if (IS_BASE_CAPTURE) {
-      await expect(
-        row.getByRole('button', { name: 'Pin', exact: true }),
-      ).toBeVisible();
-    } else {
-      await expect(
-        row.getByRole('button', { name: 'Pin', exact: true }),
-      ).toHaveCount(0);
-      await expect(prBadge).toHaveCSS('margin-left', '2px');
-      await expect(prBadge).toHaveCSS('padding-left', '2px');
-      await expect(prBadge).toHaveCSS('padding-right', '2px');
-      await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(
+      row.getByRole('button', { name: 'Pin', exact: true }),
+    ).toHaveCount(0);
+    await expect(prBadge).toHaveCSS('margin-left', '2px');
+    await expect(prBadge).toHaveCSS('padding-left', '2px');
+    await expect(prBadge).toHaveCSS('padding-right', '2px');
+    await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    if (!IS_BASE_CAPTURE) {
       const titleBox = await title.boundingBox();
       if (!titleBox)
         throw new Error('The desktop session title is not laid out.');
@@ -215,8 +201,7 @@ for (const theme of THEMES) {
     await more.click();
     const menu = page.getByRole('menu');
     const pin = menu.getByRole('menuitem', { name: 'Pin', exact: true });
-    if (IS_BASE_CAPTURE) await expect(pin).toHaveCount(0);
-    else await expect(pin).toBeVisible();
+    await expect(pin).toBeVisible();
     await captureScreenshot(page, `desktop-session-list-menu-${theme}`);
   });
 }
