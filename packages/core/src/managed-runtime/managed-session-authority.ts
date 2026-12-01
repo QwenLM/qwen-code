@@ -535,6 +535,7 @@ export class LocalManagedSessionAuthority {
     string,
     ManagedSessionEvent
   >();
+  private readonly firstDeltaSequenceByMessage = new Map<string, number>();
   private readonly checkpointSequences = new Map<string, number>();
   private checkpoint: ManagedSessionCheckpoint | undefined;
   private hasContinuation = false;
@@ -888,8 +889,24 @@ export class LocalManagedSessionAuthority {
     return this.receiptsByExecutionCall.get(executionCallId);
   }
 
+  /** Whether the message had already streamed when this event committed. */
+  hasMessageDeltaBefore(messageId: string, sequence: number): boolean {
+    const first = this.firstDeltaSequenceByMessage.get(messageId);
+    return first !== undefined && first < sequence;
+  }
+
   private indexCommittedEvent(event: ManagedSessionEvent): void {
     this.latestByKind.set(event.kind, event);
+    if (event.kind === 'message.delta') {
+      const messageId = event.payload['messageId'];
+      if (
+        typeof messageId === 'string' &&
+        !this.firstDeltaSequenceByMessage.has(messageId)
+      ) {
+        this.firstDeltaSequenceByMessage.set(messageId, event.sequence);
+      }
+      return;
+    }
     if (event.kind !== 'tool.receipt') return;
     const executionCallId = event.payload['executionCallId'];
     if (
