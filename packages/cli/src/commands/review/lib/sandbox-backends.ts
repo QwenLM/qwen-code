@@ -9,7 +9,7 @@ import { delimiter, join } from 'node:path';
 import { isFileSourcedEnvKey } from '../../../config/environment.js';
 import { probeBwrapRuntime } from './bwrap-sandbox.js';
 import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
-import type { ReviewExecutionClass } from './sandbox-trust.js';
+import type { ReviewExecutionClass, ReviewPrTrust } from './sandbox-trust.js';
 
 export type ContainerRuntime = 'docker' | 'podman';
 
@@ -343,6 +343,13 @@ export interface SelectReviewBackendOptions {
   hostProbe?: ReviewBackendProbe;
   /** Lazy host probe invoked only when selection needs host capabilities. */
   probeHost?: () => ReviewBackendProbe;
+  /**
+   * Trust classification of the PR. When `external` (or downgraded via
+   * `external-content-allowlist`), `bwrap` is refused — that opt-in grants
+   * ONLY the hardened container tier, never shared-`/usr` bubblewrap.
+   */
+  prTrust?: ReviewPrTrust;
+  downgradeReasons?: readonly string[];
 }
 
 function resolveHardwareBridgeOrPlan(
@@ -406,6 +413,10 @@ export function selectReviewSandboxBackend(
     opts.hostProbe ?? opts.probeHost?.() ?? probeHostReviewBackends();
 
   if (opts.executionClass === 'trusted-shared-kernel') {
+    const externalContainerOnly =
+      opts.prTrust === 'external' ||
+      (opts.downgradeReasons?.includes('external-content-allowlist') ?? false);
+
     if (requested === 'container') {
       if (opts.containerRuntime) {
         return {
@@ -426,6 +437,16 @@ export function selectReviewSandboxBackend(
     }
 
     if (requested === 'bwrap') {
+      if (externalContainerOnly) {
+        return {
+          kind: 'refused',
+          backend: 'refused',
+          executionClass: 'trusted-shared-kernel',
+          reason:
+            'external-content-allowlist downgrade authorizes only the hardened container tier, not shared-host bubblewrap (QWEN_REVIEW_SANDBOX_BACKEND=bwrap refused)',
+          checked: [],
+        };
+      }
       const probe = resolveProbe();
       if (probe.bwrapPath) {
         return {
@@ -452,6 +473,16 @@ export function selectReviewSandboxBackend(
           backend: 'container',
           runtime: opts.containerRuntime,
           executionClass: 'trusted-shared-kernel',
+        };
+      }
+      if (externalContainerOnly) {
+        return {
+          kind: 'refused',
+          backend: 'refused',
+          executionClass: 'trusted-shared-kernel',
+          reason:
+            'external-content-allowlist downgrade requires a hardened container runtime (docker or podman) and will not fall back to bubblewrap (bwrap)',
+          checked: [],
         };
       }
       const probe = resolveProbe();

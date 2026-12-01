@@ -85,8 +85,15 @@ import {
 } from './sandbox-backends.js';
 import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
 
+import {
+  CONTAINER_COREPACK_HOME,
+  EPHEMERAL_COREPACK_HOME,
+} from './bwrap-sandbox.js';
+
 export {
   BWRAP_RO_PATHS_ENV,
+  CONTAINER_COREPACK_HOME,
+  EPHEMERAL_COREPACK_HOME,
   bwrapCommand,
   findBwrapBinary,
   probeBwrapRuntime,
@@ -384,9 +391,15 @@ export function sandboxVerdict(
     const selection = selectReviewSandboxBackend({
       executionClass: trust.executionClass,
       requestedBackend,
-      containerRuntime: requestedBackend === 'bwrap' ? null : probe(),
+      containerRuntime:
+        trust.executionClass === 'trusted-shared-kernel' &&
+        requestedBackend !== 'bwrap'
+          ? probe()
+          : null,
       hostProbe,
       probeHost: resolveHostProbe,
+      prTrust: trust.prTrust,
+      downgradeReasons: trust.downgradeReasons,
     });
     if (selection.kind === 'container') {
       return { kind: 'container', runtime: selection.runtime };
@@ -662,6 +675,13 @@ export function describeExecutionBoundary(opts: {
           : opts.verdict?.kind === 'refused'
             ? 'refused'
             : 'direct');
+  const effectiveNote =
+    opts.note ??
+    (policy !== 'off' &&
+    opts.verdict?.kind === 'direct' &&
+    opts.verdict.disclose
+      ? opts.verdict.disclose
+      : undefined);
   return {
     policy,
     prTrust: trust?.prTrust ?? 'unknown',
@@ -674,7 +694,7 @@ export function describeExecutionBoundary(opts: {
     ...(opts.teardownStatus !== undefined
       ? { teardownStatus: opts.teardownStatus }
       : {}),
-    ...(opts.note !== undefined ? { note: opts.note } : {}),
+    ...(effectiveNote !== undefined ? { note: effectiveNote } : {}),
   };
 }
 
@@ -763,6 +783,11 @@ export interface ContainerCommandOptions {
   npmNodeOptions?: string;
   runtime: ContainerRuntime;
   image: string;
+  /**
+   * Optional host-owned, per-run corepack cache directory (outside `tmpDir`).
+   * Mounted RW ONLY on `kind: 'install'` and RO on `build`/`test`.
+   */
+  corepackDir?: string;
   /**
    * Whether `runtime` maps uids through a user namespace — see
    * `runtimeIsRootless`. Passed IN rather than probed here so the argv this
@@ -983,6 +1008,12 @@ export function containerCommand(
   // root-owned by default, and `--user` would then be unable to write its own
   // HOME — the very failure this HOME exists to prevent.
   args.push('--tmpfs', `${CONTAINER_HOME}:rw,mode=1777`);
+  if (opts.corepackDir) {
+    args.push(
+      '--volume',
+      `${opts.corepackDir}:${CONTAINER_COREPACK_HOME}:${opts.kind === 'install' ? 'rw' : 'ro'}`,
+    );
+  }
   // Before the image, or the runtime hands them to `sh -lc` as arguments.
   for (const entry of containerCommandEnv(opts)) args.push('--env', entry);
   // npm's own `node-options` — the mounted tree's `.npmrc` can set it, and npm
@@ -1009,11 +1040,12 @@ export function containerCommand(
  * (`npmNodeOptions`).
  */
 export function containerCommandEnv(
-  opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'>,
+  opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'> &
+    Partial<Pick<ContainerCommandOptions, 'corepackDir'>>,
 ): string[] {
   const entries = [
     ...containerEnv(join(opts.tmpDir, '.npm-cache')),
-    `COREPACK_HOME=${join(opts.tmpDir, '.corepack-cache')}`,
+    `COREPACK_HOME=${opts.corepackDir ? CONTAINER_COREPACK_HOME : EPHEMERAL_COREPACK_HOME}`,
   ];
   if (opts.kind !== 'test' && opts.heapMb !== undefined) {
     entries.push(`NODE_OPTIONS=--max-old-space-size=${opts.heapMb}`);

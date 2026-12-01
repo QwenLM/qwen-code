@@ -59,6 +59,17 @@ import { raiseNpmHeap } from './heap.js';
 
 export const BWRAP_RO_PATHS_ENV = 'QWEN_REVIEW_BWRAP_RO_PATHS';
 
+/**
+ * In-sandbox mount point for a host-owned, per-run corepack cache directory
+ * (never inside `tmpDir`). Mounted read-write ONLY during `kind: 'install'`
+ * (`--ignore-scripts`, zero reviewed code executing) and read-only during
+ * `build`/`test` so reviewed code cannot poison a later online install.
+ */
+export const CONTAINER_COREPACK_HOME = '/qwen-review-corepack';
+
+/** Default ephemeral corepack home inside the per-command tmpfs `$HOME`. */
+export const EPHEMERAL_COREPACK_HOME = `${CONTAINER_HOME}/.corepack-cache`;
+
 export type BwrapCommandKind = 'install' | 'build' | 'test';
 
 const SYSTEM_ROOT_LINKS = ['/bin', '/sbin', '/lib', '/lib64'] as const;
@@ -228,11 +239,7 @@ export function probeBwrapRuntime(
   spawn: typeof spawnSync = spawnSync,
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  const useCache =
-    env === process.env &&
-    fileSourced === isFileSourcedEnvKey &&
-    spawn === spawnSync &&
-    platform === process.platform;
+  const useCache = env === process.env && platform === process.platform;
   if (useCache && cachedBwrapPath !== undefined) {
     return cachedBwrapPath ?? undefined;
   }
@@ -253,6 +260,10 @@ export function probeBwrapRuntime(
   args.push(
     '--tmpfs',
     '/tmp',
+    '--tmpfs',
+    '/var/tmp',
+    '--tmpfs',
+    CONTAINER_HOME,
     '--remount-ro',
     '/',
     '--unshare-user',
@@ -263,13 +274,18 @@ export function probeBwrapRuntime(
     '--unshare-net',
     '--cap-drop',
     'ALL',
+    '--hostname',
+    'qwen-review-sandbox',
     '--new-session',
     '--die-with-parent',
+    '--chdir',
+    '/tmp',
     '--',
     '/bin/true',
   );
 
   let ok = false;
+  let cacheNegative = false;
   try {
     const r = spawn(binary, args, {
       stdio: 'ignore',
@@ -277,12 +293,24 @@ export function probeBwrapRuntime(
       env: {},
     });
     ok = !r.error && r.status === 0;
+    // Cache negative results ONLY on a clean non-zero exit (deterministic host
+    // policy / kernel denial such as AppArmor userns restriction). Transient
+    // spawn errors (e.g. 5s timeout, EAGAIN, ENOMEM) leave the cache unset so
+    // a later phase can retry rather than downgrading for the whole process.
+    cacheNegative = !r.error && r.status !== null && r.status !== 0;
   } catch {
     ok = false;
+    cacheNegative = false;
   }
 
   const resolved = ok ? binary : undefined;
-  if (useCache) cachedBwrapPath = resolved ?? null;
+  if (useCache) {
+    if (resolved) {
+      cachedBwrapPath = resolved;
+    } else if (cacheNegative) {
+      cachedBwrapPath = null;
+    }
+  }
   return resolved;
 }
 
@@ -300,6 +328,12 @@ export interface ResolveToolchainMountsOptions {
   fileSourced?: (key: string) => boolean;
   homeDir?: string;
   execPath?: string;
+  /**
+   * System bin directories inside `/usr` whose top-level symlinks should still
+   * be inspected for external toolchain targets (e.g. `/usr/local/bin/pnpm ->
+   * /opt/pnpm/bin/pnpm`). Defaults to `/usr/local/bin` and `/usr/local/sbin`.
+   */
+  systemSymlinkBinDirs?: readonly string[];
 }
 
 function buildForbiddenChecker(
@@ -308,12 +342,15 @@ function buildForbiddenChecker(
   extraSensitiveDirs: readonly string[],
 ): (candidate: string) => boolean {
   const canonicalTmp = safeRealpath(tmpDir) ?? resolve(tmpDir);
-  const sensitivePaths = [
-    ...(homeDir
-      ? SENSITIVE_HOME_ENTRIES.map((name) => join(homeDir, name))
-      : []),
-    ...extraSensitiveDirs,
-  ];
+  const sensitivePaths: string[] = [...extraSensitiveDirs];
+  if (homeDir) {
+    for (const name of SENSITIVE_HOME_ENTRIES) {
+      const lexical = join(homeDir, name);
+      sensitivePaths.push(lexical);
+      const real = safeRealpath(lexical);
+      if (real && real !== lexical) sensitivePaths.push(real);
+    }
+  }
 
   return (candidate: string): boolean => {
     const norm = resolve(candidate);
@@ -350,14 +387,25 @@ function buildForbiddenChecker(
 function selectMountPrefixForBinDir(
   realBinDir: string,
   isForbidden: (p: string) => boolean,
+  homeDir: string | null,
 ): string | null {
   if (isWithinSystemRoot(realBinDir)) return null;
   if (isForbidden(realBinDir)) return null;
 
   if (basename(realBinDir) === 'bin') {
     const parent = dirname(realBinDir);
+    const parentName = basename(parent);
+    // Never promote a `.../bin` entry into a dot-directory (e.g. `~/.cargo`,
+    // `~/.m2`, `~/.gradle`, `~/.yarn`, `~/.foundry`, where sibling credential
+    // files live) or into a direct child of `$HOME` (e.g. `$HOME/tools/bin`).
+    // Nested non-hidden tool roots like `$HOME/opt/node-v22/bin` and
+    // `$HOME/.nvm/versions/node/v22.0.0/bin` still promote cleanly.
+    const isHiddenParent = parentName.startsWith('.');
+    const isDirectChildOfHome = homeDir !== null && dirname(parent) === homeDir;
     if (
-      !GENERIC_PARENT_NAMES.has(basename(parent)) &&
+      !isHiddenParent &&
+      !isDirectChildOfHome &&
+      !GENERIC_PARENT_NAMES.has(parentName) &&
       !isWithinSystemRoot(parent) &&
       !isForbidden(parent)
     ) {
@@ -417,27 +465,19 @@ export function resolveBwrapToolchainMounts(
     }
   };
 
-  const considerBinDir = (dir: string): void => {
-    const real = safeRealpath(dir);
-    if (!real) return;
-    try {
-      if (!statSync(real).isDirectory()) return;
-    } catch {
-      return;
-    }
+  const systemSymlinkBinDirs = new Set(
+    (opts.systemSymlinkBinDirs ?? ['/usr/local/bin', '/usr/local/sbin']).map(
+      (d) => safeRealpath(d) ?? resolve(d),
+    ),
+  );
+  const expandedSymlinkDirs = new Set<string>();
 
-    if (isWithinSystemRoot(real)) {
-      addPathDir(real);
-      return;
-    }
-
-    const prefix = selectMountPrefixForBinDir(real, isForbidden);
-    if (!prefix) return;
-    rawMounts.add(prefix);
-    addPathDir(real);
-
+  const expandSymlinksInBinDir = (real: string): void => {
+    if (expandedSymlinkDirs.has(real)) return;
+    expandedSymlinkDirs.add(real);
     // Follow symlinks directly inside `real` (e.g. `~/.local/bin/mvn ->
-    // ~/opt/apache-maven-3.9.11/bin/mvn`) so wrapper symlinks resolve cleanly.
+    // ~/opt/apache-maven-3.9.11/bin/mvn` or `/usr/local/bin/pnpm ->
+    // /opt/hostedtoolcache/...`) so wrapper symlinks resolve cleanly.
     try {
       const entries = readdirSync(real);
       let checked = 0;
@@ -454,14 +494,47 @@ export function resolveBwrapToolchainMounts(
         checked++;
         const target = safeRealpath(entryPath);
         if (!target) continue;
+        try {
+          if (!statSync(target).isFile()) continue;
+        } catch {
+          continue;
+        }
         const targetDir = dirname(target);
         if (isWithinSystemRoot(targetDir)) continue;
-        const targetPrefix = selectMountPrefixForBinDir(targetDir, isForbidden);
+        const targetPrefix = selectMountPrefixForBinDir(
+          targetDir,
+          isForbidden,
+          homeDir,
+        );
         if (targetPrefix) rawMounts.add(targetPrefix);
       }
     } catch {
       // Unreadable bin directory: skip symlink expansion.
     }
+  };
+
+  const considerBinDir = (dir: string): void => {
+    const real = safeRealpath(dir);
+    if (!real) return;
+    try {
+      if (!statSync(real).isDirectory()) return;
+    } catch {
+      return;
+    }
+
+    if (isWithinSystemRoot(real)) {
+      addPathDir(real);
+      if (systemSymlinkBinDirs.has(real)) {
+        expandSymlinksInBinDir(real);
+      }
+      return;
+    }
+
+    const prefix = selectMountPrefixForBinDir(real, isForbidden, homeDir);
+    if (!prefix) return;
+    rawMounts.add(prefix);
+    addPathDir(real);
+    expandSymlinksInBinDir(real);
   };
 
   for (const rawDir of (safeEnv['PATH'] ?? '').split(delimiter)) {
@@ -492,9 +565,21 @@ export function resolveBwrapToolchainMounts(
     }
   }
 
-  // Always retain standard system bin directories at the tail of `PATH`.
+  // Always retain standard system bin directories at the tail of `PATH`,
+  // and still inspect configured local system bin dirs for external symlinks.
   for (const sysBin of ['/usr/local/bin', '/usr/bin', '/bin']) {
-    if (existsSync(sysBin)) addPathDir(sysBin);
+    if (existsSync(sysBin)) {
+      addPathDir(sysBin);
+      const realSys = safeRealpath(sysBin);
+      if (realSys && systemSymlinkBinDirs.has(realSys)) {
+        expandSymlinksInBinDir(realSys);
+      }
+    }
+  }
+  for (const configuredDir of systemSymlinkBinDirs) {
+    if (existsSync(configuredDir)) {
+      expandSymlinksInBinDir(configuredDir);
+    }
   }
 
   return {
@@ -515,6 +600,11 @@ export interface BwrapCommandOptions {
   heapMb?: number;
   /** Tree-local npm `node-options` raised to `heapMb`, ignored for `test`. */
   npmNodeOptions?: string;
+  /**
+   * Optional host-owned, per-run corepack cache directory (outside `tmpDir`).
+   * Mounted RW ONLY on `kind: 'install'` and RO on `build`/`test`.
+   */
+  corepackDir?: string;
   /** Operator env used only to derive read-only toolchain mounts and PATH. */
   hostEnv?: NodeJS.ProcessEnv;
   fileSourced?: (key: string) => boolean;
@@ -543,7 +633,21 @@ export function bwrapCommand(
 
   const args: string[] = [];
   appendMinimalRootfsArgs(args);
-  args.push('--tmpfs', '/tmp', '--tmpfs', CONTAINER_HOME);
+  args.push(
+    '--tmpfs',
+    '/tmp',
+    '--tmpfs',
+    '/var/tmp',
+    '--tmpfs',
+    CONTAINER_HOME,
+  );
+  if (opts.corepackDir) {
+    args.push(
+      opts.kind === 'install' ? '--bind' : '--ro-bind',
+      opts.corepackDir,
+      CONTAINER_COREPACK_HOME,
+    );
+  }
   for (const mountPath of roMounts) {
     args.push('--ro-bind', mountPath, mountPath);
   }
@@ -576,7 +680,9 @@ export function bwrapCommand(
 
   const env: NodeJS.ProcessEnv = {
     PATH: sandboxPath || '/usr/local/bin:/usr/bin:/bin',
-    COREPACK_HOME: join(opts.tmpDir, '.corepack-cache'),
+    COREPACK_HOME: opts.corepackDir
+      ? CONTAINER_COREPACK_HOME
+      : EPHEMERAL_COREPACK_HOME,
   };
   for (const entry of containerEnv(join(opts.tmpDir, '.npm-cache'))) {
     const eq = entry.indexOf('=');

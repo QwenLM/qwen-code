@@ -315,6 +315,49 @@ describe('selectReviewSandboxBackend', () => {
     expect(autoHardware.kind).toBe('refused');
   });
 
+  it('refuses bwrap for external PRs downgraded via external-content-allowlist (container-only grant)', () => {
+    const bwrapHost = emptyProbe({ bwrapPath: '/usr/bin/bwrap' });
+
+    const autoNoDocker = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: null,
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(autoNoDocker.kind).toBe('refused');
+    if (autoNoDocker.kind === 'refused') {
+      expect(autoNoDocker.reason).toContain('external-content-allowlist');
+    }
+
+    const explicitBwrap = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'bwrap',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(explicitBwrap.kind).toBe('refused');
+
+    // Hardened container remains allowed when Docker answers.
+    const withDocker = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(withDocker).toEqual({
+      kind: 'container',
+      backend: 'container',
+      runtime: 'docker',
+      executionClass: 'trusted-shared-kernel',
+    });
+  });
+
   it('never downgrades hardware-isolated to container even when Docker and provider-vm are ready', () => {
     const forcedContainer = selectReviewSandboxBackend({
       executionClass: 'hardware-isolated',

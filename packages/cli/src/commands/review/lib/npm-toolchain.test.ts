@@ -6,15 +6,18 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  OFFLINE_SCRIPTS_STAMP,
   lockfileInstallCommand,
   lockfileInstaller,
   lockfileOfflineRebuildCommand,
@@ -297,7 +300,7 @@ describe('lockfileInstaller', () => {
       'npm ci --no-audit --no-fund --ignore-scripts',
     );
     expect(lockfileOfflineRebuildCommand('npm')).toBe(
-      'npm rebuild --no-audit --no-fund',
+      'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
     );
 
     expect(lockfileInstallCommand('pnpm')).toBe(
@@ -306,7 +309,14 @@ describe('lockfileInstaller', () => {
     expect(lockfileInstallCommand('pnpm', { ignoreScripts: true })).toBe(
       'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
     );
+    // Lockfile-only pnpm repo uses non-recursive rebuild; workspace repo uses `-r`.
     expect(lockfileOfflineRebuildCommand('pnpm')).toBe(
+      'corepack pnpm rebuild --reporter=append-only',
+    );
+    expect(lockfileOfflineRebuildCommand('pnpm', { recursive: false })).toBe(
+      'corepack pnpm rebuild --reporter=append-only',
+    );
+    expect(lockfileOfflineRebuildCommand('pnpm', { recursive: true })).toBe(
       'corepack pnpm rebuild -r --reporter=append-only',
     );
   });
@@ -331,16 +341,31 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('runs online --ignore-scripts under kind=install then offline rebuild under kind=build for npm and pnpm', () => {
-    for (const [lockfile, marker, expectedInstall, expectedRebuild] of [
+  it('runs online --ignore-scripts under kind=install then offline rebuild under kind=build for npm, lockfile-only pnpm, and workspace pnpm', () => {
+    for (const [
+      lockfile,
+      hasPnpmWorkspace,
+      marker,
+      expectedInstall,
+      expectedRebuild,
+    ] of [
       [
         'package-lock.json',
+        false,
         '.package-lock.json',
         'npm ci --no-audit --no-fund --ignore-scripts',
-        'npm rebuild --no-audit --no-fund',
+        'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
       ],
       [
         'pnpm-lock.yaml',
+        false,
+        '.modules.yaml',
+        'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
+        'corepack pnpm rebuild --reporter=append-only',
+      ],
+      [
+        'pnpm-lock.yaml',
+        true,
         '.modules.yaml',
         'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
         'corepack pnpm rebuild -r --reporter=append-only',
@@ -348,8 +373,12 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     ] as const) {
       rmSync(join(root, 'package-lock.json'), { force: true });
       rmSync(join(root, 'pnpm-lock.yaml'), { force: true });
+      rmSync(join(root, 'pnpm-workspace.yaml'), { force: true });
       rmSync(join(root, 'node_modules'), { recursive: true, force: true });
       writeFileSync(join(root, lockfile), '{}');
+      if (hasPnpmWorkspace) {
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+      }
 
       const seen: Array<{ cmd: string; kind: string | undefined }> = [];
       const report = npmToolchainAdapter.run({
@@ -384,7 +413,146 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       );
       expect(report.install?.exitCode).toBe(0);
       expect(report.install?.output).toContain('[offline rebuild:');
+      // Phase 2 completion stamp written on clean offline rebuild.
+      expect(
+        existsSync(join(root, 'node_modules', OFFLINE_SCRIPTS_STAMP)),
+      ).toBe(true);
     }
+  });
+
+  it('strips scripts from root and workspace package.json during online npm Phase 1 and restores them byte-for-byte before offline Phase 2 (R1-3)', () => {
+    const wsDir = join(root, 'packages', 'app');
+    mkdirSync(wsDir, { recursive: true });
+    const rootManifest = JSON.stringify(
+      {
+        name: 'ws-root',
+        version: '1.0.0',
+        private: true,
+        workspaces: ['packages/*'],
+        scripts: { prepare: 'echo root-prepare', build: 'echo build' },
+      },
+      null,
+      2,
+    );
+    const wsManifest = JSON.stringify(
+      {
+        name: '@ws/app',
+        version: '1.0.0',
+        scripts: {
+          prepare: 'echo ws-prepare',
+          build: 'echo app-build',
+          test: 'echo app-test',
+        },
+      },
+      null,
+      2,
+    );
+    writeFileSync(join(root, 'package.json'), rootManifest);
+    writeFileSync(join(wsDir, 'package.json'), wsManifest);
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+
+    const observedScripts: Array<{
+      kind: string | undefined;
+      rootHasScripts: boolean;
+      wsHasScripts: boolean;
+    }> = [];
+
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/app/src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd, _cwd, _timeoutMs, kind) => {
+        const rootJson = JSON.parse(
+          readFileSync(join(root, 'package.json'), 'utf8'),
+        ) as Record<string, unknown>;
+        const wsJson = JSON.parse(
+          readFileSync(join(wsDir, 'package.json'), 'utf8'),
+        ) as Record<string, unknown>;
+        observedScripts.push({
+          kind,
+          rootHasScripts: 'scripts' in rootJson,
+          wsHasScripts: 'scripts' in wsJson,
+        });
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    // During online Phase 1 (`kind === 'install'`), NO package.json has `scripts`.
+    expect(observedScripts[0]).toEqual({
+      kind: 'install',
+      rootHasScripts: false,
+      wsHasScripts: false,
+    });
+    // Before offline Phase 2 (`kind === 'build'`), BOTH are restored intact.
+    expect(observedScripts[1]).toEqual({
+      kind: 'build',
+      rootHasScripts: true,
+      wsHasScripts: true,
+    });
+    expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(rootManifest);
+    expect(readFileSync(join(wsDir, 'package.json'), 'utf8')).toBe(wsManifest);
+  });
+
+  it('re-runs two-phase install when Phase 1 marker exists without Phase 2 offline stamp, and preserves signal on abnormal Phase 2 exit (R1-5)', () => {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    // Seed a tree interrupted between Phase 1 and Phase 2: Phase 1 marker
+    // present, Phase 2 stamp absent.
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+    expect(npmInstallComplete(root)).toBe(true);
+
+    const seen: string[] = [];
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        seen.push(cmd);
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+          return {
+            command: cmd,
+            exitCode: 0,
+            seconds: 1,
+            timedOut: false,
+            output: 'downloaded',
+          };
+        }
+        return {
+          command: cmd,
+          exitCode: null,
+          signal: 'SIGKILL',
+          seconds: 2,
+          timedOut: false,
+          output: 'OOM killed',
+        };
+      },
+    });
+
+    expect(seen).toEqual([
+      'npm ci --no-audit --no-fund --ignore-scripts',
+      'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
+    ]);
+    expect(report.ok).toBe(false);
+    expect(report.install?.signal).toBe('SIGKILL');
+    expect(report.note).toContain('terminated abnormally (SIGKILL)');
+    expect(npmInstallComplete(root)).toBe(false);
   });
 
   it('skips offline rebuild when Phase 1 fails or times out without leaving a complete tree', () => {
@@ -442,7 +610,9 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       },
     });
     expect(report.ok).toBe(false);
-    expect(report.timedOut).toContain('npm rebuild --no-audit --no-fund');
+    expect(report.timedOut).toContain(
+      'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
+    );
     expect(report.install?.timedOut).toBe(true);
     expect(report.install?.teardownStatus).toBe('clean');
     expect(report.note).toContain('Offline lifecycle scripts');
@@ -529,5 +699,63 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     expect(report.note).toContain('exited 1 but left a usable `node_modules`');
     expect(report.build).toHaveLength(1);
     expect(report.test).toHaveLength(1);
+    // R1-5: non-zero Phase 2 exit clears install markers so a future run does
+    // not silently reuse a tree whose offline lifecycle scripts failed.
+    expect(npmInstallComplete(root)).toBe(false);
+    expect(existsSync(join(root, 'node_modules', OFFLINE_SCRIPTS_STAMP))).toBe(
+      false,
+    );
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'unlinks the completeness marker before recursive rmSync so a read-only subdir cannot leave a partial tree marked complete',
+    () => {
+      writeFileSync(join(root, 'package-lock.json'), '{}');
+      const lockedDir = join(root, 'node_modules', 'a-locked-dir');
+      try {
+        const report = npmToolchainAdapter.run({
+          root,
+          changedFiles: ['src/index.ts'],
+          timeout: 30,
+          install: true,
+          isolateInstallScriptsOffline: true,
+          exec: (cmd) => {
+            if (cmd.includes('--ignore-scripts')) {
+              mkdirSync(lockedDir, { recursive: true });
+              writeFileSync(join(lockedDir, 'file.txt'), 'locked');
+              writeFileSync(
+                join(root, 'node_modules', '.package-lock.json'),
+                '{}',
+              );
+              chmodSync(lockedDir, 0o555);
+              return {
+                command: cmd,
+                exitCode: 0,
+                seconds: 1,
+                timedOut: false,
+                output: 'downloaded',
+              };
+            }
+            return {
+              command: cmd,
+              exitCode: null,
+              seconds: 30,
+              timedOut: true,
+              output: 'timed out in rebuild',
+            };
+          },
+        });
+        expect(report.ok).toBe(false);
+        // Even though `a-locked-dir` blocked recursive removal, the marker was
+        // unlinked first so the next run will NOT treat node_modules as complete.
+        expect(npmInstallComplete(root)).toBe(false);
+      } finally {
+        try {
+          chmodSync(lockedDir, 0o755);
+        } catch {
+          // Best-effort cleanup for afterEach rmSync.
+        }
+      }
+    },
+  );
 });

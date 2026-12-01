@@ -42,12 +42,14 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { devNull } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
@@ -655,6 +657,7 @@ function containerised(
   kind: CommandKind,
   heapMb: number | undefined,
   trustContext?: ReviewTrustInput,
+  corepackDir?: string,
 ): BoxedSpawnSpec | null {
   const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
   if (verdict.kind !== 'container' && verdict.kind !== 'bwrap') return null;
@@ -674,7 +677,12 @@ function containerised(
       ),
     ),
     ...Object.fromEntries(
-      containerCommandEnv({ tmpDir, kind, heapMb }).map((entry) => {
+      containerCommandEnv({
+        tmpDir,
+        kind,
+        heapMb,
+        ...(corepackDir ? { corepackDir } : {}),
+      }).map((entry) => {
         const eq = entry.indexOf('=');
         return [entry.slice(0, eq), entry.slice(eq + 1)];
       }),
@@ -699,6 +707,7 @@ function containerised(
         tmpDir,
         kind,
         bwrapPath: verdict.bwrapPath,
+        ...(corepackDir ? { corepackDir } : {}),
         ...heapOpts,
       }),
     };
@@ -710,6 +719,7 @@ function containerised(
       cwd: workdir,
       tmpDir,
       kind,
+      ...(corepackDir ? { corepackDir } : {}),
       ...heapOpts,
       name,
       runtime: verdict.runtime,
@@ -740,6 +750,7 @@ export function run(
   kind: CommandKind = 'test',
   trustContext?: ReviewTrustInput,
   vmSession?: MicrovmBuildSession,
+  corepackDir?: string,
 ): CommandResult {
   const started = Date.now();
   // spawnSync validates `timeout` as an unsigned integer: the adapters'
@@ -835,7 +846,14 @@ export function run(
       ...(teardownStatus !== undefined ? { teardownStatus } : {}),
     };
   }
-  const boxed = containerised(command, cwd, kind, heapMb, trustContext);
+  const boxed = containerised(
+    command,
+    cwd,
+    kind,
+    heapMb,
+    trustContext,
+    corepackDir,
+  );
   const r = boxed
     ? spawnSync(boxed.file, boxed.args, {
         cwd,
@@ -1259,6 +1277,7 @@ function runBuildTestUnguarded(
   args: BuildTestArgs,
   trustContext: ReviewTrustInput | undefined = trustInputFromPlan(args.plan),
   vmSession?: MicrovmBuildSession,
+  corepackDir?: string,
 ): BuildTestReport {
   // yargs `type: 'number'` coerces `--timeout abc` to NaN rather than
   // rejecting it; NaN defeats every budget-floor comparison and reaches
@@ -1403,7 +1422,7 @@ function runBuildTestUnguarded(
     exec:
       args.exec ??
       ((cmd: string, cwd: string, timeoutMs: number, kind?: CommandKind) =>
-        run(cmd, cwd, timeoutMs, kind, trustContext, vmSession)),
+        run(cmd, cwd, timeoutMs, kind, trustContext, vmSession, corepackDir)),
   };
   // BEFORE anything is executed or handed off. Under `review.sandbox: required`
   // or `tiered` with no eligible runtime answering, this phase must produce no
@@ -1687,6 +1706,7 @@ export function applyHandOffPolicy(
 export function runBuildTest(args: BuildTestArgs): BuildTestReport {
   const trustContext = trustInputFromPlan(args.plan);
   const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
+  const mountable = mountRootFor(resolve(args.worktree)) !== null;
   const vmSession: MicrovmBuildSession | undefined =
     !args.exec && verdict.kind === 'microvm'
       ? {
@@ -1696,7 +1716,28 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
           installed: false,
         }
       : undefined;
-  const report = runBuildTestUnguarded(args, trustContext, vmSession);
+  // Host-owned per-run corepack cache OUTSIDE `tmpDir`: mounted RW only during
+  // Phase 1 (`--ignore-scripts`, zero PR code executing) and RO during Phase 2
+  // / build / test, then removed in `finally` so reviewed code can never poison
+  // a subsequent online `corepack pnpm install`.
+  const corepackDir =
+    !args.exec &&
+    (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+    mountable
+      ? realpathSync(mkdtempSync(join(tmpdir(), 'qwen-review-corepack-')))
+      : undefined;
+  let report: BuildTestReport;
+  try {
+    report = runBuildTestUnguarded(args, trustContext, vmSession, corepackDir);
+  } finally {
+    if (corepackDir) {
+      try {
+        rmSync(corepackDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of per-run host temp dir.
+      }
+    }
+  }
   // The THIRD continuation exit, and the one the invariant had not reached.
   // "A continuation must never answer with a FRESH report" is enforced by a
   // throw at the refusal gate and at `!adapter`; this conversion was added
@@ -1724,7 +1765,6 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
     finalReport,
     vmSession?.closeStatus,
   );
-  const mountable = mountRootFor(resolve(args.worktree)) !== null;
   const effectiveBackend =
     finalReport.toolchain === 'refused'
       ? 'refused'
@@ -1746,6 +1786,7 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
           ? `tree is not under a review temp dir, so commands ran directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
           : undefined;
   const executionBoundary = describeExecutionBoundary({
+    verdict,
     backend: effectiveBackend,
     trustContext,
     teardownStatus,

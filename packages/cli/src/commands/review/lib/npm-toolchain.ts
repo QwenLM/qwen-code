@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { BuildTestReport, CommandResult } from '../build-test.js';
 import {
   BUILD_MIN_FREE_BYTES,
@@ -268,6 +275,8 @@ export function lockfileInstaller(root: string): 'npm' | 'pnpm' | null {
   }
 }
 
+export const OFFLINE_SCRIPTS_STAMP = '.qwen-offline-scripts-complete';
+
 export function lockfileInstallCommand(
   installer: 'npm' | 'pnpm',
   opts?: { ignoreScripts?: boolean },
@@ -285,10 +294,100 @@ export function lockfileInstallCommand(
 
 export function lockfileOfflineRebuildCommand(
   installer: 'npm' | 'pnpm',
+  opts?: { recursive?: boolean },
 ): string {
-  return installer === 'pnpm'
-    ? 'corepack pnpm rebuild -r --reporter=append-only'
-    : 'npm rebuild --no-audit --no-fund';
+  if (installer === 'pnpm') {
+    return opts?.recursive
+      ? 'corepack pnpm rebuild -r --reporter=append-only'
+      : 'corepack pnpm rebuild --reporter=append-only';
+  }
+  return 'npm rebuild --no-audit --no-fund && npm run prepare --if-present';
+}
+
+/**
+ * Temporarily strip `scripts` from the root `package.json`, every workspace
+ * `package.json`, and any local `file:` dependency `package.json` under `root`
+ * during online npm Phase 1, then restore every modified file byte-for-byte in
+ * `finally` before offline Phase 2 runs.
+ *
+ * Needed because npm workspaces still execute `prepare` during
+ * `npm ci --ignore-scripts` (verified on npm 10.9.9 and 11.20.0), which would
+ * otherwise execute reviewed lifecycle code while network egress is open.
+ */
+function withStrippedManifestScripts<T>(
+  root: string,
+  workspaceDirs: readonly string[],
+  fn: () => T,
+): T {
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch {
+    return fn();
+  }
+  const candidates = new Set<string>([join(root, 'package.json')]);
+  for (const dir of workspaceDirs) {
+    if (dir && dir !== '.') candidates.add(join(root, dir, 'package.json'));
+  }
+  // Include local `file:` dependencies declared in root package.json.
+  try {
+    const rawRoot = JSON.parse(
+      readFileSync(join(root, 'package.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+    ] as const) {
+      const deps = rawRoot[field];
+      if (!deps || typeof deps !== 'object') continue;
+      for (const spec of Object.values(deps as Record<string, unknown>)) {
+        if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+        const targetDir = resolve(root, spec.slice('file:'.length));
+        candidates.add(join(targetDir, 'package.json'));
+      }
+    }
+  } catch {
+    // Unparseable root package.json: proceed without extra file: candidates.
+  }
+
+  const backups: Array<{ path: string; raw: Buffer }> = [];
+  for (const file of candidates) {
+    try {
+      const st = lstatSync(file);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const real = realpathSync(file);
+      if (real !== canonicalRoot && !real.startsWith(`${canonicalRoot}/`)) {
+        continue;
+      }
+      const raw = readFileSync(file);
+      const parsed = JSON.parse(raw.toString('utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (!parsed || typeof parsed !== 'object' || !('scripts' in parsed)) {
+        continue;
+      }
+      const stripped = { ...parsed };
+      delete stripped['scripts'];
+      backups.push({ path: file, raw });
+      writeFileSync(file, `${JSON.stringify(stripped, null, 2)}\n`, 'utf8');
+    } catch {
+      // Missing or unparseable manifest: leave untouched.
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    for (const { path: file, raw } of backups) {
+      try {
+        writeFileSync(file, raw);
+      } catch {
+        // Best effort — avoid masking the original execution result.
+      }
+    }
+  }
 }
 
 /**
@@ -1149,14 +1248,21 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
             'build/test precedence in your brief.',
     );
   }
-  if (args.install && installer && !installComplete()) {
+  const splitOfflineScripts = args.isolateInstallScriptsOffline === true;
+  const offlineStampPath = join(root, 'node_modules', OFFLINE_SCRIPTS_STAMP);
+  const installReady = (): boolean =>
+    installComplete() &&
+    (!splitOfflineScripts ||
+      Boolean(args.installComplete) ||
+      existsSync(offlineStampPath));
+
+  if (args.install && installer && !installReady()) {
     // Disk preflight. The deadline already treats "cannot finish in time" as an
     // infrastructure result and skips ahead with a disclosure; "cannot fit on
     // the disk" is the same class of result, discovered before the command runs
     // instead of 33 seconds into it. An `npm ci` that dies on ENOSPC is
     // strictly worse than one that never starts: it leaves a partial tree AND a
     // full disk that fails every agent scheduled after this one.
-    const splitOfflineScripts = args.isolateInstallScriptsOffline === true;
     const installCmd = lockfileInstallCommand(installer, {
       ignoreScripts: splitOfflineScripts,
     });
@@ -1181,19 +1287,47 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         'result, not a defect in the diff — report it as informational.';
       return results;
     }
-    const install = exec(
-      installCmd,
-      root,
-      Math.min(perCommandMs, remainingMs()),
-      // The one command that needs the registry. When `splitOfflineScripts` is
-      // active, `--ignore-scripts` prevents any PR or dependency lifecycle hook
-      // from executing while egress is open; hooks run offline immediately
-      // below under `kind: 'build'`.
-      'install',
-    );
+    const runPhase1 = (): CommandResult =>
+      exec(
+        installCmd,
+        root,
+        Math.min(perCommandMs, remainingMs()),
+        // The one command that needs the registry. When `splitOfflineScripts` is
+        // active, `--ignore-scripts` plus stripped manifest `scripts` (for npm
+        // workspaces) prevent any PR or dependency lifecycle hook from executing
+        // while egress is open; hooks run offline immediately below under
+        // `kind: 'build'`.
+        'install',
+      );
+    const install =
+      splitOfflineScripts && installer === 'npm'
+        ? withStrippedManifestScripts(
+            root,
+            packages.map((p) => p.dir),
+            runPhase1,
+          )
+        : runPhase1();
     results.install = install;
     if (install.timedOut) results.timedOut.push(install.command);
+    const clearInstallMarkers = (): void => {
+      for (const marker of [
+        OFFLINE_SCRIPTS_STAMP,
+        '.package-lock.json',
+        '.modules.yaml',
+      ]) {
+        try {
+          rmSync(join(root, 'node_modules', marker), { force: true });
+        } catch {
+          // Best effort.
+        }
+      }
+    };
     const discardPartialNodeModules = (): void => {
+      // Unlink completeness markers first: if a deep read-only directory
+      // causes recursive `rmSync(node_modules)` to fail with EACCES, clearing
+      // the markers guarantees the next run will never mistake a partial or
+      // un-rebuilt tree for a completed install.
+      clearInstallMarkers();
       try {
         rmSync(join(root, 'node_modules'), {
           recursive: true,
@@ -1201,7 +1335,7 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
           maxRetries: 3,
         });
       } catch {
-        // Best effort — a partial tree left behind is caught by the marker gate.
+        // Best effort — markers above are already cleared.
       }
     };
     // A timeout leaves a partial tree — remove it, so this is not mistaken next time
@@ -1227,7 +1361,10 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     }
 
     if (splitOfflineScripts) {
-      const rebuildCmd = lockfileOfflineRebuildCommand(installer);
+      const rebuildCmd = lockfileOfflineRebuildCommand(installer, {
+        recursive:
+          installer === 'pnpm' && existsSync(join(root, 'pnpm-workspace.yaml')),
+      });
       if (remainingMs() < BUDGET_MIN_ATTEMPT_MS) {
         // Remove the marker-bearing tree so a later run does not skip the
         // unexecuted offline lifecycle hooks (patch-package / native builds).
@@ -1268,7 +1405,12 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
       ];
       results.install = {
         command: `${install.command} && ${rebuild.command}`,
-        exitCode: install.exitCode !== 0 ? install.exitCode : rebuild.exitCode,
+        exitCode:
+          rebuild.exitCode === null
+            ? null
+            : install.exitCode !== 0
+              ? install.exitCode
+              : rebuild.exitCode,
         seconds: +(install.seconds + rebuild.seconds).toFixed(2),
         timedOut: rebuild.timedOut,
         output: combinedOutput,
@@ -1280,6 +1422,9 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         ...(mergedFailing.length > 0 ? { failingFiles: mergedFailing } : {}),
         ...(install.heapExhausted || rebuild.heapExhausted
           ? { heapExhausted: true }
+          : {}),
+        ...((rebuild.signal ?? install.signal)
+          ? { signal: rebuild.signal ?? install.signal }
           : {}),
         ...((rebuild.spawnError ?? install.spawnError)
           ? { spawnError: rebuild.spawnError ?? install.spawnError }
@@ -1299,11 +1444,24 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
             'infrastructure result, not a defect in the diff — report it as ' +
             'informational.'
           : `Offline lifecycle scripts (\`${rebuild.command}\`) terminated ` +
-            `abnormally${rebuild.spawnError ? ` (${rebuild.spawnError})` : ''} ` +
+            `abnormally${rebuild.spawnError ? ` (${rebuild.spawnError})` : rebuild.signal ? ` (${rebuild.signal})` : ''} ` +
             'and left an incomplete `node_modules`, so nothing could be built ' +
             'or tested against it. This is an infrastructure result, not a ' +
             'defect in the diff — report it as informational.';
         return results;
+      }
+      if (rebuild.exitCode === 0) {
+        try {
+          writeFileSync(offlineStampPath, 'ok\n', 'utf8');
+        } catch {
+          // Best effort — missing stamp simply causes a future run to re-verify.
+        }
+      } else {
+        // Non-zero Phase 2 exit: clear completeness markers so a future run
+        // does not treat a tree whose offline lifecycle scripts failed as
+        // cleanly installed, while still letting this run evaluate build/test
+        // with `frameInstallFailure()` informational framing.
+        clearInstallMarkers();
       }
     }
   }

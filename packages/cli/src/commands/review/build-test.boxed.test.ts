@@ -5,10 +5,10 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { run } from './build-test.js';
+import { run, runBuildTest } from './build-test.js';
 import { CONTAINER_HOME, containerCommandEnv } from './lib/sandboxed-exec.js';
 
 // `run()` on its boxed branch: a sandboxed review is how `/review` runs a
@@ -182,5 +182,67 @@ describe('run (boxed): the declared heap reaches the container', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('wires isolateInstallScriptsOffline for container runs: online --ignore-scripts under install then offline rebuild under build (R1-12)', () => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'container-twophase-fixture',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 12,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: false,
+        authorAssociation: 'MEMBER',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+        worktree: root,
+      }),
+    );
+
+    const seen: Array<{ cmd: string; kind: string | undefined }> = [];
+    const report = runBuildTest({
+      plan: planPath,
+      worktree: root,
+      out: join(root, 'out.json'),
+      timeout: 30,
+      install: true,
+      buildOnly: false,
+      exec: (cmd, _cwd, _timeoutMs, kind) => {
+        seen.push({ cmd, kind });
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.executionBoundary?.backend).toBe('container');
+    expect(seen.slice(0, 2)).toEqual([
+      { cmd: 'npm ci --no-audit --no-fund --ignore-scripts', kind: 'install' },
+      {
+        cmd: 'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
+        kind: 'build',
+      },
+    ]);
   });
 });

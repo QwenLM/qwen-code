@@ -3675,6 +3675,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
               ? `probe tree is not under a review temp dir, so probes ran directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
               : undefined;
       return describeExecutionBoundary({
+        verdict,
         backend: effectiveBackend,
         trustContext,
         teardownStatus: teardownState.status,

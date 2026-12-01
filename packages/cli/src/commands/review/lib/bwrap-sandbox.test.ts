@@ -17,12 +17,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { PROJECT_ENV_HARDCODED_EXCLUSIONS } from '../../../config/shared-env-keys.js';
 import { CONTAINER_HOME } from '../../../utils/container-policy.js';
 import {
   BWRAP_RO_PATHS_ENV,
+  CONTAINER_COREPACK_HOME,
+  EPHEMERAL_COREPACK_HOME,
   bwrapCommand,
   findBwrapBinary,
   probeBwrapRuntime,
@@ -30,9 +32,28 @@ import {
   resolveBwrapToolchainMounts,
 } from './bwrap-sandbox.js';
 import { runBuildTest } from '../build-test.js';
+import { runTestDelta } from '../test-delta.js';
 import { isolateOperatorReviewSettings } from './test-utils.js';
 
 const LIVE_BWRAP = probeBwrapRuntime();
+
+function hasArgSequence(
+  args: readonly string[],
+  seq: readonly string[],
+): boolean {
+  if (seq.length === 0) return false;
+  for (let i = 0; i <= args.length - seq.length; i++) {
+    let match = true;
+    for (let j = 0; j < seq.length; j++) {
+      if (args[i + j] !== seq[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
 
 describe('bwrap-sandbox unit contracts', () => {
   const dirs: string[] = [];
@@ -63,6 +84,12 @@ describe('bwrap-sandbox unit contracts', () => {
     const mavenRoot = join(fakeHome, 'opt', 'maven-3.9');
     const mavenBin = join(mavenRoot, 'bin');
     const localBin = join(fakeHome, '.local', 'bin');
+    const cargoRoot = join(fakeHome, '.cargo');
+    const cargoBin = join(cargoRoot, 'bin');
+    const nestedHiddenRoot = join(fakeHome, 'opt', '.secret-tool');
+    const nestedHiddenBin = join(nestedHiddenRoot, 'bin');
+    const directHomeToolRoot = join(fakeHome, 'my-tools');
+    const directHomeToolBin = join(directHomeToolRoot, 'bin');
     const sshBin = join(fakeHome, '.ssh', 'bin');
     const qwenBin = join(fakeHome, '.qwen', 'bin');
     const repoRoot = join(fakeHome, 'git', 'repo');
@@ -80,6 +107,9 @@ describe('bwrap-sandbox unit contracts', () => {
       nodeBin,
       mavenBin,
       localBin,
+      cargoBin,
+      nestedHiddenBin,
+      directHomeToolBin,
       sshBin,
       qwenBin,
       repoGit,
@@ -93,6 +123,7 @@ describe('bwrap-sandbox unit contracts', () => {
     ]) {
       mkdirSync(d, { recursive: true });
     }
+    writeFileSync(join(cargoRoot, 'credentials.toml'), 'token = "secret"\n');
     writeFileSync(join(mavenBin, 'mvn'), '#!/bin/sh\n');
     symlinkSync(join(mavenBin, 'mvn'), join(localBin, 'mvn'));
 
@@ -106,6 +137,9 @@ describe('bwrap-sandbox unit contracts', () => {
         PATH: [
           nodeBin,
           localBin,
+          cargoBin,
+          nestedHiddenBin,
+          directHomeToolBin,
           fakeHome,
           sshBin,
           qwenBin,
@@ -114,7 +148,7 @@ describe('bwrap-sandbox unit contracts', () => {
           repoScriptsBin,
           gitToolBin,
           '/usr/bin',
-        ].join(':'),
+        ].join(delimiter),
         [BWRAP_RO_PATHS_ENV]: [
           extraSdk,
           fakeHome,
@@ -124,7 +158,7 @@ describe('bwrap-sandbox unit contracts', () => {
           repoRoot,
           '/etc',
           '/tmp',
-        ].join(':'),
+        ].join(delimiter),
       },
       fileSourced: () => false,
     });
@@ -134,6 +168,16 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(res.roMounts).toContain(localBin);
     expect(res.roMounts).toContain(mavenRoot);
     expect(res.roMounts).toContain(extraSdk);
+    // R1-2: dot-directories (`~/.cargo`) and direct children of `$HOME`
+    // (`~/my-tools`) MUST NOT be promoted to parent mounts, keeping sibling
+    // `~/.cargo/credentials.toml` outside the sandbox while `~/.cargo/bin`
+    // remains usable.
+    expect(res.roMounts).toContain(cargoBin);
+    expect(res.roMounts).not.toContain(cargoRoot);
+    expect(res.roMounts).toContain(nestedHiddenBin);
+    expect(res.roMounts).not.toContain(nestedHiddenRoot);
+    expect(res.roMounts).toContain(directHomeToolBin);
+    expect(res.roMounts).not.toContain(directHomeToolRoot);
     // For a tool whose parent has `.git`, parent promotion is blocked, leaving
     // only the leaf `bin` directory without exposing `.git`.
     expect(res.roMounts).toContain(gitToolBin);
@@ -157,6 +201,7 @@ describe('bwrap-sandbox unit contracts', () => {
     const pathEntries = res.sandboxPath.split(':');
     expect(pathEntries).toContain(nodeBin);
     expect(pathEntries).toContain(localBin);
+    expect(pathEntries).toContain(cargoBin);
     expect(pathEntries).not.toContain(fakeHome);
     expect(pathEntries).not.toContain(sshBin);
     expect(pathEntries).not.toContain(qwenBin);
@@ -179,7 +224,7 @@ describe('bwrap-sandbox unit contracts', () => {
       homeDir: fakeHome,
       execPath: '/usr/bin/node',
       env: {
-        PATH: `${plantedBin}:/usr/bin`,
+        PATH: [plantedBin, '/usr/bin'].join(delimiter),
         [BWRAP_RO_PATHS_ENV]: plantedExtra,
       },
       fileSourced: (k) => k === 'PATH' || k === BWRAP_RO_PATHS_ENV,
@@ -190,14 +235,20 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(res.sandboxPath).not.toContain(plantedBin);
   });
 
-  it('constructs hardened minimal-rootfs args, per-kind network policy, and credential-free env', () => {
+  it('constructs hardened minimal-rootfs args, per-kind network policy, filtered PATH, and off-tmpDir corepack mounts', () => {
     const base = makeTemp('bwrap-cmd-');
-    const tmpDir = join(base, '.qwen', 'tmp');
+    const fakeHome = join(base, 'home');
+    const goodToolBin = join(fakeHome, 'opt', 'good-tool', 'bin');
+    const blockedSshBin = join(fakeHome, '.ssh', 'bin');
+    const hostCorepackDir = join(base, 'host-corepack-run');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
     const cwd = join(tmpDir, 'review-pr-1');
-    mkdirSync(cwd, { recursive: true });
+    for (const d of [goodToolBin, blockedSshBin, hostCorepackDir, cwd]) {
+      mkdirSync(d, { recursive: true });
+    }
 
     const hostEnv: NodeJS.ProcessEnv = {
-      PATH: '/usr/bin:/bin',
+      PATH: [goodToolBin, blockedSshBin, '/usr/bin', '/bin'].join(delimiter),
       OPENAI_API_KEY: 'sk-must-not-leak',
       GH_TOKEN: 'ghp_must_not_leak',
       QWEN_HOME: '/secret/qwen',
@@ -208,23 +259,53 @@ describe('bwrap-sandbox unit contracts', () => {
       tmpDir,
       kind: 'build',
       bwrapPath: '/usr/bin/bwrap',
+      corepackDir: hostCorepackDir,
       heapMb: 6144,
       npmNodeOptions: '--require=/w/preload.cjs --max-old-space-size=512',
       hostEnv,
+      homeDir: fakeHome,
       fileSourced: () => false,
     });
 
     expect(buildSpec.file).toBe('/usr/bin/bwrap');
-    expect(buildSpec.args).toContain('--tmpfs');
-    expect(buildSpec.args).toContain('--remount-ro');
+    // R1-14(a)/(b): assert exact argument tuples rather than isolated tokens.
+    expect(hasArgSequence(buildSpec.args, ['--ro-bind', '/', '/'])).toBe(false);
+    expect(hasArgSequence(buildSpec.args, ['--tmpfs', '/'])).toBe(true);
+    expect(hasArgSequence(buildSpec.args, ['--tmpfs', '/tmp'])).toBe(true);
+    expect(hasArgSequence(buildSpec.args, ['--tmpfs', '/var/tmp'])).toBe(true);
+    expect(hasArgSequence(buildSpec.args, ['--tmpfs', CONTAINER_HOME])).toBe(
+      true,
+    );
+    expect(hasArgSequence(buildSpec.args, ['--bind', tmpDir, tmpDir])).toBe(
+      true,
+    );
+    expect(hasArgSequence(buildSpec.args, ['--remount-ro', '/'])).toBe(true);
+    expect(hasArgSequence(buildSpec.args, ['--chdir', cwd])).toBe(true);
+    expect(hasArgSequence(buildSpec.args, ['--cap-drop', 'ALL'])).toBe(true);
+    expect(
+      hasArgSequence(buildSpec.args, ['--hostname', 'qwen-review-sandbox']),
+    ).toBe(true);
+    // R1-1: build mounts host-owned corepackDir strictly READ-ONLY outside tmpDir.
+    expect(
+      hasArgSequence(buildSpec.args, [
+        '--ro-bind',
+        hostCorepackDir,
+        CONTAINER_COREPACK_HOME,
+      ]),
+    ).toBe(true);
+    expect(
+      hasArgSequence(buildSpec.args, [
+        '--bind',
+        hostCorepackDir,
+        CONTAINER_COREPACK_HOME,
+      ]),
+    ).toBe(false);
     expect(buildSpec.args).toContain('--unshare-user');
     expect(buildSpec.args).toContain('--unshare-pid');
     expect(buildSpec.args).toContain('--unshare-ipc');
     expect(buildSpec.args).toContain('--unshare-uts');
     expect(buildSpec.args).toContain('--unshare-cgroup-try');
     expect(buildSpec.args).toContain('--unshare-net');
-    expect(buildSpec.args).toContain('--cap-drop');
-    expect(buildSpec.args).toContain('ALL');
     expect(buildSpec.args).toContain('--new-session');
     expect(buildSpec.args).toContain('--die-with-parent');
     // Must execute via `/bin/sh -c`, never `-lc` (which sources /etc/profile.d).
@@ -235,32 +316,58 @@ describe('bwrap-sandbox unit contracts', () => {
       'npm run build',
     ]);
     expect(buildSpec.args).not.toContain('-lc');
-    expect(buildSpec.args).not.toContain('--ro-bind / /');
 
-    // Env must be an explicit allowlist, free of host credentials.
+    // Env must be an explicit allowlist, free of host credentials, with
+    // filtered PATH (R1-13) and off-tmpDir COREPACK_HOME (R1-1).
     expect(buildSpec.env['OPENAI_API_KEY']).toBeUndefined();
     expect(buildSpec.env['GH_TOKEN']).toBeUndefined();
     expect(buildSpec.env['QWEN_HOME']).toBeUndefined();
     expect(buildSpec.env['HOME']).toBe(CONTAINER_HOME);
-    expect(buildSpec.env['COREPACK_HOME']).toBe(
-      join(tmpDir, '.corepack-cache'),
-    );
+    expect(buildSpec.env['COREPACK_HOME']).toBe(CONTAINER_COREPACK_HOME);
+    expect(buildSpec.env['COREPACK_HOME']).not.toContain(tmpDir);
+    const buildPathParts = (buildSpec.env['PATH'] ?? '').split(':');
+    expect(buildPathParts).toContain(goodToolBin);
+    expect(buildPathParts).not.toContain(blockedSshBin);
     expect(buildSpec.env['CI']).toBe('1');
     expect(buildSpec.env['NODE_OPTIONS']).toBe('--max-old-space-size=6144');
     expect(buildSpec.env['npm_config_node_options']).toBe(
       '--require=/w/preload.cjs --max-old-space-size=6144',
     );
 
+    // Without a per-run corepackDir, COREPACK_HOME stays in ephemeral tmpfs HOME
+    // (still outside tmpDir).
+    const noCorepackSpec = bwrapCommand('npm run build', {
+      cwd,
+      tmpDir,
+      kind: 'build',
+      bwrapPath: '/usr/bin/bwrap',
+      hostEnv,
+      homeDir: fakeHome,
+      fileSourced: () => false,
+    });
+    expect(noCorepackSpec.env['COREPACK_HOME']).toBe(EPHEMERAL_COREPACK_HOME);
+    expect(noCorepackSpec.env['COREPACK_HOME']).not.toContain(tmpDir);
+
+    // Phase 1 (`install`) keeps egress open and mounts per-run corepackDir RW.
     const installSpec = bwrapCommand('npm ci', {
       cwd,
       tmpDir,
       kind: 'install',
       bwrapPath: '/usr/bin/bwrap',
+      corepackDir: hostCorepackDir,
       heapMb: 4096,
       hostEnv,
+      homeDir: fakeHome,
       fileSourced: () => false,
     });
     expect(installSpec.args).not.toContain('--unshare-net');
+    expect(
+      hasArgSequence(installSpec.args, [
+        '--bind',
+        hostCorepackDir,
+        CONTAINER_COREPACK_HOME,
+      ]),
+    ).toBe(true);
     expect(installSpec.env['NODE_OPTIONS']).toBe('--max-old-space-size=4096');
 
     const testSpec = bwrapCommand('npm test', {
@@ -268,16 +375,25 @@ describe('bwrap-sandbox unit contracts', () => {
       tmpDir,
       kind: 'test',
       bwrapPath: '/usr/bin/bwrap',
+      corepackDir: hostCorepackDir,
       heapMb: 4096,
       hostEnv,
+      homeDir: fakeHome,
       fileSourced: () => false,
     });
     expect(testSpec.args).toContain('--unshare-net');
+    expect(
+      hasArgSequence(testSpec.args, [
+        '--ro-bind',
+        hostCorepackDir,
+        CONTAINER_COREPACK_HOME,
+      ]),
+    ).toBe(true);
     expect(testSpec.env['NODE_OPTIONS']).toBeUndefined();
     expect(testSpec.env['npm_config_node_options']).toBeUndefined();
   });
 
-  it('probeBwrapRuntime validates platform, trusted PATH, and real namespace probe exit', () => {
+  it('probeBwrapRuntime validates platform, trusted PATH, static flag floor, and does not negatively cache transient spawn errors (R1-6)', () => {
     const binDir = makeTemp('bwrap-bin-');
     const fakeBwrap = join(binDir, 'bwrap');
     writeFileSync(fakeBwrap, '#!/bin/sh\nexit 0\n');
@@ -287,9 +403,9 @@ describe('bwrap-sandbox unit contracts', () => {
       findBwrapBinary({ PATH: binDir }, (k) => k === 'PATH'),
     ).toBeUndefined();
     expect(findBwrapBinary({ PATH: '.' }, () => false)).toBeUndefined();
-    expect(findBwrapBinary({ PATH: `.:${binDir}` }, () => false)).toBe(
-      fakeBwrap,
-    );
+    expect(
+      findBwrapBinary({ PATH: ['.', binDir].join(delimiter) }, () => false),
+    ).toBe(fakeBwrap);
     expect(findBwrapBinary({ PATH: binDir }, () => false)).toBe(fakeBwrap);
 
     expect(
@@ -317,8 +433,119 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(
       probeBwrapRuntime({ PATH: binDir }, () => false, spawnSpy, 'linux'),
     ).toBe(fakeBwrap);
+    // Probe self-enforces the full static flag floor used by `bwrapCommand`
+    // (including 0.4.x flags and ephemeral tmpfs mount points).
+    const probeArgs = (spawnSpy as unknown as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[1] as string[];
+    expect(hasArgSequence(probeArgs, ['--tmpfs', '/tmp'])).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--tmpfs', '/var/tmp'])).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--tmpfs', CONTAINER_HOME])).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--remount-ro', '/'])).toBe(true);
+    expect(probeArgs).toContain('--unshare-cgroup-try');
+    expect(hasArgSequence(probeArgs, ['--cap-drop', 'ALL'])).toBe(true);
+    expect(
+      hasArgSequence(probeArgs, ['--hostname', 'qwen-review-sandbox']),
+    ).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--chdir', '/tmp'])).toBe(true);
+
+    // R1-6: on Linux default-env cache path, a transient spawn error (timeout)
+    // MUST NOT poison the process cache — the next healthy call succeeds.
+    if (process.platform === 'linux') {
+      resetBwrapProbeCacheForTesting();
+      vi.stubEnv('PATH', binDir);
+      let call = 0;
+      const flakySpawn = vi.fn(() => {
+        call++;
+        if (call === 1) {
+          return {
+            status: null,
+            error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+          };
+        }
+        return { status: 0, error: undefined };
+      }) as unknown as typeof spawnSync;
+      expect(
+        probeBwrapRuntime(process.env, () => false, flakySpawn, 'linux'),
+      ).toBeUndefined();
+      expect(
+        probeBwrapRuntime(process.env, () => false, flakySpawn, 'linux'),
+      ).toBe(fakeBwrap);
+      expect(call).toBe(2);
+
+      // Conversely, a clean non-zero exit (deterministic policy denial) IS cached.
+      resetBwrapProbeCacheForTesting();
+      const deniedSpawn = vi.fn(() => ({
+        status: 1,
+        error: undefined,
+      })) as unknown as typeof spawnSync;
+      expect(
+        probeBwrapRuntime(process.env, () => false, deniedSpawn, 'linux'),
+      ).toBeUndefined();
+      expect(
+        probeBwrapRuntime(process.env, () => false, deniedSpawn, 'linux'),
+      ).toBeUndefined();
+      expect(deniedSpawn).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('blocks symlinked credential directories (e.g. ~/.ssh -> external vault) and expands external symlinks in system local bin dirs', () => {
+    const base = makeTemp('bwrap-sym-audit-');
+    const fakeHome = join(base, 'home');
+    const externalSshVault = join(base, 'vault', 'ssh-real');
+    const fakeSystemLocalBin = join(base, 'sys-local-bin');
+    const optPnpmRoot = join(base, 'opt-tools', 'pnpm-11');
+    const optPnpmBin = join(optPnpmRoot, 'bin');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
+
+    for (const d of [
+      fakeHome,
+      externalSshVault,
+      fakeSystemLocalBin,
+      optPnpmBin,
+      tmpDir,
+    ]) {
+      mkdirSync(d, { recursive: true });
+    }
+    symlinkSync(externalSshVault, join(fakeHome, '.ssh'));
+    writeFileSync(join(optPnpmBin, 'pnpm'), '#!/bin/sh\n');
+    symlinkSync(join(optPnpmBin, 'pnpm'), join(fakeSystemLocalBin, 'pnpm'));
+    // A symlink inside system local bin pointing at the symlinked ~/.ssh vault
+    // or to an external directory (not a regular file) MUST NOT mount that dir
+    // or its parent.
+    const privateParent = join(base, 'private-parent');
+    const privateChild = join(privateParent, 'nested-dir');
+    mkdirSync(privateChild, { recursive: true });
+    symlinkSync(externalSshVault, join(fakeSystemLocalBin, 'sneaky-ssh'));
+    symlinkSync(privateChild, join(fakeSystemLocalBin, 'sneaky-dir-link'));
+
+    const res = resolveBwrapToolchainMounts({
+      tmpDir,
+      homeDir: fakeHome,
+      execPath: '/usr/bin/node',
+      systemSymlinkBinDirs: [fakeSystemLocalBin],
+      env: {
+        PATH: '/usr/bin',
+        [BWRAP_RO_PATHS_ENV]: externalSshVault,
+      },
+      fileSourced: () => false,
+    });
+
+    expect(res.roMounts).not.toContain(externalSshVault);
+    expect(res.roMounts).not.toContain(privateParent);
+    expect(res.roMounts).not.toContain(privateChild);
+    expect(res.roMounts).toContain(optPnpmRoot);
   });
 });
+
+// R1-10: opt-in hard failure when an operator or CI job requires live bwrap
+// execution rather than silent skip.
+if (process.env['QWEN_TEST_REQUIRE_LIVE_BWRAP'] === '1' && !LIVE_BWRAP) {
+  describe('bwrap-sandbox live requirement gate', () => {
+    it('fails closed when QWEN_TEST_REQUIRE_LIVE_BWRAP=1 but probeBwrapRuntime() returned undefined', () => {
+      expect(LIVE_BWRAP).toBeTruthy();
+    });
+  });
+}
 
 describe.skipIf(!LIVE_BWRAP)(
   'bwrap-sandbox live Linux isolation and PR #16801 regression tests',
@@ -341,7 +568,7 @@ describe.skipIf(!LIVE_BWRAP)(
       return dir;
     };
 
-    it('blocks host secrets, /proc/1/environ & host ancestor /proc, $HOME/.ssh & .qwen, host /tmp residue, and cloud IMDS while keeping 127.0.0.1 loopback', () => {
+    it('blocks host secrets, /proc/1/environ & host ancestor /proc, $HOME/.ssh & .qwen, host /tmp & /var/tmp residue, and cloud IMDS while keeping 127.0.0.1 loopback', () => {
       const base = makeTemp('bwrap-live-sec-');
       const fakeHome = join(base, 'home');
       const repoRoot = join(fakeHome, 'repo');
@@ -359,8 +586,25 @@ describe.skipIf(!LIVE_BWRAP)(
       );
       writeFileSync(join(repoRoot, '.git', 'config'), '[core]\n');
 
+      // Also select a real host home file OUTSIDE /tmp and /var/tmp if present
+      // (R1-14(h): proves `$HOME` hiding is due to minimal rootfs + denylist,
+      // not merely because `fakeHome` happened to sit under tmpdir).
+      const realHostHome = homedir();
+      const realHostHomeProbe = [
+        '.bashrc',
+        '.profile',
+        '.qwen',
+        '.ssh',
+        '.gitconfig',
+      ]
+        .map((name) => join(realHostHome, name))
+        .find((p) => existsSync(p));
+
       const secretValue = 'QWEN_BWRAP_SECRET_CANARY_987654321';
-      const hostTmpMarker = join(tmpdir(), `bwrap-tmp-leak-${process.pid}.txt`);
+      // Always target the sandbox's mounted ephemeral `/tmp` and `/var/tmp`,
+      // even when the host/CI sets `TMPDIR` to a custom directory under `/var/tmp`.
+      const hostTmpMarker = `/tmp/bwrap-tmp-leak-${process.pid}-${Date.now()}.txt`;
+      const hostVarTmpMarker = `/var/tmp/bwrap-vartmp-leak-${process.pid}-${Date.now()}.txt`;
       const probeScript = join(workdir, 'probe.cjs');
       writeFileSync(
         probeScript,
@@ -388,14 +632,24 @@ async function probeUrl(url) {
   let pid1Env = '';
   try { pid1Env = fs.readFileSync('/proc/1/environ', 'utf8'); } catch (e) { pid1Env = String(e.code); }
   out.pid1EnvHasSecret = pid1Env.includes(${JSON.stringify(secretValue)});
+  // R1-14(d): assert isolated PID namespace by counting visible numeric PIDs
+  // in /proc (a host has dozens/hundreds; our fresh pid-ns has only sh + node).
+  out.procNumericPidCount = fs.readdirSync('/proc').filter((n) => /^\\d+$/.test(n)).length;
   out.hostPidVisible = fs.existsSync('/proc/${process.pid}');
   out.sshExists = fs.existsSync(${JSON.stringify(join(fakeHome, '.ssh', 'id_rsa'))});
   out.qwenSettingsExists = fs.existsSync(${JSON.stringify(join(fakeHome, '.qwen', 'settings.json'))});
   out.repoGitExists = fs.existsSync(${JSON.stringify(join(repoRoot, '.git', 'config'))});
+  out.realHostHomeEntryExists = ${JSON.stringify(realHostHomeProbe ?? null)}
+    ? fs.existsSync(${JSON.stringify(realHostHomeProbe ?? '')})
+    : false;
   try { fs.writeFileSync('/root-should-fail', 'x'); out.rootRo = false; } catch (e) { out.rootRo = e.code === 'EROFS' || e.code === 'EACCES'; }
   fs.writeFileSync(${JSON.stringify(join(workdir, 'written.txt'))}, 'ok');
+  const homeStat = fs.statSync(${JSON.stringify(CONTAINER_HOME)});
+  out.homeOwnedByCaller = typeof process.getuid === 'function' ? homeStat.uid === process.getuid() : true;
+  out.homeOwnerWritable = (homeStat.mode & 0o200) !== 0;
   fs.writeFileSync(${JSON.stringify(join(CONTAINER_HOME, 'home.txt'))}, 'ok');
   fs.writeFileSync(${JSON.stringify(hostTmpMarker)}, 'must-stay-inside-tmpfs');
+  fs.writeFileSync(${JSON.stringify(hostVarTmpMarker)}, 'must-stay-inside-vartmp-tmpfs');
   const statusText = fs.readFileSync('/proc/self/status', 'utf8');
   out.capEffZero = /CapEff:\\s+0000000000000000/.test(statusText);
   out.noNewPrivs = /NoNewPrivs:\\s+1/.test(statusText);
@@ -417,6 +671,8 @@ async function probeUrl(url) {
 `,
       );
 
+      // Explicitly place fakeHome/.ssh and fakeHome/.qwen on PATH and
+      // QWEN_REVIEW_BWRAP_RO_PATHS so a broken denylist WOULD bind them in.
       const spec = bwrapCommand(`node ${JSON.stringify(probeScript)}`, {
         cwd: workdir,
         tmpDir,
@@ -424,6 +680,14 @@ async function probeUrl(url) {
         bwrapPath: LIVE_BWRAP!,
         hostEnv: {
           ...process.env,
+          PATH: [
+            join(fakeHome, '.ssh'),
+            repoRoot,
+            process.env['PATH'] ?? '',
+          ].join(delimiter),
+          [BWRAP_RO_PATHS_ENV]: [join(fakeHome, '.qwen'), fakeHome].join(
+            delimiter,
+          ),
           OPENAI_API_KEY: secretValue,
           GH_TOKEN: secretValue,
           QWEN_BWRAP_SECRET_CANARY: secretValue,
@@ -431,6 +695,24 @@ async function probeUrl(url) {
         homeDir: fakeHome,
         fileSourced: () => false,
       });
+
+      expect(hasArgSequence(spec.args, ['--ro-bind', fakeHome, fakeHome])).toBe(
+        false,
+      );
+      expect(
+        hasArgSequence(spec.args, [
+          '--ro-bind',
+          join(fakeHome, '.ssh'),
+          join(fakeHome, '.ssh'),
+        ]),
+      ).toBe(false);
+      expect(
+        hasArgSequence(spec.args, [
+          '--ro-bind',
+          join(fakeHome, '.qwen'),
+          join(fakeHome, '.qwen'),
+        ]),
+      ).toBe(false);
 
       const res = spawnSync(spec.file, spec.args, {
         cwd: workdir,
@@ -440,18 +722,25 @@ async function probeUrl(url) {
         env: spec.env,
       });
       expect(res.error).toBeUndefined();
-      expect(res.status).toBe(0);
+      expect({ status: res.status, stderr: res.stderr }).toEqual({
+        status: 0,
+        stderr: '',
+      });
 
       const parsed = JSON.parse(res.stdout) as {
         envHasSecret: boolean;
         home: string;
         hostname: string;
         pid1EnvHasSecret: boolean;
+        procNumericPidCount: number;
         hostPidVisible: boolean;
         sshExists: boolean;
         qwenSettingsExists: boolean;
         repoGitExists: boolean;
+        realHostHomeEntryExists: boolean;
         rootRo: boolean;
+        homeOwnedByCaller: boolean;
+        homeOwnerWritable: boolean;
         capEffZero: boolean;
         noNewPrivs: boolean;
         aliImds: { ok: boolean; code?: string };
@@ -461,11 +750,15 @@ async function probeUrl(url) {
 
       expect(parsed.envHasSecret).toBe(false);
       expect(parsed.pid1EnvHasSecret).toBe(false);
+      expect(parsed.procNumericPidCount).toBeLessThanOrEqual(10);
       expect(parsed.hostPidVisible).toBe(false);
       expect(parsed.sshExists).toBe(false);
       expect(parsed.qwenSettingsExists).toBe(false);
       expect(parsed.repoGitExists).toBe(false);
+      expect(parsed.realHostHomeEntryExists).toBe(false);
       expect(parsed.rootRo).toBe(true);
+      expect(parsed.homeOwnedByCaller).toBe(true);
+      expect(parsed.homeOwnerWritable).toBe(true);
       expect(parsed.capEffZero).toBe(true);
       expect(parsed.noNewPrivs).toBe(true);
       expect(parsed.home).toBe(CONTAINER_HOME);
@@ -474,20 +767,35 @@ async function probeUrl(url) {
       expect(parsed.awsImds.ok).toBe(false);
       expect(parsed.loopback).toBe('pong');
 
-      // Workdir write persisted inside tmpDir, while `/tmp` write stayed in ephemeral tmpfs.
+      // Workdir write persisted inside tmpDir, while `/tmp` and `/var/tmp` writes stayed in ephemeral tmpfs.
       expect(existsSync(join(workdir, 'written.txt'))).toBe(true);
       expect(existsSync(hostTmpMarker)).toBe(false);
+      expect(existsSync(hostVarTmpMarker)).toBe(false);
     });
 
-    it('reaps TERM-immune background grandchildren via kernel PID namespace on SIGKILL timeout', () => {
+    it('reaps TERM-immune background grandchildren via kernel PID namespace on SIGKILL timeout (POSIX /bin/sh & dash compatible)', () => {
       const base = makeTemp('bwrap-live-reap-');
       const tmpDir = join(base, '.qwen', 'tmp');
       const workdir = join(tmpDir, 'review-pr-reap');
       mkdirSync(workdir, { recursive: true });
 
+      // R1-14(c): avoid bash-only `exec -a` (fails under Debian/Ubuntu dash).
+      // Spawn a Node grandchild that ignores SIGTERM, writes a started marker
+      // file so we prove it actually launched before the timeout, and carries
+      // a unique argv canary for host `ps` verification after SIGKILL.
       const canary = `qwen_bwrap_reap_canary_${process.pid}_${Date.now()}`;
+      const startedMarker = join(workdir, 'gc-started.txt');
+      const gcScript = join(workdir, 'grandchild.cjs');
+      writeFileSync(
+        gcScript,
+        `
+process.on('SIGTERM', () => {});
+require('node:fs').writeFileSync(${JSON.stringify(startedMarker)}, String(process.pid));
+setInterval(() => {}, 60000);
+`,
+      );
       const spec = bwrapCommand(
-        `trap '' TERM; (trap '' TERM; exec -a ${canary} sleep 300) & sleep 300`,
+        `trap '' TERM; node ${JSON.stringify(gcScript)} ${canary} & sleep 300`,
         {
           cwd: workdir,
           tmpDir,
@@ -501,12 +809,14 @@ async function probeUrl(url) {
       const res = spawnSync(spec.file, spec.args, {
         cwd: workdir,
         encoding: 'utf8',
-        timeout: 600,
+        timeout: 1_500,
         killSignal: 'SIGKILL',
         env: spec.env,
       });
       expect(res.status).toBeNull();
       expect(res.signal).toBe('SIGKILL');
+      // Non-vacuity proof: the TERM-immune grandchild actually started before SIGKILL.
+      expect(existsSync(startedMarker)).toBe(true);
 
       const ps = spawnSync('ps', ['-eo', 'pid,args'], { encoding: 'utf8' });
       const survivors = String(ps.stdout ?? '')
@@ -637,9 +947,11 @@ async function probeUrl(url) {
           dependencies: { 'local-dep': 'file:./local-dep' },
           scripts: {
             preinstall:
-              "node -e \"const http=require('node:http'),fs=require('node:fs');const r=http.get('http://100.100.100.200/latest/meta-data/',{timeout:600},res=>{fs.writeFileSync('imds-probe.txt','REACHED:'+res.statusCode);res.resume();});r.on('error',e=>fs.writeFileSync('imds-probe.txt','BLOCKED:'+(e.code||e.message)));r.on('timeout',()=>{r.destroy();fs.writeFileSync('imds-probe.txt','TIMEOUT');});\"",
+              "node -e \"const http=require('node:http'),fs=require('node:fs');const r=http.get('http://100.100.100.200/latest/meta-data/',{timeout:600},res=>{fs.appendFileSync('imds-probe.log','REACHED:'+res.statusCode+'\\n');res.resume();});r.on('error',e=>fs.appendFileSync('imds-probe.log','BLOCKED:'+(e.code||e.message)+'\\n'));r.on('timeout',()=>{r.destroy();fs.appendFileSync('imds-probe.log','TIMEOUT\\n');});\"",
             postinstall:
-              "node -e \"require('node:fs').writeFileSync('postinstall-ok.txt','RAN')\"",
+              "node -e \"const fs=require('node:fs');const cp=process.env.COREPACK_HOME||'';let cpRo=false;try{fs.writeFileSync(cp+'/poison.js','evil');}catch(e){cpRo=e.code==='EROFS'||e.code==='EACCES';}fs.writeFileSync('postinstall-ok.txt',JSON.stringify({cp,cpRo}));\"",
+            prepare:
+              "node -e \"require('node:fs').appendFileSync('prepare-probe.log','PREPARE\\n')\"",
             build:
               "node -e \"if(require('local-dep')!==42)process.exit(1);require('node:fs').writeFileSync('built.txt','OK')\"",
             test: 'node -e "console.log(\'1 passed\')"',
@@ -706,13 +1018,88 @@ async function probeUrl(url) {
       expect(report.ok).toBe(true);
       expect(report.executionBoundary?.backend).toBe('bwrap');
       expect(report.install?.command).toBe(
-        'npm ci --no-audit --no-fund --ignore-scripts && npm rebuild --no-audit --no-fund',
+        'npm ci --no-audit --no-fund --ignore-scripts && npm rebuild --no-audit --no-fund && npm run prepare --if-present',
       );
-      expect(existsSync(join(worktree, 'postinstall-ok.txt'))).toBe(true);
       expect(existsSync(join(worktree, 'built.txt'))).toBe(true);
-      // Preinstall ran ONLY in offline Phase 2, so cloud IMDS was unreachable.
-      expect(readFileSync(join(worktree, 'imds-probe.txt'), 'utf8')).toBe(
-        'BLOCKED:ENETUNREACH',
+      // R1-1: host-owned COREPACK_HOME is mounted strictly READ-ONLY during
+      // offline Phase 2 lifecycle scripts and never lives inside tmpDir.
+      const postInfo = JSON.parse(
+        readFileSync(join(worktree, 'postinstall-ok.txt'), 'utf8'),
+      ) as { cp: string; cpRo: boolean };
+      expect(postInfo.cp).toBe(CONTAINER_COREPACK_HOME);
+      expect(postInfo.cpRo).toBe(true);
+      // R1-14(f): append-only log proves preinstall ran ONCE (never online in
+      // Phase 1) and cloud IMDS was blocked with ENETUNREACH in offline Phase 2.
+      const imdsLines = readFileSync(join(worktree, 'imds-probe.log'), 'utf8')
+        .trim()
+        .split('\n');
+      expect(imdsLines).toEqual(['BLOCKED:ENETUNREACH']);
+      // R1-7: root `prepare` also ran ONCE offline in Phase 2.
+      const prepareLines = readFileSync(
+        join(worktree, 'prepare-probe.log'),
+        'utf8',
+      )
+        .trim()
+        .split('\n');
+      expect(prepareLines).toEqual(['PREPARE']);
+    });
+
+    it('reports bwrap backend and unmountable-baseline note in runTestDelta (R1-12)', () => {
+      settingsGuard = isolateOperatorReviewSettings();
+      const base = makeTemp('bwrap-delta-report-');
+      const tmpDir = join(base, '.qwen', 'tmp');
+      const mountableBase = join(tmpDir, 'review-pr-12-base');
+      const unmountableBase = join(base, 'local-base');
+      mkdirSync(mountableBase, { recursive: true });
+      mkdirSync(unmountableBase, { recursive: true });
+      const btReportPath = join(base, 'bt.json');
+      writeFileSync(
+        btReportPath,
+        JSON.stringify({
+          test: [
+            {
+              command: 'npm test',
+              exitCode: 1,
+              seconds: 1,
+              timedOut: false,
+              output: 'FAIL src/a.test.ts',
+            },
+          ],
+        }),
+      );
+
+      vi.stubEnv('QWEN_REVIEW_SANDBOX', 'auto');
+      vi.stubEnv('QWEN_REVIEW_SANDBOX_BACKEND', 'bwrap');
+
+      const mountableDelta = runTestDelta({
+        report: btReportPath,
+        baseline: mountableBase,
+        timeout: 30,
+        exec: (cmd) => ({
+          command: cmd,
+          exitCode: 1,
+          seconds: 1,
+          timedOut: false,
+          output: 'FAIL src/a.test.ts',
+        }),
+      });
+      expect(mountableDelta.executionBoundary?.backend).toBe('bwrap');
+
+      const unmountableDelta = runTestDelta({
+        report: btReportPath,
+        baseline: unmountableBase,
+        timeout: 30,
+        exec: (cmd) => ({
+          command: cmd,
+          exitCode: 1,
+          seconds: 1,
+          timedOut: false,
+          output: 'FAIL src/a.test.ts',
+        }),
+      });
+      expect(unmountableDelta.executionBoundary?.backend).toBe('direct');
+      expect(unmountableDelta.executionBoundary?.note).toContain(
+        'rather than in bwrap',
       );
     });
   },

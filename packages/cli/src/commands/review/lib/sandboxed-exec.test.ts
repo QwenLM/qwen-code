@@ -794,9 +794,36 @@ describe('containerCommand', () => {
     expect(containerCommandEnv(opts)).toContain(
       'NODE_OPTIONS=--max-old-space-size=6144',
     );
-    expect(containerCommandEnv(opts)).toContain(
-      `COREPACK_HOME=${join(tmpDir, '.corepack-cache')}`,
+    // COREPACK_HOME MUST NOT resolve inside the sandbox-writable `tmpDir`
+    // (R1-1: prevents reviewed code from poisoning an unhashed corepack cache).
+    const corepackEntry = containerCommandEnv(opts).find((e) =>
+      e.startsWith('COREPACK_HOME='),
     );
+    expect(corepackEntry).toBe(
+      `COREPACK_HOME=${CONTAINER_HOME}/.corepack-cache`,
+    );
+    expect(corepackEntry).not.toContain(tmpDir);
+
+    // When a host-owned per-run `corepackDir` is provided, Phase 1 (`install`)
+    // mounts it RW and Phase 2+ (`build`/`test`) mounts it RO at `/qwen-review-corepack`.
+    const hostCorepack = '/tmp/host-corepack-run-1';
+    const installArgs = containerCommand('npm ci', {
+      ...opts,
+      kind: 'install',
+      corepackDir: hostCorepack,
+    }).args;
+    expect(installArgs).toContain(`${hostCorepack}:/qwen-review-corepack:rw`);
+    expect(installArgs).toContain('COREPACK_HOME=/qwen-review-corepack');
+
+    const buildWithCorepack = containerCommand('npm rebuild', {
+      ...opts,
+      kind: 'build',
+      corepackDir: hostCorepack,
+    }).args;
+    expect(buildWithCorepack).toContain(
+      `${hostCorepack}:/qwen-review-corepack:ro`,
+    );
+    expect(buildWithCorepack).toContain('COREPACK_HOME=/qwen-review-corepack');
     expect(
       containerCommandEnv({ ...opts, kind: 'test' }).some((e) =>
         e.startsWith('NODE_OPTIONS='),
@@ -1667,22 +1694,35 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
       ).kind,
     ).toBe('refused');
 
-    // Hardware-isolated refuses bwrap even when explicitly requested.
+    // Hardware-isolated refuses bwrap even when explicitly requested, and
+    // skips container daemon probing even under `auto`.
     const externalCtx = {
       isLocal: false,
       isCrossRepository: true,
       authorAssociation: 'NONE',
       changedFiles: [{ path: 'packages/cli/src/foo.ts' }],
     };
+    const hardwareContainerProbeSpy = vi.fn(() => 'docker' as const);
     const refusedExternal = sandboxVerdict(
       'tiered',
       { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
-      () => null,
+      hardwareContainerProbeSpy,
       externalCtx,
       bwrapHostProbe,
       () => false,
     );
     expect(refusedExternal.kind).toBe('refused');
+    expect(
+      sandboxVerdict(
+        'tiered',
+        {},
+        hardwareContainerProbeSpy,
+        externalCtx,
+        bwrapHostProbe,
+        () => false,
+      ).kind,
+    ).toBe('refused');
+    expect(hardwareContainerProbeSpy).not.toHaveBeenCalled();
 
     // Phase gate refuses unmountable tree for bwrap under required/tiered and
     // maps bwrap verdict into executionBoundary.
@@ -1716,5 +1756,59 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
       backend: 'bwrap',
       escalationReasons: [],
     });
+
+    // External content-allowlist downgrade authorizes hardened containers ONLY,
+    // never bwrap (R1-4).
+    const externalDocsCtx = {
+      isLocal: false,
+      isCrossRepository: true,
+      authorAssociation: 'NONE',
+      changedFiles: [{ path: 'docs/guide.md', mode: '100644' }],
+      changedFilesComplete: true,
+    };
+    const extDocsNoDocker = sandboxVerdict(
+      'tiered',
+      { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      () => null,
+      externalDocsCtx,
+      bwrapHostProbe,
+      () => false,
+    );
+    expect(extDocsNoDocker.kind).toBe('refused');
+    const extDocsForcedBwrap = sandboxVerdict(
+      'tiered',
+      {
+        QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1',
+        QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap',
+      },
+      () => 'docker',
+      externalDocsCtx,
+      bwrapHostProbe,
+      () => false,
+    );
+    expect(extDocsForcedBwrap.kind).toBe('refused');
+
+    // R1-11: under `auto`, when explicit `QWEN_REVIEW_SANDBOX_BACKEND=bwrap`
+    // is unavailable, `verdict.disclose` surfaces in `executionBoundary.note`.
+    const autoBwrapUnavailable = sandboxVerdict(
+      'auto',
+      { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+      () => null,
+      trustedCtx,
+      emptyHostProbe,
+      () => false,
+    );
+    expect(autoBwrapUnavailable.kind).toBe('direct');
+    const disclosedBoundary = describeExecutionBoundary({
+      policy: 'auto',
+      verdict: autoBwrapUnavailable,
+      trustContext: trustedCtx,
+      env: { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+      fileSourced: () => false,
+    });
+    expect(disclosedBoundary.backend).toBe('direct');
+    expect(disclosedBoundary.note).toContain(
+      'QWEN_REVIEW_SANDBOX_BACKEND=bwrap',
+    );
   });
 });

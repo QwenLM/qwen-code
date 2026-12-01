@@ -601,6 +601,7 @@ export function runTestDelta(args: TestDeltaArgs): TestDeltaReport {
     note: parts.join('. ') || 'nothing to report',
     executionBoundary: describeExecutionBoundary({
       policy,
+      verdict,
       backend: effectiveBackend,
       trustContext,
       teardownStatus,
