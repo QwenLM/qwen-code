@@ -285,6 +285,278 @@ class RuntimeExternalWorkspaceDrainTest {
         verifyStorageRetirementResumesOriginal(newDataSource());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sharedExternalRetirementAcknowledgesDeletedSessionToolsAndAdmitsRetiredDelete(boolean extensionProfile) {
+        verifySharedExternalRetirementWithDeletedSession(newDataSource(), extensionProfile);
+    }
+
+    static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
+        String digest = extensionProfile
+                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
+        String toolProfile = extensionProfile
+                ? com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.SHELL
+                : com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.EXTERNAL_FILES;
+        var clock = new MutableClock();
+        ManagedSchema.initialize(source);
+        DataSource clocked = fakeClockDataSource(source, clock);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, "workspace");
+        var bindings = new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(clocked);
+        var executions = new JdbcToolExecutionRepository(clocked);
+        var jdbc = new ManagedSchemaJdbcTemplate(clocked);
+        var manager = new DataSourceTransactionManager(clocked);
+        var ownership = new JdbcWorkspaceExecutionStore(jdbc, manager);
+        var admission = org.mockito.Mockito.mock(
+                com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry.class);
+        org.mockito.Mockito.when(admission.externalExecutionAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        org.mockito.Mockito.when(admission.externalExtensionsAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(ownership, "externalAdmission", admission);
+        var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
+        registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
+                new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
+        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "owner");
+        new ExternalWorkspaceMaterializationStore(jdbc, manager)
+                .materialize("tenant", "workspace", "Name", "owner", "materialize");
+        for (String id : List.of("s1", "s2")) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
+                    + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                    + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
+                    + " VALUES ('tenant', ?, 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, ?)",
+                    id, WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                    WorkspaceExecutionProfile.POLICY_REF, toolProfile, actorKey);
+            jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                    + " VALUES ('tenant', ?, 'SESSION', '', 1)", id);
+        }
+        var context = new ContextBinding("tenant", "workspace", 1, "workspace", ".",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        var resolver = org.mockito.Mockito.mock(
+                com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
+        org.mockito.Mockito.when(resolver.savedBinding(org.mockito.ArgumentMatchers.anyString())).thenAnswer(invocation -> {
+            String sessionId = invocation.getArgument(0);
+            var rows = jdbc.queryForList(
+                    "SELECT tenant_id, workspace_id, workspace_generation, workspace_storage_id, cwd_relative,"
+                            + " context_config_ref, context_revision FROM ma_session WHERE tenant_id = 'tenant' AND session_id = ?",
+                    sessionId);
+            if (rows.isEmpty()) {
+                throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+            }
+            var row = rows.getFirst();
+            return new ContextBinding((String) row.get("tenant_id"), (String) row.get("workspace_id"),
+                    ((Number) row.get("workspace_generation")).longValue(), (String) row.get("workspace_storage_id"),
+                    (String) row.get("cwd_relative"), (String) row.get("context_config_ref"),
+                    ((Number) row.get("context_revision")).longValue());
+        });
+        org.mockito.Mockito.when(resolver.resolve(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.isNull()))
+                .thenReturn(new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.Resolved(context, scope));
+
+        List<String> acknowledged = new ArrayList<>();
+        WorkspacePhysicalTransport physical = org.mockito.Mockito.mock(WorkspacePhysicalTransport.class);
+        org.mockito.Mockito.when(physical.attest(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+            RuntimeLease lease = invocation.getArgument(0);
+            RuntimeProvisionRequest req = invocation.getArgument(1);
+            RuntimeProvisionSeed seed = invocation.getArgument(2);
+            return CompletableFuture.completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(),
+                    seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(), req.getScope(),
+                    seed.getProvisionRequestId(), req.getStorageId()));
+        });
+        org.mockito.Mockito.when(physical.installContext(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(CompletableFuture.completedFuture(Map.of()));
+        org.mockito.Mockito.when(physical.activateWorkspace(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        org.mockito.Mockito.when(physical.release(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(CompletableFuture.completedFuture(true));
+        org.mockito.Mockito.when(physical.acknowledgeV2(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+            RuntimeSession rs = invocation.getArgument(1);
+            Map<?, ?> ref = invocation.getArgument(2);
+            acknowledged.add("v2:" + rs.getHarnessSessionId() + ":" + ref.get("callId"));
+            return CompletableFuture.completedFuture(null);
+        });
+        org.mockito.Mockito.when(physical.acknowledgeV4(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> {
+            RuntimeSession rs = invocation.getArgument(1);
+            Map<?, ?> ref = invocation.getArgument(2);
+            acknowledged.add("v4:" + rs.getHarnessSessionId() + ":" + ref.get("callId"));
+            return CompletableFuture.completedFuture(null);
+        });
+
+        var transport = new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport(
+                physical, resolver, ownership, bindings, sessions,
+                ignored -> CompletableFuture.completedFuture(null));
+
+        try (var bootIdentity = new ExternalWorkspaceProvisioner(new ExternalRuntimeClient() {
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No remote provision"));
+            }
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No remote observe"));
+            }
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No remote reattach"));
+            }
+        }, registrations, "provider", Duration.ofSeconds(5), extensionProfile ? "/cache/extensions" : null)) {
+            RuntimeProvisioner rawProvider = new RuntimeProvisioner() {
+                public String kind() { return ExternalWorkspaceProvisioner.KIND; }
+                public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
+                    return new RuntimeProvisionRequest(selected, isolation, kind(), "workspace");
+                }
+                public boolean supportsDrainedStop() { return true; }
+                public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
+                    return bootIdentity.supportsDrainedStop(binding);
+                }
+                public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+                    return bootIdentity.drainProvisioner(binding) == null ? null : this;
+                }
+                public void reserveResource(RuntimeBindingRecord binding) {
+                    bootIdentity.reserveResource(binding);
+                }
+                public boolean supportsStartupRecovery(RuntimeResourceHandle handle) { return handle != null; }
+                public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                    throw new AssertionError("Seed required");
+                }
+                public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
+                        RuntimeProvisionSeed seed, RuntimeResourceHandle handle) {
+                    return bootIdentity.ensureResource(request, seed, handle);
+                }
+                public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                    return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
+                            URI.create("http://127.0.0.1:9999"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+                }
+                public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
+                        RuntimeProvisionSeed seed, RuntimeResourceHandle handle, RuntimeLease previous) {
+                    return CompletableFuture.completedFuture(RuntimeObservation.ready(handle, previous.getEndpoint(),
+                            previous.getRuntimeInstanceId(), previous.getLeaseId(), previous.getEpoch()));
+                }
+                public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+                    var receipt = extensionProfile
+                            ? new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                                    binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
+                                    clock.instant(), "developer-process-group", "process_group")
+                            : new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                                    binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
+                                    clock.instant());
+                    return CompletableFuture.completedFuture(receipt);
+                }
+            };
+            var provisioner = new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner(
+                    rawProvider, resolver, ownership, bindings);
+            try (var service = RuntimeBrokerTestAccess.service(
+                    ignored -> CompletableFuture.completedFuture(scope),
+                    provisioner, transport, bindings, sessions, executions, "broker",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1), clock,
+                    () -> UUID.randomUUID().toString())) {
+                // 1. S1 attaches and records settled persisted tool executions (v2, plus v4 on extension profile).
+                var rs1 = service.acquire("s1", "rs-1", "bootstrap").toCompletableFuture().join();
+                var binding = bindings.findById(rs1.getBindingId());
+                String writePayload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"hi\"}}";
+                String readPayload = "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"a.txt\"}}";
+                Map<String, Object> writeRef = Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",
+                        "argsDigest", "sha256:" + DigestUtils.sha256Hex(writePayload), "dispatchMode", "deferred");
+                Map<String, Object> readRef = extensionProfile
+                        ? Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-read-v4",
+                                "argsDigest", "sha256:" + DigestUtils.sha256Hex(readPayload),
+                                "dispatchMode", "deferred", "resultProtocol", 4)
+                        : Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-read",
+                                "argsDigest", "sha256:" + DigestUtils.sha256Hex(readPayload), "dispatchMode", "deferred");
+                Map<String, Object> settledResult = Map.of("executionStatus", "success", "responseParts", List.of());
+                var writeExec = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                        "exec-write", "key-write", binding.getBindingId(), binding.getGeneration(),
+                        "s1", "rs-1", "turn-1", "call-write", (String) writeRef.get("argsDigest"), writeRef));
+                var writeClaim = executions.claimDispatch(writeExec.getExecutionCallId(), "broker", Duration.ofMinutes(1));
+                assertNotNull(executions.compareAndSet(writeClaim, writeClaim.withResult(settledResult, 1, clock.instant()),
+                        "broker", writeClaim.getDispatchGeneration()));
+                var readExec = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                        "exec-read", "key-read", binding.getBindingId(), binding.getGeneration(),
+                        "s1", "rs-1", "turn-1", (String) readRef.get("callId"), (String) readRef.get("argsDigest"), readRef));
+                var readClaim = executions.claimDispatch(readExec.getExecutionCallId(), "broker", Duration.ofMinutes(1));
+                assertNotNull(executions.compareAndSet(readClaim, readClaim.withResult(settledResult, 1, clock.instant()),
+                        "broker", readClaim.getDispatchGeneration()));
+
+                // 2. Delete S1: release its Runtime Session and mark ma_session DELETED with deleted_at populated.
+                assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
+                assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-1").getState());
+                jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = 1 WHERE tenant_id = 'tenant' AND session_id = 's1'");
+                jdbc.update("INSERT INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 's1', 's1', 'HARNESS', 'DRAINING', 1, 1)");
+
+                // 3. Attach successor Session S2 to the same shared workspace binding.
+                var rs2 = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
+                assertEquals(binding.getBindingId(), rs2.getBindingId());
+
+                // Negative check: while binding is still READY (non-draining), direct ack for deleted S1 must fail closed.
+                var readyBinding = bindings.findById(binding.getBindingId());
+                var v2Denied = assertThrows(RuntimeBrokerException.class, () -> transport.acknowledgeV2(
+                        readyBinding.getLease(), rs1.getSession(), writeRef));
+                assertEquals("workspace_close_identity_unverified", v2Denied.getCode());
+                if (extensionProfile) {
+                    var v4Denied = assertThrows(RuntimeBrokerException.class, () -> transport.acknowledgeV4(
+                            readyBinding.getLease(), rs1.getSession(), readRef, settledResult, null));
+                    assertEquals("workspace_close_identity_unverified", v4Denied.getCode());
+                }
+                assertTrue(acknowledged.isEmpty());
+
+                // Wire real JdbcWorkspaceLifecycleStore to verify retired-workspace delete before and after retirement.
+                @SuppressWarnings("unchecked")
+                org.springframework.beans.factory.ObjectProvider<RuntimeBindingRepository> bindingProvider =
+                        org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+                org.mockito.Mockito.when(bindingProvider.getIfAvailable()).thenReturn(bindings);
+                var lifecycleStore = new com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceLifecycleStore(
+                        jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), bindingProvider);
+                var properties = new com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties();
+                properties.getHarness().setWorkspaceFilesEnabled(true);
+                properties.getHarness().setWorkspaceShellEnabled(true);
+                var agentStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                        jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), clock, ignored -> {},
+                        new com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry(jdbc),
+                        properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules(), null, lifecycleStore);
+                var retired = new com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.RetiredWorkspace(
+                        "workspace", 1, "retire-op");
+                int deleteProtocol = com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                        .lifecycleProtocol(toolProfile);
+
+                // 4. Fence storage; before retirement completes, retired-workspace delete for S2 must refuse.
+                var tx = new org.springframework.transaction.support.TransactionTemplate(manager);
+                bindings.requestStorageFence("tenant", "workspace", "retire-op");
+                var blockedDelete = assertThrows(com.alibaba.qwen.code.managedagent.exception.ManagedAgentException.class,
+                        () -> tx.execute(ignored -> agentStore.beginRetiredWorkspaceDelete("tenant", "s2", "owner",
+                                "a".repeat(64), "delete-s2-before", "digest", true, deleteProtocol, retired)));
+                assertEquals("workspace_close_identity_unverified", blockedDelete.getCode());
+
+                // 5. Retire the shared workspace binding: acknowledges deleted S1's tools, stops worker, clears owner, releases binding.
+                service.retireStorageBinding("tenant", "workspace", "retire-op",
+                        binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+
+                var released = bindings.findById(binding.getBindingId());
+                assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
+                assertNotNull(released.getDrainReceipt());
+                assertTrue(released.getDrainReceipt().matches(released));
+                assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-2").getState());
+                assertTrue(acknowledged.contains("v2:s1:call-write"));
+                assertTrue(acknowledged.contains(extensionProfile ? "v4:s1:call-read-v4" : "v2:s1:call-read"));
+                var ownerRow = jdbc.queryForMap(
+                        "SELECT holder_id, binding_id, runtime_generation, runtime_session_id FROM ma_storage_owner");
+                assertNull(ownerRow.get("holder_id"));
+                assertNull(ownerRow.get("binding_id"));
+                assertNull(ownerRow.get("runtime_generation"));
+                assertNull(ownerRow.get("runtime_session_id"));
+
+                // 6. Now retired-workspace delete for S2 succeeds.
+                var deleteOp = tx.execute(ignored -> agentStore.beginRetiredWorkspaceDelete("tenant", "s2", "owner",
+                        "a".repeat(64), "delete-s2", "digest", true, deleteProtocol, retired));
+                assertNotNull(deleteOp.operation().operationId());
+                assertEquals("DELETING", jdbc.queryForObject(
+                        "SELECT status FROM ma_session WHERE tenant_id = 'tenant' AND session_id = 's2'", String.class));
+            }
+        }
+    }
+
     static void verifyStorageRetirementResumesOriginal(DataSource source) throws IOException {
         try (var fixture = new Fixture(source, "workspace")) {
             fixture.providerResponds(503);

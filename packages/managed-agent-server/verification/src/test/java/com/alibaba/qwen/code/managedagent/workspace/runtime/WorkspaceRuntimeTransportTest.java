@@ -417,6 +417,29 @@ class WorkspaceRuntimeTransportTest {
         verifyNoInteractions(fixture.http());
     }
 
+    @Test
+    void externalV4AcknowledgementEnforcesOriginalExternalOwnershipWhileNonExternalSkipsIt() throws Exception {
+        var external = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        Map<String, Object> reference = Map.of("callId", "v4-call", "resultProtocol", 4);
+        Map<String, Object> result = Map.of("executionStatus", "success", "responseParts", List.of());
+        when(external.http().acknowledgeV4(any(), any(), any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        external.transport().acknowledgeV4(external.lease(), external.session(), reference, result, null)
+                .toCompletableFuture().join();
+        verify(external.ownership()).assertOriginalExternal(any(), any(), same(external.runtime()), same(external.bindings()));
+        verify(external.http()).acknowledgeV4(external.lease(), external.session(), reference, result, null);
+
+        var ssh = sshAcquisitionFixture();
+        when(ssh.http().acknowledgeV4(any(), any(), any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        ssh.transport().acknowledgeV4(ssh.lease(), ssh.session(), reference, result, null)
+                .toCompletableFuture().join();
+        verify(ssh.ownership(), never()).assertOriginalExternal(any(), any(), any(), any());
+        verify(ssh.http()).acknowledgeV4(ssh.lease(), ssh.session(), reference, result, null);
+    }
+
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
             java.util.concurrent.CompletionStage<Void>> verifier) throws Exception {
         return externalFixture(verifier, WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");

@@ -890,4 +890,175 @@ class ExternalWorkspaceOwnershipTest {
                 .isInstanceOfSatisfying(RuntimeBrokerException.class,
                         error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
     }
+
+    @Test
+    void sharedExternalRetirementAdmitsDeletedSessionAckAndStoppedReleaseOnlyUnderFencedDrain() throws Exception {
+        prepareBinding("workspace", null, "deleted-member");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
+                + " VALUES ('tenant', 'successor', 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, 'actor')",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF, "hosted-workspace-external-files/1");
+        var deletedMember = session;
+        ownership.claim(context, deletedMember, binding, bindings);
+        ownership.release(context, deletedMember, binding, bindings);
+        deletedMember = bindings.beginSessionRelease(sessions, executions, deletedMember);
+        deletedMember = bindings.completeSessionRelease(sessions, deletedMember);
+        jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = 1 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'harness', 'harness', 'HARNESS', 'DRAINING', 1, 1)");
+        var successor = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("successor", "successor-member", "bootstrap", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        successor = sessions.compareAndSet(successor, successor.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+        ownership.claim(context, successor, binding, bindings);
+
+        // Outside active storage-fenced retirement, every external ownership entrypoint rejects the deleted session.
+        var readyBinding = binding;
+        var deleted = deletedMember;
+        for (org.assertj.core.api.ThrowableAssert.ThrowingCallable rejected : java.util.List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+                () -> ownership.claim(context, deleted, readyBinding, bindings),
+                () -> ownership.assertHeld(context, deleted, readyBinding, bindings),
+                () -> ownership.isHeld(context, deleted, readyBinding, bindings),
+                () -> ownership.release(context, deleted, readyBinding, bindings),
+                () -> ownership.assertOriginalExternal(context, deleted, readyBinding, bindings))) {
+            assertThatThrownBy(rejected)
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified");
+                        assertThat(error.isRetryable()).isFalse();
+                    });
+        }
+
+        // READY + drainRequested is not yet DRAINING; even with a storage fence, deleted session ack stays refused.
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = ?", "retire");
+        binding = bindings.claimOperation(binding.getBindingId(), "drainer", Duration.ofMinutes(1));
+        binding = bindings.compareAndSet(binding, binding.withDrainRequested(true, Instant.now()));
+        var readyDraining = binding;
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, readyDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        // DRAINING without a storage fence must still refuse the deleted session.
+        binding = bindings.compareAndSet(binding, binding.withState(
+                RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now()));
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL");
+        var unfencedDraining = binding;
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, unfencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        // Re-apply the storage fence: drained ack is admitted, while acquiring/active/mismatched/corrupt paths stay refused.
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = ?", "retire");
+        var fencedDraining = binding;
+        ownership.assertOriginalExternal(context, deleted, fencedDraining, bindings);
+
+        for (org.assertj.core.api.ThrowableAssert.ThrowingCallable stillRejected : java.util.List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+                () -> ownership.claim(context, deleted, fencedDraining, bindings),
+                () -> ownership.assertHeld(context, deleted, fencedDraining, bindings),
+                () -> ownership.isHeld(context, deleted, fencedDraining, bindings),
+                () -> ownership.release(context, deleted, fencedDraining, bindings))) {
+            assertThatThrownBy(stillRejected)
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        }
+
+        var mismatchedContext = new ContextBinding("tenant", "workspace", 2, "workspace", ".",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(mismatchedContext, deleted, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+
+        jdbc.update("UPDATE ma_session SET workspace_generation = 2 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        jdbc.update("UPDATE ma_session SET workspace_generation = 1 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+
+        var authoritySession = new RuntimeSessionRecord(
+                new RuntimeSession("harness", deleted.getRuntimeSessionId(), "bootstrap",
+                        binding.getRequest().getScope().withLifecycleAuthority(
+                                new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("delete-op", 1))),
+                deleted.getBindingId(), deleted.getRuntimeGeneration(), deleted.getState(),
+                deleted.getVersion(), deleted.getLastActiveAt());
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, authoritySession, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        // Corrupt half-deleted states (deleted_at with ACTIVE or DELETED with null deleted_at) must fail closed.
+        jdbc.update("UPDATE ma_session SET status = 'ACTIVE', deleted_at = 1 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = NULL WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = 1 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+
+        // LIFECYCLE_ONLY on the deleted session head still trips harness admission.
+        jdbc.update("UPDATE ma_session_head SET phase = 'LIFECYCLE_ONLY' WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, fencedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("runtime_admission_closed"));
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+
+        // A stale claim without a live database lease still fails closed.
+        var unownedDraining = bindings.releaseOperation(binding.getBindingId(), binding.getOperationOwner(),
+                binding.getOperationGeneration());
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, unownedDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        binding = bindings.claimOperation(binding.getBindingId(), "drainer-2", Duration.ofMinutes(1));
+        var staleDraining = fencedDraining;
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, deleted, staleDraining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        // Release successor while DRAINING, then verify active drain-requested LOST also admits deleted-session ack and stopped release.
+        ownership.release(context, successor, binding, bindings);
+        successor = bindings.beginSessionRelease(sessions, executions, successor);
+        successor = bindings.completeSessionRelease(sessions, successor);
+        binding = bindings.compareAndSet(binding, binding.withState(
+                RuntimeBindingRecord.State.LOST, binding.getLease(), Instant.now()));
+        ownership.assertOriginalExternal(context, deleted, binding, bindings);
+
+        // Retired holder cleanup admits the deleted member and clears ma_storage_owner once all members are released.
+        var receipt = new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now());
+        binding = bindings.compareAndSet(binding, binding.withDrainReceipt(receipt));
+        ownership.releaseStopped(context, deleted, binding, bindings);
+        ownership.releaseStopped(context, successor, binding, bindings);
+        assertThat(jdbc.queryForMap("SELECT holder_id, binding_id, runtime_generation, runtime_session_id"
+                + " FROM ma_storage_owner").values()).containsOnlyNulls();
+    }
+
+    @Test
+    void sessionIsolatedDrainStillRejectsDeletedSessionEvenWhenStorageFenced() {
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = ?", "retire");
+        binding = bindings.claimOperation(binding.getBindingId(), "drainer", Duration.ofMinutes(1));
+        binding = bindings.compareAndSet(binding, binding.withDrainRequested(true, Instant.now())
+                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now()));
+        var receipt = new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now());
+        binding = bindings.compareAndSet(binding, binding.withDrainReceipt(receipt));
+        session = bindings.beginSessionRelease(sessions, executions, session);
+        jdbc.update("UPDATE ma_session SET status = 'DELETED', deleted_at = 1 WHERE tenant_id = 'tenant' AND session_id = 'harness'");
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'harness', 'harness', 'HARNESS', 'DRAINING', 1, 1)");
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        assertThatThrownBy(() -> ownership.releaseStopped(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        assertThatThrownBy(() -> bindings.completeStoppedSessionRelease(sessions, executions, session, binding))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(owner);
+    }
 }

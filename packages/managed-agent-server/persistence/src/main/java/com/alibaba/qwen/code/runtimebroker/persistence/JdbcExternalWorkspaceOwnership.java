@@ -207,6 +207,13 @@ public final class JdbcExternalWorkspaceOwnership {
     public static ContextBinding savedContext(Connection connection,
             RuntimeBindingRecord binding, String harness, boolean acquiring)
             throws SQLException {
+        return savedContext(connection, binding, harness, acquiring, false);
+    }
+
+    public static ContextBinding savedContext(Connection connection,
+            RuntimeBindingRecord binding, String harness, boolean acquiring,
+            boolean allowDeletedSharedRetirement)
+            throws SQLException {
         var scope = binding.getRequest().getScope();
         if (harness == null) {
             throw unavailable();
@@ -214,12 +221,17 @@ public final class JdbcExternalWorkspaceOwnership {
         if (acquiring) {
             requireExecutionGrant(connection, binding, harness);
         }
+        // Only active storage-fenced retirement of a shared external binding may
+        // acknowledge or clear retired history for an already-deleted Session.
+        boolean deletedAllowed = allowDeletedSharedRetirement
+                && isSharedStorageRetirement(connection, binding, acquiring);
         try (var statement = connection.prepareStatement("SELECT * FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, harness);
             try (var row = statement.executeQuery()) {
                 if (!row.next() || !scope.getTenantId().equals(row.getString("tenant_id"))
-                        || !harness.equals(row.getString("session_id")) || row.getObject("deleted_at") != null
+                        || !harness.equals(row.getString("session_id"))
+                        || !admitsDeletedState(row.getString("status"), row.getObject("deleted_at"), deletedAllowed)
                         || !WorkspaceToolProfiles.hasAgentIdentity(row.getString("agent_id"), row.getString("agent_definition_digest"))
                         || row.getObject("parent_session_id") != null
                         || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
@@ -239,6 +251,25 @@ public final class JdbcExternalWorkspaceOwnership {
                         row.getString("context_config_ref"), row.getLong("context_revision"));
             }
         }
+    }
+
+    private static boolean isSharedStorageRetirement(Connection connection,
+            RuntimeBindingRecord binding, boolean acquiring) throws SQLException {
+        return !acquiring
+                && HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                && binding.isDrainRequested()
+                && (binding.getState() == RuntimeBindingRecord.State.DRAINING
+                        || binding.getState() == RuntimeBindingRecord.State.LOST)
+                && binding.getOperationOwner() != null
+                && binding.getRequest().getScope().getLifecycleAuthority() == null
+                && storageFenced(connection, binding.getRequest());
+    }
+
+    private static boolean admitsDeletedState(String status, Object deletedAt, boolean deletedAllowed) {
+        if (deletedAt == null) {
+            return !"DELETED".equals(status);
+        }
+        return deletedAllowed && "DELETED".equals(status);
     }
 
     private static void requireExecutionGrant(Connection connection,
@@ -469,7 +500,7 @@ public final class JdbcExternalWorkspaceOwnership {
     public static Owner lockStoppedRelease(Connection connection, RuntimeBindingRecord claim,
             String harnessSessionId) throws SQLException {
         Owner owner = lockOwner(connection, claim);
-        savedContext(connection, claim, harnessSessionId, false);
+        savedContext(connection, claim, harnessSessionId, false, true);
         requireExternalHarnessAdmission(connection, claim.getRequest(), claim.getRequest().getScope(), harnessSessionId, true);
         return owner;
     }
@@ -580,7 +611,7 @@ public final class JdbcExternalWorkspaceOwnership {
     /** Whether the logical storage row carries a retirement/drain fence. */
     public static boolean storageFenced(Connection connection, RuntimeProvisionRequest request) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT fence_operation_id FROM ma_storage"
-                + " WHERE tenant_id = ? AND storage_id = ?")) {
+                + " WHERE tenant_id = ? AND storage_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, request.getScope().getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, request.getStorageId());
             try (var row = statement.executeQuery()) {
