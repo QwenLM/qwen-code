@@ -124,6 +124,8 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - `qwen-triage-finalize.yml` 的 `workflow_run` 触发清单不含 `Qwen Triage`。
 - **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`；另有一个收尾 step 用评审 bot 的 PAT 运行）读取本 workflow 产出的两样东西，**并写第三样**：只要本轮**已终止**，它就替换该轮的 `running` 回执——无论是被本清扫取消（这也会取消 `publish-verify`），还是早已被其它方式置为 `completed`（手工取消、runner 死掉、上一轮清扫中途挂掉）。它绝不触碰仍在运行的轮次的回执，因为那个标记是 Source 2 唯一的归属键。该收尾 step 是同一套 header 文法的第三个解析者。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
 
+Source 1 刻意不再提供 legacy 兜底：`pull_requests[].number` 或相同 `head_branch` 不能区分同一 head 上的两个 PR——数组可能同时含两者，也可能在关闭后变空。因此没有 pin 的旧 `run-name` 轮次只准自然结束，绝不为了清扫而冒险取消另一个 PR 的活轮次。清扫与收尾遇到操作失败（列举/inspect、终止未确认、回执读不到、PATCH 失败）时必须非零退出，不再假绿；普通的活跃性跳过、PR 重开、以及尚未启动所以无回执都不是失败。收尾与 Resolve PR、publisher 使用**同一个 `CI_BOT_PAT`**，每次 PATCH 前同时重读 PR 仍关闭和这个 run id 仍为 `completed`；同一 run id 的 attempt-2 重跑即使复用了 running 回执也不会被误改。读取或写入失败分级有界退避，限流走自己的等待时长。测试用有状态 fake `gh` 原样执行两个 `run:` 块，显式断言预期退出码、逐 run 调用轨迹、重复回执、重开、客户端报错后已终止、重跑变活；对抗变异则恢复 legacy 归属、移除终态与 PR 状态闸、关闭失败闸、伪造 completed、移除回执头部过滤，逐保护点证明测试确实会红。
+
 因此那条状态评论的注册是**强制**的，不再是 best-effort：`Resolve PR` 对 POST/PATCH 重试三次并要求成功，随后要求注册后的状态复查**确认 `OPEN`**（与清扫之间的 Dekker 互锁）。「已落库但客户端报错」的 POST 会被认领而非重发，因为发布器只终结同一 run id 中最新的那条 `running` 评论。三次 API 失败、或状态读不到，都**不写 verdict** 并以非零退出，让 `publish-verify` 发出基础设施通知；只有**确认**的非 `OPEN` 才算 `verdict=skipped` 的判定。解析不到 bot 登录名时无从认领，因此根本不重试 POST。
 
 ### 已知边界
