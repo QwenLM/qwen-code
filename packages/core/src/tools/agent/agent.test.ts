@@ -222,6 +222,7 @@ const baseRegistry = () => ({
   queueExternalInput: vi.fn(),
   wakeExternalInputWaiters: vi.fn(),
   appendActivity: vi.fn(),
+  clearPendingToolActivity: vi.fn(),
   registerResidentAgent: vi.fn(),
   // Boolean; the GOAL completion path calls it right before complete().
   unregisterResidentAgent: vi.fn().mockReturnValue(true),
@@ -708,6 +709,15 @@ describe('AgentTool', () => {
       expect(childConfig().getExecutionEnvironment?.()).toBeUndefined();
     });
 
+    it.each([false, true])(
+      'inherits tool settlement=%s when rebasing an ordinary workspace',
+      async (required) => {
+        config.requiresAgentToolSettlement = () => required;
+        expect((await run()).error).toBeUndefined();
+        expect(childConfig().requiresAgentToolSettlement()).toBe(required);
+      },
+    );
+
     it('bounds the composition when a cleanup failure reports a long message', async () => {
       // `formatExecutionCleanupFailure` interpolates the child-process message
       // verbatim into `suffix`, which is the one operand the composition does
@@ -1039,6 +1049,7 @@ describe('AgentTool', () => {
               expect(text).toContain(`[worktree preserved: ${childPath}`);
             }
             if (mode === 'normal') {
+              expect(childConfig().requiresAgentToolSettlement()).toBe(true);
               expect(
                 fs.readFileSync(path.join(childPath, 'result.txt'), 'utf8'),
               ).toBe('last container write');
@@ -4707,7 +4718,7 @@ describe('AgentTool', () => {
     });
   });
 
-  describe('IDE diff-tab confirmation clears pendingConfirmation', () => {
+  describe('foreground subagent tool events', () => {
     let mockAgent: AgentHeadless;
 
     // Captured so execute() can emit on the invocation's eventEmitter.
@@ -4736,6 +4747,35 @@ describe('AgentTool', () => {
 
       return capturedInvocation;
     }
+
+    it('clears task timeout activity when its tool settles', async () => {
+      const message = 'Tool write_file timed out. Waiting for it to stop.';
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'pending-write',
+          outputChunk: message,
+          pendingTimeout: { toolName: 'write_file', message },
+          timestamp: 42,
+        });
+        emitResult(emitter, 'pending-write', 'write_file', { success: false });
+      });
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(
+        config.getBackgroundTaskRegistry().appendActivity,
+      ).toHaveBeenCalledWith(expect.any(String), {
+        name: 'write_file',
+        description: message,
+        at: 42,
+        pendingToolCallId: 'pending-write',
+      });
+      expect(
+        config.getBackgroundTaskRegistry().clearPendingToolActivity,
+      ).toHaveBeenCalledWith(expect.any(String), 'pending-write');
+    });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.
     const emitCall = (
