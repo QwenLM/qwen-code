@@ -1390,7 +1390,7 @@ describe('credential-free jobs on the disposable pool', () => {
       assert.doesNotMatch(`printf '%s\\n' "${invocation}"`, invocationPattern);
       assert.doesNotMatch(invocation.replaceAll('"', "'"), invocationPattern);
       assert.doesNotMatch(
-        invocation.replace('${GITHUB_WORKSPACE}', '${GITHUB_WORKSPACE'),
+        invocation.replace(workspaceVariable, '${GITHUB_WORKSPACE'),
         invocationPattern,
       );
       assert.doesNotMatch(
