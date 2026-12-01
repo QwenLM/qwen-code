@@ -92,7 +92,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,911,270 bytes). The Web Shell streaming-status slice (#18703)
 // adds stream.duration and stream.tokensEstimate across EN/ZH-CN/ZH-TW/RU.
 // Same-toolchain builds on base 69ecc3ab314 measure 2,166,492 bytes and on the
-// merged d972609dfbc measure 2,167,154 bytes: +662 from that diff (component
+// final 6a7a9af81f7 measure 2,167,154 bytes: +662 from that diff (component
 // CSS is byte-identical at 1,915,646 on both trees). The older measurement
 // used to anchor this budget is 2,008 below the current one when other,
 // already-merged catalog changes are included; do not attribute the full
