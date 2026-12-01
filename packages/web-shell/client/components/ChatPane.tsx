@@ -1908,7 +1908,7 @@ export function ChatPane({
           })
           .catch((error: unknown) => {
             if (previewSessionIdRef.current !== sessionId) return;
-            reportError(error, 'Failed to preview attachment');
+            reportError(error, t('files.previewAttachmentFailed'));
           });
         return;
       }
@@ -1920,6 +1920,7 @@ export function ChatPane({
       handleRightPanelOpen,
       paneWorkspaceCwd,
       reportError,
+      t,
     ],
   );
 
