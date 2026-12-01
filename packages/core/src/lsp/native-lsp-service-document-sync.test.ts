@@ -4134,6 +4134,39 @@ describe('NativeLspService disk document synchronization', () => {
       );
     });
 
+    it('does not wait for a pushed report from a server that cannot own the file', async () => {
+      const [pyPath] = addFile('main.py', 'x = 1\n');
+      const tsls = createConnection();
+      tsls.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const pyright = createConnection();
+      mockDiagnosticsResponses(pyright);
+      withServers([
+        ['tsls', serverOn('tsls', ['typescript'], tsls)],
+        ['pyright', serverOn('pyright', ['python'], pyright)],
+      ]);
+      const wait = vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      );
+
+      const result = await execute(lspTool(), {
+        operation: 'diagnostics',
+        filePath: pyPath,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toMatch(/^No diagnostics found/);
+      expect(wait).not.toHaveBeenCalled();
+    });
+
     it('replays only in-workspace pushed reports for workspace diagnostics', async () => {
       const [, insideUri] = addFile('inside.ts', 'const x = 1;\n');
       const outsideUri = pathToFileURL(

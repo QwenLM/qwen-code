@@ -83,10 +83,11 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
 Pull diagnostics remains the primary path. The client advertises
 `textDocument.publishDiagnostics` and keeps the latest notification per server
 connection and URI. A `-32601` reply to `textDocument/diagnostic` reads that
-cache; when the document was just opened or changed, the query waits a bounded
-time for the matching notification instead of sampling after a fixed delay.
-Silence is not a clean report, so an empty cache leaves the existing
-unsupported refusal intact. Every other pull failure still rejects: the cache
+cache; when the cache has no report and the server can own the file, the query
+waits a bounded time for the matching notification instead of sampling after a
+fixed delay. A server the file provably excludes reads only an already-cached
+report and pays no wait. Silence is not a clean report, so an empty cache
+leaves the existing unsupported refusal intact. Every other pull failure still rejects: the cache
 never hides a crash, timeout or malformed report.
 
 The cache is connection-local. `didOpen`, `didChange`, `didClose`, stop,

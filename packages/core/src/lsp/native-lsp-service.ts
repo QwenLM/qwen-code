@@ -2527,7 +2527,16 @@ export class NativeLspService {
         );
         if (pullUnsupported(error)) {
           const connection = handle.connection;
-          const pushed = await this.waitForPushedDiagnostics(name, handle, uri);
+          // A server the file provably excludes cannot own its report. Read
+          // an already-cached answer without paying the bounded wait, and
+          // keep the existing unsupported refusal when there is none.
+          const pushed = this.serverDeclaredIrrelevant(
+            handle,
+            extension,
+            serverName,
+          )
+            ? handle.pushedDiagnostics?.get(uri)
+            : await this.waitForPushedDiagnostics(name, handle, uri);
           if (!pushed) {
             // A silent server is indistinguishable from one that never
             // analyzed the file; an empty cache must not certify it clean.
