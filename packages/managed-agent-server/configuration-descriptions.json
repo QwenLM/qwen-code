@@ -98,6 +98,11 @@
     }
   },
   "properties": {
+    "qwen.managed-agent.acp.agent-id": {
+      "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
+      "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
+      "type": "string"
+    },
     "qwen.managed-agent.session-resource-gc.enabled": {
       "en": "Enable GC for retired MySQL-only Sessions. Requires tool publication and Session resource externalization, packing, and eviction to be disabled. Sessions with historical external resources, captures, or packs are held. Uses the existing tool-publication deletion grace.",
       "zh": "启用纯 MySQL 已退役 Session 的 GC。要求关闭工具发布以及 Session 资源外置、打包和腾空。带历史外部资源、capture 或 journal pack 的 Session 会被暂缓。沿用工具发布的删除宽限期。"
@@ -539,8 +544,8 @@
       "zh": "Workspace Runtime 是否以托管扩展执行配置运行，使所选扩展包能在 Runtime worker 中运行其进程（如 Hook 和 MCP 服务器）。需要开启 `qwen.managed-agent.extensions.enabled`（否则启动时拒绝）并设置 `qwen.managed-agent.managed-extensions.cache-directory`。Linux 上的 local-process 和 SSH worker 还需设置 `qwen.managed-agent.managed-extensions.cgroup-root`。使用 `external-workspace` provisioner 时，正因开启此项，除完整 `developer-process-group` 配置以外的任何模式都会被拒绝；关闭后只提供文件能力的外部 Workspace 仍被准入，而单独开启 `qwen.managed-agent.extensions.enabled` 仍可管理扩展包。"
     },
     "qwen.managed-agent.managed-extensions.mode": {
-      "en": "The extension execution mode: `linux-cgroup` contains extension processes in a delegated cgroup v2 subtree, and `developer-process-group` uses process-group containment for native macOS development and external Workspace extension workers. Local-process and SSH workers on Linux use `linux-cgroup`. Native macOS extension execution requires `developer-process-group`. No other value is recognized: a content-only mode, which serves extension content without running anything on the worker, is not wired yet and is tracked by #17424, so any unrecognized value fails closed.",
-      "zh": "扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。不识别其他取值：仅在 worker 上提供扩展内容、不执行任何进程的 content-only 模式尚未接线，由 #17424 跟踪，因此任何未识别的取值都失败关闭。"
+      "en": "The extension execution mode: `linux-cgroup` contains extension processes in a delegated cgroup v2 subtree, and `developer-process-group` uses process-group containment for native macOS development and external Workspace extension workers. Local-process and SSH workers on Linux use `linux-cgroup`. Native macOS extension execution requires `developer-process-group`. External Workspace preflight requires `developer-process-group` when managed extension execution is enabled. It rejects other values, including `content-only`. Support for serving extension content without worker execution is tracked by #17424.",
+      "zh": "扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。外部 Workspace 启用托管扩展执行时，预检要求使用 `developer-process-group`，其他取值（包括 `content-only`）均无法通过预检。仅提供扩展内容而不在 worker 上执行进程的功能由 #17424 跟踪。"
     },
     "qwen.managed-agent.memory.api-key": {
       "en": "Service credential used by the control plane for Mem0 requests when memory is enabled. Required, nonblank and without CR or LF. Keep it in server-side secret configuration; it is not forwarded to the model, Hosted Harness, sandbox or MCP configuration.",
