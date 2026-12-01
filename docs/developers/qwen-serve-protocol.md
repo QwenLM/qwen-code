@@ -242,6 +242,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
+ 'scheduled_task_multi_delivery',
  'multi_workspace_sessions', 'multi_workspace_session_rewind',
  'multi_workspace_session_shell', 'persistent_workspace_registration',
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
@@ -1651,6 +1652,33 @@ levels may include additive `daemon.runId`, `daemon.logMode`, and
 `full` may include `logPath`, `logIssues`, `logDroppedRecords`, and
 `logDroppedBytes` for authenticated operators. Degraded file logging adds the
 path-free `daemon_log_degraded` warning to the normal status rollup.
+
+#### Scheduled-task delivery
+
+`scheduled_task_multi_delivery` advertises `deliveries` on the primary
+`/scheduled-tasks` routes and the qualified
+`/workspaces/:workspace/scheduled-tasks` routes. A task view includes
+`deliveries` as an array and includes the legacy `delivery` object when the
+task has exactly one destination. Check the capability before sending
+`deliveries` because older daemons ignore the field.
+
+POST and PATCH accept `deliveries` as an array of zero to 16 `delivery`
+objects, with at most one destination per Channel instance in the task's
+workspace. Passing both fields or an invalid list returns HTTP 400 with
+`channel_delivery_invalid`. A non-empty list requires a persistent session.
+On PATCH, omitting both fields preserves the saved destinations and
+`deliveries: []` clears them. The legacy `delivery` object and PATCH
+`delivery: null` remain usable for tasks with at most one destination. A
+legacy delivery write to a task with multiple destinations returns HTTP 409
+with `scheduled_task_multi_delivery_required`.
+
+When cron runs a task with multiple destinations, the daemon authorizes
+the complete saved set once and attempts each send independently in the
+task's workspace. An authorized multi-destination run emits a
+`channel_delivery_result` event per destination with its own `deliveryId`
+and `channelName`, and the same `taskId` and `firedAt` across the events.
+If the final text is empty, each result is `skipped` and no worker is called.
+A failed send leaves the other attempts and the agent run result independent.
 
 ### `GET /capabilities`
 

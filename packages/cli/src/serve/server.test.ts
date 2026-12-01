@@ -873,6 +873,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_branch_worktree',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'workspace_channel_observed_contacts',
   'workspace_display_name',
   'workspace_qualified_rest_core',
@@ -1005,6 +1006,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_branch_worktree' &&
       f !== 'workspace_model_reload' &&
       f !== 'channel_delivery' &&
+      f !== 'scheduled_task_multi_delivery' &&
       f !== 'workspace_channel_observed_contacts' &&
       f !== 'workspace_display_name' &&
       f !== 'workspace_qualified_rest_core' &&
@@ -1077,6 +1079,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_reload',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'channel_reload',
   'channel_control',
   'channel_management',

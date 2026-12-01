@@ -7772,6 +7772,37 @@ describe('Session', () => {
           });
         });
 
+        it('submits one final and the selected destinations for a multi-channel fire', async () => {
+          const { delivery, ...job } = scheduledJob;
+          const second = {
+            kind: 'channel',
+            target: { channelName: 'feishu', type: 'user', id: 'user-2' },
+          };
+          fireCron('nightly report', {
+            ...job,
+            deliveries: [delivery, second],
+          });
+          const sends = automaticRounds((index) =>
+            index === 1
+              ? [text('shared cron result'), finished()]
+              : [finished()],
+          );
+
+          await prompt();
+
+          await vi.waitFor(() => expect(deliveries()).toHaveLength(1));
+          expect(sends).toHaveLength(2); // admission prompt and one scheduled turn
+          expect(deliveries()[0][1]).toEqual({
+            sessionId: 'test-session-id',
+            deliveryId: 'task-1:1750000000000',
+            source: 'scheduled',
+            targets: [delivery.target, second.target],
+            text: 'shared cron result',
+            taskId: job.id,
+            firedAt: job.lastFiredAt,
+          });
+        });
+
         it('does not deliver a scheduled cron turn loop protection stopped', async () => {
           fireCron('nightly report', scheduledJob);
           automaticRounds((index) =>

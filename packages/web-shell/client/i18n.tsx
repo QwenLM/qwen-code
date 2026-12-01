@@ -2193,6 +2193,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.group.nameRequired': 'Enter a name for the new group.',
   'scheduledTasks.routing.loading': 'Loading models and groups…',
   'scheduledTasks.delivery.channel': 'Delivery Channel',
+  'scheduledTasks.delivery.addChannel': 'Add delivery channel',
+  'scheduledTasks.delivery.chooseChannel': 'Choose a Channel',
+  'scheduledTasks.delivery.removeChannel': (v) => `Remove ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Send the final response of a successful scheduled run to each selected destination.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `You can select up to ${v?.count ?? 0} Channels.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Messages are sent to the group configured for this Channel.',
   'scheduledTasks.delivery.configuredEndpointHint':

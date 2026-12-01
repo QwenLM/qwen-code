@@ -187,6 +187,7 @@ import {
   type ManagedExecutionEngine,
 } from './session-execution-engine-selector.js';
 import {
+  registerScheduledTaskDelivery,
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
@@ -4308,16 +4309,7 @@ export function createServeApp(
       const authorizations = deps.channelDeliveryAuthorizations;
       if (!authorizations) return;
       for (const task of tasks) {
-        if (!task.delivery || !task.sessionId) continue;
-        authorizations.registerScheduledTask(workspaceCwd, {
-          sessionId: task.sessionId,
-          taskId: task.id,
-          target: task.delivery.target,
-          recurring: task.recurring,
-          ...(typeof task.lastFiredAt === 'number'
-            ? { lastFiredAt: task.lastFiredAt }
-            : {}),
-        });
+        registerScheduledTaskDelivery(authorizations, workspaceCwd, task);
       }
     };
     // Keepalive: keep task sessions resident so their in-child schedulers keep

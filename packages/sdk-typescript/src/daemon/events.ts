@@ -855,7 +855,12 @@ export type DaemonChannelDeliveryErrorCode =
 
 type DeliveryResultSource =
   | { source: 'prompt'; promptId: string }
-  | { source: 'scheduled'; taskId: string; firedAt: number };
+  | {
+      source: 'scheduled';
+      taskId: string;
+      firedAt: number;
+      channelName?: string;
+    };
 
 export type DaemonChannelDeliveryResultData =
   | ({
@@ -3361,6 +3366,7 @@ function isChannelDeliveryResultData(
         'promptId',
         'taskId',
         'firedAt',
+        'channelName',
         'code',
         'error',
       ].includes(key),
@@ -3371,11 +3377,14 @@ function isChannelDeliveryResultData(
   const correlationValid =
     (value['source'] === 'prompt' &&
       isNonEmptyString(value['promptId']) &&
+      value['channelName'] === undefined &&
       value['taskId'] === undefined &&
       value['firedAt'] === undefined) ||
     (value['source'] === 'scheduled' &&
       isNonEmptyString(value['taskId']) &&
       isFiniteNumber(value['firedAt']) &&
+      (value['channelName'] === undefined ||
+        isNonEmptyString(value['channelName'])) &&
       value['promptId'] === undefined);
   if (!correlationValid) return false;
   if (value['status'] === 'failed') {

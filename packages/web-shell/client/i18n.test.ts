@@ -104,6 +104,11 @@ const BROWSER_NOTIFICATION_KEYS = [
 
 const SCHEDULED_TASK_DELIVERY_KEYS = [
   'channel',
+  'addChannel',
+  'chooseChannel',
+  'removeChannel',
+  'multiHint',
+  'limit',
   'off',
   'hint',
   'unavailable',

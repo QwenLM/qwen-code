@@ -28609,6 +28609,9 @@ export function App({
                       deliveryAvailable={workspace.capabilities?.features?.includes(
                         'channel_delivery',
                       )}
+                      multiDeliveryAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_multi_delivery',
+                      )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
                       )}

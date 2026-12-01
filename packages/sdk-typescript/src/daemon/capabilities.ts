@@ -509,6 +509,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // direct workspace notifications. Presence describes the route/event
   // contract; current worker availability is reported per delivery.
   channel_delivery: { since: 'v1' },
+  // Scheduled-task CRUD accepts a list of destinations, one per Channel instance.
+  scheduled_task_multi_delivery: { since: 'v1' },
   // Daemon supports reloading its daemon-managed channel worker via
   // `POST /workspace/channel/reload`. The worker is stopped and relaunched;
   // on relaunch it re-reads settings.json (channels / proxy / per-channel

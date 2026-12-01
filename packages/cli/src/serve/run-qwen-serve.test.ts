@@ -118,7 +118,10 @@ import type {
 } from '../commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
-import { ChannelDeliveryError } from '../runtime/channel-delivery-ipc.js';
+import {
+  ChannelDeliveryError,
+  type ChannelDeliveryRequest,
+} from '../runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -193,6 +196,18 @@ describe('createBoundChannelDeliveryHandler', () => {
     target: { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
     text: 'answer',
     promptId: 'prompt-1',
+  };
+  const scheduledBatch = {
+    sessionId: info.sessionId,
+    deliveryId: 'task-1:100',
+    source: 'scheduled' as const,
+    taskId: 'task-1',
+    firedAt: 100,
+    targets: [
+      info.target,
+      { channelName: 'feishu', type: 'chat' as const, id: 'group-1' },
+    ],
+    text: info.text,
   };
 
   it('routes only to the workspace captured by the bridge', async () => {
@@ -397,6 +412,128 @@ describe('createBoundChannelDeliveryHandler', () => {
       status: 'failed',
       code: 'channel_delivery_invalid',
     });
+  });
+
+  it('delivers an authorized scheduled batch with independent results and no replay', async () => {
+    const deliverChannelMessage = vi.fn(
+      async (_workspace: string, request: ChannelDeliveryRequest) => {
+        if (request.channelName === 'dingtalk') {
+          throw new ChannelDeliveryError(
+            'channel_delivery_timeout',
+            'Send to user-1 timed out.',
+          );
+        }
+        return { delivered: true as const };
+      },
+    );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const [result, replay] = await Promise.all([
+      handler(scheduledBatch),
+      handler(scheduledBatch),
+    ]);
+    expect(result).toEqual({
+      status: 'batch',
+      results: [
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          status: 'failed',
+          code: 'channel_delivery_timeout',
+          error: 'Channel delivery timed out.',
+        },
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          status: 'delivered',
+        },
+      ],
+    });
+    expect(deliverChannelMessage.mock.calls).toEqual([
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          target: { type: 'user', id: 'user-1' },
+          text: info.text,
+        },
+      ],
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          target: { type: 'chat', id: 'group-1' },
+          text: info.text,
+        },
+      ],
+    ]);
+    const ids = deliverChannelMessage.mock.calls.map(
+      ([, request]) => request.deliveryId,
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(result).toMatchObject({
+      results: ids.map((deliveryId) => ({ deliveryId })),
+    });
+    expect(JSON.stringify({ result, logs: warn.mock.calls })).not.toMatch(
+      /user-1|group-1/u,
+    );
+    expect(replay).toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an edited batch before any send and consumes the exact empty batch', async () => {
+    const getManager = vi.fn(() => undefined);
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: false,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      getManager,
+      authorizations,
+    );
+
+    await expect(
+      handler({ ...scheduledBatch, targets: [info.target] }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    await expect(
+      handler({ ...scheduledBatch, text: '  \n' }),
+    ).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'skipped' },
+        { channelName: 'feishu', status: 'skipped' },
+      ],
+    });
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(getManager).not.toHaveBeenCalled();
   });
 
   it('logs a sanitized diagnostic for unexpected delivery failures', async () => {

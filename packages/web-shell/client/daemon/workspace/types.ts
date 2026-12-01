@@ -380,6 +380,7 @@ export interface DaemonScheduledTask {
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
   delivery?: DaemonChannelDelivery;
+  deliveries?: DaemonChannelDelivery[];
   createdAt: number;
   lastFiredAt: number | null;
   /** Next scheduled fire (epoch ms), or null for a disabled task. A GET-time
@@ -428,6 +429,8 @@ export interface DaemonCreateScheduledTaskRequest {
    * only on a recurring task. */
   gate?: string;
   delivery?: DaemonChannelDelivery;
+  /** Only to a daemon advertising `scheduled_task_multi_delivery`. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 /** Partial update. `name: null` (or '') clears the name. Omitted fields are
@@ -447,6 +450,8 @@ export interface DaemonUpdateScheduledTaskRequest {
   gate?: string | null;
   /** Null explicitly removes delivery; omission preserves it. */
   delivery?: DaemonChannelDelivery | null;
+  /** An empty array removes every target; omission preserves the targets. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 export interface DaemonAddWorkspaceResult {
