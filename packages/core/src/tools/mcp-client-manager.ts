@@ -3625,11 +3625,14 @@ export class McpClientManager {
       generation !== this.pooledGeneration
     )
       return;
-    const fallback = this.getEffectiveMcpServers()[name];
+    let fallback = this.getEffectiveMcpServers()[name];
     if (!fallback || !isBundledGeneratedUiBinding(fallback)) return;
     try {
       if (this.discoveryInFlight) {
         await this.discoveryInFlight;
+        if (generation !== this.pooledGeneration) return;
+        fallback = this.getEffectiveMcpServers()[name];
+        if (!fallback || !isBundledGeneratedUiBinding(fallback)) return;
       }
       await this.runWithDiscoveryTimeout(name, fallback, () =>
         this.pool

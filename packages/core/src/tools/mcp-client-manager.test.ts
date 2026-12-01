@@ -2817,47 +2817,55 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     },
   );
 
-  it('rediscovers the bundled provider when removing the manual runtime conflict', async () => {
-    const name = 'generated-ui';
-    const manual = { command: 'node', args: ['generated-ui.js'] };
-    const config = makeFakeConfig({
-      folderTrust: true,
-      trustedFolder: true,
-      bundledGeneratedUi: {
-        enabled: true,
-        server: manual,
-        skillsDir: '/bundle/generated-ui/skills',
-      },
-    });
-    config.setMcpAppHostSupported(true);
-    (
-      config as unknown as { initializeBundledGeneratedUi(): void }
-    ).initializeBundledGeneratedUi();
-    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
-    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
-      new ResourceRegistry(),
-    );
-    await config.applyGeneratedUiSetting(false);
-    config.addRuntimeMcpServer(name, manual);
-    await config.applyGeneratedUiSetting(true);
-    expect(config.getMcpServers()?.[name]).toBe(manual);
-    const manager = mkManager({
-      config,
-      toolRegistry: new ToolRegistry(config),
-    });
-    const discover = vi
-      .spyOn(manager, 'discoverMcpToolsForServer')
-      .mockImplementation(async () => {
-        expect(
-          isBundledGeneratedUiBinding(config.getMcpServers()?.[name]),
-        ).toBe(true);
+  it.each([false, true])(
+    'restores the bundled provider only for a live Config (shut down: %s)',
+    async (shutDown) => {
+      const name = 'generated-ui';
+      const manual = { command: 'node', args: ['generated-ui.js'] };
+      const config = makeFakeConfig({
+        folderTrust: true,
+        trustedFolder: true,
+        bundledGeneratedUi: {
+          enabled: true,
+          server: manual,
+          skillsDir: '/bundle/generated-ui/skills',
+        },
       });
+      config.setMcpAppHostSupported(true);
+      (
+        config as unknown as { initializeBundledGeneratedUi(): void }
+      ).initializeBundledGeneratedUi();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      await config.applyGeneratedUiSetting(false);
+      config.addRuntimeMcpServer(name, manual);
+      await config.applyGeneratedUiSetting(true);
+      expect(config.getMcpServers()?.[name]).toBe(manual);
+      const manager = mkManager({
+        config,
+        toolRegistry: new ToolRegistry(config),
+      });
+      const discover = vi
+        .spyOn(manager, 'discoverMcpToolsForServer')
+        .mockImplementation(async () => {
+          expect(
+            isBundledGeneratedUiBinding(config.getMcpServers()?.[name]),
+          ).toBe(true);
+        });
 
-    await expect(
-      manager.removeRuntimeMcpServer(name, 'test-client'),
-    ).resolves.toMatchObject({ name, removed: true });
-    expect(discover).toHaveBeenCalledExactlyOnceWith(name, config);
-  });
+      if (shutDown) await config.shutdown({ shutdownTelemetry: false });
+      await expect(
+        manager.removeRuntimeMcpServer(name, 'test-client'),
+      ).resolves.toMatchObject({ name, removed: true });
+      expect(config.getRuntimeMcpServers()).toEqual({});
+      if (shutDown) expect(discover).not.toHaveBeenCalled();
+      else expect(discover).toHaveBeenCalledExactlyOnceWith(name, config);
+    },
+  );
 
   it.each([true, false])(
     'serializes ordinary discovery and removal behind a pending manual acquisition (manual connects: %s)',

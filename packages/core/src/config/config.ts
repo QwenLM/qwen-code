@@ -9485,6 +9485,7 @@ export class Config {
     }
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
+      this.shutdownRequested ||
       this.bundledGeneratedUiDisabledByInitialization ||
       this.getBareMode() ||
       this.isSafeMode() ||

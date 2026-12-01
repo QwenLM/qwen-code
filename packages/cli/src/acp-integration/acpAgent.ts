@@ -7923,21 +7923,33 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
-  private readGeneratedUiSetting(
+  private readLiveWorkspaceSettings(
     workspace: string,
     workspaceTrusted: boolean,
-  ): boolean | undefined {
+  ): LoadedSettings['merged'] | undefined {
     try {
-      const { merged } = readSettingsSnapshot(workspace, {
+      return readSettingsSnapshot(workspace, {
         environment: process.env,
         workspaceTrusted,
-      });
-      return isGeneratedUiSettingEnabled(merged.experimental?.generatedUi);
+      }).merged;
     } catch (error) {
       debugLogger.warn(
-        `Unable to read the live Generated UI setting for ${workspace}: ${error}`,
+        `Unable to read live settings for ${workspace}: ${error}`,
       );
       return undefined;
+    }
+  }
+
+  private syncDisabledTools(
+    config: Config,
+    settings: LoadedSettings['merged'],
+  ): void {
+    if (config.getBareMode() || config.isSafeMode()) return;
+    const disabled = new Set(
+      normalizeDisabledToolList(settings.tools?.disabled),
+    );
+    if (!isDeepStrictEqual(config.getDisabledTools(), disabled)) {
+      config.setDisabledTools(disabled);
     }
   }
 
@@ -7967,35 +7979,49 @@ class QwenAgent implements Agent {
     restartRequired: boolean;
     sessionsFailed: string[];
   }> {
-    const settingByWorkspace = new Map<string, boolean | undefined>();
-    const settledSettingByWorkspace = new Map<string, boolean | undefined>();
+    const settingsByWorkspace = new Map<
+      string,
+      LoadedSettings['merged'] | undefined
+    >();
+    const settledSettingsByWorkspace = new Map<
+      string,
+      LoadedSettings['merged'] | undefined
+    >();
     let restartRequired = false;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
       sessions.map(async ([id, session]) => {
         const config = session.getConfig();
-        const workspace = this.sessionWorkspaceRoot(config);
-        const workspaceTrusted = config.isTrustedFolder();
-        const settingKey = `${workspace}\0${workspaceTrusted}`;
-        const readSetting = (cache: Map<string, boolean | undefined>) => {
+        const readSettings = (cache: typeof settingsByWorkspace) => {
+          const workspace = this.sessionWorkspaceRoot(config);
+          const workspaceTrusted = config.isTrustedFolder();
+          const settingKey = `${workspace}\0${workspaceTrusted}`;
           if (!cache.has(settingKey)) {
             cache.set(
               settingKey,
-              this.readGeneratedUiSetting(workspace, workspaceTrusted),
+              this.readLiveWorkspaceSettings(workspace, workspaceTrusted),
             );
           }
           return cache.get(settingKey);
         };
-        let enabled = readSetting(settingByWorkspace);
-        if (enabled === true && settingsRefresh) {
-          // Enabling depends on the reloaded tool policy. Re-read the owning
-          // workspace after waiting so a later OFF cannot be undone.
-          await settingsRefresh;
-          if (this.sessions.get(id) !== session) return true;
-          enabled = readSetting(settledSettingByWorkspace);
-        }
         if (session.isDisposed()) return true;
-        if (enabled === undefined) return false;
+        let settings = readSettings(settingsByWorkspace);
+        if (!settings) return false;
+        let enabled = isGeneratedUiSettingEnabled(
+          settings.experimental?.generatedUi,
+        );
+        if (enabled && settingsRefresh) {
+          // Read the switch and tool policy together after the generic refresh.
+          await settingsRefresh;
+          if (this.sessions.get(id) !== session || session.isDisposed())
+            return true;
+          settings = readSettings(settledSettingsByWorkspace);
+          if (!settings) return false;
+          enabled = isGeneratedUiSettingEnabled(
+            settings.experimental?.generatedUi,
+          );
+          if (enabled) this.syncDisabledTools(config, settings);
+        }
         const wasDisabled =
           !enabled &&
           config.getBundledGeneratedUiStatus?.().reason === 'setting-disabled';
@@ -16960,11 +16986,12 @@ class QwenAgent implements Agent {
               session.reloadReasoningSelection();
             }
 
-            if (changed.has('tools')) {
-              const disabled = normalizeDisabledToolList(
-                newMerged.tools?.disabled,
+            if (changed.has('tools') && !session.isDisposed()) {
+              const settings = this.readLiveWorkspaceSettings(
+                this.sessionWorkspaceRoot(config),
+                config.isTrustedFolder(),
               );
-              config.setDisabledTools(new Set(disabled));
+              if (settings) this.syncDisabledTools(config, settings);
             }
 
             config.setWorkflowKeywordTriggerEnabled(
@@ -18979,10 +19006,17 @@ class QwenAgent implements Agent {
           // again after each async reconcile and leave the final read and
           // publication in the same synchronous turn.
           const workspace = this.sessionWorkspaceRoot(config);
-          let enabled = this.readGeneratedUiSetting(
-            workspace,
-            config.isTrustedFolder(),
-          );
+          const readEnabled = () => {
+            const settings = this.readLiveWorkspaceSettings(
+              workspace,
+              config.isTrustedFolder(),
+            );
+            return (
+              settings &&
+              isGeneratedUiSettingEnabled(settings.experimental?.generatedUi)
+            );
+          };
+          let enabled = readEnabled();
           while (enabled !== undefined && enabled !== generatedUiEnabled) {
             const result = await config.applyGeneratedUiSetting(enabled);
             generatedUiEnabled = enabled;
@@ -18990,10 +19024,7 @@ class QwenAgent implements Agent {
               await config.getLlmClient()?.setTools();
               await config.getSkillManager()?.notifyConfigChanged();
             }
-            enabled = this.readGeneratedUiSetting(
-              workspace,
-              config.isTrustedFolder(),
-            );
+            enabled = readEnabled();
           }
         }
         if (providerReloadRevision === this.modelProviderReloadRevision) break;

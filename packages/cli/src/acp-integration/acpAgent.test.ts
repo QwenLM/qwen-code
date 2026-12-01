@@ -6122,6 +6122,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ),
       setImageModel: vi.fn(),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
+      setDisabledTools: vi.fn(),
       refreshAuth: vi.fn().mockResolvedValue(undefined),
       getModel: vi.fn().mockReturnValue('m'),
       storage: {
@@ -8245,6 +8247,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       const config = Object.assign(
         await setupSessionMocks('generated-ui-full-enable'),
         {
+          getDisabledTools: () => disabled,
           setDisabledTools: vi.fn((tools: Set<string>) => {
             disabled = tools;
           }),
@@ -8274,7 +8277,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           .fn()
           .mockResolvedValue(undefined);
         config.setImageModel.mockImplementation(() => imageRefresh);
-        vi.mocked(readSettingsSnapshot).mockReturnValueOnce(enabledSettings);
+        vi.mocked(readSettingsSnapshot).mockReturnValue(enabledSettings);
         fullReload = agent.extMethod(
           SERVE_CONTROL_EXT_METHODS.workspaceReload,
           {
@@ -8287,7 +8290,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         lastSessionMock!.isClosing.mockReturnValue(state !== 'live');
         lastSessionMock!.isDisposed.mockReturnValue(state === 'disposed');
         if (newerOff) {
-          vi.mocked(readSettingsSnapshot).mockReturnValueOnce(disabledSettings);
+          vi.mocked(readSettingsSnapshot).mockReturnValue(disabledSettings);
           targetedOff = agent.extMethod(
             SERVE_CONTROL_EXT_METHODS.workspaceReload,
             {
@@ -8299,9 +8302,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             config.applyGeneratedUiSetting,
           ).toHaveBeenCalledExactlyOnceWith(false);
         }
-        vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
-          newerOff ? disabledSettings : enabledSettings,
-        );
         finishImageRefresh();
         await expect(fullReload).resolves.toMatchObject({
           sessionsRefreshed: ['generated-ui-full-enable'],
@@ -8328,6 +8328,91 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       } finally {
         finishImageRefresh();
         await Promise.allSettled([fullReload, targetedOff]);
+        vi.mocked(readSettingsSnapshot).mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each([
+    'overlapping full reload',
+    'persisted tool toggle',
+    'unchanged full reload',
+  ])(
+    'uses the latest tool policy before enabling Generated UI (%s)',
+    async (update) => {
+      const tool = 'mcp__generated-ui__generated_ui_show';
+      const persisted = (enabled: boolean, denied: boolean) =>
+        makeSessionSettings({
+          experimental: { generatedUi: enabled },
+          tools: { disabled: denied ? [tool] : [] },
+        });
+      const initiallyDenied = update !== 'persisted tool toggle';
+      const settings = persisted(false, initiallyDenied);
+      let onDisk = settings;
+      vi.mocked(settings.reloadScopeFromDisk).mockImplementation(() => {
+        Object.assign(settings, { merged: onDisk.merged });
+        return true;
+      });
+      let disabled = new Set(initiallyDenied ? [tool] : []);
+      const connect = vi.fn();
+      const config = Object.assign(
+        await setupSessionMocks('generated-ui-newer-tool-policy'),
+        {
+          getDisabledTools: () => disabled,
+          setDisabledTools: vi.fn((next: Set<string>) => {
+            disabled = next;
+          }),
+          applyGeneratedUiSetting: vi.fn(async (enabled: boolean) => {
+            if (enabled && !disabled.has(tool)) connect();
+            return { changed: false, restartRequired: false };
+          }),
+        },
+      );
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      vi.mocked(readSettingsSnapshot).mockImplementation(() => onDisk);
+      const agentPromise = runAcpAgent(mockConfig, settings, mockArgv);
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      let releaseRefresh!: () => void;
+      const refresh = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      let first: Promise<unknown> | undefined;
+      let second: Promise<unknown> | undefined;
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const reload = () =>
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+            cwd: '/tmp',
+          });
+        config.setImageModel.mockClear().mockReturnValueOnce(refresh);
+        onDisk = persisted(true, false);
+        first = reload();
+        await vi.waitFor(() =>
+          expect(config.setImageModel).toHaveBeenCalledOnce(),
+        );
+        const latestDenies = update !== 'unchanged full reload';
+        onDisk = persisted(true, latestDenies);
+        if (update !== 'persisted tool toggle') {
+          second = reload();
+          await vi.waitFor(() =>
+            expect(config.applyGeneratedUiSetting).toHaveBeenCalledOnce(),
+          );
+        }
+        releaseRefresh();
+        await Promise.all([first, second]);
+        expect(disabled.has(tool)).toBe(latestDenies);
+        expect(connect.mock.calls.length > 0).toBe(!latestDenies);
+      } finally {
+        releaseRefresh();
+        await Promise.allSettled([first, second]);
+        vi.mocked(readSettingsSnapshot).mockReset();
         mockConnectionState.resolve();
         await agentPromise;
       }
@@ -38334,6 +38419,10 @@ describe('sessionLanguage multi-session propagation', () => {
       setSubscriptionPlan: vi.fn<Config['setSubscriptionPlan']>(),
       syncModelSelection: vi.fn<Config['syncModelSelection']>(),
       setImageModel: vi.fn(),
+      getBareMode: vi.fn().mockReturnValue(false),
+      isSafeMode: vi.fn().mockReturnValue(false),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
+      setDisabledTools: vi.fn(),
       refreshAuth: vi.fn().mockResolvedValue(undefined),
       switchModel: vi.fn().mockResolvedValue(undefined),
       getTargetDir: vi.fn().mockReturnValue('/tmp'),
