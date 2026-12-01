@@ -171,8 +171,9 @@ describe('qwen-verify-cancel-on-close workflow', () => {
           body: receipt(5, 3002),
         },
         // R2-6: a re-run leaves a STALE running receipt for the same run id
-        // listed after the current one. `| last` must pick id 7; `first`
-        // would pick id 1 and leave 7 marked running forever.
+        // listed after the current one. The finalize step rewrites EVERY
+        // matching bot-owned duplicate (ids 1 and 7), so no duplicate is
+        // left advertising a running round on a closed PR.
         {
           id: 7,
           user: { login: 'qwen-code-review-bot' },
@@ -198,6 +199,15 @@ if (all.includes('/comments') && all.includes('PATCH')) {
     if (fs.readFileSync(process.env.PATCH_BLIP, 'utf8').trim().split('\\n').length === 1) process.exit(1);
   }
   console.log('{}');
+  process.exit(0);
+}
+if (all.includes('pulls/') && !all.includes('/comments')) {
+  if (process.env.STUB_FINAL_PR_STATE === 'fail') process.exit(1);
+  if (process.env.STUB_FINAL_PR_STATE) {
+    console.log(process.env.STUB_FINAL_PR_STATE);
+    process.exit(0);
+  }
+  console.log('closed');
   process.exit(0);
 }
 if (all.includes('/comments/') && !all.includes('PATCH')) {
@@ -275,6 +285,11 @@ process.exit(0);
         '[workflow run](https://github.com/QwenLM/qwen-code/actions/runs/3001)',
       );
       expect(body).toContain('<summary>中文');
+      // R4-1: never assert an unobserved outcome. The publisher may already
+      // have posted the real report, so this must not claim there is none.
+      expect(body).not.toContain('will not produce a report');
+      expect(body).not.toContain('不会再产出报告');
+      expect(body).toContain('outcome and per-round logs');
       expect(body).toContain('PR 已关闭，本轮已不再运行');
       // R1-5: the family's attribution footer.
       expect(
@@ -325,10 +340,15 @@ process.exit(0);
       // silently green — a drifted REVIEW_BOT_LOGIN would otherwise look clean.
       const noMatch = run(['9999']);
       expect(noMatch.patches).toEqual([]);
-      expect(noMatch.stdout).toContain(
-        '::warning::No bot-owned running receipt found for run 9999',
+      expect(noMatch.stdout).not.toContain(
+        '::warning::No bot-owned running receipt found',
       );
-      expect(noMatch.summary).toContain('nothing finalized');
+      expect(noMatch.stdout).toContain(
+        '::notice::No running receipt for 1 of 1 recorded run(s)',
+      );
+      expect(noMatch.summary).toContain(
+        'expected for rounds that never started',
+      );
 
       // R3-8: a FAILED re-read is not an already-finalized receipt.
       const reReadFail = run(['3001'], { STUB_REREAD_FAIL: '1' });
@@ -337,6 +357,14 @@ process.exit(0);
         '::warning::Could not re-read receipt 1 for run 3001',
       );
       expect(reReadFail.summary).toContain('not finalized');
+
+      // R4-1: a PR reopened before the finalize step must not get a notice
+      // asserting it is closed, even for an already-completed run.
+      const reopened = run(['3001'], { STUB_FINAL_PR_STATE: 'open' });
+      expect(reopened.patches).toEqual([]);
+      expect(reopened.summary).toContain('is open, not closed; skipping');
+      const stateFail = run(['3001'], { STUB_FINAL_PR_STATE: 'fail' });
+      expect(stateFail.patches).toEqual([]);
 
       // Race guard: the publisher finalized the receipt after the listing
       // was taken. The re-read must show that and leave the report alone.
@@ -543,6 +571,13 @@ if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
   if [ -n "\${STUB_FORCE_409:-}" ]; then
     echo "gh: Cannot cancel a workflow run that is completed (HTTP 409)" >&2
     exit 1
+  fi
+  if [ -n "\${STUB_FORCE_LIMIT:-}" ]; then
+    printf '%s\\n' "$rid" >> "$FORCE_BLIP"
+    if [ "$(wc -l < "$FORCE_BLIP" | tr -d ' ')" = "1" ]; then
+      echo "gh: You have exceeded a secondary rate limit. Please wait a few minutes. (HTTP 403)" >&2
+      exit 1
+    fi
   fi
   if [ -n "\${STUB_FORCE_REFUSE:-}" ]; then
     echo "gh: Resource not accessible by integration (HTTP 403)" >&2
@@ -886,7 +921,9 @@ exit 0
       expect(unreadableAll.summary).not.toContain(
         'did not terminate after force-cancel',
       );
-      expect(unreadableAll.finalizeIds).toEqual(['1006', '1020']);
+      // 1006 cannot be confirmed completed when every read fails, so it is NOT
+      // finalized now; only 1020, already completed at inspect, qualifies.
+      expect(unreadableAll.finalizeIds).toEqual(['1020']);
 
       // R3-4: a refused escalation must NOT abandon the poll — the accepted
       // plain cancel can still land, and only the read-back is evidence.
@@ -913,6 +950,30 @@ exit 0
       expect(lateUnreadable.summary).toContain('termination unconfirmed');
       expect(lateUnreadable.summary).not.toContain(
         'did not terminate after force-cancel',
+      );
+
+      // R4-2: a 403 secondary RATE LIMIT is throttling, not permission
+      // refusal: the bounded ladder must reach a later successful attempt.
+      const limited = invoke({
+        STUB_RUN_STATUS_MODE: 'needs_force',
+        STUB_FORCE_LIMIT: '1',
+      });
+      expect(limited.summary).toContain('cancelled 7 active verify run(s)');
+      expect(limited.stdout).not.toContain('force-cancel was REFUSED');
+      expect(limited.finalizeIds).toContain('1001');
+
+      // R3-3: earlier readable, final unreadable -> say THAT, not "nothing
+      // was ever readable".
+      const lateUnreadable2 = invoke({
+        STUB_RUN_STATUS_MODE: 'readable_then_fail',
+      });
+      expect(lateUnreadable2.stdout).toContain(
+        'was readable earlier in the poll',
+      );
+      // Other candidates may be unreadable throughout, which is fine;
+      // run 1001 itself must not be described as never readable.
+      expect(lateUnreadable2.summary).not.toContain(
+        'Run 1001: status unreadable throughout the poll',
       );
 
       // R1-1: a REFUSED force-cancel is reported as refused, with its
@@ -959,11 +1020,10 @@ exit 0
       // may be recorded — those rounds are alive and their receipts are the
       // only way a later close can find them.
       expect(midReopen.finalizeIds).toEqual([]);
-      // Rounds the sweep could not terminate are never handed over. The
-      // 409 candidate is the exception: 409 means it already finished, so
-      // finalizing its receipt is exactly the case R1-8 asked to cover.
-      expect(never.finalizeIds).toEqual(['1006', '1020']);
-      expect(refused.finalizeIds).toEqual(['1006', '1020']);
+      // A 409 alone no longer proves the round ended: these modes read back
+      // in_progress afterwards, so 1006 is still live and must not be finalized.
+      expect(never.finalizeIds).toEqual(['1020']);
+      expect(refused.finalizeIds).toEqual(['1020']);
       // 1020 was already completed at inspect, so its receipt is handed off
       // before the per-candidate state read — a terminated round is finalizable
       // regardless of whether the PR state could be confirmed.
