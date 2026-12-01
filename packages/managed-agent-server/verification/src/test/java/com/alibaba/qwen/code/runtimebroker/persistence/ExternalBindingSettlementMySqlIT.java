@@ -28,7 +28,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
@@ -130,7 +132,7 @@ class ExternalBindingSettlementMySqlIT {
     }
 
     @Test
-    void terminalRetirementRefusesADurableOriginalOnMySql() throws Exception {
+    void settlementRefusesADurableOriginalOnMySql() throws Exception {
         withFixture(false, fixture -> {
             RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
             fixture.provider.validateTerminalOriginal(original);
@@ -143,8 +145,17 @@ class ExternalBindingSettlementMySqlIT {
                     }));
             assertEquals(409, refusal.getStatusCode());
             assertEquals("external_workspace_retirement_blocked", refusal.getCode());
-            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
-                    fixture.bindings.findById(original.getBindingId()).getState());
+
+            var transaction = new TransactionTemplate(new DataSourceTransactionManager(fixture.jdbc.getDataSource()));
+            var nativeRefusal = assertThrows(IllegalStateException.class,
+                    () -> transaction.execute(status -> fixture.jdbc.execute(
+                            (ConnectionCallback<RuntimeBindingRecord>) connection ->
+                                    fixture.bindings.cancelUnallocatedExternal(connection, original))));
+            assertEquals("Unallocated storage owner evidence is unavailable", nativeRefusal.getMessage());
+            var current = fixture.bindings.findActive(original.getRequest());
+            assertEquals(original.getBindingId(), current.getBindingId());
+            assertEquals(original.getVersion(), current.getVersion());
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, current.getState());
         });
     }
 

@@ -19,6 +19,8 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -562,6 +564,8 @@ class ExternalWorkspaceProvisionerTest {
                 Map.of("identity", "not-a-digest"),
                 Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
                         "cacheDirectory", "relative")),
+                Map.of("managedExtensions", Map.of("enabled", false, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/extensions")),
                 Map.of("unexpected", "field"))) {
             var values = new LinkedHashMap<>(handle.getValue());
             values.putAll(change);
@@ -581,6 +585,38 @@ class ExternalWorkspaceProvisionerTest {
                 RuntimeBindingRecord.State.RECOVERY_BLOCKED, wrongLease, Instant.now()));
         assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
                 original.withResourceHandle(null, Instant.now())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"C:/workspace", "/workspace/../elsewhere", "/workspace/."})
+    void historicalTerminalValidationRefusesANoncanonicalExternalMount(String mount) {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", mount,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null,
+                ExternalWorkspaceProvisioner.KIND, ALIAS);
+        var malformed = draining(request, original.getProvisionSeed(), original.getResourceHandle(),
+                original.getLease(), false).withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                        original.getLease(), Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
+    }
+
+    @Test
+    void historicalTerminalValidationRefusesAnEpochOutsideTheWireRange() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var seed = original.getProvisionSeed();
+        var outOfRange = new RuntimeProvisionSeed(seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(),
+                seed.getGatewayIncarnation(), seed.getLeaseId(), 9_007_199_254_740_992L, seed.getToken());
+        var malformed = draining(original.getRequest(), outOfRange, original.getResourceHandle(), null, false)
+                .withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
     }
 
     private static RuntimeBindingRecord historicalTerminalOriginal() {

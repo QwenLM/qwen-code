@@ -24,11 +24,13 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -42,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -127,12 +130,17 @@ class ExternalWorkspaceRetirementServiceTest {
 
     @Test
     void cancellationIsDurableIdempotentAndDoesNotDrainWorkspace() {
+        var sessionsBefore = workspaceSessions();
         var receipt = service.cancelUnallocated(request, this::cancelled);
         assertThat(receipt.state()).isEqualTo("RELEASED");
         assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
+        assertThat(workspaceSessions()).isEqualTo(sessionsBefore);
         assertThat(service.cancelUnallocated(request, ignored -> { throw new AssertionError("No repeated cancellation"); }))
                 .isEqualTo(receipt);
+        assertBlocked(() -> service.cancelUnallocated(requestAtVersion(request.expectedVersion() + 1), ignored -> {
+            throw new AssertionError("Changed cancellation request must not reach the host");
+        }));
         assertThatThrownBy(() -> service.inspect(request)).isInstanceOf(RuntimeBrokerException.class);
         var next = bindings.findOrCreate(placement);
         assertThat(service.cancelUnallocated(request, ignored -> { throw new AssertionError("Keep replacement"); })).isEqualTo(receipt);
@@ -233,8 +241,11 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @Test
-    void cancellationRefusesAttestedBindingBeforeCallingHost() {
+    void cancellationRefusesAnAttestedRecoveryBlockedBindingBeforeCallingHost() {
         makeReady();
+        moveOriginalTo(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
+        assertThat(original.getLease()).isNotNull();
+        assertThat(original.getAttestationGeneration()).isPositive();
         var before = durableState();
         assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
             throw new AssertionError("Must refuse before host cancellation");
@@ -243,23 +254,23 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @Test
-    void rejectsWorkspaceReaderBeforeCallingEitherHostVerifier() {
+    void rejectsWorkspaceOperatorBeforeCallingEitherHostVerifier() {
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
-                + " VALUES ('tenant', 'workspace', ?, 'READER')", "reader".getBytes(StandardCharsets.UTF_8));
-        assertThat(new JdbcManagedWorkspaceRegistry(jdbc).accessOf("tenant", "reader", "workspace"))
-                .isEqualTo(WorkspaceAccess.READER);
-        var readerRequest = new ExternalWorkspaceRetirementService.Request(request.tenantId(), "reader",
+                + " VALUES ('tenant', 'workspace', ?, 'OPERATOR')", "operator".getBytes(StandardCharsets.UTF_8));
+        assertThat(new JdbcManagedWorkspaceRegistry(jdbc).accessOf("tenant", "operator", "workspace"))
+                .isEqualTo(WorkspaceAccess.OPERATOR);
+        var operatorRequest = new ExternalWorkspaceRetirementService.Request(request.tenantId(), "operator",
                 request.workspaceId(), request.workspaceGeneration(), request.bindingId(), request.runtimeGeneration(),
                 request.expectedVersion(), request.retirementId());
         var before = durableState();
 
-        assertThatThrownBy(() -> service.cancelUnallocated(readerRequest, ignored -> {
-            throw new AssertionError("A reader must not trigger host cancellation");
+        assertThatThrownBy(() -> service.cancelUnallocated(operatorRequest, ignored -> {
+            throw new AssertionError("An operator must not trigger host cancellation");
         })).isInstanceOf(RuntimeBrokerException.class)
                 .hasFieldOrPropertyWithValue("statusCode", 409)
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
-        assertThatThrownBy(() -> service.retire(readerRequest, ignored -> {
-            throw new AssertionError("A reader must not trigger host termination verification");
+        assertThatThrownBy(() -> service.retire(operatorRequest, ignored -> {
+            throw new AssertionError("An operator must not trigger host termination verification");
         })).isInstanceOf(RuntimeBrokerException.class)
                 .hasFieldOrPropertyWithValue("statusCode", 409)
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
@@ -286,6 +297,90 @@ class ExternalWorkspaceRetirementServiceTest {
                     assertThat(error.getCode()).isEqualTo("external_workspace_retirement_blocked");
                 });
         assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void refusesHostProofForAnotherOriginalBeforeWritingSettlement() {
+        var before = durableState();
+        assertBlocked(() -> service.cancelUnallocated(request, identity -> cancelled(anotherOriginal(identity))));
+        assertBlocked(() -> service.retire(request, identity -> terminated(anotherOriginal(identity))));
+        assertThat(durableState()).isEqualTo(before);
+        assertThat(service.inspect(request)).isNull();
+    }
+
+    private static ExternalWorkspaceRetirementService.Identity anotherOriginal(
+            ExternalWorkspaceRetirementService.Identity original) {
+        return new ExternalWorkspaceRetirementService.Identity(original.tenantId(), original.workspaceId(),
+                original.workspaceGeneration(), original.bindingId(), original.runtimeGeneration(),
+                original.providerId(), original.provisionRequestId(), "f".repeat(64));
+    }
+
+    @Test
+    void staleExpectedVersionRefusesEitherSettlementWithoutCallingTheHost() {
+        var stale = requestAtVersion(request.expectedVersion() - 1);
+        var before = durableState();
+        assertBlocked(() -> service.cancelUnallocated(stale, ignored -> {
+            throw new AssertionError("A stale cancellation must not reach the host");
+        }));
+        assertBlocked(() -> service.retire(stale, ignored -> {
+            throw new AssertionError("A stale retirement must not reach the host");
+        }));
+        assertThat(durableState()).isEqualTo(before);
+        assertThat(service.inspect(request)).isNull();
+    }
+
+    @Test
+    void settlementRechecksTheVersionAfterHostVerification() {
+        var before = new AtomicReference<Map<String, List<Map<String, Object>>>>();
+        assertBlocked(() -> service.cancelUnallocated(request, identity -> {
+            advanceOriginalVersion();
+            before.set(durableState());
+            return cancelled(identity);
+        }));
+        assertThat(durableState()).isEqualTo(before.getAndSet(null));
+
+        request = requestForOriginal();
+        assertBlocked(() -> service.retire(request, identity -> {
+            advanceOriginalVersion();
+            before.set(durableState());
+            return terminated(identity);
+        }));
+        assertThat(durableState()).isEqualTo(before.get());
+        assertThat(service.inspect(request)).isNull();
+    }
+
+    private void advanceOriginalVersion() {
+        long version = original.getVersion();
+        original = bindings.claimOperation(original.getBindingId(), "reconcile", Duration.ofMinutes(1));
+        original = bindings.releaseOperation(original.getBindingId(), "reconcile", original.getOperationGeneration());
+        assertThat(original.getVersion()).isGreaterThan(version);
+    }
+
+    @Test
+    void cancellationLeavesADrainingWorkspaceUnchanged() {
+        jdbc.update("UPDATE ma_workspace SET state = 'DRAINING' WHERE workspace_id = 'workspace'");
+        var before = durableState();
+        var observations = new AtomicInteger();
+        assertBlocked(() -> service.cancelUnallocated(request, identity -> {
+            observations.incrementAndGet();
+            return cancelled(identity);
+        }));
+        assertThat(observations).hasValue(1);
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void aLiveRecoveryClaimBlocksRetirementOfALostBinding() {
+        makeReady();
+        makeLost();
+        original = bindings.claimOperation(original.getBindingId(), "recovery", Duration.ofMinutes(1));
+        request = requestForOriginal();
+        var before = durableState();
+
+        assertBlocked(() -> service.retire(request, this::terminated));
+
+        assertThat(durableState()).isEqualTo(before);
+        assertThat(service.inspect(request)).isNull();
     }
 
     @Test
@@ -321,6 +416,30 @@ class ExternalWorkspaceRetirementServiceTest {
 
     @Test
     void retiresHistoricalExtensionWorkerWhilePreservingItsIdleShellSession() {
+        seedHistoricalExtensionOriginal();
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", WorkspaceToolProfiles.SHELL);
+
+        var receipt = service.retire(request, this::terminated);
+
+        assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(service.resume(request, receipt.proofDigest()).resumed()).isTrue();
+        assertThat(jdbc.queryForMap("SELECT status, tool_profile FROM ma_session WHERE session_id = 'user-session'"))
+                .containsEntry("status", "ACTIVE").containsEntry("tool_profile", WorkspaceToolProfiles.SHELL);
+    }
+
+    @Test
+    void historicalExtensionWorkerDoesNotAdmitAnMcpSessionForRetirement() {
+        seedHistoricalExtensionOriginal();
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", WorkspaceToolProfiles.MCP);
+        var before = durableState();
+
+        assertBlocked(() -> service.retire(request, this::terminated));
+
+        assertThat(durableState()).isEqualTo(before);
+        assertThat(service.inspect(request)).isNull();
+    }
+
+    private void seedHistoricalExtensionOriginal() {
         jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?", original.getBindingId());
         String digest = ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST;
         var historical = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1", "/var/lib/managed-workspace",
@@ -337,20 +456,12 @@ class ExternalWorkspaceRetirementServiceTest {
                 .withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now()));
         original = bindings.releaseOperation(original.getBindingId(), "historical", original.getOperationGeneration());
         request = requestForOriginal();
-        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", WorkspaceToolProfiles.SHELL);
-
-        var receipt = service.retire(request, this::terminated);
-
-        assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
-        assertThat(service.resume(request, receipt.proofDigest()).resumed()).isTrue();
-        assertThat(jdbc.queryForMap("SELECT status, tool_profile FROM ma_session WHERE session_id = 'user-session'"))
-                .containsEntry("status", "ACTIVE").containsEntry("tool_profile", WorkspaceToolProfiles.SHELL);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"RECOVERY_BLOCKED", "LOST"})
-    void preservesActiveSessionsAndMakesRetirementReplayIndependentOfNextGeneration(String state) {
-        if ("LOST".equals(state)) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"RECOVERY_BLOCKED", "LOST"})
+    void preservesActiveSessionsAndMakesRetirementReplayIndependentOfNextGeneration(RuntimeBindingRecord.State state) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
         }
         var first = service.retire(request, this::terminated);
@@ -360,6 +471,7 @@ class ExternalWorkspaceRetirementServiceTest {
                 .containsExactly("ACTIVE", "ACTIVE", "ACTIVE");
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("DRAINING");
         assertThat(service.retire(request, ignored -> { throw new AssertionError("No repeated provider observation"); })).isEqualTo(first);
+        assertBlocked(() -> service.inspect(requestAtVersion(request.expectedVersion() + 1)));
         var resumed = service.resume(request, first.proofDigest());
         assertThat(resumed.resumed()).isTrue();
         var next = bindings.findOrCreate(placement);
@@ -370,13 +482,13 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"READY", "LOST"})
-    void terminalWorkerWithSettledToolReleasedSessionAndExactHolderRetiresOnce(String state) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"READY", "LOST"})
+    void terminalWorkerWithSettledToolReleasedSessionAndExactHolderRetiresOnce(RuntimeBindingRecord.State state) {
         var observations = new AtomicInteger();
         makeReady();
         var runtime = claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         settleTool(runtime);
-        if ("LOST".equals(state)) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
             assertThat(original.getResourceHandle().getVersion()).isEqualTo(1);
             assertThat(original.getAttestationGeneration()).isEqualTo(1);
@@ -434,12 +546,12 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"READY", "LOST"})
-    void nonterminalToolPreventsEveryRetirementWrite(String state) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"READY", "LOST"})
+    void nonterminalToolPreventsEveryRetirementWrite(RuntimeBindingRecord.State state) {
         makeReady();
         var runtime = claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         var prepared = executions.findOrCreate(preparedTool(runtime));
-        if ("LOST".equals(state)) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
         }
         var before = durableState();
@@ -460,8 +572,8 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"READY", "LOST"})
-    void nonterminalRuntimeSessionPreventsEveryRetirementWrite(String state) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"READY", "LOST"})
+    void nonterminalRuntimeSessionPreventsEveryRetirementWrite(RuntimeBindingRecord.State state) {
         makeReady();
         claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         var active = sessions.findOrCreate(new RuntimeSessionRecord(new RuntimeSession(
@@ -471,7 +583,7 @@ class ExternalWorkspaceRetirementServiceTest {
         active = sessions.compareAndSet(active, active.withState(
                 RuntimeSessionRecord.State.READY, Instant.now()));
         var activeId = active.getRuntimeSessionId();
-        if ("LOST".equals(state)) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
         }
         var before = durableState();
@@ -488,13 +600,13 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"READY", "LOST"})
-    void holderForACompetingBindingIsNeitherClearedNorRetired(String state) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"READY", "LOST"})
+    void holderForACompetingBindingIsNeitherClearedNorRetired(RuntimeBindingRecord.State state) {
         makeReady();
         claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         jdbc.update("UPDATE ma_storage_owner SET binding_id = ?, runtime_generation = ?",
                 "competing-binding", original.getGeneration());
-        if ("LOST".equals(state)) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
         }
         var before = durableState();
@@ -509,13 +621,13 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"READY", "LOST"})
-    void maintenanceHolderPreventsEveryRetirementWrite(String state) {
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"READY", "LOST"})
+    void maintenanceHolderPreventsEveryRetirementWrite(RuntimeBindingRecord.State state) {
         makeReady();
         claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         jdbc.update("UPDATE ma_storage_owner SET maintenance_id = ?, maintenance_generation = ?",
                 "a".repeat(32), 1);
-        if ("LOST".equals(state)) {
+        if (state == RuntimeBindingRecord.State.LOST) {
             makeLost();
         }
         var before = durableState();
@@ -531,20 +643,22 @@ class ExternalWorkspaceRetirementServiceTest {
 
     @ParameterizedTest
     @CsvSource({
-        "Running,sandbox-original,audit-original," + VALID_EVIDENCE,
-        "Terminated,sandbox original,audit-original," + VALID_EVIDENCE,
-        "Terminated,sandbox-original,audit original," + VALID_EVIDENCE,
-        "Terminated,sandbox-original,audit-original,not-a-digest"
+        "Running,sandbox-original,audit-original,0," + VALID_EVIDENCE,
+        "Terminated,sandbox original,audit-original,0," + VALID_EVIDENCE,
+        "Terminated,sandbox-original,audit original,0," + VALID_EVIDENCE,
+        "Terminated,sandbox-original,audit-original,0,not-a-digest",
+        "Terminated,sandbox-original,audit-original,-180," + VALID_EVIDENCE,
+        "Terminated,sandbox-original,audit-original,120," + VALID_EVIDENCE
     })
     void lostWithInvalidTerminationProofCannotRetire(String state, String sandboxId, String auditId,
-            String evidenceSha256) {
+            long offsetSeconds, String evidenceSha256) {
         makeReady();
         makeLost();
         var before = durableState();
 
         assertThatThrownBy(() -> service.retire(request, identity ->
                 new ExternalWorkspaceRetirementService.TerminationProof(identity, sandboxId, state,
-                        Instant.now(), auditId, evidenceSha256)))
+                        Instant.now().plusSeconds(offsetSeconds), auditId, evidenceSha256)))
                 .isInstanceOf(RuntimeBrokerException.class)
                 .hasFieldOrPropertyWithValue("statusCode", 409)
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
@@ -573,10 +687,13 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     private void makeLost() {
-        original = bindings.claimOperation(original.getBindingId(), "lost", Duration.ofMinutes(1));
-        original = bindings.compareAndSet(original, original.withState(
-                RuntimeBindingRecord.State.LOST, original.getLease(), Instant.now()));
-        original = bindings.releaseOperation(original.getBindingId(), "lost", original.getOperationGeneration());
+        moveOriginalTo(RuntimeBindingRecord.State.LOST);
+    }
+
+    private void moveOriginalTo(RuntimeBindingRecord.State state) {
+        original = bindings.claimOperation(original.getBindingId(), "transition", Duration.ofMinutes(1));
+        original = bindings.compareAndSet(original, original.withState(state, original.getLease(), Instant.now()));
+        original = bindings.releaseOperation(original.getBindingId(), "transition", original.getOperationGeneration());
         request = requestForOriginal();
     }
 
@@ -631,10 +748,26 @@ class ExternalWorkspaceRetirementServiceTest {
                 .isEqualTo(ToolExecutionRecord.State.SETTLED);
     }
 
+    private static void assertBlocked(ThrowingCallable action) {
+        assertThatThrownBy(action).isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+    }
+
+    private ExternalWorkspaceRetirementService.Request requestAtVersion(long version) {
+        return new ExternalWorkspaceRetirementService.Request(request.tenantId(), request.ownerUserId(),
+                request.workspaceId(), request.workspaceGeneration(), request.bindingId(), request.runtimeGeneration(),
+                version, request.retirementId());
+    }
+
     private ExternalWorkspaceRetirementService.Request requestForOriginal() {
         return new ExternalWorkspaceRetirementService.Request(
                 "tenant", "owner", "workspace", 1, original.getBindingId(),
                 original.getGeneration(), original.getVersion(), request.retirementId());
+    }
+
+    private List<Map<String, Object>> workspaceSessions() {
+        return WorkspaceOperations.rows(jdbc, "SELECT session_id, status, tool_profile FROM ma_session ORDER BY session_id");
     }
 
     private Map<String, List<Map<String, Object>>> durableState() {
