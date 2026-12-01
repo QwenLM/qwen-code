@@ -366,6 +366,7 @@ const temporary = realpathSync(
 );
 const workspace = path.join(temporary, 'workspace');
 const harnessHome = path.join(temporary, 'harness-home');
+const harnessSettingsPath = path.join(harnessHome, '.qwen', 'settings.json');
 const replacementHarnessHome = path.join(temporary, 'replacement-harness-home');
 const runtimeHome = path.join(temporary, 'runtime-home');
 const replacementRuntimeHome = path.join(temporary, 'replacement-runtime-home');
@@ -379,6 +380,7 @@ const replacementRuntimeState = path.join(
 const mysqlData = path.join(temporary, 'mysql-data');
 const mysqlSocket = path.join(temporary, 'mysql.sock');
 const mysqlError = path.join(temporary, 'mysql-error.log');
+const mysqlClientHome = path.join(temporary, 'mysql-client-home');
 const trustedFolders = path.join(temporary, 'trusted-folders.json');
 const delayedNode = path.join(temporary, 'delayed-node');
 const sideEffectName = 'managed-agent-real-e2e.txt';
@@ -1042,6 +1044,15 @@ const workspaceId = createHash('sha256')
   .update(workspace)
   .digest('hex')
   .slice(0, 16);
+function cleanTemporaryDirectory(unsuccessful: boolean): void {
+  if (unsuccessful && process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1') {
+    rmSync(harnessSettingsPath, { force: true });
+    console.error(`Keeping temporary directory: ${temporary}`);
+  } else {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 try {
   for (const directory of [
     workspace,
@@ -1060,6 +1071,7 @@ try {
       : []),
     ...(frozenControlPlane ? [replacementRuntimeState] : []),
     mysqlData,
+    mysqlClientHome,
   ]) {
     // The durable local-Runtime store refuses a directory not private to its
     // owner, so the state directory gets owner-only permissions.
@@ -1148,11 +1160,9 @@ try {
         : { security: sourceSettings['security'] }),
       ui: { enableFollowupSuggestions: false },
     };
-    writeFileSync(
-      path.join(harnessHome, '.qwen', 'settings.json'),
-      JSON.stringify(harnessSettings),
-      { mode: 0o600 },
-    );
+    writeFileSync(harnessSettingsPath, JSON.stringify(harnessSettings), {
+      mode: 0o600,
+    });
   }
   writeFileSync(
     path.join(runtimeHome, '.qwen', 'settings.json'),
@@ -1177,7 +1187,7 @@ try {
     { mode: 0o700 },
   );
 } catch (error) {
-  rmSync(temporary, { recursive: true, force: true });
+  cleanTemporaryDirectory(true);
   throw error;
 }
 
@@ -1788,8 +1798,6 @@ async function waitUntil(
 // inheriting the real one: an empty HOME under the runner's one scratch
 // root, so the finally reclaims it and QWEN_MANAGED_E2E_KEEP_TMP=1 keeps
 // it for inspection, with both credential variables stripped.
-const mysqlClientHome = path.join(temporary, 'mysql-client-home');
-mkdirSync(mysqlClientHome, { recursive: true });
 const mysqlClientEnv: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: mysqlClientHome,
@@ -7839,6 +7847,17 @@ try {
     );
   }
 } finally {
+  try {
+    await stopResources();
+  } catch (error) {
+    failure = error;
+  }
+  cleanTemporaryDirectory(Boolean(failure || receivedSignal));
+  process.removeListener('SIGINT', handleSignal);
+  process.removeListener('SIGTERM', handleSignal);
+}
+
+async function stopResources(): Promise<void> {
   // Abort any pending B2 SSE capture so an early arm failure exits promptly
   // instead of waiting out the capture's budget on an open socket.
   for (const observer of b2SseObservers) observer.controller.abort();
@@ -7878,19 +7897,6 @@ try {
   releaseContinuationHold();
   for (const hold of modelRoundHolds) hold.release();
   await fake?.close();
-  // An interrupt during teardown is a non-pass: the keep switch must still
-  // hold, or a stopped run deletes its own evidence before the post-finally
-  // throw reports it.
-  if (
-    (failure || receivedSignal) &&
-    process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1'
-  ) {
-    console.error(`Keeping temporary directory: ${temporary}`);
-  } else {
-    rmSync(temporary, { recursive: true, force: true });
-  }
-  process.removeListener('SIGINT', handleSignal);
-  process.removeListener('SIGTERM', handleSignal);
 }
 
 if (failure) throw failure;
