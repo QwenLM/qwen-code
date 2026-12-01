@@ -5061,7 +5061,6 @@ class HostedPublicWorkspaceIT {
                 }
             });
             var request = forwarded.build();
-            String storePath = exchange.getRequestURI().getPath();
             String acquired = storePath.endsWith("/writers:acquire")
                     ? storePath.substring(storePath.indexOf("/sessions/") + "/sessions/".length(),
                             storePath.length() - "/writers:acquire".length()) : null;
