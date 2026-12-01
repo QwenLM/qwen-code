@@ -212,7 +212,9 @@ can finish even if the container was already near that age. After this age the
 manager checks the recorded GitHub runner ID/name and online status every five
 minutes. An unavailable, offline or mismatched registration logs `WATCHDOG ALERT`
 and keeps the container. Job runtime limits belong to the workflow's
-`timeout-minutes` (currently 45–90 minutes for the routed jobs).
+`timeout-minutes`, with lane-specific limits: visual capture currently allows
+120 minutes on its self-hosted arms, while Managed Host retains its separate
+90-minute pool ceiling.
 
 Only a confirmed container exit triggers normal replacement. A failed
 `docker wait` client is checked against Docker state and retried rather than
@@ -387,6 +389,15 @@ of this pool's consumers, `ci.yml`'s `pr_test_runner` included, still queue
 until the pool is restored (#16514). Details, the unsplit 90-minute ceiling (the
 fleet has no baked Chromium) and the `RUNNER_TEMP` clearing the fleet's
 job-surviving temp dir requires: [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
+
+Update 2026-12-01: the visual capture budget rises from 90 to 120 minutes on
+both self-hosted arms. The upstream maintainer kill-switch hosted fallback
+stays 45, and Managed Host keeps its separate ceilings. A foreign repository's
+workflow copy without that kill-switch variable retains its existing asymmetry:
+`ubuntu-latest` can still be paired with the old self-hosted value, now 120,
+rather than 45. No new fork trust or ownership rule is introduced. See the
+[budget update](../../../docs/design/2026-11-07-ephemeral-container-runners.md#capture-budget-update-2026-12-01)
+for the repeated 90-minute cancellations and the scoped compatibility decision.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

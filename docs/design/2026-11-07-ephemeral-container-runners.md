@@ -113,8 +113,9 @@ lifetime: healthy idle runners remain available and late-assigned jobs are not
 interrupted by container age. Every five minutes after that threshold, the
 manager checks the recorded GitHub runner ID, name and online status. Missing,
 offline, invalid or unavailable registration information raises `WATCHDOG ALERT`
-without destroying the container. GitHub workflow job timeouts bound normal
-execution (45–90 minutes for the routed jobs).
+without destroying the container. GitHub workflow job timeouts bound normal execution with lane-specific
+limits: Web-shell Visuals capture uses 120 minutes on self-hosted runners,
+while Managed Host retains its separate 90-minute pool ceiling.
 
 A `docker wait` transport error also does not prove that the container exited;
 the manager checks Docker state and retries the observation. The wait client
@@ -424,7 +425,7 @@ Three things follow from joining the fleet:
 - The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
   bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
   browser download the pool skips on top of the same two render passes. Both
-  self-hosted arms keep 90 and hosted keeps 45; the first fleet run confirmed
+  self-hosted arms use 120 and hosted keeps 45; the first fleet run confirmed
   that pricing (measured below).
 - The capture inherits the fleet's reused workspace, so it adopts the standard
   pre-checkout pair and joins the checkout matrix. Adding that row exposed a
@@ -470,8 +471,37 @@ absent — a runner that has never rendered, or any runner after a Playwright bu
 base install 15m20s, base render 12m28s: the job finished `success` in 61m31s
 (13:19:26Z–14:20:57Z), the lane's first complete capture since 2026-11-24. That
 is well past the hosted 45-minute ceiling, so splitting the ceiling on trust
-would have cancelled this very run; 90 stays on both arms, with 28m29s of
-headroom on the measured shape.
+would have cancelled this very run. At that time, the original
+90-minute ceiling left 28m29s of headroom on this measured shape. The later
+budget update below does not change that historical measurement.
+
+## Capture budget update (2026-12-01)
+
+The capture-only self-hosted budget now rises from 90 to 120 minutes on both
+arms. The upstream maintainer kill-switch fallback stays 45. Managed Host's
+separate ceilings, runner selection, credentials and failure predicates are
+unchanged. Earlier figures, including the original 90-minute policy and the
+61m31s fleet run, are historical measurements, not rewritten current budgets.
+
+Both attempts of [run 46587695887](https://github.com/QwenLM/qwen-code/actions/runs/46587695887)
+for #18703 completed head capture and base installation, then were cancelled
+during base capture at the old 90-minute ceiling. A bounded higher limit gives
+the actual two-pass measurement room to finish instead of repeating that
+cancellation; acceptance still includes comparison and publication, not hiding
+a real capture failure. It cannot guarantee that every future workload will
+fit 120 minutes. The CI-budget command counts an expression-valued deadline as
+unbounded, so `PR-stage CI budget holds` does not verify this numeric ceiling;
+the routing regression suite and the actual workflow run provide that evidence.
+
+The 45-minute fallback above is specifically the upstream maintainer
+kill-switch path. A foreign-repository copy landing on `ubuntu-latest` with no
+available kill-switch variable still resolves the old self-hosted value, now
+120 instead of 90. That asymmetry predates this change. This PR does not
+silently lower the foreign repository's existing 90 to 45, which would be a
+separate compatibility change capable of cancelling a legitimate 61m31s-style
+render, nor alter fork ownership or trust boundaries. Correcting that mismatch
+is a separate capacity and compatibility decision, not something this
+capture-only increase should disguise.
 
 ## References
 
