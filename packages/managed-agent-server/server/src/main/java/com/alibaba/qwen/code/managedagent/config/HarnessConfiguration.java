@@ -21,6 +21,9 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -52,6 +55,7 @@ public class HarnessConfiguration {
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords,
             @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            @Value("${qwen.managed-agent.harness-pull.first-placement.enabled:false}") boolean firstPlacement,
             @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest) {
         BrokerSecurity.checkHarnessTransport(properties, new ArrayList<>());
         var pool = properties.getHarness().getPool();
@@ -62,7 +66,13 @@ public class HarnessConfiguration {
         if (pool.isEnabled()) {
             HarnessDiscovery discovery;
             if ("static".equals(pool.getDiscovery())) {
-                if (pool.getInstances().isEmpty() || pool.getInstances().size() > 256) {
+                // Without instances the pool is pull-only: pollers claim every Session, so nothing may assign one.
+                if (pool.getInstances().isEmpty() && !(workPull && eventIngest && firstPlacement)) {
+                    throw new IllegalStateException("A Harness pool without instances requires"
+                            + " qwen.managed-agent.harness-pull.enabled, qwen.managed-agent.event-ingest.enabled"
+                            + " and qwen.managed-agent.harness-pull.first-placement.enabled");
+                }
+                if (pool.getInstances().size() > 256) {
                     throw new IllegalStateException("Static Harness pool requires 1..256 instances");
                 }
                 var identities = new HashSet<String>();
@@ -87,6 +97,12 @@ public class HarnessConfiguration {
                 if (workPull) {
                     // A poller outside the pool claims only with ingest, which serves its Sessions' Turns.
                     pooled.enableWorkPull(eventIngest);
+                    if (firstPlacement) {
+                        pooled.enableFirstPlacement();
+                    }
+                }
+                if (pool.getInstances().isEmpty()) {
+                    pooled.enablePullOnly();
                 }
                 // Whatever the flag says now, a Session a poller holds is reached only through its poll.
                 pooled.useHolderChannel(requests);
@@ -100,6 +116,16 @@ public class HarnessConfiguration {
         connector.configureSessionSkills(skills);
         connector.configureExtensionResources(extensionRecords, json);
         return new SdkHarnessBoundary(connector);
+    }
+
+    /** {@code harnessContract}: a pull-only deployment includes it in its readiness group. Actuator is optional. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class ContractHealth {
+        @Bean
+        HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
+            return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
+        }
     }
 
     @Bean

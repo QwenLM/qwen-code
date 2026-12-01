@@ -66,6 +66,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
   BranchSessionRequest,
   DaemonBranchSessionRequest,
@@ -4433,7 +4434,7 @@ export class DaemonClient {
    * names the source workspace of a persisted session, as for `loadSession`.
    * The session is closed if live, then listed and loadable only in
    * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
-   * are archived, worktree-bound, managed or have scheduled tasks
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
    * (`session_move_unsupported`).
    */
   async moveSession(
@@ -4457,6 +4458,7 @@ export class DaemonClient {
         return (await res.json()) as DaemonSessionMoveResult;
       },
       this.resolveSessionSpawnTimeoutMs(),
+      'rest',
     );
   }
 
@@ -7470,7 +7472,9 @@ export class DaemonClient {
     sessionId: string,
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult>;
   setSessionConfigOption(
     sessionId: string,
@@ -7482,7 +7486,9 @@ export class DaemonClient {
     sessionId: string,
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult> {
     const options =
       typeof clientOrOptions === 'string'
@@ -7490,7 +7496,9 @@ export class DaemonClient {
         : clientOrOptions;
     if (
       configId === 'workflow_mode' &&
-      ((value !== 'on' && value !== 'off') || options?.persist !== undefined)
+      ((value !== 'on' && value !== 'off') ||
+        options?.persist !== undefined ||
+        options?.persistIfUnset !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7507,6 +7515,7 @@ export class DaemonClient {
           ...(options?.persist !== undefined
             ? { persist: options.persist }
             : {}),
+          ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
         },
         clientId: options?.clientId,
       },

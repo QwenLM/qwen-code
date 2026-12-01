@@ -56,9 +56,15 @@ keep working from the wrong directory.
 - Moving a session that is busy: an in-flight turn, a pending permission
   request, running background tasks, side tasks, or attached sub-sessions.
 - Moving worktree-bound sessions, managed-engine sessions, virtual subagent
-  sessions, archived sessions, sessions with scheduled tasks, or sessions of
-  internal or SSH workspaces. Scheduled tasks live in the source workspace's
-  store and fire inside the session, so moving one would orphan them.
+  sessions, archived sessions, channel sessions, sessions with scheduled tasks,
+  or sessions of internal or SSH workspaces. Channel bindings and scheduled
+  tasks still point to the source workspace.
+- Moving a session with saved webpage versions between different runtime
+  storage roots. Those snapshots are stored and served under their runtime root.
+- Moving a session with uploaded attachments. Each workspace has its own
+  attachment store.
+- Moving sessions across filesystems. The transcript and sidecar directories
+  must support same-filesystem renames between the two workspaces.
 - Rewriting history. File paths that earlier turns mention keep pointing at
   A. Checkpoint, rewind and file-history state that refers to A's files is
   not carried over in a usable form.
@@ -92,38 +98,47 @@ filesystem step.
 
 ### Steps
 
-1. Resolve source runtime S (as `POST /session/:id/load` does) and target
-   runtime T (with `POST /session`'s workspace checks); reject the refusal
-   cases above (`400 unsupported_action` for virtual subagent, internal and
-   SSH cases, `400 invalid_target` for the same workspace, and
-   `409 session_move_unsupported` with a `reason` for the rest).
+1. Resolve source runtime S and match the target path to an exact, trusted
+   registry entry for runtime T. Reject virtual subagent, internal, and SSH
+   cases with `400 unsupported_action`. The move does not start internal
+   runtimes. Reject moves within the same workspace with `400 invalid_target`.
 2. Take the archive coordinator's exclusive lock on the session id, so no
-   load, archive, delete or handoff can interleave.
+   load, archive, delete or handoff can interleave. Resolve the stored spelling
+   of older session IDs. Check session type, scheduled tasks, channel origin,
+   saved webpage versions across runtime roots, uploads in the source
+   attachment store, cross-filesystem storage and conflicts in the target
+   before closing a live session.
 3. If the session is live in S, close it with
    `{ requireAgentClose: true, requireIdle: true }`. A busy session fails
    with the existing busy error and nothing changes. Attached clients get the
    normal session-closed event.
-4. Under the daemon writer lease of S's session service, call the new core
-   operation `SessionService.moveSessionToProject(sessionId, targetService)`:
-   - under the archive write locks of both transcript paths, refuse if the
-     session is archived, has a worktree sidecar, is managed, or already
-     exists in T (`session_move_conflict`);
-   - write T's transcript as a temporary file whose first record has `cwd`
-     set to T's root and whose remaining bytes are copied unchanged, keep the
-     source's modification time (lists order by it, and a move is not
-     activity), fsync, check the lease and the source identity, then rename
-     into place;
-   - advance S's archive generation and unlink S's transcript; if the unlink
-     fails, T's copy is removed and the move fails with S untouched;
-   - then, best effort with warnings as archive does, move every active
+4. Under S's daemon writer lease, recheck scheduled tasks with their store's
+   write lock so any binding already in progress can finish. Recheck
+   attachments and call
+   `SessionService.moveSessionToProject(sessionId, targetService)`.
+   - Under the archive write locks, recheck source eligibility and
+     destination conflicts. If the target already has the transcript or a
+     subagent directory for the session, return
+     `409 session_move_conflict` before publishing. Reserve T's writer slot
+     if T uses a separate writer lock directory.
+   - Write T's transcript as a temporary file with owner-only permissions.
+     Set the first readable record's `cwd` to T's root, copy the remaining bytes, and
+     preserve the source's modification time. Verify that the same identity
+     scanner used for archive and move can read the rewritten record. Sync the
+     file, check the lease and source identity, and publish the file without
+     replacing an existing target.
+   - Sync T's directory entries before advancing S's archive generation and
+     unlinking S's transcript. If either source operation fails, advance T's
+     archive generation under its write lock, remove T's copy, and keep S's
+     transcript.
+   - Then, best effort with warnings as archive does, move every active
      sidecar the archive path already knows (PR, goal, prompt ledger, title,
      branch, artifact summary, prompt-time) and the subagent transcript
      directory, drop the runtime status file, and drop S's organization
      entry (groups and pins are per workspace, so the session lands
      ungrouped in B).
-     File-history backups are keyed by session id under the global directory
-     and attachments live under the daemon's bound workspace for every
-     runtime, so neither moves. Left in the source: background shell outputs,
+     File-history backups remain keyed by session id under the global directory.
+     Left in the source: background shell outputs,
      truncated tool outputs and checkpoints in the project temp directory,
      and workflow runs. The archive sidecar mover is generalized to take a
      source and destination service, so archive and move share it.
@@ -132,13 +147,39 @@ filesystem step.
 
 The transcript is the identity file: it is written to T before it disappears
 from S, so a crash can at worst leave the session visible in both places,
-never in neither. A later move refuses that duplicate (`target_exists`);
-deleting the source copy through the workspace-qualified delete resolves it.
+never in neither. A later move refuses that duplicate (`target_exists`).
 
 As with archive, a failure after the transcript has moved (a sidecar or
 organization cleanup that loses the writer lease) returns an error for a
 move that already happened. The client refreshes both lists either way, so
 the session shows where it actually is.
+
+### Recovering from an interrupted move
+
+Stop the daemon and every CLI process that can write to either workspace.
+Locate the active `<session-id>.jsonl` in each workspace's
+`<runtime storage>/projects/<project-id>/chats/` directory. Verify that the
+move was interrupted, that neither copy has been used since, and that both
+transcripts match apart from the first readable record's `cwd`. Keep both
+copies for investigation if any of those checks is inconclusive.
+
+Move only the target transcript to a private backup outside the session
+storage directories. The source transcript still owns the workspace sidecars
+because the move transfers those only after unlinking the source transcript.
+Session deletion can reclaim saved webpages and file history shared by both
+copies. It can also remove attachments in that workspace.
+
+After a daemon crash, let the transcript archive locks expire (60 seconds
+after their last refresh). The move refuses to reclaim a session writer lock
+left by a crashed daemon. With all writers still stopped, check
+`<runtime storage>/tmp/session-writer-locks/<session-id>.lock` in both storage
+roots, using the session ID spelling from the transcript filename. Move a
+lock to the private backup only after verifying that the session ID, host,
+and process identity match the terminated daemon that performed the move.
+Leave any ambiguous lock in place and keep the copies for investigation.
+
+Restart the daemon and retry the original move. Verify that the target can
+load the session and read any saved webpages before discarding the backup.
 
 ### Why rewrite the first record
 
@@ -166,7 +207,8 @@ a new sidecar.
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`, where
 `workspaceCwd` is sent as `cwd`, returning `{ sessionId, workspaceCwd }`,
-mirroring `handoffWorktreeSession`.
+mirroring `handoffWorktreeSession`. The method uses daemon REST even when the
+session transport is ACP.
 
 ## Delivery
 
@@ -195,7 +237,10 @@ mirroring `handoffWorktreeSession`.
   transcript byte-identical, modification time kept, title sidecar and
   subagent transcripts moved; refusal for archived, worktree-bound,
   duplicate-in-target and unknown sessions with storage unchanged. A negative
-  control without the rewrite leaves the target list empty.
+  control without the rewrite leaves the target list empty. Quarantining an
+  interrupted move's target transcript and retrying preserves saved webpages.
+  A delayed TUI resume cannot recreate a transcript removed after a
+  successful move or a rollback.
 - Route (daemon, two workspaces): a secondary session moves into the primary
   and only the source bridge is asked to close it; a busy live session
   returns `session_busy` with storage untouched; the source itself, an

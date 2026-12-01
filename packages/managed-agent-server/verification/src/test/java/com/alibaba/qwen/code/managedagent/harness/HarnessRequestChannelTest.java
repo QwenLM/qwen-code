@@ -54,6 +54,7 @@ class HarnessRequestChannelTest {
     private TransactionTemplate tx;
     private JdbcHarnessPlacementStore placements;
     private JdbcHarnessRequestStore requests;
+    private HolderWaits waits;
     private HarnessRequestChannel channel;
     private Placement owner;
 
@@ -72,7 +73,8 @@ class HarnessRequestChannelTest {
                     + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, session);
         }
         owner = tx.execute(status -> placements.assign(TENANT, SESSION, "pod-a", "boot-a"));
-        channel = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, queued::incrementAndGet,
+        waits = new HolderWaits(placements, () -> requests);
+        channel = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, waits, queued::incrementAndGet,
                 polled::get);
     }
 
@@ -80,6 +82,7 @@ class HarnessRequestChannelTest {
     void stop() {
         holders.shutdownNow();
         channel.close();
+        waits.close();
     }
 
     @Test
@@ -152,6 +155,70 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aQueuedNegotiationIsAnsweredByTheDocumentAPollRecordsWhileItWaits() throws Exception {
+        var capabilities = HttpRequest.newBuilder(BASE.resolve("/capabilities"))
+                .timeout(Duration.ofSeconds(5)).GET().build();
+        var pending = channel.forSession(SESSION,
+                () -> channel.sendAsync(capabilities, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        // The holder's poll reaches this instance and records its document, but cannot deliver the item yet.
+        polled.set(bytes("{\"v\":1}"));
+
+        HttpResponse<String> response = pending.get(2, TimeUnit.SECONDS);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo("{\"v\":1}");
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id).state()).isEqualTo(State.EXPIRED);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
+    void aReplyRecordedOnAnotherInstanceReachesItsCallerWithinATick() throws Exception {
+        holder(request -> new Reply(204, Map.of(), null));
+        var status = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/status"))
+                .timeout(Duration.ofSeconds(10)).GET().build();
+        long started = System.nanoTime();
+
+        assertThat(channel.send(status, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(204);
+        // On its own the caller checks only every 5 s.
+        assertThat(System.nanoTime() - started).isLessThan(TimeUnit.SECONDS.toNanos(1));
+    }
+
+    @Test
+    void aReplyRecordedOnThisInstanceWakesItsCallerWithoutATick() throws Exception {
+        // Without a request store, these waits' tick never reads an item, so only the local reply wakes the caller.
+        try (var local = new HolderWaits(placements, () -> null)) {
+            var direct = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, local, () -> {},
+                    () -> null);
+            try {
+                holders.submit(() -> {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        for (Request request : requests.deliver("boot-a", 32, 16L << 20)) {
+                            requests.reply(request.tenantId(), request.requestId(), "boot-a",
+                                    new Reply(204, Map.of(), null));
+                            local.answered(request.tenantId(), request.requestId());
+                        }
+                        try {
+                            Thread.sleep(20);
+                        } catch (InterruptedException stopped) {
+                            return;
+                        }
+                    }
+                });
+                var status = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/status"))
+                        .timeout(Duration.ofSeconds(10)).GET().build();
+                long started = System.nanoTime();
+
+                assertThat(direct.send(status, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(204);
+                assertThat(System.nanoTime() - started).isLessThan(TimeUnit.SECONDS.toNanos(1));
+            } finally {
+                direct.close();
+            }
+        }
+    }
+
+    @Test
     void refusesStreamsAndSessionsThisHolderDoesNotHold() {
         var stream = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events"))
                 .header("Accept", "text/event-stream").GET().build();
@@ -187,7 +254,7 @@ class HarnessRequestChannelTest {
                 .cause().isInstanceOf(ManagedAgentException.class).extracting("code")
                 .isEqualTo("harness_placement_changed");
 
-        var later = new HarnessRequestChannel("pod-b", "boot-b", placements, requests, () -> {}, () -> null);
+        var later = new HarnessRequestChannel("pod-b", "boot-b", placements, requests, waits, () -> {}, () -> null);
         try {
             List<Request> delivered = new CopyOnWriteArrayList<>();
             holders.submit(() -> {

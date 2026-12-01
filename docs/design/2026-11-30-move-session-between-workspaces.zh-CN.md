@@ -47,8 +47,13 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 - 移动忙碌的会话：有进行中的 turn、待处理的权限请求、运行中的后台任务、
   side task 或挂接的子会话。
 - 移动绑定 worktree 的会话、managed 引擎会话、虚拟 subagent 会话、已归档会话、
-  有定时任务的会话，或内部 / SSH workspace 的会话。定时任务存放在源 workspace
-  的存储中并在该会话内触发，移动会话会使它们失去归属。
+  Channel 会话、有定时任务的会话，或内部 / SSH workspace 的会话。Channel 绑定
+  和定时任务仍指向源 workspace。
+- 在不同 runtime 存储根目录之间移动含已保存网页版本的会话。网页快照在各自的
+  runtime 根目录下保存和读取。
+- 移动含上传附件的会话。每个 workspace 都有各自的附件存储。
+- 跨文件系统迁移。两个 workspace 之间的 transcript 和 sidecar 目录必须支持
+  同一文件系统内的 rename。
 - 改写历史。早先 turn 中提到的文件路径仍指向 A。引用 A 中文件的 checkpoint、
   rewind 和 file-history 状态不会以可用形式迁移。
 - 复制（在 A 中保留原会话）。那是跨 workspace 的 fork，属于另一个功能。
@@ -77,42 +82,69 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 
 ### 步骤
 
-1. 解析源 runtime S（与 `POST /session/:id/load` 相同）和目标 runtime T（使用
-   `POST /session` 的 workspace 检查）；拒绝上述不支持的情况（虚拟 subagent、
-   内部和 SSH 情况用 `400 unsupported_action`，目标与源相同用
-   `400 invalid_target`，其余用带 `reason` 的 `409 session_move_unsupported`）。
+1. 解析源 runtime S，并将目标路径精确匹配到受信任的已注册 runtime T。虚拟
+   subagent、内部和 SSH 情况返回 `400 unsupported_action`。移动请求不会启动内部
+   runtime。目标与源相同则返回 `400 invalid_target`。
 2. 获取归档协调器对该会话 id 的独占锁，使 load、归档、删除或 handoff 都无法
-   交错执行。
+   交错执行。解析旧会话 id 的实际文件名。关闭 live 会话前，检查会话类型、定时任务、
+   Channel 来源、不同 runtime 根目录间的已保存网页版本、源工作区上传的附件、
+   跨文件系统存储以及目标端冲突。
 3. 如果会话在 S 中是 live 的，用 `{ requireAgentClose: true, requireIdle: true }`
    关闭它。忙碌会话以现有 busy 错误失败，且不做任何更改。已连接的客户端收到
    正常的会话关闭事件。
-4. 在 S 的会话服务的 daemon writer lease 下，调用新的 core 操作
-   `SessionService.moveSessionToProject(sessionId, targetService)`：
-   - 在两个 transcript 路径的归档写锁下，会话已归档、有 worktree sidecar、是
-     managed 会话，或已存在于 T 中时拒绝（`session_move_conflict`）；
-   - 以临时文件写入 T 的 transcript，其首条记录的 `cwd` 设为 T 的根目录，其余
-     字节原样复制，并保留源文件的修改时间（列表按它排序，而移动不算活动），
-     fsync，检查 lease 和源文件身份后 rename 到位；
-   - 推进 S 的归档 generation 并 unlink S 的 transcript；若 unlink 失败，则删除
-     T 中的副本，移动失败且 S 保持不变；
+4. 在 S 的 daemon writer lease 下，取得定时任务存储的写锁后再次检查，
+   等待已开始的绑定完成。再次检查附件，然后调用
+   `SessionService.moveSessionToProject(sessionId, targetService)`。
+   - 在归档写锁下复查源会话是否可移动及目标端是否冲突。如果目标已有 transcript
+     或该会话的 subagent 目录，则在发布前返回
+     `409 session_move_conflict`。如果 T 使用独立的 writer lock 目录，则先获取
+     T 的 writer lease。
+   - 以仅所有者可读写的临时文件写入 T 的 transcript。将首条可读记录的 `cwd` 设为
+     T 的根目录，原样复制其余字节，保留源文件的修改时间。用归档和移动共用的身份
+     扫描器验证改写后的记录可读。同步文件并检查 lease 和源文件身份后，发布文件且
+     保留已存在的目标文件。
+   - 同步 T 的目录项后，推进 S 的归档 generation 并 unlink S 的 transcript。
+     源端任一步失败时，在 T 的写锁下推进 T 的归档 generation，然后删除 T 的
+     副本并保留 S 的 transcript。
    - 之后与归档一样以尽力而为、失败告警的方式，移动归档路径已知的所有 active
      sidecar（PR、goal、prompt ledger、title、branch、artifact summary、
      prompt-time）以及 subagent transcript 目录，丢弃 runtime status 文件，并
      删除 S 中的分组条目（分组和置顶按 workspace 存储，因此会话在 B 中处于未分组
      状态）。
-     file-history 备份按会话 id 存放在全局目录下，附件对所有 runtime 都存放在
-     daemon 绑定的 workspace 下，因此都无需移动。留在源中的有：project 临时目录
+     file-history 备份继续按会话 id 存放在全局目录下。留在源中的有：project 临时目录
      中的后台 shell 输出、截断的工具输出和 checkpoint，以及 workflow 运行记录。
      归档的 sidecar 搬迁函数被泛化为接收源和目标 service，归档与移动共用它。
 5. 使两个 runtime 的会话列表失效，并为两个 workspace 发出会话列表变更事件。
 
 transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃最坏只会让会话在两处
-都可见，绝不会两处都消失。之后的移动会拒绝这种重复（`target_exists`）；通过
-workspace 限定的删除删掉源中的副本即可解决。
+都可见，绝不会两处都消失。之后的移动会拒绝这种重复（`target_exists`）。
 
 与归档一样，transcript 已经移动之后的失败（sidecar 或分组清理时失去 writer
 lease）会对一次已经发生的移动返回错误。客户端无论成败都会刷新两个列表，因此会话
 显示在它实际所在的位置。
+
+### 恢复中断的移动
+
+停止 daemon 和所有可能写入这两个 workspace 的 CLI 进程。在各 workspace 的
+`<runtime storage>/projects/<project-id>/chats/` 目录中找到 active
+`<session-id>.jsonl`。确认移动确实中断、之后两份副本都未被使用，并且两份
+transcript 只有首条可读记录的 `cwd` 不同。如果有任何一项无法确认，保留两份
+副本以便排查。
+
+仅将目标 transcript 移到会话存储目录之外的私有备份位置。源 transcript 还在，
+所以 workspace sidecar 仍归源端，因为移动流程会在 unlink 源 transcript 之后
+才迁移这些文件。删除会话可能回收两份副本共享的已保存网页和文件历史，也可能删除
+该工作区的附件。
+
+如果 daemon 崩溃，等待 transcript 的归档写锁过期（从最后一次刷新算起 60 秒）。
+移动操作会拒绝接管崩溃 daemon 留下的会话写入锁。保持所有写入进程停止，检查两个
+存储根目录中的 `<runtime storage>/tmp/session-writer-locks/<session-id>.lock`。
+会话 ID 的大小写以 transcript 文件名为准。
+只有确认锁中的会话 ID、主机和进程身份对应执行这次移动且已退出的 daemon，才将该
+锁文件移入私有备份。归属无法确认时，保留锁和副本以便排查。
+
+重启 daemon，重试原来的移动。确认目标端可以加载会话并读取已保存的网页后，再移除
+备份。
 
 ### 为什么改写首条记录
 
@@ -136,7 +168,7 @@ lease）会对一次已经发生的移动返回错误。客户端无论成败都
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`，其中
 `workspaceCwd` 以 `cwd` 发送，返回 `{ sessionId, workspaceCwd }`，与
-`handoffWorktreeSession` 对应。
+`handoffWorktreeSession` 对应。会话使用 ACP 时，该方法仍通过 daemon REST 调用。
 
 ## 交付
 
@@ -160,7 +192,9 @@ lease）会对一次已经发生的移动返回错误。客户端无论成败都
 - 单元测试（core）：移动成功，首条记录被改写、transcript 其余部分逐字节一致、
   修改时间保留、title sidecar 和 subagent transcript 被迁移；对已归档、绑定
   worktree、目标中已存在以及未知的会话拒绝，且存储不变。不改写首条记录的负向
-  对照会让目标列表为空。
+  对照会让目标列表为空。隔离中断移动留下的目标 transcript，再重试移动，
+  可以保留已保存的网页。移动成功或回滚后，延迟启动的 TUI 恢复过程无法重建
+  已被移除的 transcript。
 - 路由测试（daemon，两个 workspace）：非主 workspace 的会话移动到主 workspace，
   且只请求源 bridge 关闭它；忙碌的 live 会话返回 `session_busy` 且存储不变；源
   自身、未注册目录和不受信任的目标都被拒绝，且不触碰任何 workspace。

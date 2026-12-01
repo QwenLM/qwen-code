@@ -11,6 +11,8 @@ import {
   SessionService,
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
+  updateCronTasks,
+  type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -1199,25 +1201,53 @@ export async function archiveDaemonSessions(params: {
 
 /**
  * Moves one idle session from `source`'s workspace storage into `target`'s.
- * A live session is closed first and only when idle, exactly as archive does.
- * Scheduled tasks live in the source workspace's store and fire inside the
- * session, so a session that has any is refused rather than orphaned.
+ * Checks move eligibility before closing the source session.
  */
 export async function moveDaemonSession(params: {
   sessionId: string;
   source: SessionService;
   target: SessionService;
-  bridge: Pick<AcpSessionBridge, 'closeSession'>;
+  bridge: Pick<
+    AcpSessionBridge,
+    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+  >;
   assertCanMutate: () => void;
 }): Promise<void> {
   const { sessionId, source, target, bridge, assertCanMutate } = params;
-  if (
-    (await readCronTasks(source.getProjectRoot())).some(
-      (task) => task.sessionId === sessionId,
-    )
-  ) {
-    throw new SessionMoveError(sessionId, 'scheduled_task');
+  const projectRoot = source.getProjectRoot();
+  const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    if (
+      tasks.some(
+        (task) =>
+          task.sessionId !== undefined &&
+          normalizeSessionIdForLookup(task.sessionId) === sessionId,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'scheduled_task');
+    }
+  };
+  assertNoScheduledTasks(await readCronTasks(projectRoot));
+  const persistedSessionId =
+    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
+  const assertNoAttachments = async () => {
+    if (
+      (await bridge.hasSessionAttachments(sessionId)) ||
+      (persistedSessionId !== sessionId &&
+        (await bridge.hasSessionAttachments(persistedSessionId)))
+    ) {
+      throw new SessionMoveError(sessionId, 'attachments');
+    }
+  };
+  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
+  try {
+    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+  } catch (error) {
+    if (!isSessionNotFoundError(error)) throw error;
   }
+  await source.assertSessionMoveSupported(persistedSessionId, target);
+  await assertNoAttachments();
   assertCanMutate();
   try {
     await bridge.closeSession(sessionId, undefined, {
@@ -1234,10 +1264,17 @@ export async function moveDaemonSession(params: {
   }
   const mutation = await runWithDaemonWriterLease({
     action: 'move',
-    sessionId,
+    sessionId: persistedSessionId,
     service: source,
     mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
-      await source.moveSessionToProject(sessionId, target, {
+      // A task binding that already checked the live session can still be
+      // publishing. Read under its write lock after the close has completed.
+      await updateCronTasks(projectRoot, (tasks) => {
+        assertNoScheduledTasks(tasks);
+        return tasks;
+      });
+      await assertNoAttachments();
+      await source.moveSessionToProject(persistedSessionId, target, {
         assertStorageUnchanged: assertOwnedAndUnchanged,
         assertCanMutate,
         assertCleanupOwned,
