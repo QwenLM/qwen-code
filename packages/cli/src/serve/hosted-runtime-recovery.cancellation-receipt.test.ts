@@ -370,14 +370,14 @@ it('records a durable Shell receipt when cancellation recovery settles a produce
 });
 
 it.each([
-  'not-found',
-  'settled-success',
-  'settled-error',
-  'settled-not-started',
-  'legacy-cancelled',
+  ['not-found', 'cancelled'],
+  ['settled-success', 'success'],
+  ['settled-error', 'error'],
+  ['settled-not-started', 'not_started'],
+  ['legacy-cancelled', 'cancelled'],
 ] as const)(
-  'settles %s through a generic cancellation outcome without a native receipt',
-  async (resultKind) => {
+  'preserves the %s Shell status without admitting its output as a native receipt',
+  async (resultKind, executionStatus) => {
     const f = await cancellationFixture(resultKind);
     await expect(f.settle()).resolves.toMatchObject({ kind: 'ready' });
     const authorization = await f.session.authority.harnessRunAuthorization();
@@ -399,9 +399,12 @@ it.each([
       functionResponse: {
         id: f.modelCallId,
         name: 'run_shell_command',
-        response: { executionStatus: 'cancelled' },
+        response: { executionStatus },
       },
     });
+    expect(JSON.stringify(outcome)).not.toContain(
+      'output before the original publisher was lost',
+    );
     const journal = await LocalJsonlManagedSessionJournalStore.read({
       transcriptPath: f.transcriptPath,
       runtimeBaseDir: root!,

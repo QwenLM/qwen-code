@@ -861,10 +861,15 @@ describe('recoverHostedRuntimeTurn', () => {
     vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockResolvedValue();
     const execute = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'execute')
-      .mockResolvedValue({
+      .mockResolvedValueOnce({
         executionStatus: 'success',
         responseParts: [{ text: 'done' }],
-      } as never);
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'error',
+        responseParts: [{ text: 'Cannot write 1.txt' }],
+        error: { message: 'Read-only filesystem', type: 'EROFS' },
+      });
     const replacement = await open('boot-2', false);
     try {
       const recovered = mustRecover(
@@ -899,6 +904,60 @@ describe('recoverHostedRuntimeTurn', () => {
         [EXECUTION_ID, 'known'],
         [EXECUTION_2, 'known'],
       ]);
+      const results = (await replacement.sink.project())
+        .filter(
+          (entry) =>
+            entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+        )
+        .map((entry) => entry.message?.parts?.[0]?.functionResponse);
+      expect(results).toMatchObject([
+        { id: 'call-1', response: { executionStatus: 'success' } },
+        {
+          id: 'call-2',
+          response: {
+            executionStatus: 'error',
+            error: 'Cannot write 1.txt',
+            runtimeError: { message: 'Read-only filesystem', type: 'EROFS' },
+          },
+        },
+      ]);
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('keeps the execution parked when the Runtime returns an unsupported result part', async () => {
+    await parkAtAwaitRuntime();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ functionCall: { name: 'write_file', args: {} } }],
+    });
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+    const replacement = await open('boot-2', false);
+    try {
+      await expect(
+        recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: false,
+        }),
+      ).rejects.toThrow('Runtime returned an unsupported tool result.');
+      const authorization =
+        await replacement.authority.harnessRunAuthorization();
+      expect(authorization).toMatchObject({
+        status: 'runnable',
+        checkpoint: { continuation: { phase: 'await_runtime' } },
+      });
+      expect(await replacement.sink.project()).not.toContainEqual(
+        expect.objectContaining({
+          daemonPromptId: PROMPT_ID,
+          type: 'tool_result',
+        }),
+      );
     } finally {
       await replacement.close();
     }
@@ -1412,6 +1471,48 @@ describe('recoverHostedRuntimeTurn', () => {
       expect(outcome).toEqual({ kind: 'declined', reason: 'model_start' });
     } finally {
       await session.close();
+    }
+  });
+
+  it('refuses Runtime takeover at a runnable model-start checkpoint for the same turn', async () => {
+    await parkAtAwaitAction();
+    const replacement = await open('boot-2', false);
+    const acquire = vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire');
+    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+    try {
+      await endAction(replacement, 'decided');
+      await createManagedHarnessHandle(replacement).resolveDurableWait();
+      const authorization =
+        await replacement.authority.harnessRunAuthorization();
+      expect(authorization).toMatchObject({
+        status: 'runnable',
+        checkpoint: {
+          identity: { turnId: PROMPT_ID },
+          continuation: { phase: 'model_output_committed' },
+        },
+      });
+      const input = {
+        session: replacement,
+        sessionId: SESSION_ID,
+        cwd: root,
+        promptId: PROMPT_ID,
+        brokerOptions,
+      };
+      await expect(
+        recoverHostedRuntimeTurn({ ...input, passive: true }),
+      ).rejects.toThrow('Parked at model start (model_output_committed)');
+      const outcome = await recoverHostedRuntimeTurn({
+        ...input,
+        passive: false,
+      });
+      expect(outcome).toEqual({
+        kind: 'declined',
+        reason: 'model_start',
+      });
+      expect(acquire).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await replacement.close();
     }
   });
 
@@ -3556,26 +3657,30 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
-  it('carries an execution whose post-cancel poll hits the deadline into the retry', async () => {
-    // R8-1's second throw exit: the 30 s deadline. Same contract as the
-    // unknown arm — the id rides the caller's carry across the throw.
-    await parkAtAwaitRuntime();
+  it('requests every parked stop before polling and carries only the execution that times out', async () => {
+    const sibling = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    await parkAtAwaitRuntime('write_file', false, false, true, sibling);
     let currentTime = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => currentTime);
-    let cancelled = false;
+    const cancellations: string[] = [];
+    let polls = 0;
     let recordReclaimed = false;
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockImplementation(
-      async () => {
+      async (id) => {
+        if (id === sibling && cancellations.includes(sibling))
+          return { state: 'settled' };
         if (recordReclaimed) return undefined;
-        // Every post-cancel poll lands past the deadline; the execution
-        // never reaches a terminal state.
-        if (cancelled) currentTime += 31_000;
+        if (id === EXECUTION_ID && cancellations.includes(id)) {
+          expect(cancellations).toEqual([EXECUTION_ID, sibling]);
+          currentTime += 15_000;
+          polls++;
+        }
         return { state: 'executing' };
       },
     );
     vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockImplementation(
-      async () => {
-        cancelled = true;
+      async (id) => {
+        cancellations.push(id);
       },
     );
     const replacement = await open('boot-2', false);
@@ -3592,6 +3697,7 @@ describe('recoverHostedRuntimeTurn', () => {
         'Runtime execution did not reach a terminal state after cancellation.',
       );
       expect([...carried]).toEqual([EXECUTION_ID]);
+      expect(polls).toBe(2);
       recordReclaimed = true;
       const retry = await stopParkedRuntimeExecutions({
         session: replacement,
@@ -3605,13 +3711,13 @@ describe('recoverHostedRuntimeTurn', () => {
         sessionId: SESSION_ID,
         cwd: root,
         promptId: PROMPT_ID,
-        unobserved: carried,
+        ...retry,
       });
       const journaled = (await replacement.sink.project()).filter(
         (entry) =>
           entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
       );
-      expect(journaled).toHaveLength(1);
+      expect(journaled).toHaveLength(2);
       const response = journaled[0]?.message?.parts?.[0]?.functionResponse
         ?.response as Record<string, unknown> | undefined;
       expect(response?.['executionStatus']).toBe('unknown');
@@ -3745,15 +3851,14 @@ describe('recoverHostedRuntimeTurn', () => {
       [EXECUTION_ID]: [
         // Attempt 1: the transient fault that counts the id.
         new Error('transient broker error'),
-        // Attempts 2 and 3: the positive pre-cancel witness.
-        { state: 'settled' },
+        // Attempt 2: the positive pre-cancel witness.
         { state: 'settled' },
       ],
       [EXECUTION_2]: [
-        // Attempt 2: executing, then the post-cancel poll faults.
+        // Attempt 1 still cancels the sibling and records its read fault.
         { state: 'executing' },
         new Error('transient broker error'),
-        // Attempt 3: executing, then the positive post-cancel witness.
+        // Attempt 2: executing, then the positive post-cancel witness.
         { state: 'executing' },
         { state: 'settled' },
       ],
@@ -3764,7 +3869,21 @@ describe('recoverHostedRuntimeTurn', () => {
         if (next === undefined)
           throw new Error(`unexpected status read for ${executionCallId}`);
         if (next instanceof Error) throw next;
-        return next;
+        if (next.state !== 'settled') return next;
+        return {
+          state: 'settled',
+          settled:
+            executionCallId === EXECUTION_ID
+              ? {
+                  executionStatus: 'success',
+                  responseParts: [{ text: 'file written before cancellation' }],
+                }
+              : {
+                  executionStatus: 'not_started',
+                  responseParts: [],
+                  error: { message: 'Stopped before dispatch' },
+                },
+        };
       },
     );
     vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockResolvedValue();
@@ -3779,19 +3898,8 @@ describe('recoverHostedRuntimeTurn', () => {
           carryUnobservedInto: carried,
         }),
       ).rejects.toThrow('transient broker error');
-      expect([...carried]).toEqual([EXECUTION_ID]);
-      // Attempt 2 prunes EXECUTION_ID at the pre-cancel read and counts
-      // EXECUTION_2 when its post-cancel poll faults.
-      await expect(
-        stopParkedRuntimeExecutions({
-          session: replacement,
-          promptId: PROMPT_ID,
-          brokerOptions,
-          carryUnobservedInto: carried,
-        }),
-      ).rejects.toThrow('transient broker error');
-      expect([...carried]).toEqual([EXECUTION_2]);
-      // Attempt 3 positively witnesses both stops, leaving the carry empty.
+      expect([...carried]).toEqual([EXECUTION_ID, EXECUTION_2]);
+      // Both a pre-cancel and a post-cancel witness clear the carry.
       const retry = await stopParkedRuntimeExecutions({
         session: replacement,
         promptId: PROMPT_ID,
@@ -3804,21 +3912,31 @@ describe('recoverHostedRuntimeTurn', () => {
         sessionId: SESSION_ID,
         cwd: root,
         promptId: PROMPT_ID,
-        unobserved: retry.unobserved,
+        ...retry,
       });
       const journaled = (await replacement.sink.project()).filter(
         (entry) =>
           entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
       );
       expect(journaled).toHaveLength(2);
-      for (const entry of journaled) {
-        const response = entry.message?.parts?.[0]?.functionResponse
-          ?.response as Record<string, unknown> | undefined;
-        expect(response?.['executionStatus']).toBe('cancelled');
-        expect(String(response?.['error'])).toContain(
-          'cancelled with its owner',
-        );
-      }
+      expect(
+        journaled.map((entry) => entry.message?.parts?.[0]?.functionResponse),
+      ).toMatchObject([
+        {
+          id: 'call-1',
+          response: {
+            executionStatus: 'success',
+            output: 'file written before cancellation',
+          },
+        },
+        {
+          id: 'call-2',
+          response: {
+            executionStatus: 'not_started',
+            error: 'Stopped before dispatch',
+          },
+        },
+      ]);
     } finally {
       await replacement.close();
     }
@@ -3914,6 +4032,44 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
+  it('resolves a cancelled park with its previously journaled successful result', async () => {
+    await parkAtAwaitRuntime('write_file', true);
+    const replacement = await open('boot-2', false);
+    try {
+      expect(
+        await settleParkedTurnCancelled({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+        }),
+      ).toBe('settled');
+      const results = (await replacement.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+      );
+      expect(results.map((entry) => entry.uuid)).toEqual(['result-1']);
+      const authorization =
+        await replacement.authority.harnessRunAuthorization();
+      if (authorization.status !== 'runnable')
+        throw new Error('Expected runnable checkpoint');
+      expect(authorization.checkpoint.continuation.phase).toBe('results_ready');
+      const outcomeRef = authorization.checkpoint.tools?.items[0]?.outcomeRef;
+      if (!outcomeRef) throw new Error('Expected a settled outcome');
+      const bytes = await replacement.resources.read(outcomeRef);
+      const outcome: unknown = JSON.parse(bytes.toString('utf8'));
+      expect(outcome).toMatchObject({
+        executionCallId: EXECUTION_ID,
+        functionResponse: {
+          id: 'call-1',
+          response: { executionStatus: 'success' },
+        },
+      });
+    } finally {
+      await replacement.close();
+    }
+  });
+
   it.each([false, true])(
     'keeps a shared Runtime owner during recovery (passive=%s)',
     async (passive) => {
@@ -3957,6 +4113,10 @@ describe('recoverHostedRuntimeTurn', () => {
             passive,
           }),
         );
+        expect(recovered).toMatchObject({
+          acquiredRuntime: true,
+          runtimeSessionId: 'hooks-old-owner',
+        });
         expect(recovered?.report.executions[0]?.runtimeSessionId).toBe(
           'hooks-old-owner',
         );
@@ -3977,9 +4137,14 @@ describe('recoverHostedRuntimeTurn', () => {
     const release = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'release')
       .mockResolvedValue();
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
-      state: 'settled',
-    });
+    const settled = {
+      state: 'settled' as const,
+      executionStatus: 'success',
+      responseParts: [{ text: 'private tool output' }],
+    };
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue(
+      settled,
+    );
     const replacement = await open('boot-2', false);
     try {
       const recovered = mustRecover(
@@ -4261,6 +4426,36 @@ describe('recoverHostedRuntimeTurn', () => {
       expect(release).not.toHaveBeenCalled();
     } finally {
       await second.close();
+    }
+  });
+
+  it('hands the lease back when a continuation loses its re-attach acquire reply', async () => {
+    await parkAtAwaitRuntime('write_file', false, true);
+    const lostReply = new Error('lost acquire reply');
+    const acquire = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'acquire')
+      .mockRejectedValue(lostReply);
+    const release = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'release')
+      .mockResolvedValue();
+    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+    const replacement = await open('boot-2', false);
+    try {
+      await expect(
+        recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: false,
+        }),
+      ).rejects.toBe(lostReply);
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await replacement.close();
     }
   });
 
