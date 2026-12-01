@@ -12,7 +12,11 @@ import type {
   DaemonSessionArtifactChange,
 } from '../types.js';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../types.js';
-import { asKnownDaemonEvent, isSettingsChangedData } from '../events.js';
+import {
+  asKnownDaemonEvent,
+  isModLogData,
+  isSettingsChangedData,
+} from '../events.js';
 import type {
   DaemonAgentIdentity,
   DaemonInputSourceAnnotation,
@@ -351,6 +355,23 @@ export function normalizeDaemonEvent(
         ? 'Shell command was aborted'
         : `Shell command exited with code ${exitCode ?? 'unknown'}`;
       return [{ ...base, type: 'status', text }];
+    }
+
+    case 'mod_log': {
+      if (!isModLogData(event.data))
+        return normalizeUnrecognizedEvent(event, base);
+      const { plugin, text } = event.data;
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'mod_log',
+          text: `[Mod ${plugin}] ${text}`,
+          data: { plugin, text },
+          // A line a Mod writes mid-reply sits below it, not inside it.
+          clearActiveText: false,
+        },
+      ];
     }
 
     case 'replay_complete': {
@@ -1038,6 +1059,19 @@ function normalizeSessionUpdate(
       const agent = extractAgentIdentity(update);
       const meta = extractUpdateMeta(update);
       if (
+        meta?.['source'] === 'stop_hook_notice' &&
+        typeof meta['stopReason'] === 'string'
+      ) {
+        return [
+          {
+            ...base,
+            type: 'status',
+            source: meta['source'],
+            text: meta['stopReason'],
+          },
+        ];
+      }
+      if (
         meta?.['source'] === 'background_task_completed' ||
         meta?.['source'] === 'background_notification_turn_started'
       ) {
@@ -1342,6 +1376,7 @@ function normalizeToolUpdate(
     extractToolLifecycle(update)?.toolName;
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
+  const titleIsMachine = metadata?.['titleIsMachine'];
   const title =
     explicitTitle ??
     (getString(update, 'sessionUpdate') === 'tool_call'
@@ -1418,6 +1453,9 @@ function normalizeToolUpdate(
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
+    ...(explicitTitle && typeof titleIsMachine === 'boolean'
+      ? { titleIsMachine }
+      : {}),
     ...(toolName ? { toolName } : {}),
     ...(toolKind ? { toolKind } : {}),
     ...(content !== undefined ? { content } : {}),

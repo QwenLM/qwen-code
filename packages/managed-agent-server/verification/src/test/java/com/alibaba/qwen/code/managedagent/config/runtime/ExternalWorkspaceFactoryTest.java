@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalRuntimeProviderFactory;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,33 @@ class ExternalWorkspaceFactoryTest {
         var error = assertThrows(IllegalStateException.class, () -> EmbeddedRuntimeBroker
                 .provisioner(broker(com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE), new HttpRuntimeTransport(), RuntimeProviderDependencies.NONE));
         assertTrue(error.getMessage().contains("Managed Session Store"), error.getMessage());
+    }
+
+    @Test
+    void externalExtensionExecutionRequiresAnAbsoluteCacheDirectory() {
+        var properties = broker("external-workspace");
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getHarness().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+
+        var factory = new ExternalRuntimeProviderFactory();
+        for (String cache : java.util.List.of("", "relative/cache", "/cache\0invalid")) {
+            properties.getManagedExtensions().setCacheDirectory(cache);
+            assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+            assertTrue(assertThrows(IllegalStateException.class, () -> factory.validate(properties))
+                    .getMessage().contains("absolute cache directory"));
+        }
+        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+        assertTrue(properties.isExternalWorkspaceExecutionConfigured());
+        try (var provisioner = factory.create(properties, new HttpRuntimeTransport(), EMPTY)) {
+            assertEquals("external-workspace", provisioner.kind());
+        }
     }
 
     @Test

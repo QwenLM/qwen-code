@@ -12,9 +12,11 @@ import {
   mkdirSync,
   rmSync,
 } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 
@@ -673,6 +675,31 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).toBe('Outside the TUI build/test closure');
   });
 
+  it('selects no TUI lane for a Harness change or its dependency sync', async () => {
+    for (const files of [
+      [{ filename: 'packages/qwen/src/main.ts' }],
+      [
+        { filename: 'packages/harness/core/package.json' },
+        { filename: 'pnpm-lock.yaml' },
+        { filename: '.pnpmfile.mjs' },
+      ],
+    ]) {
+      const { outputs } = await impact(files);
+      expect(outputs.component).toBe('false');
+      expect(outputs.full).toBe('false');
+      expect(outputs.reason).toBe('Outside the TUI build/test closure');
+    }
+    const { outputs } = await impact([
+      { filename: 'packages/harness/core/package.json' },
+      { filename: 'pnpm-lock.yaml' },
+      { filename: 'packages/cli/src/index.ts' },
+    ]);
+    expect(outputs.full).toBe('true');
+    expect((await impact([{ filename: 'pnpm-lock.yaml' }])).outputs.full).toBe(
+      'true',
+    );
+  });
+
   // Parse by value, not by literal spelling: a trailing comment or an
   // `!integrations/...` negation is lint-legal and must still be reconciled.
   const excludedTrees = (yamlText) =>
@@ -936,7 +963,7 @@ describe('TUI product evidence', () => {
   });
 
   it('budgets cold setup and all three serial product acceptance legs', () => {
-    expect(workflow.jobs.parity['timeout-minutes']).toBe(45);
+    expect(workflow.jobs.parity['timeout-minutes']).toBe(60);
   });
 
   it('treats unhandled errors as acceptance failures on every runner', () => {
@@ -1042,10 +1069,15 @@ describe('e2e workflow', () => {
       e2eRunScript.match(/--exclude '\*\*\/qwen-serve-routes\.test\.ts'/g),
     ).toHaveLength(1);
     expect(
+      e2eRunScript.match(
+        /--exclude '\*\*\/cli\/qwen-serve-liveness-grace\.test\.ts'/g,
+      ),
+    ).toHaveLength(1);
+    expect(
       e2eRunScript.match(/--exclude '\*\*\/sdk-typescript\/\*\*'/g),
     ).toHaveLength(1);
     expect(e2eRunScript).toContain(
-      'run_vitest sdk-typescript cli/qwen-serve-routes.test.ts --poolOptions.forks.maxForks=1',
+      'run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1',
     );
     expect(e2eRunScript).not.toContain('--poolOptions.forks.singleFork');
     // The arrangement is load-bearing: the batch must run first and the
@@ -1054,13 +1086,16 @@ describe('e2e workflow', () => {
     // the pattern tolerates formatting-only rewrites (continuations, comment
     // lines, trailing spaces) so a benign edit cannot turn CI red.
     expect(e2eRunScript).toMatch(
-      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest sdk-typescript cli\/qwen-serve-routes\.test\.ts --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
+      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest sdk-typescript cli\/qwen-serve-routes\.test\.ts cli\/qwen-serve-liveness-grace\.test\.ts --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
     );
     // Text pins never touch the tree: renaming the file or directory these
     // filters name silently returns the suites to the three-fork batch.
     expect(existsSync('integration-tests/cli/qwen-serve-routes.test.ts')).toBe(
       true,
     );
+    expect(
+      existsSync('integration-tests/cli/qwen-serve-liveness-grace.test.ts'),
+    ).toBe(true);
     expect(existsSync('integration-tests/sdk-typescript')).toBe(true);
     expect(existsSync('integration-tests/channel-plugin.test.ts')).toBe(true);
     expect(
@@ -1319,10 +1354,97 @@ describe('e2e workflow', () => {
       // bimodal, so a short probe of the default cannot veto the override
       // (#16214 recurrence on hz4-2, run 41743539611). Pin its absence.
       expect(aptProbeScript).not.toContain('slow_default');
+      // The probe must bypass host proxy env vars because `docker build`
+      // containers do not inherit them; measuring deb.debian.org through a
+      // host egress proxy hides direct-path throttling inside the build.
+      expect(aptProbeScript).toMatch(/reply="\$\(curl[^\n]*--noproxy '\*'/);
       // The measurements have to reach the log, or the next slow build is
       // another manual investigation.
       expect(aptProbeScript).toContain('apt probe:');
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'bypasses host proxy env vars when probing apt mirrors',
+      async () => {
+        const execFileAsync = promisify(execFile);
+        let targetHits = 0;
+        let proxyHits = 0;
+        const payload = Buffer.alloc(4096, 0x61);
+        const listen = (server) =>
+          new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+          });
+        const close = (server) => {
+          if (!server.listening) {
+            return Promise.resolve();
+          }
+          return new Promise((resolve) => {
+            server.closeAllConnections?.();
+            server.close(() => resolve());
+          });
+        };
+
+        const targetServer = createServer((req, res) => {
+          if (
+            req.url === '/debian/dists/bookworm/main/binary-arm64/Packages.gz'
+          ) {
+            targetHits += 1;
+            res.writeHead(206, {
+              'Content-Length': String(payload.length),
+              Connection: 'close',
+            });
+            res.end(payload);
+            return;
+          }
+          res.writeHead(404, { Connection: 'close' });
+          res.end();
+        });
+        const proxyServer = createServer((_req, res) => {
+          proxyHits += 1;
+          res.writeHead(206, {
+            'Content-Length': String(payload.length),
+            Connection: 'close',
+          });
+          res.end(payload);
+        });
+
+        try {
+          const [targetPort, proxyPort] = await Promise.all([
+            listen(targetServer),
+            listen(proxyServer),
+          ]);
+          const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+          const { stdout } = await execFileAsync(
+            'bash',
+            [
+              '-ec',
+              'source .github/scripts/apt-mirror-probe.sh; apt_mirror_probe_rate "$1"',
+              '_',
+              `127.0.0.1:${targetPort}`,
+            ],
+            {
+              env: {
+                ...process.env,
+                HTTP_PROXY: proxyUrl,
+                http_proxy: proxyUrl,
+                ALL_PROXY: proxyUrl,
+                all_proxy: proxyUrl,
+                NO_PROXY: 'example.invalid',
+                no_proxy: 'example.invalid',
+              },
+              encoding: 'utf8',
+              timeout: 15_000,
+            },
+          );
+          expect(Number(stdout.trim())).toBeGreaterThan(0);
+          expect(targetHits).toBe(1);
+          expect(proxyHits).toBe(0);
+        } finally {
+          await Promise.all([close(targetServer), close(proxyServer)]);
+        }
+      },
+    );
 
     it('keeps one bounded retry without pruning the shared daemon', () => {
       expect(e2eRunScript.match(/build_image/g)).toHaveLength(3);
@@ -1631,7 +1753,11 @@ describe('e2e workflow', () => {
       const poolJobs = Object.entries(yml.jobs).filter(([, job]) =>
         String(job['runs-on'] ?? '').includes('ecs-qwen'),
       );
-      expect(poolJobs.map(([id]) => id)).toEqual(['build', 'e2e-test-linux']);
+      expect(poolJobs.map(([id]) => id)).toEqual([
+        'build',
+        'e2e-test-linux',
+        'e2e-interactive-opentui',
+      ]);
       // Keep the build aligned with the leg, and pin the workspace fallback
       // chains below so editing both copies cannot silently remove them.
       const pinnedHeal = yml.jobs['e2e-test-linux'].steps.find(
@@ -2079,7 +2205,7 @@ describe('installed npm acceptance workflow', () => {
     expect(workflow.jobs.changes.if).toBeUndefined();
   });
   it('keeps installed setup independent of the original source parity budget', () => {
-    expect(workflow.jobs.parity['timeout-minutes']).toBe(45);
+    expect(workflow.jobs.parity['timeout-minutes']).toBe(60);
     expect(job['timeout-minutes']).toBe(60);
     expect(
       job.steps.some((step) => step.uses?.startsWith('oven-sh/setup-bun')),

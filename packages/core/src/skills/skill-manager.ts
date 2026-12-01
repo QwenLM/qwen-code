@@ -33,6 +33,10 @@ import type { Config } from '../config/config.js';
 import { parsePriorityField, validateConfig } from './skill-load.js';
 import { validateSymlinkTarget } from './symlinkScope.js';
 import {
+  getTurnSkillActivation,
+  getTurnSkillSnapshot,
+} from './turn-skill-snapshot.js';
+import {
   SkillActivationRegistry,
   splitConditionalSkills,
 } from './skill-activation.js';
@@ -48,10 +52,12 @@ import {
 import {
   HookEventName,
   HookType,
+  isNonBlankHookCommand,
   type HookDefinition,
   type CommandHookConfig,
   type HttpHookConfig,
 } from '../hooks/types.js';
+import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -431,6 +437,14 @@ export class SkillManager {
     debugLogger.debug(
       `Loading skill for runtime: ${name}${level ? ` at level: ${level}` : ''}`,
     );
+    const snapshot = getTurnSkillSnapshot();
+    if (snapshot) {
+      const pinned = snapshot.skills.find((skill) => skill.name === name);
+      if (pinned) return !level || pinned.level === level ? pinned : null;
+      return !level || level === 'bundled'
+        ? this.loadSkill(name, 'bundled')
+        : null;
+    }
     const skill = await this.loadSkill(name, level);
     if (!skill) {
       debugLogger.debug(`Skill not found for runtime: ${name}`);
@@ -584,9 +598,13 @@ export class SkillManager {
    * become eligible only after a tool invocation touches a file matching
    * their `paths:` globs.
    */
-  isSkillActive(skill: SkillConfig): boolean {
+  isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
     if (!skill.paths || skill.paths.length === 0) return true;
-    return this.activationRegistry?.isActivated(skill.name) ?? false;
+    const registry =
+      (!liveOnly &&
+        getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
+      this.activationRegistry;
+    return registry?.isActivated(skill.name) ?? false;
   }
 
   /**
@@ -618,7 +636,11 @@ export class SkillManager {
   async matchAndActivateByPaths(
     filePaths: readonly string[],
   ): Promise<string[]> {
-    const registry = this.activationRegistry;
+    const turnRegistry = getTurnSkillActivation(
+      this.config.getProjectRoot(),
+      this,
+    );
+    const registry = turnRegistry ?? this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
@@ -626,7 +648,7 @@ export class SkillManager {
         newlyAcrossPaths.add(name);
       }
     }
-    if (newlyAcrossPaths.size > 0) {
+    if (!turnRegistry && newlyAcrossPaths.size > 0) {
       await this.notifyChangeListeners();
     }
     return Array.from(newlyAcrossPaths);
@@ -936,9 +958,23 @@ export class SkillManager {
       const hookType = hook['type'] as string;
 
       if (hookType === 'command') {
+        if (hasInvalidCommandHookArgs(hook)) {
+          debugLogger.warn(
+            'Command hook "args" must be a list of strings, skipping',
+          );
+          continue;
+        }
+        const command = hook['command'];
+        if (hook['args'] !== undefined && !isNonBlankHookCommand(command)) {
+          debugLogger.warn(
+            'Exec-form hook requires a non-empty string "command", skipping',
+          );
+          continue;
+        }
         const commandHook: CommandHookConfig = {
           type: HookType.Command,
-          command: hook['command'] as string,
+          command: command as string,
+          ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
