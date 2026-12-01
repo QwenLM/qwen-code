@@ -75,16 +75,17 @@ context, mcp, hooks, settings`）；拒绝是运行时策略门，不是编译�
 ### TS 运行时与契约
 
 - `ManagedExtensionPreparedPackage` 与 `ManagedExtensionPackageView` 增加可选
-  `degradedComponents?: readonly ('mcp' | 'hooks')[]`。为空时省略该字段；存在时
-  按规范顺序 `['mcp', 'hooks']` 依存在性过滤，无重复。
+  `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`。为空时省略该字段；
+  非空时按 `['agents', 'mcp', 'hooks']` 的规范顺序列出，无重复。
 - `prepare()` 删除整包 throw。`preparedView()` 按包推导该字段：无 `stage` 时，
   `contributions.mcpServers` 非空的包降级 `mcp`，`contributions.hooks` 非空的包
   降级 `hooks`。持久化 receipt 保留完整编译产物不变，因此 exact re-prepare 的
   逐包比对（`Prepared extension package drifted.`）与 catalog 比对保持绿；推导
   是 `stage` 存在性 + contributions 的纯函数，重启与 re-prepare 复现完全相同的
-  视图。
-- bundle parser 接受 `degradedComponents` 作为包视图可选键，校验取值（`{mcp,
-hooks}` 内无重复成员），并归一化为规范顺序。
+  视图。[外部 Workspace 扩展 Worker](2026-11-22-external-workspace-extension-execution.zh-CN.md)
+  在包声明了 agent、且 Worker 未启用 agent 执行时，还会上报 `agents`。
+- bundle parser 接受 `degradedComponents` 作为包视图可选键，校验取值（`{agents,
+mcp, hooks}` 内无重复成员），并归一化为规范顺序。
 - harness `prepare()` 把该字段从每个 prepared 包拷贝进发布的 bundle 包视图。
 - 工具 profile 准入门判断的是实际将被服务的内容：无 `stage` 时，两个 prepare
   调用点（新鲜与 exact re-prepare）都校验去掉惰性 `mcpServers`/`hooks` 后的
@@ -99,13 +100,13 @@ hooks}` 内无重复成员），并归一化为规范顺序。
   `degradedComponents` 对象：以 `extensionId` 为键、包的降级列表为值，仅从
   **active** bundle 读取。至少一个 active 包降级时该字段才出现。`extensions` 与
   `requestedExtensions` 保持裸 pin 形状；现有消费方不受破坏。
-- 新读取点按仓库风格防御式校验并与 TS parser 对齐：字段必须是 `{mcp, hooks}`
+- 新读取点按仓库风格防御式校验并与 TS parser 对齐：字段必须是 `{agents, mcp, hooks}`
   内无重复字符串的数组（显式 `null` 判 corrupt，与 parser 一致），上报列表归一
-  为规范顺序 `['mcp', 'hooks']`，使 API 边界无论提交顺序如何都确定；畸形已提交
+  为规范顺序 `['agents', 'mcp', 'hooks']`，使 API 边界无论提交顺序如何都确定；畸形已提交
   bundle 判 `corrupt()`。
 - 已发布 OpenAPI 契约声明该字段：`ManagedExtensionManagementSnapshot` 增加可选
-  `degradedComponents` 对象（`maxProperties: 32`，值为 `mcp`/`hooks` 数组、
-  `maxItems: 2`、`uniqueItems: true`），使该 schema 的 `additionalProperties:
+  `degradedComponents` 对象（`maxProperties: 32`，值为 `agents`/`mcp`/`hooks` 数组、
+  `maxItems: 3`、`uniqueItems: true`），使该 schema 的 `additionalProperties:
 false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持诚实。WebShell
   类型从仓库根重新生成
   （`npm run generate:managed-agent-api --workspace=packages/web-shell`），并新增
@@ -120,9 +121,10 @@ false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持�
 
 ## 设计决策与理由
 
-- **D1 — 视图期推导，不进 receipt。** 把降级存进 receipt 会分裂 receipt 格式与
-  漂移比对；从 `stage` 存在性 + 未改动的 contributions 推导，使三条路径（新鲜
-  prepare、exact re-prepare、重启加载）产出同一视图，receipt 格式零变更。
+- **D1 — 从运行时能力推导视图。** 运行时根据原始 contributions 和执行 profile
+  支持的能力推导降级项。
+  `stage` 决定 hooks 和 MCP 能否运行，profile 决定 agents 能否发布。首次 prepare、
+  exact re-prepare 和重启加载共用同一视图与 receipt 格式。
 - **D2 — 按包可选字段、规范顺序、为空省略。** 加法且向后兼容：旧运行时不发射，
   新 parser 接受缺省，Java bundle 读取方本就容忍条目额外字段。规范顺序使
   `JSON.stringify` 比对确定。
@@ -145,19 +147,18 @@ false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持�
 
 - bundle inline 容量 64 KiB
   （`managedSessionInlineResourceBytes('managed-extension-config-bundle')`）。
-  实测各形状（32 包全部降级 `["mcp","hooks"]`、96 条 MCP 选择、16 条 base
+  实测各形状（32 包全部降级 `["agents","mcp","hooks"]`、96 条 MCP 选择、16 条 base
   pin、最宽身份）：不含 `settingsRevision` 且带 32 条 effective pin 时
-  65107 字节 ≤ 65536（余量 429 字节）；全选项合成最坏情况再给每个包 pin 加
-  `settingsRevision`，达 66259 字节 > 65536——发布期容量守卫对该角落 fail-closed
+  65395 字节 ≤ 65536（余量 141 字节）；全选项合成最坏情况再给每个包 pin 加
+  `settingsRevision`，达 66547 字节 > 65536——发布期容量守卫对该角落 fail-closed
   拒绝，属既有机制（同形状不含降级时为 65075 字节，在上限内）。content-only
-  可达最坏情况的 effective MCP 列表恒为空，实测 57812 字节，在上限内。两个
-  边界均由字节测试钉住；#17424 接线落地前须重测。
+  可达最坏情况的 effective MCP 列表恒为空，实测 58100 字节，在上限内。这些形状均由字节测试覆盖。
 - prepare 结果 8 MiB 上限不受影响。
 - `ManagedExtensionProtocol` 中 prepare 操作（请求方向）的闭键集不变。
 
 ## 风险
 
-- 字节预算：不含 `settingsRevision` 的 worst case 余量薄（429 字节）；全选项
+- 字节预算：不含 `settingsRevision` 的 worst case 余量薄（141 字节）；全选项
   合成最坏情况（每个包 pin 带 `settingsRevision`）超出 inline 上限，由发布期
   容量守卫 fail-closed 拒绝；content-only 可达形状在上限内。未来任何 bundle
   新字段必须重跑字节边界测试。
@@ -173,7 +174,8 @@ false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持�
 
 - 单元（TS）：core parser 接受/校验/归一化（非法值表以不展开的数组行传参）、
   字节预算测试与全选项/可达字节边界测试；运行时测试覆盖降级推导、混合包成功、
-  惰性 catalogs、exact re-prepare 与重启确定性、带 `stage` 时无降级、
+  惰性 catalogs、exact re-prepare 与重启确定性、staged Worker 加载 hooks 和 MCP、
+  profile 无法发布 agents 时报告降级、
   `hosted-workspace-mcp/1` 准入前验收用例（移除准入视图必须抛 profile 错误）、
   staged 运行时门禁保持严格；harness 测试验证发布 bundle 携带该字段；
   harness 级集成测试用无 stage 运行时在首个 Hosted 回合通过 skill 工具加载
@@ -200,7 +202,7 @@ false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持�
    `drain`/`install`），hooks/MCP 保持惰性：catalogs 为空、`install` no-op、
    无进程 spawn。生产 content-only 接线必须保持该不变量（#17424）。
 3. exact re-prepare 与重启恢复返回完全相同的视图；漂移校验保持绿。
-4. 带 `stage` 时不发射 `degradedComponents`，行为不变。
+4. 带 `stage` 时正常加载 hooks 和 MCP。外部扩展 Worker 无法发布的 agents 仍上报为降级。
 5. 扩展 API snapshot 对 active 降级配置展示 `degradedComponents` map，其余情况
    省略；pin 数组形状不变。
 6. 字节测试钉住文档化形状：不含 `settingsRevision` 的 worst case ≤ 64 KiB，
