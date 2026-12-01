@@ -739,6 +739,28 @@ describe('git-sourced lint lanes', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'enrols the sourced docker-build-network helper in the shellcheck lane via its shebang',
+    async (ctx) => {
+      const linters = await getLintersOrSkip(ctx);
+      const helperPath = '.github/scripts/docker-build-network.sh';
+      const helperSrc = readFileSync(helperPath, 'utf8');
+      const { root, repo, bin } = setup({ [helperPath]: helperSrc });
+      try {
+        const shellcheckLog = path.join(root, 'shellcheck.log');
+        stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+        const result = runLane(linters.shellcheck.run, { repo, bin });
+        expect(result.status).toBe(0);
+        expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
+          '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+            ` --severity=style --format=gcc --color=never ${helperPath}`,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('appends the pip --user bin dir after the inherited PATH', async () => {
     const { getLinterPath } = await import('../lint.js');
     const env = { HOME: '/home/runner', PATH: '/usr/bin:/bin' };

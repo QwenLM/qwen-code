@@ -3001,6 +3001,20 @@ describe('release workflow', () => {
     ).toBeGreaterThan(applyIndex);
   });
 
+  it('forwards runner npm mirror and proxy settings before the sandbox build', () => {
+    expect(dockerIntegrationScript).toMatch(
+      /^source .*docker-build-network\.sh"$/m,
+    );
+    const aptIndex = dockerIntegrationScript.indexOf('apply_apt_mirror');
+    const netIndex = dockerIntegrationScript.indexOf(
+      'apply_docker_build_network',
+    );
+    const buildIndex = dockerIntegrationScript.indexOf('npm run build:sandbox');
+    expect(aptIndex).toBeGreaterThan(-1);
+    expect(netIndex).toBeGreaterThan(aptIndex);
+    expect(buildIndex).toBeGreaterThan(netIndex);
+  });
+
   it('prunes BuildKit cache and gates the docker data root before the build and the vitest phase', () => {
     // #13479: run 37374675168 passed the job-start disk floor gate and the
     // runner still died on ENOSPC 24 minutes into the docker test step. The
@@ -3105,6 +3119,7 @@ describe('release workflow', () => {
     aptDefaultRate,
     aptAliyunRate,
     aptTunaRate,
+    extraEnv = {},
   } = {}) => {
     const directory = mkdtempSync(
       join(tmpdir(), 'release-docker-integration-'),
@@ -3273,14 +3288,25 @@ esac`,
         CURL_ALIYUN_RATE: String(aptAliyunRate ?? 5000000),
         CURL_TUNA_RATE: String(aptTunaRate ?? 0),
       };
-      // The floor knobs come from the test, never the ambient environment:
-      // the suite's verdict must not depend on the env of whoever runs it.
+      // The floor and network knobs come from the test, never the ambient
+      // environment: the suite's verdict must not depend on the env of whoever
+      // runs it (for example a self-hosted ECS runner with proxy/mirror vars).
       delete env.DISK_FLOOR_MIN_FREE_KB;
       delete env.DISK_FLOOR_MIN_FREE_INODES;
       delete env.DISK_FLOOR_DOCKER_MIN_FREE_KB;
       delete env.DISK_FLOOR_DOCKER_MIN_FREE_INODES;
       delete env.DISK_FLOOR_DOCKER_POST_MIN_FREE_KB;
       delete env.POST_GATE_EXIT;
+      delete env.NPM_CONFIG_REGISTRY;
+      delete env.npm_config_registry;
+      delete env.COREPACK_NPM_REGISTRY;
+      delete env.HTTP_PROXY;
+      delete env.http_proxy;
+      delete env.HTTPS_PROXY;
+      delete env.https_proxy;
+      delete env.NO_PROXY;
+      delete env.no_proxy;
+      Object.assign(env, extraEnv);
       if (ambientDiskFloorKb !== undefined) {
         env.DISK_FLOOR_MIN_FREE_KB = ambientDiskFloorKb;
       }
@@ -3354,6 +3380,112 @@ esac`,
       expect(result.status).toBe(0);
       expect(calls).not.toContain('--build-arg APT_MIRROR=');
       expect(calls).toContain('--label org.qwen-code.ci.sandbox=true');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards domestic npm mirror and non-loopback proxy into sandbox build args',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptMirror: 'mirrors.cloud.aliyuncs.com',
+        extraEnv: {
+          npm_config_registry: 'https://registry.npmmirror.com',
+          COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          http_proxy: 'http://127.0.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+          https_proxy: 'http://127.0.0.1:7890',
+          NO_PROXY: 'localhost,127.0.0.1,::1',
+          no_proxy: 'localhost,127.0.0.1,*.aliyuncs.com',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toBeDefined();
+      expect(buildLine).toContain('--label org.qwen-code.ci.sandbox=true');
+      expect(buildLine).toContain(
+        '--build-arg APT_MIRROR=mirrors.cloud.aliyuncs.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg HTTP_PROXY=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg http_proxy=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg HTTPS_PROXY=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg https_proxy=http://172.17.0.1:7890',
+      );
+      const expectedNoProxy =
+        'localhost,127.0.0.1,::1,.aliyuncs.com,mirrors.cloud.aliyuncs.com,registry.npmmirror.com,.npmmirror.com';
+      expect(buildLine).toContain(`--build-arg NO_PROXY=${expectedNoProxy}`);
+      expect(buildLine).toContain(`--build-arg no_proxy=${expectedNoProxy}`);
+      expect(buildLine).not.toContain('127.0.0.1:7890');
+      expect(buildLine).not.toContain('*');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'adds probe-selected apt mirror to NO_PROXY when forwarding host proxy',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        extraEnv: {
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toContain('--build-arg APT_MIRROR=mirrors.aliyun.com');
+      expect(buildLine).toContain(
+        '--build-arg NO_PROXY=localhost,127.0.0.1,::1,mirrors.aliyun.com',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'skips default registry, loopback proxies, and credentialed/unsafe URLs',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptDefaultRate: 10000,
+        aptAliyunRate: 20000,
+        aptTunaRate: 15000,
+        extraEnv: {
+          npm_config_registry: 'https://registry.npmjs.org/',
+          COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com;id',
+          HTTP_PROXY: 'http://user:s3cr3t@172.17.0.1:7890',
+          http_proxy: 'http://127.0.0.1:7890',
+          HTTPS_PROXY: 'http://localhost:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).not.toContain('NPM_CONFIG_REGISTRY');
+      expect(buildLine).not.toContain('COREPACK_NPM_REGISTRY');
+      expect(buildLine).not.toContain('HTTP_PROXY');
+      expect(buildLine).not.toContain('HTTPS_PROXY');
+      expect(buildLine).not.toContain('NO_PROXY');
+      expect(`${result.stdout}${result.stderr}${calls}`).not.toContain(
+        's3cr3t',
+      );
+      expect(result.stdout).toContain('skipped host proxy');
     },
   );
 

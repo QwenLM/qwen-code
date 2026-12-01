@@ -36,14 +36,40 @@ ENV PATH=$PATH:/usr/local/share/npm-global/bin
 COPY . /home/node/app
 WORKDIR /home/node/app
 
+# Optional build-time npm/corepack registry mirrors. Empty keeps the repo .npmrc
+# default (https://registry.npmjs.org); declared as ARG (never ENV) so mirrors
+# cannot leak into the published runtime image.
+ARG NPM_CONFIG_REGISTRY=
+ARG COREPACK_NPM_REGISTRY=
+
 # Install dependencies, build workspaces, bundle into a single distributable, and pack.
 # QWEN_SKIP_PREPARE=1 stops the install's prepare script from building and bundling —
 # the explicit build and bundle steps below already do that.
-RUN QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only \
-  && npm run build \
-  && npm run bundle \
-  && npm run prepare:package \
-  && cd dist && npm pack
+# pnpm 11 gives project .npmrc precedence over NPM_CONFIG_REGISTRY, so a mirror
+# override must be passed via --config.registry. If a configured mirror fails
+# (for example due to sync lag on a newly published package), fall back to the
+# default registry (which still inherits any build-time HTTP(S)_PROXY).
+RUN set -e; \
+  if [ -n "${NPM_CONFIG_REGISTRY}" ]; then \
+    if ! QWEN_SKIP_PREPARE=1 corepack pnpm --config.registry="${NPM_CONFIG_REGISTRY}" install --frozen-lockfile --reporter=append-only; then \
+      echo "Warning: pnpm install via configured registry mirror failed; falling back to default registry" >&2; \
+      env -u NPM_CONFIG_REGISTRY -u npm_config_registry -u COREPACK_NPM_REGISTRY \
+        QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only; \
+    fi; \
+  elif [ -n "${COREPACK_NPM_REGISTRY}" ]; then \
+    if ! QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only; then \
+      echo "Warning: pnpm install via configured corepack mirror failed; falling back to default registry" >&2; \
+      env -u COREPACK_NPM_REGISTRY \
+        QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only; \
+    fi; \
+  else \
+    QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only; \
+  fi; \
+  npm run build; \
+  npm run bundle; \
+  npm run prepare:package; \
+  cd dist; \
+  npm pack
 
 # Runtime stage
 # Digest-pinned for the same reason as the builder stage above.
@@ -95,10 +121,23 @@ ENV PATH=$PATH:/usr/local/share/npm-global/bin
 # Copy bundled package from builder stage
 COPY --from=builder /home/node/app/dist/*.tgz /tmp/
 
+# Same build-time-only registry override as the builder stage: a stage cannot
+# inherit an ARG declared before its own FROM.
+ARG NPM_CONFIG_REGISTRY=
+
 # Install built packages globally
-RUN npm install -g /tmp/*.tgz \
-  && npm cache clean --force \
-  && rm -rf /tmp/*.tgz
+RUN set -e; \
+  if [ -n "${NPM_CONFIG_REGISTRY}" ]; then \
+    if ! npm install -g --registry="${NPM_CONFIG_REGISTRY}" /tmp/*.tgz; then \
+      echo "Warning: npm install -g via configured registry mirror failed; falling back to default registry" >&2; \
+      env -u NPM_CONFIG_REGISTRY -u npm_config_registry \
+        npm install -g --registry=https://registry.npmjs.org /tmp/*.tgz; \
+    fi; \
+  else \
+    npm install -g /tmp/*.tgz; \
+  fi; \
+  npm cache clean --force; \
+  rm -rf /tmp/*.tgz
 
 # Default entrypoint when none specified
 CMD ["qwen"]
