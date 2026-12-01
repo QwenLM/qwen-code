@@ -415,7 +415,6 @@ type ChatEditorTestProps = {
   onInputTextChange?: (text: string) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onStartNewSessionSuggestion?: () => void;
-  onSkillsOpenChange?: (open: boolean) => void;
   addMenuScopeKey?: string;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
@@ -39913,7 +39912,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persistIfUnset: true },
+      { persist: true },
     );
   });
 
@@ -39938,7 +39937,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persistIfUnset: !standalone },
+        { persist: !standalone },
       );
     },
   );
@@ -40061,7 +40060,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persistIfUnset: true },
+        { persist: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -40181,7 +40180,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persistIfUnset: true },
+          { persist: true },
         );
       }
     },

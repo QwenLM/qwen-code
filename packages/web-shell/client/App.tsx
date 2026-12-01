@@ -25036,8 +25036,7 @@ export function App({
       }
       return sessionActions
         .setReasoningEffort(value, {
-          persistIfUnset:
-            connectionRef.current.sessionContext?.kind !== 'standalone',
+          persist: connectionRef.current.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
