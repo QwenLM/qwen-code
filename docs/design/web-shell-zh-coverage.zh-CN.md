@@ -66,6 +66,10 @@ RTL 支持在本变更评审期间经 #17437 合入 main）。审计发现仍有
   智能体标签、`Juust Relax` 小游戏品牌。目录本就保留这些词（如
   `daemon.title` = "Daemon 状态"、`workspaceHooks.loading` = "正在加载
   hooks…"）。
+- **语言中立字形与 `mermaid` 品牌**：`mermaid.label` 是图表库名；
+  `mermaid.viewCode` / `viewDiagram` / `zoomIn` / `zoomOut` / `zoomReset`
+  是纯符号按钮字形（`</>`、`⊞`、`+`、`−`、`↺`），没有可翻译的词。同命名
+  空间下的散文键（`mermaid.rendering`、`mermaid.errorLabel`）已翻译。
 - **模块内术语惯例**：`worktree`（`gitWorktrees.*`）、`tokens`
   （`daemon.usage.*`）、`MCP servers` / `Skills`（`extensions.manage.*`）、
   `Agent` / `Runtime`（`collab.*`）、`MCP server`（`managed.install.*`，如

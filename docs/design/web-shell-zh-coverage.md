@@ -79,6 +79,12 @@ Independent copy tables (`StandaloneAuth`, `RootErrorFallback`,
   `Juust Relax` minigame brand. The catalogs already keep these terms
   (e.g. `daemon.title` = "Daemon 状态", `workspaceHooks.loading` = "正在加载
   hooks…").
+- **Language-neutral glyphs and the `mermaid` brand**: `mermaid.label` is
+  the diagram library's name, and `mermaid.viewCode` / `viewDiagram` /
+  `zoomIn` / `zoomOut` / `zoomReset` are symbol-only button glyphs (`</>`,
+  `⊞`, `+`, `−`, `↺`) that carry no words to translate. The prose keys in
+  the same namespace (`mermaid.rendering`, `mermaid.errorLabel`) are
+  translated.
 - **Module-local term conventions**: `worktree` (`gitWorktrees.*`), `tokens`
   (`daemon.usage.*`), `MCP servers` / `Skills` (`extensions.manage.*`),
   `Agent` / `Runtime` (`collab.*`), `MCP server` (`managed.install.*`, e.g.
