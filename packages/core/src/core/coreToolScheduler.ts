@@ -95,6 +95,7 @@ import { ToolConfirmationOutcome, Kind } from '../tools/tools.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
 import {
+  FinalizedToolApiTiming,
   getToolDurationAttribution,
   getToolApiDurationOverlap,
   PermissionNotificationTiming,
@@ -8799,6 +8800,12 @@ export class CoreToolScheduler {
           ({ request }) =>
             this.toolApiTimings.get(request.callId)?.ranges ?? [],
         );
+        const pendingNotifications = completedCalls.flatMap(({ request }) => {
+          const notification = this.toolApiTimings.get(
+            request.callId,
+          )?.notification;
+          return notification?.pending ? [notification] : [];
+        });
         for (const call of completedCalls) {
           const provenance =
             call.response.responseParts
@@ -8874,12 +8881,23 @@ export class CoreToolScheduler {
                 countedRanges,
               );
               if (overlap !== undefined) event.duration_overlap_ms = overlap;
-              apiTiming?.notification?.finishTool(
-                event.function_name,
-                callRange,
-                countedRanges,
-                overlap,
-              );
+              if (pendingNotifications.length > 0) {
+                // Share the call's interval union across late notifications.
+                const finalized = new FinalizedToolApiTiming(
+                  event.function_name,
+                  callRange,
+                  countedRanges,
+                  overlap,
+                );
+                for (const notification of pendingNotifications) {
+                  notification.trackTool(
+                    finalized,
+                    notification === apiTiming?.notification
+                      ? undefined
+                      : queuedUntil,
+                  );
+                }
+              }
             }
             logToolCall(this.config, event);
             this.toolTimingSink?.(event, apiRanges);

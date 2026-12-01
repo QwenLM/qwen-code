@@ -27,6 +27,11 @@ interface ToolApiTiming {
 
 const toolApiTiming = new AsyncLocalStorage<ToolApiTiming>();
 
+export function getToolApiOwnerPromptId(sessionId: string): string | undefined {
+  const timing = toolApiTiming.getStore();
+  return timing?.sessionId === sessionId ? timing.owner.prompt_id : undefined;
+}
+
 export async function runWithToolApiTiming<T>(
   sessionId: string,
   ranges: ToolTimeRange[],
@@ -40,6 +45,7 @@ export async function runWithToolApiTiming<T>(
   } finally {
     // Detached async resources can keep the timing scope alive after the call.
     timing.ranges = undefined;
+    notification?.close();
   }
 }
 
@@ -71,21 +77,59 @@ export function recordPromptHookTiming(
   return timing.notification?.recordRange(range, timing.owner);
 }
 
-export interface ToolApiOverlapAdjustment {
+export interface ToolApiOverlapDelta {
   functionName: string;
-  promptId: string;
-  callId: string;
   overlapMs: number;
   attributedDeltaMs: number;
 }
 
+export interface ToolApiOverlapAdjustment extends ToolApiOverlapDelta {
+  promptId: string;
+  callId: string;
+  additional?: ToolApiOverlapDelta[];
+}
+
+export class FinalizedToolApiTiming {
+  private readonly ranges: ToolTimeRange[];
+
+  constructor(
+    private readonly name: string,
+    private readonly call: ToolTimeRange,
+    countedRanges: readonly ToolTimeRange[],
+    private overlap: number | undefined,
+  ) {
+    this.ranges = [...countedRanges];
+  }
+
+  recordRange(range: ToolTimeRange): ToolApiOverlapDelta | undefined {
+    const { name, call, ranges, overlap } = this;
+    ranges.push(range);
+    const covered = getToolApiDurationOverlap(name, call, ranges);
+    if (covered === undefined || covered <= (overlap ?? 0)) return undefined;
+    this.overlap = covered;
+    const overlapMs = covered - (overlap ?? 0);
+    return {
+      functionName: name,
+      overlapMs,
+      attributedDeltaMs:
+        overlap === undefined ? call[1] - call[0] - covered : -overlapMs,
+    };
+  }
+}
+
 export class PermissionNotificationTiming {
-  private finished?: {
-    name: string;
-    call: ToolTimeRange;
-    ranges: ToolTimeRange[];
-    overlap: number | undefined;
-  };
+  private tools?: Array<{
+    timing: FinalizedToolApiTiming;
+    queuedUntil?: number;
+  }> = [];
+
+  get pending(): boolean {
+    return this.tools !== undefined;
+  }
+
+  close(): void {
+    this.tools = undefined;
+  }
 
   finishTool(
     name: string,
@@ -93,30 +137,43 @@ export class PermissionNotificationTiming {
     countedRanges: readonly ToolTimeRange[],
     overlap: number | undefined,
   ): void {
-    this.finished = { name, call, ranges: [...countedRanges], overlap };
+    if (this.tools) {
+      const timing = new FinalizedToolApiTiming(
+        name,
+        call,
+        countedRanges,
+        overlap,
+      );
+      this.tools = [{ timing }];
+    }
+  }
+
+  trackTool(timing: FinalizedToolApiTiming, queuedUntil?: number): void {
+    if (queuedUntil === undefined) this.tools?.unshift({ timing });
+    else this.tools?.push({ timing, queuedUntil });
   }
 
   recordRange(
     range: ToolTimeRange,
     owner: ToolApiTiming['owner'],
   ): ToolApiOverlapAdjustment | undefined {
-    const finished = this.finished;
-    if (!finished) return undefined;
-    const { name, call, ranges, overlap } = finished;
-    ranges.push(range);
-    const covered = getToolApiDurationOverlap(name, call, ranges);
-    if (covered === undefined || covered <= (overlap ?? 0)) return undefined;
-    finished.overlap = covered;
-    // Carry the correction on the API event so replay never subtracts work
+    const [start, end] = range;
+    const deltas: ToolApiOverlapDelta[] = [];
+    for (const { timing, queuedUntil } of this.tools ?? []) {
+      const clippedEnd = Math.min(end, queuedUntil ?? end);
+      if (clippedEnd <= start) continue;
+      const delta = timing.recordRange([start, clippedEnd]);
+      if (delta) deltas.push(delta);
+    }
+    const [first, ...additional] = deltas;
+    if (!first) return undefined;
+    // Carry corrections on the API event so replay never subtracts work
     // for a notification that did not produce a recorded API result.
-    const overlapMs = covered - (overlap ?? 0);
     return {
-      functionName: name,
+      ...first,
       promptId: owner.prompt_id,
       callId: owner.call_id,
-      overlapMs,
-      attributedDeltaMs:
-        overlap === undefined ? call[1] - call[0] - covered : -overlapMs,
+      ...(additional.length ? { additional } : {}),
     };
   }
 }

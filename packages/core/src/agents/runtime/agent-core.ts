@@ -38,12 +38,14 @@ import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
 import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
+  getAgentLaunchPromptId,
   getCurrentAgentDepth,
   getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from './agent-context.js';
@@ -3267,6 +3269,8 @@ export class AgentCore {
             // restore it. See `runInAgentFrames` for the wiring.
             const inheritedView = getRuntimeContentGenerator();
             const inheritedAgentId = getCurrentAgentId();
+            const sessionId = this.runtimeContext.getSessionId();
+            const launchPromptId = getAgentLaunchPromptId(sessionId);
             // Depth pairs with the id: the continuation must re-enter the
             // frame at this agent's original depth, or the depth guard on a
             // deferred-approved `agent` tool call would see depth 0.
@@ -3318,13 +3322,21 @@ export class AgentCore {
                   // tool body runs. See `runInAgentFrames` for rationale.
                   // Also restore the logical owner agent id when present so
                   // approved tools such as Monitor keep owner routing.
-                  await this.runInAgentFrames(
+                  await runWithAgentLaunchPromptId(
+                    sessionId,
+                    launchPromptId,
                     () =>
-                      waiting.confirmationDetails.onConfirm(outcome, payload),
-                    inheritedView,
-                    inheritedAgentId ?? undefined,
-                    inheritedTeammateIdentity,
-                    inheritedAgentDepth,
+                      this.runInAgentFrames(
+                        () =>
+                          waiting.confirmationDetails.onConfirm(
+                            outcome,
+                            payload,
+                          ),
+                        inheritedView,
+                        inheritedAgentId ?? undefined,
+                        inheritedTeammateIdentity,
+                        inheritedAgentDepth,
+                      ),
                   );
                 },
                 timestamp: Date.now(),

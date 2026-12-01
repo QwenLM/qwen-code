@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { DaemonSessionStatsStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -6,10 +6,21 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
+async function resizePanel(page: Page, resize: Locator, deltaX: number) {
+  const box = (await resize.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + deltaX, y, { steps: 5 });
+  await page.mouse.up();
+}
+
 for (const { width, language, theme } of [
   { width: 1200, language: 'en', theme: 'light' },
   { width: 1200, language: 'zh-CN', theme: 'light' },
   { width: 1200, language: 'en', theme: 'dark' },
+  { width: 1200, language: 'ar', theme: 'light' },
   { width: 390, language: 'en', theme: 'light' },
   { width: 390, language: 'zh-CN', theme: 'light' },
   { width: 390, language: 'zh-CN', theme: 'dark' },
@@ -177,13 +188,42 @@ for (const { width, language, theme } of [
         }),
       );
       const zh = language === 'zh-CN';
+      const ar = language === 'ar';
       await page
         .getByRole('button', {
-          name: zh ? '会话用量与耗时' : 'Session usage and time',
+          name: ar
+            ? 'استخدام الجلسة ووقتها'
+            : zh
+              ? '会话用量与耗时'
+              : 'Session usage and time',
           exact: true,
         })
         .click();
       const panel = page.getByTestId('token-usage-panel');
+      const resize = page.locator(
+        '[role="separator"][aria-orientation="vertical"][aria-valuenow]',
+      );
+      if (ar) {
+        const tools = panel.getByTestId('token-usage-tools');
+        const summary = tools.locator(':scope > summary > span');
+        await expect(tools).toHaveJSProperty('open', false);
+        await expect(summary).toHaveCSS('direction', 'rtl');
+        await expect(summary).toHaveText(
+          'عدد الاستدعاءات 41 · الاستدعاءات غير الناجحة 2',
+        );
+        const initialWidth = Number(await resize.getAttribute('aria-valuenow'));
+        const minWidth = Number(await resize.getAttribute('aria-valuemin'));
+        await resizePanel(page, resize, minWidth - initialWidth);
+        await expect(resize).toHaveAttribute('aria-valuenow', String(minWidth));
+        await expect
+          .poll(() =>
+            summary.evaluate(
+              (element) => element.scrollWidth - element.clientWidth,
+            ),
+          )
+          .toBeLessThanOrEqual(1);
+        return;
+      }
       const hero = panel.getByTestId('token-usage-hero');
       // Include measured external agent and exec time; identify partial coverage.
       await expect(hero).toHaveText(
@@ -687,24 +727,13 @@ for (const { width, language, theme } of [
         );
       expect(await fits()).toBe(true);
       if (width === 1200) {
-        const resize = page.locator(
-          '[role="separator"][aria-orientation="vertical"][aria-valuenow]',
-        );
         const initialWidth = Number(await resize.getAttribute('aria-valuenow'));
         const minWidth = Number(await resize.getAttribute('aria-valuemin'));
         for (const targetWidth of [minWidth, initialWidth]) {
           const currentWidth = Number(
             await resize.getAttribute('aria-valuenow'),
           );
-          const box = (await resize.boundingBox())!;
-          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-          await page.mouse.down();
-          await page.mouse.move(
-            box.x + box.width / 2 + currentWidth - targetWidth,
-            box.y + box.height / 2,
-            { steps: 5 },
-          );
-          await page.mouse.up();
+          await resizePanel(page, resize, currentWidth - targetWidth);
           await expect(resize).toHaveAttribute(
             'aria-valuenow',
             String(targetWidth),

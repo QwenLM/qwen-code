@@ -15,6 +15,7 @@ import {
   getAgentMetaPath,
   writeAgentMeta,
 } from '../agents/agent-transcript.js';
+import { runWithAgentLaunchPromptId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ApiResponseEvent } from '../telemetry/types.js';
 import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
@@ -317,6 +318,96 @@ describe('recorded message deletion', () => {
     expect(saved).toContain('retained-classifier');
     expect(saved).not.toContain('deleted-classifier');
     expect(saved).not.toContain('late-classifier');
+  });
+
+  it('keeps fresh classifier metrics when a deleted turn’s call ID is reused', async () => {
+    const { recorder, transcriptPath } = await fixture();
+    const launch = () =>
+      recorder.recordAssistantTurn({
+        model: 'model',
+        message: [{ functionCall: { id: 'same-id', name: 'agent', args: {} } }],
+      });
+    const classify = (responseId: string, promptId: string, isChild: boolean) =>
+      recorder.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(responseId, 'model', 100, promptId),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: isChild ? 'shell-id' : 'same-id',
+        ...(isChild ? { subagent_id: 'agent-same-id' } : {}),
+      } as UiEvent);
+
+    launch();
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    recorder.recordUserMessage('keep-me', undefined, undefined, 'api-next');
+    launch();
+    classify('new-main-classifier', 'api-next', false);
+    await runWithAgentLaunchPromptId('session', 'api-next', async () => {
+      classify('new-child-classifier', 'session#agent-same-id#0', true);
+    });
+    await runWithAgentLaunchPromptId('session', 'api-first', async () => {
+      classify('old-late-classifier', 'session#agent-same-id#0', true);
+    });
+    await recorder.flush();
+
+    const records = parseMessageGroupTranscript(
+      await fs.readFile(transcriptPath, 'utf8'),
+    );
+    const retained = new Set(
+      (await recorder.getMessageGroups()).groups[0]!.recordIds,
+    );
+    const saved = JSON.stringify(
+      records.filter(
+        (record) =>
+          record.subtype === 'ui_telemetry' && retained.has(record.uuid),
+      ),
+    );
+    expect(saved).toContain('new-main-classifier');
+    expect(saved).toContain('new-child-classifier');
+    expect(JSON.stringify(records)).not.toContain('old-late-classifier');
+  });
+
+  it('groups classifier rows from older workflow sidecars with their launch', async () => {
+    const { root, recorder, transcriptPath } = await fixture();
+    const agentId = 'workflow-agent-0123456789abcdef-workflow-call';
+    recorder.recordAssistantTurn({
+      model: 'model',
+      message: [
+        { functionCall: { id: 'workflow-call', name: 'workflow', args: {} } },
+      ],
+    });
+    writeAgentMeta(getAgentMetaPath(root, 'session', agentId), {
+      agentId,
+      agentType: 'workflow-agent',
+      description: 'test workflow',
+      parentSessionId: 'session',
+      parentAgentId: null,
+      createdAt: new Date().toISOString(),
+      workflowOwner: { pid: 1, hostname: 'test' },
+    });
+    recorder.recordUiTelemetryEvent({
+      ...new ApiResponseEvent(
+        'workflow-classifier',
+        'model',
+        100,
+        `session#${agentId}#0`,
+      ),
+      'event.name': EVENT_API_RESPONSE,
+      permission_classifier: true,
+      call_id: 'shell-id',
+      subagent_id: agentId,
+    } as UiEvent);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
+      'workflow-classifier',
+    );
   });
 
   it('does not alter the original file when atomic replacement fails', async () => {

@@ -7,6 +7,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import { describe, expect, it } from 'vitest';
 import {
+  FinalizedToolApiTiming,
   PROMPT_HOOK_ID,
   PermissionNotificationTiming,
   recordPromptHookTiming,
@@ -69,5 +70,28 @@ describe('tool API timing', () => {
       attributedDeltaMs: -70,
     });
     expect(timing.recordRange([70, 190], owner)).toBeUndefined();
+  });
+
+  it('shares a queued call’s interval union across independent notifications', () => {
+    const tool = new FinalizedToolApiTiming(
+      ToolNames.READ_FILE,
+      [0, 160],
+      [[30, 50]],
+      20,
+    );
+    const first = new PermissionNotificationTiming();
+    const second = new PermissionNotificationTiming();
+    first.trackTool(tool, 100);
+    second.trackTool(tool, 100);
+
+    expect(first.recordRange([65, 300], owner)).toMatchObject({
+      overlapMs: 35,
+      attributedDeltaMs: -35,
+    });
+    expect(second.recordRange([40, 290], owner)).toMatchObject({
+      overlapMs: 15,
+      attributedDeltaMs: -15,
+    });
+    expect(second.recordRange([55, 99], owner)).toBeUndefined();
   });
 });

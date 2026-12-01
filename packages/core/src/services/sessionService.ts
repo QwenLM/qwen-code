@@ -6896,9 +6896,19 @@ function remapSystemPayloadForFork(
     );
   }
   if (record.subtype === 'ui_telemetry') {
-    const payload = record.systemPayload as
-      | { uiEvent?: Record<string, unknown> }
+    let payload = record.systemPayload as
+      | { uiEvent?: Record<string, unknown>; rootAgentPromptId?: string }
       | undefined;
+    if (typeof payload?.rootAgentPromptId === 'string') {
+      payload = {
+        ...payload,
+        rootAgentPromptId: remapForkPromptId(
+          payload.rootAgentPromptId,
+          sourceSessionId,
+          newSessionId,
+        ),
+      };
+    }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
       const event = payload!.uiEvent!;
       return {
@@ -6921,15 +6931,37 @@ function remapSystemPayloadForFork(
     }
     const promptId = payload?.uiEvent?.['prompt_id'];
     const sourcePrefix = `${sourceSessionId}#`;
-    if (typeof promptId === 'string' && promptId.startsWith(sourcePrefix)) {
+    const remapEventPrompt =
+      typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
+    const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
+      | { promptId?: unknown }
+      | undefined;
+    if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
         uiEvent: {
           ...payload?.uiEvent,
-          prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+          ...(remapEventPrompt
+            ? {
+                prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+              }
+            : {}),
+          ...(typeof adjustment?.promptId === 'string'
+            ? {
+                tool_api_overlap_adjustment: {
+                  ...adjustment,
+                  promptId: remapForkPromptId(
+                    adjustment.promptId,
+                    sourceSessionId,
+                    newSessionId,
+                  ),
+                },
+              }
+            : {}),
         },
       } as unknown as ChatRecord['systemPayload'];
     }
+    return payload as ChatRecord['systemPayload'];
   }
   if (
     record.subtype === 'session_artifact_event' ||

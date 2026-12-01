@@ -18,8 +18,14 @@ import {
   backgroundTurnContext,
   type BackgroundNotificationTurn,
 } from '../utils/background-turn-context.js';
-import { createRootAgentToolUseIdResolver } from '../agents/agent-transcript.js';
-import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import {
+  createRootAgentToolOwnerResolver,
+  type RootAgentToolOwnerResolver,
+} from '../agents/agent-transcript.js';
+import {
+  getAgentLaunchPromptId,
+  getCurrentAgentId,
+} from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -1014,6 +1020,7 @@ export interface UiTelemetryRecordPayload {
     | ToolLifecycleRecord
     | HookLifecycleRecord;
   rootAgentToolUseId?: string;
+  rootAgentPromptId?: string;
 }
 
 /**
@@ -3367,7 +3374,7 @@ export class ChatRecordingService {
       const records = parseMessageGroupTranscript(text);
       return {
         snapshot: messageGroupsSnapshot(records),
-        groups: getTranscriptMessageGroups(records, this.rootAgentToolUseIds()),
+        groups: getTranscriptMessageGroups(records, this.rootAgentToolOwners()),
       };
     });
   }
@@ -3403,7 +3410,7 @@ export class ChatRecordingService {
             ...this.createBaseRecord('system'),
             promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
           },
-          this.rootAgentToolUseIds(),
+          this.rootAgentToolOwners(),
         );
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
         await lease.replaceTranscript(
@@ -4892,15 +4899,22 @@ export class ChatRecordingService {
   ): void {
     try {
       const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
-      const rootAgentToolUseId = subagentId
-        ? this.rootAgentToolUseIds()(subagentId)
+      const launchPromptId = subagentId
+        ? getAgentLaunchPromptId(this.getSessionId())
         : undefined;
+      const rootOwner =
+        subagentId && !launchPromptId
+          ? this.rootAgentToolOwners()(subagentId)
+          : undefined;
+      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
+      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
         systemPayload: {
           uiEvent,
+          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
           ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
         } satisfies UiTelemetryRecordPayload,
       };
@@ -4939,14 +4953,12 @@ export class ChatRecordingService {
     return typeof id === 'string' && id.trim() ? id : undefined;
   }
 
-  private rootAgentToolUseIds(): (agentId: string) => string | undefined {
+  private rootAgentToolOwners(): RootAgentToolOwnerResolver {
     // The recorder shares its transcript with native children. Their
     // classifier events carry a child round ID rather than a root turn ID.
-    let resolve:
-      | ReturnType<typeof createRootAgentToolUseIdResolver>
-      | undefined;
+    let resolve: RootAgentToolOwnerResolver | undefined;
     return (agentId) =>
-      (resolve ??= createRootAgentToolUseIdResolver(
+      (resolve ??= createRootAgentToolOwnerResolver(
         this.config.storage.getProjectDir(),
         this.getSessionId(),
       ))(agentId);
@@ -4959,13 +4971,11 @@ export class ChatRecordingService {
     )
       return false;
     const { promptId, callId } = telemetryRecordIdentity(record, (agentId) =>
-      this.rootAgentToolUseIds()(agentId),
+      this.rootAgentToolOwners()(agentId),
     );
-    return (
-      (promptId !== undefined &&
-        this.deletedTelemetryPromptIds.has(promptId)) ||
-      (callId !== undefined && this.deletedTelemetryCallIds.has(callId))
-    );
+    return promptId !== undefined
+      ? this.deletedTelemetryPromptIds.has(promptId)
+      : callId !== undefined && this.deletedTelemetryCallIds.has(callId);
   }
 
   /**

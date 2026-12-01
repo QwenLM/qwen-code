@@ -5554,15 +5554,24 @@ describe('CoreToolScheduler', () => {
     );
   });
 
-  it('attributes late permission notification API time without delaying tool completion', async () => {
+  it('attributes late permission notification API time to the call and its queued sibling', async () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const logged = vi.spyOn(sizeLoggers, 'logToolCall');
     const notification = deferred();
     const adjustment = deferred<ReturnType<typeof recordPromptHookTiming>>();
+    const read = new MockTool({
+      name: ToolNames.READ_FILE,
+      kind: Kind.Read,
+      getDefaultPermission: async () => 'allow',
+      execute: async () => {
+        now += 20;
+        return textResult('read result');
+      },
+    });
     const { scheduler, onToolCallsUpdate, onAllToolCallsComplete } =
       createSchedulerForLegacyToolTests({
-        toolsByName: toolMap(askingTool()),
+        toolsByName: toolMap(read, askingTool()),
         approvalMode: ApprovalMode.DEFAULT,
         messageBus: hookBus(async (request) => {
           if (request.eventName === 'Notification') {
@@ -5572,7 +5581,7 @@ describe('CoreToolScheduler', () => {
             adjustment.resolve(
               recordPromptHookTiming('test-session-id', {
                 prompt_id: PROMPT_HOOK_ID,
-                duration_ms: 1_200,
+                duration_ms: 1_220,
               }),
             );
           }
@@ -5584,6 +5593,12 @@ describe('CoreToolScheduler', () => {
     try {
       await scheduleBatch(
         scheduler,
+        toolRequest(
+          'notification-sibling',
+          ToolNames.READ_FILE,
+          {},
+          'prompt-notification-timing',
+        ),
         shellRequest('notification-timing', 'touch review-fixture.txt'),
       );
       const waiting = await waitForApproval(onToolCallsUpdate);
@@ -5598,13 +5613,34 @@ describe('CoreToolScheduler', () => {
         expect.objectContaining({
           call_id: 'notification-timing',
           status: 'success',
-          duration_ms: 900,
+          duration_ms: 920,
         }),
       );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-sibling',
+          status: 'success',
+          duration_ms: 920,
+        }),
+      );
+      expect(
+        logged.mock.calls.map(([, event]) => event.duration_overlap_ms),
+      ).toEqual([undefined, undefined]);
       notification.resolve();
-      await expect(adjustment.promise).resolves.toMatchObject({
-        overlapMs: 900,
+      await expect(adjustment.promise).resolves.toEqual({
+        functionName: ToolNames.SHELL,
+        promptId: 'prompt-notification-timing',
+        callId: 'notification-timing',
+        overlapMs: 920,
         attributedDeltaMs: 0,
+        additional: [
+          {
+            functionName: ToolNames.READ_FILE,
+            overlapMs: 900,
+            attributedDeltaMs: 20,
+          },
+        ],
       });
     } finally {
       notification.resolve();

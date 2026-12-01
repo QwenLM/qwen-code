@@ -993,7 +993,7 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
       id="tools"
       title={t('tokenUsage.tools')}
       summary={
-        <>
+        <span className={styles.toolsSummary}>
           {t('tokenUsage.calls', { count: formatCount(totalCalls) })}
           {totalFail > 0 && (
             <span className={styles.unsuccessfulCount}>
@@ -1003,7 +1003,7 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
               })}
             </span>
           )}
-        </>
+        </span>
       }
     >
       <div className={styles.rows}>

@@ -17,7 +17,10 @@ import type {
   ApiResponseEvent,
   ToolCallEvent,
 } from './types.js';
-import type { ToolApiOverlapAdjustment } from './tool-duration.js';
+import type {
+  ToolApiOverlapAdjustment,
+  ToolApiOverlapDelta,
+} from './tool-duration.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
 import { isInternalPromptId } from '../utils/internalPromptIds.js';
 import { outputIncludesThoughts, outputTokenCount } from './gen-ai-usage.js';
@@ -972,14 +975,14 @@ export class UiTelemetryService extends EventEmitter {
     switch (event['event.name']) {
       case EVENT_API_RESPONSE:
         this.#accumulateApiResponse(metrics, event, sessionId);
-        this.#applyToolApiOverlap(
+        this.#applyToolApiOverlaps(
           metrics,
           event['tool_api_overlap_adjustment'],
         );
         return true;
       case EVENT_API_ERROR:
         this.#accumulateApiError(metrics, event, sessionId);
-        this.#applyToolApiOverlap(
+        this.#applyToolApiOverlaps(
           metrics,
           event['tool_api_overlap_adjustment'],
         );
@@ -992,9 +995,19 @@ export class UiTelemetryService extends EventEmitter {
     }
   }
 
-  #applyToolApiOverlap(
+  #applyToolApiOverlaps(
     metrics: SessionMetrics,
     adjustment: ToolApiOverlapAdjustment | undefined,
+  ): void {
+    this.#applyToolApiOverlap(metrics, adjustment);
+    if (!Array.isArray(adjustment?.additional)) return;
+    for (const delta of adjustment.additional)
+      this.#applyToolApiOverlap(metrics, delta);
+  }
+
+  #applyToolApiOverlap(
+    metrics: SessionMetrics,
+    adjustment: ToolApiOverlapDelta | undefined,
   ): void {
     if (
       !adjustment ||

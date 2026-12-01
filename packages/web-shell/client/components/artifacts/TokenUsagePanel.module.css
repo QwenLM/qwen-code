@@ -228,6 +228,12 @@
   display: none;
 }
 
+.toolsSummary {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;

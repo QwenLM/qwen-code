@@ -1595,6 +1595,10 @@ describe('UiTelemetryService', () => {
       toolEvent(fakeToolEvent('shell', true, 1_000)),
       sessionId,
     );
+    service.addReplayedEvent(
+      toolEvent(fakeToolEvent('read_file', true, 500)),
+      sessionId,
+    );
     const tool = () =>
       service.getMetricsForSession(sessionId).tools.byName['shell'];
     expect(tool()?.timing).toBeUndefined();
@@ -1606,6 +1610,13 @@ describe('UiTelemetryService', () => {
           callId: 'call',
           overlapMs: 250,
           attributedDeltaMs: 750,
+          additional: [
+            {
+              functionName: 'read_file',
+              overlapMs: 200,
+              attributedDeltaMs: 300,
+            },
+          ],
         },
       }),
       sessionId,
@@ -1614,6 +1625,13 @@ describe('UiTelemetryService', () => {
       count: 1,
       durationMs: 1_000,
       timing: { attributedMs: 750, overlapMs: 250 },
+    });
+    expect(
+      service.getMetricsForSession(sessionId).tools.byName['read_file'],
+    ).toMatchObject({
+      count: 1,
+      durationMs: 500,
+      timing: { attributedMs: 300, overlapMs: 200 },
     });
   });
 

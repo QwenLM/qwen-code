@@ -83,11 +83,13 @@ import { truncateWorkflowText } from '../../agents/workflow-result-format.js';
 import { getStartupContextLength } from '../../core/environmentContext.js';
 import {
   childLaunchDepth,
+  getAgentLaunchPromptId,
   getCurrentAgentConfiguredToolAllowlist,
   getCurrentAgentDisallowedTools,
   getCurrentAgentId,
   isTopLevelSession,
   runWithAgentContext,
+  runWithAgentLaunchPromptId,
   spawnBlockReason,
 } from '../../agents/runtime/agent-context.js';
 import { matchesAgentToolBlocklist } from '../../agents/runtime/subagent-plan-tool-policy.js';
@@ -99,6 +101,7 @@ import {
   type SubagentInvocationKind,
   type SubagentSpanMetadata,
 } from '../../telemetry/index.js';
+import { getToolApiOwnerPromptId } from '../../telemetry/tool-duration.js';
 import {
   AgentEventEmitter,
   AgentEventType,
@@ -3816,6 +3819,17 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         signal,
         updateOutput,
       };
+      const launchSessionId = this.config.getSessionId();
+      const rootPromptId =
+        getAgentLaunchPromptId(launchSessionId) ??
+        getToolApiOwnerPromptId(launchSessionId);
+      const runInLaunchContext = <T>(
+        run: () => Promise<T>,
+        depth?: number,
+      ): Promise<T> =>
+        runWithAgentLaunchPromptId(launchSessionId, rootPromptId, () =>
+          runWithAgentContext(hookOpts.agentId, run, depth),
+        );
 
       const shouldBubble = Boolean(
         shouldRunInBackground &&
@@ -4143,6 +4157,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           description: this.params.description,
           parentSessionId: sessionId,
           toolUseId: this.callId,
+          rootPromptId,
           // Populated when a subagent (whose reasoning loop is wrapped in
           // runWithAgentContext below) launches a nested agent. Null at
           // top-level launches from the user session.
@@ -4684,7 +4699,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                     recordOutcome,
                     fireStartHook,
                   );
-                return runWithAgentContext(hookOpts.agentId, body, launchDepth);
+                return runInLaunchContext(body, launchDepth);
               },
             );
           return isFork ? runInForkContext(framedBgBody) : framedBgBody();
@@ -4865,7 +4880,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // load-bearing path.
             undefined,
             (recordSpanOutcome) =>
-              runWithAgentContext(hookOpts.agentId, async () => {
+              runInLaunchContext(async () => {
                 try {
                   await this.runSubagentWithHooks(subagent, contextState, {
                     ...hookOpts,
@@ -4923,7 +4938,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           this.buildSubagentSpanSpec(hookOpts, subagentConfig, 'foreground'),
           fgAbortController.signal,
           (recordSpanOutcome) =>
-            runWithAgentContext(hookOpts.agentId, () =>
+            runInLaunchContext(() =>
               this.runSubagentWithHooks(subagent, contextState, {
                 ...fgHookOpts,
                 attributeExternalExecution: fgHookOpts.externalExecutor,
@@ -5102,6 +5117,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           description: this.params.description,
           parentSessionId: fgSessionId,
           toolUseId: this.callId,
+          rootPromptId,
           parentAgentId: getCurrentAgentId(),
           createdAt: new Date().toISOString(),
           status: 'running',

@@ -123,6 +123,8 @@ export interface AgentMeta {
   parentSessionId: string;
   /** Tool call in the parent session that launched this agent. */
   toolUseId?: string;
+  /** Root turn at launch, including when this agent was started by a child. */
+  rootPromptId?: string;
   /** AgentId of the launching subagent for nested forks; null for top-level. */
   parentAgentId: string | null;
   /** ISO 8601 creation time. */
@@ -450,10 +452,14 @@ export function readAgentMeta(metaPath: string): AgentMeta | undefined {
   }
 }
 
-export function createRootAgentToolUseIdResolver(
+export type RootAgentToolOwnerResolver = (
+  agentId: string,
+) => { promptId?: string; callId?: string } | undefined;
+
+export function createRootAgentToolOwnerResolver(
   projectDir: string,
   sessionId: string,
-): (agentId: string) => string | undefined {
+): RootAgentToolOwnerResolver {
   const sidecars = new Map<string, AgentMeta | undefined>();
   return (agentId) => {
     const visited = new Set<string>();
@@ -468,8 +474,18 @@ export function createRootAgentToolUseIdResolver(
       const meta = sidecars.get(agentId);
       if (meta?.agentId !== agentId || meta.parentSessionId !== sessionId)
         return undefined;
-      if (meta.parentAgentId === null)
-        return typeof meta.toolUseId === 'string' ? meta.toolUseId : undefined;
+      if (typeof meta.rootPromptId === 'string' && meta.rootPromptId)
+        return { promptId: meta.rootPromptId };
+      if (meta.parentAgentId === null) {
+        // Older Workflow sidecars kept the launch call only in the agent ID.
+        const callId =
+          typeof meta.toolUseId === 'string'
+            ? meta.toolUseId
+            : meta.workflowOwner
+              ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(agentId)?.[1]
+              : undefined;
+        return callId ? { callId } : undefined;
+      }
       if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId)
         return undefined;
       agentId = meta.parentAgentId;
