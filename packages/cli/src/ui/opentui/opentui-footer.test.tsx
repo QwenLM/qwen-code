@@ -8,7 +8,7 @@
 /**
  * Tests for the restored OpenTUI footer + responding indicator: the status-line
  * render, the responding spinner that shows only while a turn is in flight, and
- * the loading phrases resolved through the shared locale-aware cycler.
+ * the confirmation waiting status.
  */
 
 import { beforeEach, describe, it, expect, vi } from 'vitest';
@@ -26,8 +26,6 @@ const mocks = vi.hoisted(() => {
     dimensions: { width: 110, height: 40 },
     gitBranch: 'main' as string | undefined,
     promptTokens: 0,
-    /** Stands in for a loaded locale's WITTY_LOADING_PHRASES array. */
-    localePhrases: [] as string[],
   };
   async function buildJsxRuntime() {
     const React = await import('react');
@@ -81,19 +79,6 @@ vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
 }));
 
-// The phrases come from the active locale through the shared cycler; this lets
-// a test load one without booting the whole i18n layer.
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
-  return {
-    ...actual,
-    ta: (key: string) =>
-      key === 'WITTY_LOADING_PHRASES' && mocks.state.localePhrases.length > 0
-        ? mocks.state.localePhrases
-        : actual.ta(key),
-  };
-});
-
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
@@ -101,7 +86,6 @@ import {
   SPINNER_INTERVAL_MS,
   WAITING_SPINNER_FRAME,
 } from '../constants.js';
-import { WITTY_LOADING_PHRASES } from '../hooks/usePhraseCycler.js';
 import {
   OpenTuiFooter,
   OpenTuiLoadingIndicator,
@@ -179,7 +163,6 @@ function Footer(
 describe('OpenTuiLoadingIndicator', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    mocks.state.localePhrases = [];
     mocks.state.dimensions = { width: 110, height: 40 };
   });
 
@@ -258,16 +241,12 @@ describe('OpenTuiLoadingIndicator', () => {
     expect(container.textContent).toContain('(4s');
   });
 
-  it('keeps the waiting row but loses its phrase when loading phrases are off', () => {
-    // ui.accessibility.enableLoadingPhrases: ink's Composer passes no phrase,
-    // and the row stays so the waiting-row sequence is unchanged.
-    const { container } = render(
-      <OpenTuiLoadingIndicator streaming waiting showPhrase={false} />,
+  it('renders no rotating loading phrase while streaming and installs only spinner + elapsed timers', () => {
+    const { container } = render(<OpenTuiLoadingIndicator streaming />);
+    expect(container.textContent).toBe(
+      `${SPINNER_FRAMES[0]}(0s · esc to cancel)`,
     );
-    expect(container.textContent).not.toContain(
-      'Waiting for user confirmation',
-    );
-    expect(spinnerCell(container)).toBe(WAITING_SPINNER_FRAME);
+    expect(vi.getTimerCount()).toBe(2);
   });
 
   it('ticks the elapsed counter once per second', () => {
@@ -278,25 +257,12 @@ describe('OpenTuiLoadingIndicator', () => {
     expect(container.textContent).toContain('(3s');
   });
 
-  it('takes its phrase from the shared cycler fallback list', () => {
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
-    expect(container.textContent).toContain(WITTY_LOADING_PHRASES[0]);
-  });
-
-  it('takes its phrase from the active locale when one is loaded', () => {
-    mocks.state.localePhrases = ['正在努力搬砖，请稍候...'];
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
-    expect(container.textContent).toContain('正在努力搬砖，请稍候...');
-  });
-
-  it('truncates a long phrase on a narrow terminal, keeping the cancel hint', () => {
-    mocks.state.dimensions = { width: 40, height: 40 };
-    mocks.state.localePhrases = ['正在努力搬砖，请稍候，马上就好，别催我'];
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
+  it('truncates the waiting text on a narrow terminal', () => {
+    mocks.state.dimensions = { width: 20, height: 40 };
+    const { container } = render(<OpenTuiLoadingIndicator streaming waiting />);
     const text = container.textContent ?? '';
-    expect(text).toContain('esc to cancel');
     expect(text).toContain('…');
-    expect(text).not.toContain('别催我');
+    expect(text).not.toContain('confirmation...');
   });
 
   it('estimates tokens from the streamed character count', () => {
@@ -337,6 +303,11 @@ describe('OpenTuiLoadingIndicator', () => {
       />,
     );
     expect(container.textContent).not.toContain('tokens');
+    expect(container.textContent).toBe(
+      `${SPINNER_FRAMES[0]}(0s · esc to cancel)`,
+    );
+    // With no phrase, spinner and suffix stay in one row (single child row inside outer box).
+    expect(container.firstElementChild?.children).toHaveLength(1);
   });
 });
 

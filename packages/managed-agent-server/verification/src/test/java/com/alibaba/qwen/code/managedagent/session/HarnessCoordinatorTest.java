@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 
@@ -748,6 +750,132 @@ class HarnessCoordinatorTest {
         verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("hosted_harness_unavailable"), anyString());
         verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    // Pull-only mode bounds a Turn's claim wait (120 s by default) from the
+    // later of its acceptance and the Session's current demand.
+    @ParameterizedTest
+    @CsvSource({
+            // Accepted and waiting past the deadline.
+            "130,125,false,true",
+            // Queued behind earlier work: the wait starts at the demand.
+            "130,10,false,false",
+            // An earlier failed Turn's demand does not shorten this Turn's wait.
+            "10,500,false,false",
+            // A submitted Turn is no longer waiting for a claim.
+            "130,125,true,false"})
+    void pullOnlyClaimWaitFailsATurnAtItsDeadline(long acceptedSecondsAgo,
+            long demandSecondsAgo, boolean submitted, boolean fails) {
+        long accepted = System.currentTimeMillis() - acceptedSecondsAgo * 1000;
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(demandSecondsAgo * 1000),
+                acceptedTurn(accepted, submitted, 1), unboundSessionRecord());
+        if (fails) {
+            verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), eq("hosted_harness_capacity_unavailable"),
+                    eq("No Hosted Harness claimed the Session in time."));
+            verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                    anyString(), anyString(), anyLong(), anyBoolean());
+        } else {
+            verify(store).scheduleTurnRetry(eq("tenant"), eq("session"),
+                    eq("turn"), anyString(), anyLong(), eq(true));
+            verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                    anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void pullOnlyClaimWaitRetriesNoLaterThanItsDeadline() {
+        long before = System.currentTimeMillis();
+        // Six retries in, the backoff has reached its one-minute cap, but
+        // one second is left of the wait.
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(119_000),
+                acceptedTurn(before - 119_000, false, 6), unboundSessionRecord());
+        var retryAfter = ArgumentCaptor.forClass(Long.class);
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), retryAfter.capture(), eq(true));
+        assertThat(retryAfter.getValue()).isBetween(before + 1_000,
+                System.currentTimeMillis() + 1_000);
+    }
+
+    // P5.4: on the dispatcher's virtual thread, a Turn not yet submitted
+    // waits for its claim in one drive, pass after pass, until the deadline.
+    @Test
+    void pullOnlyClaimWaitStaysInOneDriveUntilItsDeadline()
+            throws InterruptedException {
+        TurnRecord claimed = acceptedTurn(System.currentTimeMillis() - 130_000,
+                false, 1, "RUNNING");
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(60_000))
+                .thenThrow(new HarnessClaimWait(130_000));
+        AgentStateStore store = dispatchOnVirtualThread(harness, claimed, claimed);
+        verify(harness, times(2)).createOrLoad("tenant", "session", false);
+        verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("hosted_harness_capacity_unavailable"),
+                eq("No Hosted Harness claimed the Session in time."));
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    @Test
+    void pullOnlyClaimWaitEndsItsDriveWhenTheTurnChangesState()
+            throws InterruptedException {
+        long accepted = System.currentTimeMillis();
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(0));
+        AgentStateStore store = dispatchOnVirtualThread(harness,
+                acceptedTurn(accepted, false, 1, "RUNNING"),
+                acceptedTurn(accepted, false, 1, "CANCELLING"));
+        verify(harness).createOrLoad("tenant", "session", false);
+        verify(store).releaseTurnLease(eq("tenant"), eq("session"),
+                eq("turn"), anyString());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    private static AgentStateStore dispatchOnVirtualThread(
+            HarnessConnector harness, TurnRecord claimed, TurnRecord reread)
+            throws InterruptedException {
+        AgentStateStore store = mock(AgentStateStore.class);
+        when(store.markTurnFailureRecovery(anyString(), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(true);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.findTurn("tenant", "session", "turn"))
+                .thenReturn(Optional.of(reread));
+        when(store.requireSession("tenant", "session"))
+                .thenReturn(unboundSessionRecord());
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
+                new HarnessEventProjector(), mock(RuntimeWarmer.class),
+                directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        try {
+            Thread.ofVirtual().start(() -> coordinator.dispatch("tenant",
+                    "session", "turn")).join();
+        } finally {
+            coordinator.close();
+        }
+        return store;
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount) {
+        return acceptedTurn(createdAt, submitted, retryCount, "RUNNING");
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount, String status) {
+        return new TurnRecord("tenant", "session", "turn", "prompt",
+                List.of(Map.of("type", "text", "text", "recover")),
+                "sha256:" + "a".repeat(64), status, submitted, null, 0L,
+                "previous-owner", Long.MAX_VALUE, retryCount, 1, 0, null, null,
+                null, createdAt, createdAt, null, 1);
     }
 
     // A permanent transport failure meets the pre-admission budget even on
@@ -1570,6 +1698,7 @@ class HarnessCoordinatorTest {
         } finally {
             coordinator.close();
         }
+        verify(harness).pullHolderBoot("tenant", "session");
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
@@ -3746,6 +3875,44 @@ class HarnessCoordinatorTest {
                     .contains("will retry")
                     .contains("failure=HarnessStreamIdleFailure");
         });
+    }
+
+    @Test
+    void aCertifiedActionParkEndsTheDriveWithoutATransientRetry() {
+        AgentStateStore store = boundCancellingStore();
+        TurnRecord running = turn("tenant", "session", "turn", "prompt", "epoch", 1);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class))).thenReturn(Optional.of(running));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(running));
+        when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("boot"))).thenReturn(true);
+        when(store.parkTurnForAction(eq("tenant"), eq("session"), eq("turn"), anyString()))
+                .thenReturn(true);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot"));
+        SourceStream stream = mock(SourceStream.class);
+        when(stream.eventEpoch()).thenReturn("epoch");
+        when(stream.next()).thenReturn(null);
+        when(harness.stream("tenant", "session", 1, "epoch")).thenReturn(stream);
+        HarnessCoordinator coordinator = coordinator(store, harness);
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+
+        // The park presents the lease this drive claimed, never the stale row's owner.
+        ArgumentCaptor<String> owner = ArgumentCaptor.forClass(String.class);
+        verify(store).claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                owner.capture(), any(Duration.class));
+        verify(store).parkTurnForAction("tenant", "session", "turn", owner.getValue());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+        verify(stream).close();
     }
 
     @org.junit.jupiter.params.ParameterizedTest

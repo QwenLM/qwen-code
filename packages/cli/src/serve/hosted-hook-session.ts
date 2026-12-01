@@ -17,6 +17,7 @@ import { matchesHookPattern } from '@qwen-code/qwen-code-core/hooks/hook-matcher
 import {
   HookEventName,
   HookType,
+  StopHookOutput,
   createHookOutput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
@@ -99,7 +100,70 @@ interface HookPlan {
   readonly toolInputOrder?: HostedToolInputOrder;
 }
 
+function isSynchronousCommand(hook: ManagedHookDescriptor): boolean {
+  return !hook.async && hook.config.type === HookType.Command;
+}
+
+function synchronousCommandOrdinals(plan: HookPlan): number[] {
+  return plan.hooks.flatMap((hook, index) =>
+    isSynchronousCommand(hook) ? [index + 1] : [],
+  );
+}
+
+function isLegacyCommandStopBlock(receipt: ManagedHookResult): boolean {
+  // Older Stop consumers used the continue flag to recognize this block.
+  return (
+    !receipt.success &&
+    receipt.outcome === 'blocking' &&
+    receipt.output?.continue === false
+  );
+}
+
+function asyncAdmission(): ManagedHookResult {
+  return { success: true, outcome: 'success', duration: 0 };
+}
+
+function isCommandCompletion(result: ManagedHookResult): boolean {
+  // The runner also synthesizes a deny decision for a silent exit 2.
+  return (
+    !result.notStarted &&
+    (result.success ||
+      result.stdout !== undefined ||
+      result.stderr !== undefined ||
+      (result.outcome === 'blocking' && result.output?.decision === 'deny'))
+  );
+}
+
+function hookExecutionResult(
+  result: ManagedHookResult,
+  hook: ManagedHookDescriptor,
+  event: HookEventName,
+): HookExecutionResult {
+  // A saved async receipt may settle after the occurrence was admitted.
+  const { error, ...receipt } =
+    event === HookEventName.Stop && hook.async && isCommandCompletion(result)
+      ? asyncAdmission()
+      : result;
+  const output = receipt.output;
+  if (
+    event === HookEventName.Stop &&
+    isSynchronousCommand(hook) &&
+    isLegacyCommandStopBlock(result) &&
+    output?.decision !== 'block' &&
+    output?.decision !== 'deny'
+  ) {
+    receipt.output = { ...output, decision: 'deny' };
+  }
+  return {
+    ...receipt,
+    hookConfig: hook.config as HookConfig,
+    eventName: event,
+    ...(error ? { error: new Error(error) } : {}),
+  };
+}
+
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
+const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -404,7 +468,10 @@ export class HostedHookSession {
   >();
   private writes: Promise<void> = Promise.resolve();
   private occurrenceQueue: Promise<void> = Promise.resolve();
-  private readonly stopPlanPrompts = new Map<string, unknown>();
+  private readonly stopPlans = new Map<
+    string,
+    { promptId: unknown; commandOrdinals: number[] }
+  >();
   private children?: {
     readonly sequence: number;
     readonly byOccurrence: Map<string, HookExecution[]>;
@@ -836,7 +903,15 @@ export class HostedHookSession {
     );
   }
 
-  async wasStopBlocked(promptId: string): Promise<boolean> {
+  async getStopContinuationOccurrences(
+    promptId: string,
+    latestGuidanceId?: string,
+  ): Promise<Set<string>> {
+    const guidanceSequence = latestGuidanceId
+      ? this.session.authority.committedEvent(`message:${latestGuidanceId}`)
+          ?.sequence
+      : undefined;
+    const occurrences = new Set<string>();
     for (const record of this.executions()) {
       if (
         record.hookId !== '__plan__' ||
@@ -847,19 +922,39 @@ export class HostedHookSession {
       // A plan never changes, so each one is read once rather than on
       // every turn of a long Session.
       const planId = record.planRef.resourceId;
-      if (!this.stopPlanPrompts.has(planId))
-        this.stopPlanPrompts.set(
-          planId,
-          (await this.read<HookPlan>(record.planRef)).input.prompt_id,
+      let cached = this.stopPlans.get(planId);
+      if (!cached) {
+        const plan = await this.read<HookPlan>(record.planRef);
+        cached = {
+          promptId: plan.input.prompt_id,
+          commandOrdinals: synchronousCommandOrdinals(plan),
+        };
+        this.stopPlans.set(planId, cached);
+      }
+      if (cached.promptId !== promptId) continue;
+      if (guidanceSequence !== undefined) {
+        const opening = this.session.authority.committedExtensionOperation(
+          HOOK_COMMIT_OPERATION,
+          record.occurrenceId,
         );
-      if (this.stopPlanPrompts.get(planId) !== promptId) continue;
-      const result = await this.read<{ output?: HookOutput }>(record.resultRef);
-      const output =
-        result.output && createHookOutput(HookEventName.Stop, result.output);
-      if (output?.isBlockingDecision() || output?.shouldStopExecution())
-        return true;
+        if (
+          opening?.kind === 'record' &&
+          opening.result.receipt.firstSequence < guidanceSequence
+        )
+          continue;
+      }
+      const output = await this.readOccurrenceOutput(
+        record.occurrenceId,
+        record.resultRef,
+        cached.commandOrdinals,
+      );
+      if (
+        output &&
+        new StopHookOutput(output).getContinuationReason() !== undefined
+      )
+        occurrences.add(record.occurrenceId);
     }
-    return false;
+    return occurrences;
   }
 
   async needsPromptRunner(
@@ -1071,8 +1166,11 @@ export class HostedHookSession {
       if (marker.run.execution === 'not_started_proven')
         return cancelledResult().output;
       if (marker.resultRef)
-        return (await this.read<{ output?: HookOutput }>(marker.resultRef))
-          .output;
+        return this.readOccurrenceOutput(
+          occurrenceId,
+          marker.resultRef,
+          event === HookEventName.Stop ? synchronousCommandOrdinals(plan) : [],
+        );
     } else {
       if (this.hasPendingOperations) {
         // A recovery fence is not terminal: once an abandoned module
@@ -1247,12 +1345,7 @@ export class HostedHookSession {
         signal,
         prompt,
       );
-      return {
-        ...result,
-        hookConfig: hook.config as HookConfig,
-        eventName: event,
-        ...(result.error ? { error: new Error(result.error) } : {}),
-      } as HookExecutionResult;
+      return hookExecutionResult(result, hook, event);
     };
     if (plan.sequential) {
       for (const [index, hook] of plan.hooks.entries()) {
@@ -1351,7 +1444,7 @@ export class HostedHookSession {
         pending.admitted.then(() => null),
         pending.result,
       ]);
-      return completed ?? this.asyncAdmission();
+      return completed ?? asyncAdmission();
     }
     const abort = new AbortController();
     const executionSignal = hook.async
@@ -1557,7 +1650,7 @@ export class HostedHookSession {
     void result.catch(() => undefined).finally(() => this.pending.delete(id));
     if (!hook.async) return result;
     const completed = await Promise.race([admitted.then(() => null), result]);
-    return completed ?? this.asyncAdmission();
+    return completed ?? asyncAdmission();
   }
 
   private cancelRequested(id: string): boolean {
@@ -1678,10 +1771,6 @@ export class HostedHookSession {
       )!.record,
     );
     return this.read<ManagedHookResult>(committed.resultRef!);
-  }
-
-  private asyncAdmission(): ManagedHookResult {
-    return { success: true, outcome: 'success', duration: 0 };
   }
 
   private async lookup(
@@ -1928,14 +2017,10 @@ export class HostedHookSession {
       const result = child.resultRef
         ? await this.read<ManagedHookResult>(child.resultRef)
         : cancelledResult();
-      results.push({
-        ...result,
-        hookConfig: hook.config as HookConfig,
-        eventName: record.eventName as HookEventName,
-        ...(result.error ? { error: new Error(result.error) } : {}),
-      } as HookExecutionResult);
+      const execution = hookExecutionResult(result, hook, event);
+      results.push(execution);
       if (plan.sequential) {
-        effectiveInput = sequentialInput(effectiveInput, result, event);
+        effectiveInput = sequentialInput(effectiveInput, execution, event);
         if (malformedShellInput(effectiveInput, event)) break;
       }
     }
@@ -1993,6 +2078,32 @@ export class HostedHookSession {
     return exceedsHookResourceLimit({ output })
       ? byteLimitOutput(event)
       : output;
+  }
+
+  private async readOccurrenceOutput(
+    occurrenceId: string,
+    resultRef: ManagedSessionDurableRef,
+    commandOrdinals: readonly number[],
+  ): Promise<HookOutput | undefined> {
+    const { output } = await this.read<{ output?: HookOutput }>(resultRef);
+    if (
+      commandOrdinals.length === 0 ||
+      output?.continue !== false ||
+      output?.decision === 'block' ||
+      output?.decision === 'deny'
+    )
+      return output;
+
+    // Older aggregate results lack the decision for a command's exit 2.
+    // A detached command can settle after the Stop decision was committed.
+    for (const child of this.childrenOf(occurrenceId)) {
+      if (!child.resultRef || !commandOrdinals.includes(child.ordinal))
+        continue;
+      const receipt = await this.read<ManagedHookResult>(child.resultRef);
+      if (isLegacyCommandStopBlock(receipt))
+        return { ...output, decision: 'deny' };
+    }
+    return output;
   }
 
   async drain(
@@ -2224,7 +2335,7 @@ export class HostedHookSession {
       if (previous && isDeepStrictEqual(previous.record, next)) return;
       await this.session.authority.commitExtensionRecord(
         {
-          operation: 'commitHookRecord',
+          operation: HOOK_COMMIT_OPERATION,
           commandId: previous ? `${id}:${previous.revision + 1}` : id,
           sessionKey: this.key,
           contentDigest: digest(next),

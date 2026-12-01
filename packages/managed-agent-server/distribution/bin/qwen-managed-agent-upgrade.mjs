@@ -112,7 +112,8 @@ Options:
   --timeout <seconds>      stop, start, verify: how long to wait
   --actor <id>             verify: read Sessions as this actor, through the server's
                            trusted actor header
-  --turn                   verify: create a Session and run one Turn, which calls the model`;
+  --turn                   verify: in open mode, run one Turn using --actor,
+                           which calls the model. In signed mode, report SKIP`;
 
 class Refusal extends Error {}
 
@@ -1889,7 +1890,7 @@ async function phaseCheck(system, deployment, options) {
     ...manual('harness-env'),
     ...manual('unit-files'),
     `${self} start${planFlags(options, [...units, 'server-url'])}`,
-    `${self} verify --tenant <tenant> [--turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
+    `${self} verify --tenant <tenant> [--actor <id>] [--turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
   ];
   system.out('');
   if (failed(rows)) {
@@ -3322,12 +3323,17 @@ async function phaseVerify(system, deployment, options) {
         : `the API's auth mode is ${resolved.authMode}`,
       ingress,
     );
+  } else if (options.turn && !options.actor?.trim()) {
+    system.err(
+      '--turn needs --actor <id> to create a Session in open auth mode.',
+    );
+    return 2;
   } else if (options.actor && !resolved.trustedActorHeader) {
     unread = row(
       'session',
       'FAIL',
       '--actor needs a trusted actor header, which the server does not name',
-      'set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or leave --actor out',
+      `set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or omit ${options.turn ? '--actor and --turn' : '--actor'}`,
     );
   }
   const urls = await listeners(system, deployment, options, {

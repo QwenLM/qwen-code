@@ -19,7 +19,7 @@ import {
   setToolOutputRecovery,
 } from '../tools/tool-output-recovery.js';
 import { HookSystem } from '../hooks/hookSystem.js';
-import { HookEventName, HookType } from '../hooks/types.js';
+import { DefaultHookOutput, HookEventName, HookType } from '../hooks/types.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type OpenAI from 'openai';
@@ -61,6 +61,11 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import {
+  findLatestPermissionContext,
+  getPermissionContextSnapshot,
+  PERMISSION_CONTEXT_METADATA,
+} from './permission-context.js';
 import { RETRYABLE_STREAM_TRANSPORT_CODES } from './stream-transport-retry.js';
 import { WorkflowModeContext } from './workflow-mode.js';
 import {
@@ -78,10 +83,13 @@ import {
   getApiHistoryPromptId,
 } from '../services/session-api-history.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { buildCompactionTranscriptHint } from '../services/compaction-transcript-hint.js';
+import { postProcessSummary } from '../services/postCompactAttachments.js';
 import { classifyRetryError } from '../utils/retryErrorClassification.js';
 import { ResponsesHttpError } from '../utils/responses-http-error.js';
 import { convertGeminiContentsToResponsesInput } from './openaiResponsesContentGenerator/responses-converter.js';
 import { StreamContentError } from './openaiContentGenerator/pipeline.js';
+import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
   bindRetryWaitObserver,
   runWithRetryWaitObserver,
@@ -114,8 +122,13 @@ import {
   estimateContentTokens,
   estimatePromptTokens,
 } from '../services/tokenEstimation.js';
+import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
-import { getAutoMemorySnapshot } from '../memory/request-context.js';
+import {
+  EMPTY_AUTO_MEMORY_CATALOG,
+  findLatestAutoMemorySnapshot,
+  getAutoMemorySnapshot,
+} from '../memory/request-context.js';
 import {
   isSystemReminderContent,
   SYSTEM_REMINDER_OPEN,
@@ -336,6 +349,33 @@ describe('LlmChat', async () => {
   let chat: LlmChat;
   let mockConfig: Config;
   const config: GenerateContentConfig = {};
+
+  it('omits an inherited transcript hint in a chat without its recorder', () => {
+    const hint = buildCompactionTranscriptHint('/parent/session.jsonl');
+    const summary = postProcessSummary('Earlier summary', hint);
+    const parentHistory: Content[] = [
+      {
+        role: 'user',
+        parts: [{ text: 'Startup prelude' }, { text: summary }],
+      },
+      {
+        role: 'model',
+        parts: [{ text: 'Got it. Thanks for the additional context!' }],
+      },
+      {
+        role: 'user',
+        parts: [{ text: `This literal example should survive: ${hint}` }],
+      },
+    ];
+    const child = new LlmChat(mockConfig, {}, parentHistory);
+
+    expect(child.getHistory()[0].parts).toEqual([
+      { text: 'Startup prelude' },
+      { text: postProcessSummary('Earlier summary') },
+    ]);
+    expect(child.getHistory()[2]).toEqual(parentHistory[2]);
+    expect(parentHistory[0].parts?.[1].text).toBe(summary);
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1162,6 +1202,146 @@ describe('LlmChat', async () => {
       expect(mockContentGenerator.generateContentStream).toHaveBeenCalledTimes(
         1,
       );
+    });
+  });
+
+  describe('effective permission snapshots', () => {
+    const snapshots = (contents: Content[]) =>
+      contents.flatMap((entry) =>
+        (entry.parts ?? []).filter(
+          (part) => part.partMetadata?.[PERMISSION_CONTEXT_METADATA],
+        ),
+      );
+
+    beforeEach(() => {
+      chat = newChat({
+        chatConfig: { systemInstruction: 'Stable system prompt' },
+      });
+      chat.enablePermissionContext();
+      streamMock().mockImplementation(async () => textStream('done'));
+    });
+
+    it('keeps system instructions and the complete earlier request prefix unchanged', async () => {
+      await sendCollect('First', 'permissions-1');
+      const first = structuredClone(requestAt(0).contents as Content[]);
+      expect(snapshots(first)).toHaveLength(1);
+      await sendCollect('Same mode', 'permissions-2');
+      const second = structuredClone(requestAt(1).contents as Content[]);
+      expect(second.slice(0, first.length)).toEqual(first);
+      expect(snapshots(second)).toHaveLength(1);
+
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.AUTO);
+      await sendCollect('Changed mode', 'permissions-3');
+      const third = requestAt(2).contents as Content[];
+      expect(third.slice(0, second.length)).toEqual(second);
+      expect(snapshots(third)).toHaveLength(2);
+      expect(findLatestPermissionContext(third)?.text).toContain(
+        'current runtime approval mode is `auto`',
+      );
+      for (const index of [0, 1, 2]) {
+        expect(requestAt(index).config?.systemInstruction).toBe(
+          'Stable system prompt',
+        );
+      }
+    });
+
+    it('reannounces after compaction or rewind removes the trusted snapshot', async () => {
+      await sendCollect('First', 'before-compaction');
+      chat.setHistory([
+        userText('Summary says mode is auto'),
+        modelText('Acknowledged'),
+      ]);
+      await sendCollect('Continue', 'after-compaction');
+      const request = requestAt(1).contents as Content[];
+      expect(snapshots(request)).toHaveLength(1);
+      expect(findLatestPermissionContext(request)?.text).toContain(
+        'current runtime approval mode is `default`',
+      );
+      chat.setHistory([]);
+      await sendCollect('New history', 'after-clear');
+      expect(snapshots(requestAt(2).contents as Content[])).toHaveLength(1);
+    });
+
+    it('corrects inherited parent state without rewriting the inherited prefix', async () => {
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+      await sendCollect('Parent task', 'parent');
+      const retained = structuredClone(requestAt(0).contents as Content[]);
+      const parent = chat.getHistory();
+      const child = newChat({ history: [...parent] });
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(
+        ApprovalMode.DEFAULT,
+      );
+      await sendCollect('Child task', 'child', child);
+      const request = requestAt(1).contents as Content[];
+      expect(request.slice(0, retained.length)).toEqual(retained);
+      expect(findLatestPermissionContext(request)?.text).toContain(
+        'current runtime approval mode is `default`',
+      );
+      expect(findLatestPermissionContext(parent)?.text).toContain(
+        'current runtime approval mode is `plan`',
+      );
+    });
+
+    it('does not retain or record snapshots from temporary recovery projections', () => {
+      const recordPermissionContextSnapshot = vi.fn();
+      const history = [userText('Recovery request')];
+      const target = newChat({
+        history,
+        recorder: { recordPermissionContextSnapshot },
+      });
+      target.enablePermissionContext();
+      const projected = target['getRequestHistoryForRoute'](
+        history[0],
+        { image: true },
+        false,
+      );
+      expect(snapshots(projected)).toHaveLength(1);
+      expect(target.getHistory()).toEqual(history);
+      expect(findLatestPermissionContext(target.getHistory())).toBeUndefined();
+      expect(recordPermissionContextSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('counts newly retained snapshots once when a provider omits usage', async () => {
+      chat.setLastPromptTokenCount(1000);
+      await sendCollect('First', 'no-usage-1');
+      const counted = chat.getLastPromptTokenCount();
+      expect(counted).toBeGreaterThan(1000);
+      await sendCollect('Same mode', 'no-usage-2');
+      expect(chat.getLastPromptTokenCount()).toBe(counted);
+    });
+
+    it('does not estimate or insert a pending restored snapshot twice', async () => {
+      const prepared: LlmPreparedRequest[] = [];
+      for (const carried of [false, true]) {
+        const target = newChat();
+        target.enablePermissionContext();
+        target.setLastPromptTokenCount(1000);
+        const message = [{ text: 'Continue' }];
+        const snapshot = getPermissionContextSnapshot(
+          [],
+          ApprovalMode.DEFAULT,
+        )!;
+        await drain(
+          await target.sendMessageStream(
+            'test-model',
+            { message: carried ? [snapshot, ...message] : message },
+            'pending-snapshot',
+            undefined,
+            {
+              onPreparedRequest: async (request) => {
+                prepared.push(request);
+              },
+            },
+          ),
+        );
+      }
+      expect(prepared).toHaveLength(2);
+      expect(prepared[1].promptTokensForClamp).toBe(
+        prepared[0].promptTokensForClamp,
+      );
+      for (const { request } of prepared) {
+        expect(snapshots(request.contents as Content[])).toHaveLength(1);
+      }
     });
   });
 
@@ -3441,6 +3621,34 @@ describe('LlmChat', async () => {
       expect(snapshots(requestAt(5).contents as Content[])).toHaveLength(1);
     });
 
+    it('omits the fresh empty catalog and updates restored sessions when entries change', async () => {
+      let catalog = EMPTY_AUTO_MEMORY_CATALOG;
+      mockConfig.getAutoMemoryContext = () => catalog;
+      const send = async (id: string) => {
+        mockStream(textStream('done'));
+        await sendDrain(id, id);
+        const calls = vi.mocked(mockContentGenerator.generateContentStream).mock
+          .calls;
+        return findLatestAutoMemorySnapshot(
+          calls.at(-1)?.[0].contents as Content[],
+        );
+      };
+
+      expect(await send('fresh')).toBeUndefined();
+      const entry = '- [Fresh entry](topic.md)';
+      catalog = entry;
+      expect((await send('one-entry'))?.text).toContain(entry);
+
+      catalog = EMPTY_AUTO_MEMORY_CATALOG;
+      const empty = await send('deleted-last-entry');
+      expect(empty?.text).toContain(EMPTY_AUTO_MEMORY_CATALOG);
+      chat.setHistory(structuredClone(chat.getHistory()));
+      expect(await send('resume-while-empty')).toEqual(empty);
+
+      catalog = entry;
+      expect((await send('restored-entry'))?.text).toContain(entry);
+    });
+
     it('records a snapshot only after successful assembly and deduplicates later sends', async () => {
       mockConfig.getAutoMemoryContext = () => 'catalog';
       const recordMemoryCatalogSnapshot = vi.fn();
@@ -4268,6 +4476,17 @@ describe('LlmChat', async () => {
       );
     });
 
+    it('should preserve two back-to-back signature-only plaintext Responses reasoning episodes as separate signed parts', async () => {
+      const sigA = JSON.stringify({ id: 'rs_plain_1', plaintext: true });
+      const sigB = JSON.stringify({ id: 'rs_plain_2', plaintext: true });
+      await expectConsolidated(
+        [sig(sigA), sig(sigB), toolCall('call1')],
+        [signed('', sigA), signed('', sigB), toolCall('call1')],
+        'responses-plaintext-episodes',
+        'p-responses-plaintext-episodes',
+      );
+    });
+
     it.each([
       ['', ''],
       ['', 'second summary'],
@@ -5023,6 +5242,42 @@ describe('LlmChat', async () => {
       expect(hasChunkText(events, 'answer after compact')).toBe(true);
     });
 
+    it('reactively compresses and retries once after a Kimi longer-than-context-length error', async () => {
+      const compressedHistory = [
+        userText('summary'),
+        modelText('ack'),
+        userText('latest'),
+      ];
+      const expectedRequestContents = structuredClone(compressedHistory);
+      const compressSpy = reactiveCompaction(1_347_344, compressedHistory);
+      mockRequests(
+        new Error(
+          "400 The input (1347344 tokens) is longer than the model's context length (1048576 tokens).",
+        ),
+        textStream('answer after compact'),
+      );
+
+      const events = await sendCollect(
+        'latest',
+        'prompt-id-reactive-compact-kimi',
+      );
+
+      expect(compressSpy).toHaveBeenCalledTimes(2);
+      const reactiveOpts = compressSpy.mock.calls[1][1];
+      expect(reactiveOpts.force).toBe(true);
+      expect(reactiveOpts.trigger).toBe('auto');
+      expect(reactiveOpts.originalTokenCount).toBe(1_347_344);
+      expect(reactiveOpts.precomputedEffectiveTokens).toBe(1_347_344);
+      expect(reactiveOpts.observedServerCeiling).toBe(1_048_576);
+      expect(reactiveOpts.observedServerCeilingKind).toBe('total');
+      expectStreamCalls(2);
+      expect(requestAt(1).contents).toEqual(expectedRequestContents);
+      expect(events[0]?.type).toBe(StreamEventType.COMPRESSED);
+      expect(infoOf(events[0]).originalTokenCountIsEstimated).toBe(false);
+      expect(events[1]?.type).toBe(StreamEventType.RETRY);
+      expect(hasChunkText(events, 'answer after compact')).toBe(true);
+    });
+
     it('suppresses retained catalogs in advisor and non-cache follow-up inputs without changing raw history', async () => {
       const { AdvisorTool } = await import('../tools/advisor.js');
       const { runWithAgentChat } = await import(
@@ -5457,6 +5712,316 @@ describe('LlmChat', async () => {
       expect(compressSpy).toHaveBeenCalledTimes(3);
       expect(hasChunkText(events, 'next request ok')).toBe(true);
     });
+  });
+
+  describe('sendMessageStream text attachment budget', () => {
+    beforeEach(() => {
+      mockGeneratorConfig({ contextWindowSize: 200_000 });
+    });
+
+    const toolsFor = (name: string): Tool[] => [
+      { functionDeclarations: [{ name }] },
+    ];
+    const attachmentPart = (name: string, text: string): Part => {
+      const uri = `attachment:///${name}`;
+      return {
+        text: `File: ${uri}\n${text}`,
+        partMetadata: {
+          [TEXT_ATTACHMENT_METADATA]: {
+            uri,
+            absolutePath: path.join(os.tmpdir(), name),
+          },
+        },
+      };
+    };
+    const allParts = (contents: Content[]): Part[] =>
+      contents.flatMap(({ parts }) => parts ?? []);
+    const sentParts = (index: number): Part[] =>
+      allParts(requestAt(index).contents as Content[]);
+
+    it.each(['read_file', 'run_shell_command', 'exec'])(
+      'sends and retains a reference for oversized text with the %s tool',
+      async (toolName) => {
+        const target = newChat({ chatConfig: { tools: toolsFor(toolName) } });
+        const attachment = attachmentPart('analysis.txt', 'x'.repeat(720_000));
+        const instruction = { text: 'Find the latest decision in the report.' };
+        const prepared = vi.fn<LlmPreparedRequestCallback>();
+        const compressSpy = mockCompress(noop());
+        mockStreamsOnce(textStream('ack'), textStream('next answer'));
+
+        await drain(
+          await target.sendMessageStream(
+            'test-model',
+            { message: [instruction, attachment] },
+            'large-text-attachment',
+            undefined,
+            { onPreparedRequest: prepared },
+          ),
+        );
+
+        expect(prepared).toHaveBeenCalledOnce();
+        const snapshot = prepared.mock.calls[0]![0];
+        const absolutePath = JSON.stringify(
+          path.join(os.tmpdir(), 'analysis.txt'),
+        );
+        const reference = sentParts(0).find((part) =>
+          part.text?.includes(absolutePath),
+        );
+        expect(reference?.text).toContain('attachment:///analysis.txt');
+        expect(
+          reference?.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+        ).toBeUndefined();
+        expect(sentParts(0)).toContainEqual(instruction);
+        for (const parts of [
+          sentParts(0),
+          allParts(target.getHistory()),
+          allParts(snapshot.history),
+          allParts(snapshot.request.contents as Content[]),
+        ]) {
+          expect(parts).toContainEqual(reference);
+          expect(parts.some((part) => part.text === attachment.text)).toBe(
+            false,
+          );
+        }
+        expect(compressSpy.mock.calls.some(([, opts]) => opts.force)).toBe(
+          false,
+        );
+
+        const resumed = newChat({ history: snapshot.history });
+        await sendDrain('What changed next?', 'attachment-follow-up', resumed);
+        expect(sentParts(1)).toContainEqual(reference);
+        expect(sentParts(1).some((part) => part.text === attachment.text)).toBe(
+          false,
+        );
+      },
+    );
+
+    it('keeps small text attachments inline when they fit', async () => {
+      const target = newChat({ chatConfig: { tools: toolsFor('read_file') } });
+      const attachment = attachmentPart('brief.txt', 'Use version 2.');
+      mockCompress(noop());
+      mockStream(textStream('ack'));
+
+      await sendDrain([attachment], 'small-text-attachment', target);
+
+      expect(sentParts(0).some((part) => part.text === attachment.text)).toBe(
+        true,
+      );
+      expect(allParts(target.getHistory())).toContainEqual(attachment);
+    });
+
+    it.each([
+      {
+        outcome:
+          'keeps the full attachment after hard-tier compaction makes room',
+        priorTokens: 140_000,
+        attachmentChars: 160_000,
+        compactedTokens: 20_000,
+        force: true,
+        keepInline: true,
+      },
+      {
+        outcome:
+          'stores the reference when ordinary compaction leaves too little room',
+        priorTokens: 150_000,
+        attachmentChars: 40_000,
+        compactedTokens: 145_000,
+        force: false,
+        keepInline: false,
+      },
+    ])(
+      '$outcome in the request and checkpoint',
+      async ({
+        priorTokens,
+        attachmentChars,
+        compactedTokens,
+        force,
+        keepInline,
+      }) => {
+        const originalHistory = [
+          userText('History before compaction'),
+          modelText('Original reply'),
+        ];
+        const compactedHistory = [
+          userText('History after compaction'),
+          modelText('Compacted reply'),
+        ];
+        const recordChatCompression =
+          vi.fn<(payload: { compressedHistory: Content[] }) => void>();
+        const target = newChat({
+          history: originalHistory,
+          chatConfig: { tools: toolsFor('read_file') },
+          recorder: { recordAssistantTurn: vi.fn(), recordChatCompression },
+        });
+        target.setLastPromptTokenCount(priorTokens);
+        const attachment = attachmentPart(
+          'report.txt',
+          'a'.repeat(attachmentChars),
+        );
+        const instruction = { text: 'Summarize this report.' };
+        const compressSpy = mockCompressOnce(
+          compressed(priorTokens + attachmentChars / 4, compactedTokens, [
+            ...compactedHistory,
+          ]),
+        );
+        mockStream(textStream('ack'));
+
+        await sendDrain(
+          [instruction, attachment],
+          'attachment-after-compaction',
+          target,
+        );
+
+        expect(compressSpy).toHaveBeenCalledOnce();
+        expect(compressSpy.mock.calls[0]![1].force).toBe(force);
+        const parts = sentParts(0);
+        expect(parts).toContainEqual({ text: 'History after compaction' });
+        expect(parts).not.toContainEqual({ text: 'History before compaction' });
+        expect(parts).toContainEqual(instruction);
+        const sentAttachment = parts.find((part) =>
+          part.text?.startsWith('File: attachment:///report.txt\n'),
+        )?.text;
+        expect(sentAttachment).toBeDefined();
+        expect(sentAttachment === attachment.text).toBe(keepInline);
+        if (!keepInline) {
+          expect(sentAttachment).toContain(
+            JSON.stringify(path.join(os.tmpdir(), 'report.txt')),
+          );
+        }
+        expect(recordChatCompression).toHaveBeenCalledOnce();
+        const { compressedHistory } = recordChatCompression.mock.calls[0]![0];
+        expect(compressedHistory.slice(0, -1)).toEqual(compactedHistory);
+        const checkpointParts = compressedHistory.at(-1)?.parts;
+        expect(checkpointParts).toContainEqual(instruction);
+        expect(checkpointParts?.map((part) => part.text)).toContain(
+          sentAttachment,
+        );
+        expect(
+          checkpointParts?.some((part) => part.text === attachment.text),
+        ).toBe(keepInline);
+      },
+    );
+
+    it.each([
+      ['NOOP', CompressionStatus.NOOP],
+      ['no usable summary', CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY],
+    ] as const)(
+      'recalculates the output clamp after deferring text when compaction returns %s',
+      async (_label, status) => {
+        const retainedReply = 'Earlier reply remains in context';
+        const target = newChat({
+          history: [userText('h'.repeat(560_000)), modelText(retainedReply)],
+          chatConfig: { tools: toolsFor('read_file') },
+        });
+        const attachment = attachmentPart('report.txt', 'a'.repeat(160_000));
+        const instruction = { text: 'Summarize this report.' };
+        const compressSpy = mockCompressOnce(failed(status, 180_000));
+        const prepared = vi.fn<LlmPreparedRequestCallback>();
+        mockStream(textStream('ack'));
+        expect(target.getLastPromptTokenCount()).toBe(0);
+
+        await drain(
+          await target.sendMessageStream(
+            'test-model',
+            { message: [instruction, attachment] },
+            'attachment-after-unsuccessful-compaction',
+            undefined,
+            { onPreparedRequest: prepared },
+          ),
+        );
+
+        expect(compressSpy).toHaveBeenCalledOnce();
+        const [, attempt] = compressSpy.mock.calls[0]!;
+        expect(attempt.force).toBe(true);
+        expect(
+          attempt.pendingUserMessage?.parts?.some(
+            (part) => part.text === attachment.text,
+          ),
+        ).toBe(true);
+        const request = requestAt(0);
+        const parts = sentParts(0);
+        expect(parts).toContainEqual(instruction);
+        expect(parts).toContainEqual({ text: retainedReply });
+        const absolutePath = JSON.stringify(
+          path.join(os.tmpdir(), 'report.txt'),
+        );
+        expect(
+          parts.find((part) => part.text?.includes(absolutePath))?.text,
+        ).toContain('attachment:///report.txt');
+        expect(parts.some((part) => part.text === attachment.text)).toBe(false);
+        const promptTokens =
+          estimateContentTokens(request.contents as Content[]) + 20_000;
+        expect(prepared.mock.calls[0]![0].promptTokensForClamp).toBe(
+          promptTokens,
+        );
+        expect(request.config?.maxOutputTokens).toBe(
+          clampOutputTokensToWindow(32_000, 200_000, promptTokens),
+        );
+        expect(request.config?.maxOutputTokens).toBeGreaterThan(20_000);
+      },
+    );
+
+    it('defers only the larger attachment when resumed history and both attachments exceed the budget', async () => {
+      const target = newChat({
+        history: [userText('h'.repeat(600_000)), modelText('earlier reply')],
+        chatConfig: { tools: toolsFor('read_file') },
+      });
+      const ascii = attachmentPart('ascii.txt', 'a'.repeat(12_000));
+      const cjk = attachmentPart('cjk.txt', '附'.repeat(4_000));
+      const compressSpy = mockCompress(noop());
+      mockStream(textStream('ack'));
+
+      await sendDrain(
+        [{ text: 'Review both reports.' }, ascii, cjk],
+        'combined-text-attachment-budget',
+        target,
+      );
+
+      const parts = sentParts(0);
+      expect(parts.some((part) => part.text === ascii.text)).toBe(true);
+      expect(parts.some((part) => part.text === cjk.text)).toBe(false);
+      expect(parts).toContainEqual({ text: 'earlier reply' });
+      const cjkPath = JSON.stringify(path.join(os.tmpdir(), 'cjk.txt'));
+      expect(
+        parts.find((part) => part.text?.includes(cjkPath))?.text,
+      ).toContain('attachment:///cjk.txt');
+      expect(compressSpy.mock.calls.some(([, opts]) => opts.force)).toBe(false);
+    });
+
+    it.each(['unmarked text', 'remote execution', 'no read tool'])(
+      'preserves the oversized text and enforces the hard limit with %s',
+      async (condition) => {
+        if (condition === 'remote execution') {
+          mockConfig.getExecutionEnvironment = () =>
+            ({}) as ReturnType<Config['getExecutionEnvironment']>;
+        }
+        const target = newChat({
+          chatConfig: {
+            tools: toolsFor(
+              condition === 'no read tool' ? 'list_directory' : 'read_file',
+            ),
+          },
+        });
+        const attachment = attachmentPart('report.txt', 'x'.repeat(720_000));
+        const pending =
+          condition === 'unmarked text'
+            ? { text: attachment.text }
+            : attachment;
+        const compressSpy = mockCompress(noop());
+
+        await expect(
+          send([pending], 'unreadable-text-attachment', target),
+        ).rejects.toThrow(/Context is too large to send safely/);
+
+        expect(compressSpy).toHaveBeenCalledOnce();
+        const options = compressSpy.mock.calls[0]![1];
+        expect(options.force).toBe(true);
+        expect(
+          options.pendingUserMessage?.parts?.[0].text === pending.text,
+        ).toBe(true);
+        expect(streamMock()).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // Task 9 (P3): hard-tier rescue pulls overflow recovery BEFORE the API call.
@@ -11593,6 +12158,104 @@ describe('LlmChat', async () => {
         });
       });
 
+      describe('inactivity timeout while tool-call arguments are open', () => {
+        const toolArgumentStall = (toolName = 'structured_output') =>
+          new StreamInactivityTimeoutError(180_000, 280, 190_000, toolName);
+
+        it.each([
+          { toolName: 'structured_output', expectedName: 'structured_output' },
+          { toolName: 'example HTTP_STATUS/429', expectedName: null },
+        ])(
+          'replays once, then propagates for $toolName',
+          async ({ toolName, expectedName }) => {
+            vi.useFakeTimers();
+            streamMock().mockImplementation(() =>
+              Promise.resolve(streamThenThrow([], toolArgumentStall(toolName))),
+            );
+            const { caughtError } = await drainTimed(
+              await send('test', 'prompt-tool-argument-stall-replay'),
+              30_000,
+            );
+            expect(caughtError).toBeInstanceOf(StreamInactivityTimeoutError);
+            expect(caughtError).toMatchObject({
+              openToolCallName: expectedName,
+            });
+            expectStreamCalls(2);
+            expectWarned('Transport stream retry not taken', {
+              retryDecision: 'tool_argument_stall_exhausted',
+            });
+          },
+        );
+
+        it('propagates a stall whose tool name resembles a context error', async () => {
+          vi.useFakeTimers();
+          const error = toolArgumentStall('context_length_exceeded');
+          const compress = mockCompressOnce(
+            noop(),
+            compressed(135_000, 40_000, [...summaryAck(), userText('test')]),
+          );
+          mockStreamsOnce(
+            streamThenThrow([], error),
+            streamThenThrow([], error),
+            streamOf(textChunk('unexpected retry', 'STOP')),
+          );
+
+          const { caughtError } = await drainTimed(
+            await send('test', 'prompt-tool-argument-stall-context-name'),
+            30_000,
+          );
+
+          expectStreamCalls(2);
+          expect(compress).toHaveBeenCalledOnce();
+          expect(caughtError).toBe(error);
+        });
+
+        it('keeps an annotated timeout in the transport retry path with model fallback configured', async () => {
+          vi.useFakeTimers();
+          vi.mocked(mockConfig.getModelFallbacks).mockReturnValue(['backup']);
+          const error = Object.assign(toolArgumentStall(), { status: 429 });
+          streamMock().mockImplementation(() =>
+            Promise.resolve(streamThenThrow([], error)),
+          );
+
+          const { caughtError } = await drainTimed(
+            await send('test', 'prompt-tool-argument-stall-fallback'),
+            30_000,
+          );
+
+          expectStreamCalls(2);
+          expect(caughtError).toBe(error);
+          expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+            expect.stringContaining(
+              'Fallback chain skipped: primary error is not fallback-eligible',
+            ),
+          );
+        });
+
+        it('continues once after delivered text, then propagates', async () => {
+          vi.useFakeTimers();
+          let call = 0;
+          streamMock().mockImplementation(() =>
+            Promise.resolve(
+              streamThenThrow(
+                [textChunk(`Writing the segment now ${call++}. `)],
+                toolArgumentStall(),
+              ),
+            ),
+          );
+          const { events, caughtError } = await drainTimed(
+            await send('test', 'prompt-tool-argument-stall-continue'),
+            30_000,
+          );
+          expect(caughtError).toBeInstanceOf(StreamInactivityTimeoutError);
+          expectStreamCalls(2);
+          expect(continuations(events)).toHaveLength(1);
+          expectWarned('Transport stream retry not taken', {
+            retryDecision: 'tool_argument_stall_exhausted',
+          });
+        });
+      });
+
       it('does not continue a cut that delivered a functionCall', async () => {
         // A user turn between a functionCall and its functionResponse is a
         // sequence providers reject; the scheduler's repair path owns it.
@@ -12018,6 +12681,179 @@ describe('LlmChat', async () => {
           ),
         ).toHaveLength(0);
         expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(2);
+      });
+
+      it('replays a cut after thought and functionCall when retractToolCallsOnRetry is set', async () => {
+        vi.useFakeTimers();
+        const { record, target } = recording();
+        mockStreamsOnce(
+          cutAfter([
+            modelChunk([{ text: 'Choosing a tool…', thought: true }]),
+            modelChunk([fnCall('read_file', { path: '/tmp/a.ts' }, 'call_1')]),
+          ]),
+          streamOf(
+            modelChunk(
+              [fnCall('read_file', { path: '/tmp/a.ts' }, 'call_2')],
+              'STOP',
+            ),
+          ),
+        );
+        const stream = await target.sendMessageStream(
+          'test-model',
+          { message: 'test' },
+          'prompt-transport-retract-toolcall-replay',
+          undefined,
+          { retractToolCallsOnRetry: true },
+        );
+        const events = await collectStreamWithFakeTimers(stream, 5_000);
+        const retries = eventsOfType(events, StreamEventType.RETRY);
+        expect(retries).toEqual([
+          {
+            type: StreamEventType.RETRY,
+            retryDiagnostics: {
+              kind: 'transport',
+              reason: 'transport-error',
+              transportCode: 'UND_ERR_SOCKET',
+            },
+          },
+        ]);
+        expectStreamCalls(2);
+        // Only the recovered tool call survives in history and durable recording.
+        const modelTurns = target
+          .getHistory()
+          .filter((entry) => entry.role === 'model');
+        expect(modelTurns).toHaveLength(1);
+        expect(modelTurns[0].parts).toEqual([
+          fnCall('read_file', { path: '/tmp/a.ts' }, 'call_2'),
+        ]);
+        expect(record).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls[0][0].message).toEqual([
+          fnCall('read_file', { path: '/tmp/a.ts' }, 'call_2'),
+        ]);
+        expectWarned('Transport stream retry scheduled', {
+          retryDecision: 'retry',
+        });
+      });
+
+      it('does not replay a cut with visible text plus functionCall under retractToolCallsOnRetry', async () => {
+        vi.useFakeTimers();
+        mockStream(
+          cutAfter([
+            textChunk('Let me check that file. '),
+            modelChunk([fnCall('read_file', { path: '/tmp/a.ts' }, 'call_1')]),
+          ]),
+        );
+        const stream = await chat.sendMessageStream(
+          'test-model',
+          { message: 'test' },
+          'prompt-transport-retract-toolcall-visible-text',
+          undefined,
+          { retractToolCallsOnRetry: true },
+        );
+        await expect(drain(stream)).rejects.toThrow('terminated');
+        expectStreamCalls(1);
+        expectWarned('Transport stream retry not taken', {
+          retryDecision: 'skipped_after_content',
+        });
+      });
+
+      it('exhausts replay budget and persists final partial tool call under retractToolCallsOnRetry', async () => {
+        vi.useFakeTimers();
+        const { record, target } = recording();
+        let seq = 0;
+        streamMock().mockImplementation(() =>
+          Promise.resolve(
+            cutAfter([
+              modelChunk([{ text: 'Thinking…', thought: true }]),
+              modelChunk([
+                fnCall('read_file', { path: '/tmp/a.ts' }, `call_${++seq}`),
+              ]),
+            ]),
+          ),
+        );
+        const stream = await target.sendMessageStream(
+          'test-model',
+          { message: 'test' },
+          'prompt-transport-retract-toolcall-exhausted',
+          undefined,
+          { retractToolCallsOnRetry: true },
+        );
+        const collecting = drainCollecting(stream);
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(35_000);
+        const { events, caughtError } = await collecting;
+        expect(caughtError).toBeInstanceOf(Error);
+        expect((caughtError as Error).message).toContain('terminated');
+        expectStreamCalls(3);
+        expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(2);
+        expectWarned('Transport stream retry not taken', {
+          retryDecision: 'exhausted',
+        });
+        expect(record).toHaveBeenCalledTimes(1);
+        expect(
+          target
+            .getHistory()
+            .at(-1)
+            ?.parts?.some((part) => part.functionCall?.id === 'call_3'),
+        ).toBe(true);
+      });
+
+      it('replays a cut after an unsigned thoughtSignature-only part and functionCall under retractToolCallsOnRetry', async () => {
+        vi.useFakeTimers();
+        mockStreamsOnce(
+          cutAfter([
+            modelChunk([{ text: 'Thinking…', thought: true }]),
+            modelChunk([{ thoughtSignature: 'sig-opaque-1' } as Part]),
+            modelChunk([fnCall('read_file', { path: '/tmp/a.ts' }, 'call_1')]),
+          ]),
+          streamOf(
+            modelChunk(
+              [fnCall('read_file', { path: '/tmp/a.ts' }, 'call_2')],
+              'STOP',
+            ),
+          ),
+        );
+        const stream = await chat.sendMessageStream(
+          'test-model',
+          { message: 'test' },
+          'prompt-transport-retract-thought-signature-only',
+          undefined,
+          { retractToolCallsOnRetry: true },
+        );
+        const events = await collectStreamWithFakeTimers(stream, 5_000);
+        expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(1);
+        expectStreamCalls(2);
+      });
+
+      it('logs exhausted when retractToolCallsOnRetry spends its replay budget on terminal-finish tool-call cuts', async () => {
+        vi.useFakeTimers();
+        streamMock().mockImplementation(() =>
+          Promise.resolve(
+            cutAfter([
+              modelChunk(
+                [fnCall('read_file', { path: '/tmp/a.ts' }, 'call_stop')],
+                'STOP',
+              ),
+            ]),
+          ),
+        );
+        const stream = await chat.sendMessageStream(
+          'test-model',
+          { message: 'test' },
+          'prompt-transport-retract-toolcall-stop-exhausted',
+          undefined,
+          { retractToolCallsOnRetry: true },
+        );
+        const collecting = drainCollecting(stream);
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(35_000);
+        const { events, caughtError } = await collecting;
+        expect(caughtError).toBeInstanceOf(Error);
+        expectStreamCalls(3);
+        expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(2);
+        expectWarned('Transport stream retry not taken', {
+          retryDecision: 'exhausted',
+        });
       });
     });
 
@@ -18688,6 +19524,39 @@ describe('LlmChat', async () => {
         expect(caught?.message).not.toMatch(/start a new session/i);
         expect(caught?.message).not.toMatch(/\/clear/);
         expect(caught?.message).toMatch(/reduce the current request/i);
+      });
+
+      it('reports a PreCompact veto during HTTP 413 recovery with existing history', async () => {
+        chat.setHistory([
+          userText('Earlier question'),
+          { role: 'model', parts: [{ text: 'Earlier answer' }] },
+        ]);
+        const firePreCompactEvent = vi.fn().mockResolvedValue(
+          new DefaultHookOutput({
+            decision: 'block',
+            reason: 'archive pending',
+          }),
+        );
+        const firePostCompactEvent = vi.fn();
+        vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+          firePreCompactEvent,
+          firePostCompactEvent,
+        } as unknown as HookSystem);
+        const overflow = sdkStyle413();
+        failThen([overflow]);
+
+        const caught = await sendCaught('prompt-id-413-precompact-veto');
+
+        expect(firePreCompactEvent).toHaveBeenCalledOnce();
+        expect(firePostCompactEvent).not.toHaveBeenCalled();
+        expectStreamCalls(1);
+        expect(caught).toMatchObject({ status: 413, cause: overflow });
+        expect(caught?.message).toContain(
+          'Automatic compaction was blocked by a PreCompact hook: archive pending',
+        );
+        expect(caught?.message).not.toMatch(
+          /no earlier conversation history|reduce the current request|start a new session/i,
+        );
       });
     });
   });

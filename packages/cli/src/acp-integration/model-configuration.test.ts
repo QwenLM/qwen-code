@@ -1376,10 +1376,20 @@ describe('getReasoningEffortsForConfig', () => {
       getReasoningEffortsForConfig(
         configWith(undefined, 'gemini-4-neon', 'gemini'),
       ),
-    ).toEqual(['low', 'medium', 'high']);
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
     expect(
       getReasoningEffortsForConfig(
         configWith(undefined, 'gemini-4-neon', 'vertex-ai'),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-hydrogen', 'gemini'),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-argon-high', 'gemini'),
       ),
     ).toEqual(['low', 'medium', 'high']);
   });
@@ -1403,6 +1413,26 @@ describe('external reasoning controls', () => {
     baseUrl: 'https://gateway.example/v1',
   } as ContentGeneratorConfig;
 
+  it.each([undefined, 'openai-reasoning'] as const)(
+    'previews a saved enabled-only GPT preference with profile %s',
+    (profile) => {
+      const gpt = { ...generation, model: 'gpt-5.4' };
+      const reasoning = resolveReasoningCapabilities(
+        gpt,
+        profile ? { profile } : undefined,
+      );
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined)?.[0]
+          .currentValue,
+      ).toBe('none');
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined, false, {
+          enabled: true,
+        })?.[0].currentValue,
+      ).toBe('medium');
+    },
+  );
+
   it('previews the built-in Gemini 4 ladder without persisting its default', () => {
     const geminiGeneration: ContentGeneratorConfig = {
       model: 'gemini-4-neon',
@@ -1423,9 +1453,31 @@ describe('external reasoning controls', () => {
         { value: 'low' },
         { value: 'medium' },
         { value: 'high' },
+        { value: 'xhigh' },
       ],
     });
     expect(geminiGeneration.reasoning).toBeUndefined();
+
+    const argonGeneration: ContentGeneratorConfig = {
+      ...geminiGeneration,
+      model: 'gemini-4-argon',
+    };
+    const argonResolved = resolveReasoningForModel(undefined, argonGeneration);
+    expect(
+      buildModelReasoningRoutePreview(
+        argonGeneration,
+        argonResolved,
+        undefined,
+      )?.[0],
+    ).toMatchObject({
+      currentValue: 'high',
+      options: [
+        { value: 'none' },
+        { value: 'low' },
+        { value: 'medium' },
+        { value: 'high' },
+      ],
+    });
   });
 
   it('shows concrete defaults without persisting them as a selection', () => {
