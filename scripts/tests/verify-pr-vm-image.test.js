@@ -2408,5 +2408,22 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
     expect(dockerfile).toMatch(/\$\{JDK_SHA256:\?/);
     expect(dockerfile).toContain('sha256sum -c -');
     expect(dockerfile).toContain('sha512sum -c -');
+
+    // R4-2: build-time Playwright smoke check must fail closed (test -n) in both browser and full stages
+    const browserStage =
+      dockerfile
+        .split(/^FROM\s+base\s+AS\s+browser$/m)[1]
+        ?.split(/^FROM\s+/m)[0] ?? '';
+    const fullStage =
+      dockerfile
+        .split(/^FROM\s+java\s+AS\s+full$/m)[1]
+        ?.split(/^FROM\s+/m)[0] ?? '';
+    for (const stageBody of [browserStage, fullStage]) {
+      expect(stageBody).toContain(
+        'find /opt/ms-playwright -type f -name headless_shell | head -n 1',
+      );
+      expect(stageBody).toContain('test -n "${PW_HSHELL}"');
+      expect(stageBody).not.toMatch(/if\s+\[\s+-n\s+"\$\{PW_HSHELL\}"/);
+    }
   });
 });

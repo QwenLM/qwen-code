@@ -1264,10 +1264,11 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         encoding: 'utf8',
         env: {
           ...env,
+          HOME: workRoot,
+          TMPDIR: workRoot,
           QWEN_VERIFY_INPUTS_DIR: inputsDir,
           QWEN_VERIFY_ARTIFACTS_DIR: artifactsDir,
           QWEN_VERIFY_WORKSPACE: repoDir,
-          QWEN_VERIFY_WORK_ROOT: workRoot,
           QWEN_VERIFY_CLI_BIN: fakeCli,
           OPENAI_BASE_URL: 'http://127.0.0.1:19999/v1',
           OPENAI_API_KEY: 'tok-model-1234567890abcdef',
@@ -1280,6 +1281,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(runRes.status, runRes.stderr).toBe(0);
       const obs = JSON.parse(readFileSync(obsPath, 'utf8'));
       expect(obs.uid).toBe(nodePasswdUid);
+      expect(obs.home).toBe(join(workRoot, 'agent-home'));
       expect(obs.settingsReadable).toBe(true);
       expect(obs.repoWritable).toBe(true);
       expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
