@@ -105,6 +105,7 @@ import type {
 } from './voice/voice-workspace-target';
 import type {
   ChatHeaderRenderInfo,
+  WebShellArtifactCustomization,
   WebShellAssistantFeedbackOptions,
   WebShellComposerToolbarRenderInfo,
 } from './customization';
@@ -1030,6 +1031,9 @@ const {
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
+      latestArtifactCustomization: undefined as
+        | WebShellArtifactCustomization
+        | undefined,
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
@@ -1726,6 +1730,7 @@ vi.mock('./components/ChatEditor', async () => {
         const { onAttachmentsChange } = props;
         const customization = useWebShellCustomization();
         testState.latestModelPicker = customization.modelPicker;
+        testState.latestArtifactCustomization = customization.artifact;
         React.useEffect(() => {
           onAttachmentsChange?.(
             Boolean(
@@ -16123,6 +16128,7 @@ beforeEach(() => {
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
   testState.latestModelPicker = undefined;
+  testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
@@ -63567,6 +63573,25 @@ describe('artifact customization plumbing', () => {
     await flush();
     const composer = container.querySelector('[data-web-shell-composer]');
     expect(composer?.getAttribute('data-artifact-image-renderer')).toBe('true');
+  });
+
+  it('keeps shallow-equal artifact customization stable and forwards renderer changes', async () => {
+    const renderActions = () => null;
+    const artifact = { renderActions };
+    const { rerender } = renderApp({ artifact });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    rerender({ artifact: { renderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    const nextRenderActions = () => false;
+    rerender({ artifact: { renderActions: nextRenderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization?.renderActions).toBe(
+      nextRenderActions,
+    );
   });
 });
 
