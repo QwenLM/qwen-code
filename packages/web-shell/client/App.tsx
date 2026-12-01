@@ -16812,6 +16812,26 @@ export function App({
       : undefined;
   const qualifiedVisionWorkspaceCwd =
     alternateModelWorkspaceCwd ?? activeVisionWorkspaceCwd;
+  const activeVisionRevision =
+    modelDialogMode === 'vision' &&
+    !alternateModelWorkspaceCwd &&
+    activeVisionWorkspaceCwd
+      ? JSON.stringify([
+          activeVisionWorkspaceCwd,
+          mainVoiceTarget?.ownerKey,
+          matchingVoiceSettingsVersion,
+        ])
+      : undefined;
+  const activeVisionLookup = useMemo(
+    () =>
+      activeVisionRevision !== undefined
+        ? {
+            client: workspace.client,
+            reloadSettings: reloadQualifiedWorkspaceSettings,
+          }
+        : undefined,
+    [activeVisionRevision, reloadQualifiedWorkspaceSettings, workspace.client],
+  );
   const pickerProviderWorkspaceCwd =
     modelDialogMode === 'advisor'
       ? roleModelWorkspaceCwd
@@ -16820,23 +16840,54 @@ export function App({
         : modelDialogMode === 'fast' || showFallbacksDialog
           ? alternateModelWorkspaceCwd
           : undefined;
-  const loadAlternateProviders = useCallback(
-    () =>
-      withActionTimeout(
-        workspace.client
-          .workspaceByCwd(pickerProviderWorkspaceCwd!)
-          .workspaceProviders(),
+  const loadAlternateProviders = useCallback(async () => {
+    try {
+      const target = (
+        activeVisionLookup?.client ?? workspace.client
+      ).workspaceByCwd(pickerProviderWorkspaceCwd!);
+      const status = await withActionTimeout(
+        activeVisionLookup
+          ? target.workspaceProviders({ fresh: true })
+          : target.workspaceProviders(),
         'Load providers timed out',
-      ),
-    [workspace.client, pickerProviderWorkspaceCwd],
-  );
+      );
+      let selectFirst = false;
+      if (
+        activeVisionLookup &&
+        status.v === 1 &&
+        status.initialized &&
+        status.workspaceCwd === pickerProviderWorkspaceCwd &&
+        !status.workspaceVisionModelId
+      ) {
+        const settings = await withActionTimeout(
+          activeVisionLookup.reloadSettings(),
+          'Load Vision model settings timed out',
+        );
+        const visionSetting =
+          settings?.v === 1
+            ? settings.settings.find(({ key }) => key === 'visionModel')
+            : undefined;
+        const pin = visionSetting?.values.workspace;
+        selectFirst =
+          visionSetting !== undefined &&
+          (pin === undefined || (typeof pin === 'string' && !pin.trim()));
+      }
+      return { status, activeVisionLookup, selectFirst };
+    } catch (error) {
+      if (!activeVisionLookup) throw error;
+      return { status: undefined, activeVisionLookup, selectFirst: false };
+    }
+  }, [activeVisionLookup, workspace.client, pickerProviderWorkspaceCwd]);
   const alternateProviders = useDaemonResource(loadAlternateProviders, {
     enabled: pickerProviderWorkspaceCwd !== undefined,
     autoLoad: true,
   });
+  const loadedProviders = alternateProviders.data;
   const selectedProviders =
-    alternateProviders.data?.workspaceCwd === pickerProviderWorkspaceCwd
-      ? alternateProviders.data
+    loadedProviders?.status &&
+    loadedProviders.status.workspaceCwd === pickerProviderWorkspaceCwd &&
+    loadedProviders.activeVisionLookup === activeVisionLookup
+      ? loadedProviders.status
       : undefined;
   const alternateModels = useMemo(
     () =>
@@ -16901,14 +16952,9 @@ export function App({
   );
   const savedVisionModel =
     typeof visionModelSetting === 'string' ? visionModelSetting.trim() : '';
-  const activeVisionPicker =
-    modelDialogMode === 'vision' &&
-    !alternateModelWorkspaceCwd &&
-    Boolean(activeVisionWorkspaceCwd);
   const readingActiveVisionPin =
-    activeVisionPicker &&
-    (alternateProviders.loading ||
-      (!alternateProviders.data && !alternateProviders.error));
+    activeVisionLookup !== undefined &&
+    loadedProviders?.activeVisionLookup !== activeVisionLookup;
   const savedVisionPickerId =
     alternateProviders.loading || alternateProviders.error
       ? undefined
@@ -16918,11 +16964,9 @@ export function App({
     : savedVisionModel
       ? decodeVisionModelForPicker(savedVisionModel)
       : undefined;
-  const requireExplicitVisionSelection =
-    Boolean(qualifiedVisionWorkspaceCwd) &&
-    (Boolean(savedVisionModel) ||
-      (activeVisionPicker &&
-        (readingActiveVisionPin || !qualifiedWorkspaceSettings)));
+  const requireExplicitVisionSelection = activeVisionLookup
+    ? readingActiveVisionPin || loadedProviders?.selectFirst !== true
+    : Boolean(qualifiedVisionWorkspaceCwd && savedVisionModel);
   const currentFastModel = (() => {
     const value = readScopedModelSetting(
       modelDialogSettings,

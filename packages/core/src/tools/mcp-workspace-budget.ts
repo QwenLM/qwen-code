@@ -14,6 +14,7 @@ import {
 } from './mcp-client-manager.js';
 
 const debugLogger = createDebugLogger('McpPool:Budget');
+const POOL_OWNER = Symbol('MCP transport pool');
 
 /**
  * workspace-scoped MCP budget controller.
@@ -63,7 +64,7 @@ export class WorkspaceMcpBudget {
    * accounting. Pre-`acquire` the pool calls `tryReserve(name)` and
    * gates the subsequent `spawnEntry` on the result.
    */
-  private readonly reservedSlots = new Set<string>();
+  private readonly reservedSlots = new Map<string, Set<symbol>>();
 
   /**
    * Server names refused during the most recent
@@ -129,7 +130,7 @@ export class WorkspaceMcpBudget {
    * array so callers can mutate without affecting internal state.
    */
   getReservedSlots(): string[] {
-    return Array.from(this.reservedSlots);
+    return Array.from(this.reservedSlots.keys());
   }
 
   /**
@@ -157,8 +158,15 @@ export class WorkspaceMcpBudget {
    *     fingerprint for same name)
    *   - `refused` — `enforce` mode and the cap is full
    */
-  tryReserve(serverName: string): 'reserved' | 'already_held' | 'refused' {
-    if (this.reservedSlots.has(serverName)) return 'already_held';
+  tryReserve(
+    serverName: string,
+    owner = POOL_OWNER,
+  ): 'reserved' | 'already_held' | 'refused' {
+    const owners = this.reservedSlots.get(serverName);
+    if (owners) {
+      owners.add(owner);
+      return 'already_held';
+    }
     if (this.clientBudget === undefined || this.mode === 'off') {
       return 'reserved';
     }
@@ -168,7 +176,7 @@ export class WorkspaceMcpBudget {
     ) {
       return 'refused';
     }
-    this.reservedSlots.add(serverName);
+    this.reservedSlots.set(serverName, new Set([owner]));
     // Mirror manager's fix #4: drive hysteresis on every
     // upward mutation so a 75% crossing during bulk discovery fires
     // inline, not at end-of-pass.
@@ -176,16 +184,17 @@ export class WorkspaceMcpBudget {
     return 'reserved';
   }
 
-  /**
-   * Release a server's slot. Idempotent — returns `true` if the slot
-   * was actually held (parity with `Set.delete`'s return). Called by
-   * the pool when an entry transitions to `closed` / `failed` AND
-   * no other entry shares the same name.
-   */
-  release(serverName: string): boolean {
-    const had = this.reservedSlots.delete(serverName);
-    if (had) this.evaluateState();
-    return had;
+  hasReservation(serverName: string, owner = POOL_OWNER): boolean {
+    return this.reservedSlots.get(serverName)?.has(owner) ?? false;
+  }
+
+  /** Release one owner and free the name's slot when the last owner leaves. */
+  release(serverName: string, owner = POOL_OWNER): boolean {
+    const owners = this.reservedSlots.get(serverName);
+    if (!owners?.delete(owner) || owners.size > 0) return false;
+    this.reservedSlots.delete(serverName);
+    this.evaluateState();
+    return true;
   }
 
   /**

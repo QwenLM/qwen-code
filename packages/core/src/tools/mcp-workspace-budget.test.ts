@@ -53,6 +53,23 @@ describe('WorkspaceMcpBudget', () => {
   });
 
   describe('release', () => {
+    it('keeps one name counted until the pool and all SDK owners release it', () => {
+      const budget = mk(1, 'enforce');
+      const first = Symbol();
+      const peer = Symbol();
+      expect(budget.tryReserve('foo', first)).toBe('reserved');
+      expect(budget.tryReserve('foo', peer)).toBe('already_held');
+      expect(budget.tryReserve('foo')).toBe('already_held');
+      expect(budget.getReservedCount()).toBe(1);
+
+      expect(budget.release('foo', first)).toBe(false);
+      expect(budget.release('foo')).toBe(false);
+      expect(budget.hasReservation('foo', peer)).toBe(true);
+      expect(budget.tryReserve('other')).toBe('refused');
+      expect(budget.release('foo', peer)).toBe(true);
+      expect(budget.tryReserve('other')).toBe('reserved');
+    });
+
     it('clears the slot and returns true if held', () => {
       const budget = mk(2, 'enforce');
       budget.tryReserve('foo');

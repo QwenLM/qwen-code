@@ -6100,6 +6100,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
       registerSessionSourceTool: vi.fn().mockResolvedValue(undefined),
+      applyGeneratedUiSetting: vi
+        .fn()
+        .mockResolvedValue({ changed: false, restartRequired: false }),
       getSessionSourceService: vi.fn(),
       getCronScheduler: vi.fn(),
       getSessionSourceType: vi.fn().mockReturnValue(undefined),
@@ -8118,6 +8121,88 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).resolves.toMatchObject({ restartRequired: true });
       expect(extNotification).not.toHaveBeenCalled();
     } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('revokes Generated UI during a full reload before other settings finish', async () => {
+    let enabled = false;
+    let finishImageRefresh!: () => void;
+    const imageRefresh = new Promise<void>((resolve) => {
+      finishImageRefresh = resolve;
+    });
+    const config = Object.assign(
+      await setupSessionMocks('generated-ui-full-reload'),
+      {
+        getBundledGeneratedUiStatus: () =>
+          enabled
+            ? { version: 1, enabled: true }
+            : { version: 1, enabled: false, reason: 'setting-disabled' },
+        applyGeneratedUiSetting: vi.fn(async (next: boolean) => {
+          const changed = enabled !== next;
+          enabled = next;
+          return { changed, restartRequired: false };
+        }),
+      },
+    );
+    const settings = makeSessionSettings();
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const agentPromise = runAcpAgent(mockConfig, settings, mockArgv);
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const notification = vi.fn().mockResolvedValue(undefined);
+    const agent = capturedAgentFactory!({
+      extNotification: notification,
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    let reload: Promise<unknown> | undefined;
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      enabled = true;
+      const session = lastSessionMock as unknown as {
+        refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
+      };
+      session.refreshSkillsFromSettings = vi.fn().mockResolvedValue(undefined);
+      config.setImageModel.mockImplementation(() => imageRefresh);
+      vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+        makeSessionSettings({ experimental: { generatedUi: false } }),
+      );
+      const completed = vi.fn();
+      reload = agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp',
+      });
+      void reload.then(completed, completed);
+      await vi.waitFor(() => expect(config.setImageModel).toHaveBeenCalled());
+      expect(config.applyGeneratedUiSetting).toHaveBeenCalledExactlyOnceWith(
+        false,
+      );
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: false,
+        reason: 'setting-disabled',
+      });
+      expect(notification).toHaveBeenCalledExactlyOnceWith(
+        'qwen/notify/session/mcp-changed',
+        { sessionId: 'generated-ui-full-reload', generatedUiPolicyOnly: true },
+      );
+      expect(session.refreshSkillsFromSettings).not.toHaveBeenCalled();
+      expect(completed).not.toHaveBeenCalled();
+
+      finishImageRefresh();
+      await expect(reload).resolves.toMatchObject({
+        sessionsRefreshed: ['generated-ui-full-reload'],
+        sessionsSkipped: [],
+      });
+      expect(session.refreshSkillsFromSettings).toHaveBeenCalledExactlyOnceWith(
+        {
+          reloadSettings: false,
+        },
+      );
+    } finally {
+      finishImageRefresh();
+      await reload?.catch(() => undefined);
       mockConnectionState.resolve();
       await agentPromise;
     }
@@ -38058,6 +38143,7 @@ describe('sessionLanguage multi-session propagation', () => {
       refreshAuth: vi.fn().mockResolvedValue(undefined),
       switchModel: vi.fn().mockResolvedValue(undefined),
       getTargetDir: vi.fn().mockReturnValue('/tmp'),
+      storage: { getProjectRoot: () => '/tmp' },
       getContentGeneratorConfig: vi.fn().mockReturnValue({}),
       getAvailableModels: vi.fn().mockReturnValue([]),
       getModes: vi.fn().mockReturnValue([]),
@@ -38093,6 +38179,9 @@ describe('sessionLanguage multi-session propagation', () => {
       getDebugMode: vi.fn().mockReturnValue(false),
       isWorkflowsEnabled: vi.fn().mockReturnValue(false),
       applyWorkflowsEnabledSetting: vi.fn(),
+      applyGeneratedUiSetting: vi
+        .fn()
+        .mockResolvedValue({ changed: false, restartRequired: false }),
       setWorkflowKeywordTriggerEnabled: vi.fn(),
       ...overrides,
     };

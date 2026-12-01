@@ -1220,6 +1220,7 @@ const {
         artifactsVersion: 0,
         sourcesVersion: 0,
         extensionsVersion: 0,
+        settingsVersion: 0,
         skillsVersion: 0,
         lastSkillMutation: undefined as DaemonSkillToggleMutation | undefined,
         skillMutationsByCwd: undefined as
@@ -16032,6 +16033,7 @@ beforeEach(() => {
     artifactsVersion: 0,
     sourcesVersion: 0,
     extensionsVersion: 0,
+    settingsVersion: 0,
     skillsVersion: 0,
     lastSkillMutation: undefined,
     skillMutationsByCwd: undefined,
@@ -54943,14 +54945,29 @@ describe('App session callbacks', () => {
     ['Settings', 'qwen-route:v1:vision-b'],
     ['Settings', undefined],
     ['Settings', 'qwen-route:v1:outside-session'],
+    ['another client', 'caption-b(openai)'],
+    ['empty workspace pin', undefined],
+    ['new unresolved pin', undefined],
+    ['provider read failure', undefined],
   ] as const)(
     'restores an active secondary Vision pin from %s when the resolved ID is %s',
     async (source, workspaceVisionModelId) => {
       const cwd = '/work/secondary';
-      const candidates = [
-        { id: 'qwen-route:v1:vision-a', label: 'Endpoint A' },
-        { id: 'qwen-route:v1:vision-b', label: 'Endpoint B' },
-      ];
+      const followSettingsChanges = source === 'another client';
+      const initiallyUnpinned =
+        source === 'empty workspace pin' ||
+        source === 'new unresolved pin' ||
+        source === 'provider read failure';
+      const candidates = followSettingsChanges
+        ? [
+            { id: 'caption-a(openai)', label: 'Endpoint A' },
+            { id: 'caption-b(openai)', label: 'Endpoint B' },
+            { id: 'caption-c(openai)', label: 'Endpoint C' },
+          ]
+        : [
+            { id: 'qwen-route:v1:vision-a', label: 'Endpoint A' },
+            { id: 'qwen-route:v1:vision-b', label: 'Endpoint B' },
+          ];
       mockConnection.workspaceCwd = cwd;
       mockConnection.sessionContext = { kind: 'workspace', cwd };
       mockConnection.models = candidates;
@@ -54962,18 +54979,23 @@ describe('App session callbacks', () => {
           { id: 'secondary', cwd, primary: false, trusted: true },
         ],
       };
-      qualifiedWorkspaceSettings.mockResolvedValue({
-        v: 1,
+      const visionSettings = (value: string) => ({
+        v: 1 as const,
         settings: [
-          {
-            ...voiceSetting('openai:vision\0https://vision.example/v1'),
-            key: 'visionModel',
-            label: 'Vision Model',
-          },
+          { ...voiceSetting(value), key: 'visionModel', label: 'Vision Model' },
         ],
       });
-      const providers = {
-        v: 1 as const,
+      const setRemoteVisionPin = (value: string) =>
+        qualifiedWorkspaceSettings.mockResolvedValue(visionSettings(value));
+      setRemoteVisionPin(
+        followSettingsChanges
+          ? 'openai:caption-b'
+          : initiallyUnpinned
+            ? ''
+            : 'openai:vision\0https://vision.example/v1',
+      );
+      const providers: DaemonWorkspaceProvidersStatus = {
+        v: 1,
         workspaceCwd: cwd,
         initialized: true,
         workspaceVisionModelId,
@@ -54988,9 +55010,10 @@ describe('App session callbacks', () => {
       mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
       testState.useRealVisionPicker = true;
 
-      const { container } = renderApp();
+      const { container, rerender } = renderApp();
       await flush();
-      testState.prompt = source === 'command' ? '/model --vision' : '/settings';
+      testState.prompt =
+        source === 'Settings' ? '/settings' : '/model --vision';
       await clickSubmit(container);
       await flush();
       if (source === 'Settings') {
@@ -55030,11 +55053,111 @@ describe('App session callbacks', () => {
       const selectablePin = candidates.find(
         ({ id }) => id === workspaceVisionModelId,
       );
-      expect(
+      const selectedId = () =>
         list
           .querySelector('[aria-selected="true"]')
-          ?.getAttribute('data-model-id'),
-      ).toBe(selectablePin?.id);
+          ?.getAttribute('data-model-id');
+      expect(selectedId()).toBe(selectablePin?.id);
+      if (source === 'empty workspace pin') {
+        expect(list.getAttribute('aria-activedescendant')).toBe('model-opt-0');
+        await pressEnter();
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+          'workspace',
+          'visionModel',
+          { acpModelId: candidates[0]!.id },
+        );
+        return;
+      }
+      if (
+        source === 'new unresolved pin' ||
+        source === 'provider read failure'
+      ) {
+        expect(list.getAttribute('aria-activedescendant')).toBe('model-opt-0');
+        const settings = deferred<ReturnType<typeof visionSettings>>();
+        qualifiedWorkspaceSettings.mockReturnValue(settings.promise);
+        if (source === 'provider read failure') {
+          workspaceProviders.mockRejectedValueOnce(
+            new Error('Provider unavailable'),
+          );
+        } else {
+          workspaceProviders.mockResolvedValueOnce(providers);
+        }
+        testState.workspaceEventSignals = {
+          ...testState.workspaceEventSignals,
+          settingsVersion: testState.workspaceEventSignals.settingsVersion + 1,
+        };
+        rerender();
+        await flush();
+        await pressEnter();
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+        await act(async () =>
+          settings.resolve(visionSettings('openai:removed')),
+        );
+        expect(list.getAttribute('aria-activedescendant')).toBeNull();
+        await pressEnter();
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+        await act(async () => (options[0] as HTMLElement).click());
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+          'workspace',
+          'visionModel',
+          { acpModelId: candidates[0]!.id },
+        );
+        return;
+      }
+      if (followSettingsChanges) {
+        const older = deferred<typeof providers>();
+        const latest = deferred<typeof providers>();
+        const settingsReads = qualifiedWorkspaceSettings.mock.calls.length;
+        const receiveRevision = async (
+          value: string,
+          providerRead: Promise<typeof providers>,
+        ) => {
+          setRemoteVisionPin(value);
+          workspaceProviders.mockReturnValueOnce(providerRead);
+          testState.workspaceEventSignals = {
+            ...testState.workspaceEventSignals,
+            settingsVersion:
+              testState.workspaceEventSignals.settingsVersion + 1,
+          };
+          rerender();
+          await flush();
+        };
+        await receiveRevision('openai:caption-a', older.promise);
+        expect(selectedId()).toBeUndefined();
+        await pressEnter();
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+
+        await receiveRevision('openai:caption-c', latest.promise);
+        expect(qualifiedWorkspaceSettings).toHaveBeenCalledTimes(
+          settingsReads + 2,
+        );
+        expect(workspaceProviders.mock.calls).toEqual([
+          [{ fresh: true }],
+          [{ fresh: true }],
+          [{ fresh: true }],
+        ]);
+        await act(async () =>
+          latest.resolve({
+            ...providers,
+            workspaceVisionModelId: 'caption-c(openai)',
+          }),
+        );
+        expect(selectedId()).toBe('caption-c(openai)');
+        await act(async () =>
+          older.resolve({
+            ...providers,
+            workspaceVisionModelId: 'caption-a(openai)',
+          }),
+        );
+        expect(selectedId()).toBe('caption-c(openai)');
+        await pressEnter();
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+          'workspace',
+          'visionModel',
+          'openai:caption-c',
+        );
+        return;
+      }
       await pressEnter();
       if (selectablePin) {
         expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(

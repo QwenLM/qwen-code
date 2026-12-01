@@ -7941,9 +7941,10 @@ class QwenAgent implements Agent {
     }
   }
 
-  private reloadGeneratedUiSetting() {
+  private reloadGeneratedUiSetting(settingsRefresh?: Promise<unknown>) {
     const reload = this.applyLiveGeneratedUiSetting(
       this.generatedUiRefreshTail,
+      settingsRefresh,
     );
     this.generatedUiRefreshTail = reload.then(
       () => undefined,
@@ -7961,6 +7962,7 @@ class QwenAgent implements Agent {
    */
   private async applyLiveGeneratedUiSetting(
     refreshAfter: Promise<void>,
+    settingsRefresh?: Promise<unknown>,
   ): Promise<{
     restartRequired: boolean;
     sessionsFailed: string[];
@@ -8009,6 +8011,7 @@ class QwenAgent implements Agent {
         if (result.changed) this.pendingGeneratedUiRefresh.add(session);
         if (!this.pendingGeneratedUiRefresh.has(session))
           return result.failed !== true;
+        if (settingsRefresh) await settingsRefresh;
         try {
           await config.getLlmClient?.()?.setTools?.();
           await session.refreshSkillsFromSettings({ reloadSettings: false });
@@ -16822,7 +16825,7 @@ class QwenAgent implements Agent {
         const refreshed: string[] = [];
         const skipped: string[] = [];
 
-        const results = await Promise.allSettled(
+        const settingsRefresh = Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
             // Workflow admission and controls follow the live flag even
@@ -17017,6 +17020,11 @@ class QwenAgent implements Agent {
             refreshed.push(id);
           }),
         );
+        // Apply admission while model and memory refreshes are pending. Their
+        // completion still precedes the final tool and skill refresh.
+        const generatedUiReload =
+          this.reloadGeneratedUiSetting(settingsRefresh);
+        const results = await settingsRefresh;
         for (let i = 0; i < results.length; i++) {
           if (results[i]!.status === 'rejected') {
             const reason = (results[i] as PromiseRejectedResult).reason;
@@ -17027,8 +17035,7 @@ class QwenAgent implements Agent {
           }
         }
 
-        const { restartRequired, sessionsFailed } =
-          await this.reloadGeneratedUiSetting();
+        const { restartRequired, sessionsFailed } = await generatedUiReload;
         const failedGeneratedUi = new Set(sessionsFailed);
 
         return {

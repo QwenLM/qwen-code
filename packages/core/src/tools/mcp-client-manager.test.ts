@@ -3111,6 +3111,70 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     await manager.stop();
   });
 
+  it('releases a session-local SDK budget owner only when that session removes or stops it', async () => {
+    const name = 'generated-ui';
+    const first = preparedGeneratedUiConfig();
+    const peer = preparedGeneratedUiConfig();
+    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 1 });
+    const pool = new McpTransportPool(first, {
+      workspaceContext: first.getWorkspaceContext(),
+      debugMode: false,
+      budget,
+    });
+    stubClients(() =>
+      asyncClient({ getStatus: () => MCPServerStatus.CONNECTED }),
+    );
+    const manager = mkManager({
+      config: first,
+      toolRegistry: new ToolRegistry(first),
+      options: { pool },
+    });
+    const peerManager = mkManager({
+      config: peer,
+      toolRegistry: new ToolRegistry(peer),
+      options: { pool },
+    });
+    const sdk = { type: 'sdk' as const };
+    try {
+      await Promise.all([
+        first.applyGeneratedUiSetting(false),
+        peer.applyGeneratedUiSetting(false),
+      ]);
+      await manager.addRuntimeMcpServer(name, sdk, 'client');
+      await peerManager.addRuntimeMcpServer(name, sdk, 'peer');
+      expect(budget.getReservedSlots()).toEqual([name]);
+
+      await manager.removeRuntimeMcpServer(name, 'client');
+      expect(peerManager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(budget.getReservedSlots()).toEqual([name]);
+      await expect(
+        manager.addRuntimeMcpServer('extra', sdk, 'client'),
+      ).rejects.toThrow(McpBudgetWouldExceedError);
+
+      await peerManager.stop();
+      pool.releaseSession(peer.getSessionId());
+      expect(budget.getReservedSlots()).toEqual([]);
+      await manager.addRuntimeMcpServer('extra', sdk, 'client');
+      await peerManager.discoverAllMcpToolsIncremental(peer);
+      expect(peerManager.getServerStatus(name)).toBe(
+        MCPServerStatus.DISCONNECTED,
+      );
+      await expect(
+        peerManager.readResource(name, 'ui://generated-ui/view.html'),
+      ).rejects.toThrow(BudgetExhaustedError);
+
+      await manager.removeRuntimeMcpServer('extra', 'client');
+      await peerManager.discoverAllMcpToolsIncremental(peer);
+      expect(peerManager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(budget.getReservedSlots()).toEqual([name]);
+      await peerManager.disconnectServer(name);
+      expect(budget.getReservedSlots()).toEqual([]);
+    } finally {
+      await Promise.all([manager.stop(), peerManager.stop()]);
+      await pool.drainAll();
+    }
+  });
+
   it('case 1: happy fresh add → replaced=false, correct transport and toolCount', async () => {
     const acquireSpy = vi.fn().mockResolvedValue(
       mkConn('my-server', {

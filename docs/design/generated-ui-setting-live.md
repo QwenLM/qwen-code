@@ -70,7 +70,8 @@ uses a read-only settings snapshot. If parsing fails, the session keeps its
 last applied value and the settings file stays intact. A full reload lists
 that session as skipped and reports the partial failure. Disabling updates
 the live policy and signals the owning client to re-read it before waiting for
-MCP reconciliation or tool and skill refreshes. Failed refreshes are retried
+MCP reconciliation or tool and skill refreshes. A full reload also applies the
+policy while other settings are still refreshing. Failed refreshes are retried
 on the next reload.
 
 While the setting is off, a session can configure a manual MCP server named

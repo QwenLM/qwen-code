@@ -3872,6 +3872,27 @@ describe('DaemonClient', () => {
       expect(calls).toHaveLength(1);
     });
 
+    it('uses a distinct read when a scoped caller requests fresh providers', async () => {
+      const older = deferredJson();
+      const current = { ...providersBody, workspaceVisionModelId: 'new' };
+      const { fetch, calls } = recordingFetch(() =>
+        calls.length === 1 ? older.response : jsonResponse(200, current),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const workspace = client.workspaceByCwd('/repo/a');
+
+      const first = workspace.workspaceProviders();
+      await expect(
+        workspace.workspaceProviders({ fresh: true }),
+      ).resolves.toEqual(current);
+      const shared = workspace.workspaceProviders();
+      expect(calls).toHaveLength(2);
+      expect(calls[0].url).toBe(calls[1].url);
+      older.resolveBody(providersBody);
+      await expect(first).resolves.toEqual(providersBody);
+      await expect(shared).resolves.toEqual(providersBody);
+    });
+
     it('reports its own route label when the read fails', async () => {
       const { fetch } = recordingFetch(() =>
         jsonResponse(500, { error: 'boom' }),

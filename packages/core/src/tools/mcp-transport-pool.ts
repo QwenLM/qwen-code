@@ -341,6 +341,7 @@ export class McpTransportPool {
     // `BudgetExhaustedError` refusals or under-counted over-spawn).
     let reservationResult: 'reserved' | 'already_held' | undefined;
     if (this.opts.budget !== undefined) {
+      const poolAlreadyOwned = this.opts.budget.hasReservation(serverName);
       const reservation = this.opts.budget.tryReserve(serverName);
       if (reservation === 'refused') {
         const transport = mcpTransportOf(cfg);
@@ -351,10 +352,9 @@ export class McpTransportPool {
           this.opts.budget.getReservedCount(),
         );
       }
-      // 'reserved' or 'already_held' both proceed — `already_held`
-      // means same-name divergent-fingerprint or a reconnect-after-
-      // drain. Either way no slot is newly consumed.
-      reservationResult = reservation;
+      // The name may already be counted by a session-local SDK client.
+      // Rollback owns the pool's claim only if this acquire created it.
+      reservationResult = poolAlreadyOwned ? 'already_held' : 'reserved';
     }
 
     // SDK MCP / non-pooled HTTP go through the per-session bypass.

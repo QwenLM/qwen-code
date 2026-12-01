@@ -2140,9 +2140,12 @@ export class DaemonClient {
   requestWorkspaceProviders(
     path: string,
     label: string,
+    fresh = false,
   ): Promise<DaemonWorkspaceProvidersStatus> {
     const url = `${this.baseUrl}${path}`;
-    const pending = this.workspaceProvidersInFlight.get(url);
+    const pending = fresh
+      ? undefined
+      : this.workspaceProvidersInFlight.get(url);
     if (pending) return pending;
     const request = this.fetchWithTimeout(
       url,
@@ -2158,7 +2161,7 @@ export class DaemonClient {
     // deadline" sentinel: with no bound on the request, an entry whose
     // promise never settles could never be reclaimed, so fall back to one
     // request per caller.
-    if (!this.fetchTimeoutMs) return request;
+    if (fresh || !this.fetchTimeoutMs) return request;
     this.workspaceProvidersInFlight.set(url, request);
     // Drop the entry on settle (single microtask, both outcomes) so a
     // settled request never poisons or delays the next caller. The cleanup
@@ -9920,10 +9923,14 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceProviders(): Promise<DaemonWorkspaceProvidersStatus> {
+  /** Use a distinct read when reacting to a later settings change. */
+  workspaceProviders(options?: {
+    fresh?: boolean;
+  }): Promise<DaemonWorkspaceProvidersStatus> {
     return this.client.requestWorkspaceProviders(
       `/workspaces/${this.workspaceSelector}/providers`,
       'GET /workspaces/:workspace/providers',
+      options?.fresh,
     );
   }
 

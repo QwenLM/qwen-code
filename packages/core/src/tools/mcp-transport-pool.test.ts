@@ -1334,6 +1334,27 @@ describe('McpTransportPool', () => {
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });
 
+    it('rolls back its new pool claim if the last SDK owner leaves during a failed spawn', async () => {
+      const budget = enforceBudget(1);
+      const owner = Symbol();
+      const name = 'srvA';
+      expect(budget.tryReserve(name, owner)).toBe('reserved');
+      const mocked = mockMcpSuccess();
+      const connectGate = deferred();
+      mocked.connect.mockImplementation(async () => {
+        await connectGate.promise;
+        throw new Error('spawn failed');
+      });
+      const pool = mkPool({ budget });
+      const pending = acquire(pool, name, argCfg('-pool'), 'session');
+      expect(budget.hasReservation(name)).toBe(true);
+      expect(budget.release(name, owner)).toBe(false);
+      expect(budget.tryReserve('other')).toBe('refused');
+      connectGate.resolve();
+      await expect(pending).rejects.toThrow('spawn failed');
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
     it('rolls back the slot reservation on spawn failure', async () => {
       // Mock connect to throw → entry never reaches `markActive`,
       // pool's `entries.delete(id)` runs in the catch block.
