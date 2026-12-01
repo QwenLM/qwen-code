@@ -50,10 +50,13 @@ assumptions.
      `container` must re-register with `--execution host|vm`, tear down the old
      round container/proxy per SKILL.md step 5, and keep prepare's approved
      `boundary.json` — never declare `mode:"container"` for a host-created
-     battery). On the host, create a dedicated per-arm internal bridge network
+     battery). On the host, have the arm's setup script create a dedicated
+     per-arm internal bridge network
      (`docker network create --internal qwen-verify-db-<n>-<id>-<arm>`) with no
-     outbound routing and fresh per-arm random passwords; two live arms (such
-     as `base` and `head`) must never share an internal network or a password.
+     outbound routing and fresh per-arm random passwords (do not pre-create
+     that network by hand — setup refuses pre-existing networks so a name
+     collision never tears down another live arm); two live arms (such as
+     `base` and `head`) must never share an internal network or a password.
      Attach only that arm's disposable database sidecar(s) (pinned to CI's
      engine version, no host port published unless a trusted host check needs
      it) and its credential-free PR test container to that network, reaching the
@@ -235,23 +238,24 @@ inside the container), every re-seed starts from an **empty** arm-private
 `$ARM_M2` directory, and the seed container mounts a credential-free
 `SEED_SETTINGS` Maven `settings.xml` with `<mirrorOf>*</mirrorOf>` on a
 dedicated per-arm seed network `SEED_NET` (`qwen-verify-seed-<n>-<id>-<arm>`,
-which must **not** be the `--internal` database network because it must reach
-the allowlisted mirror — enforce mirror-only egress on `SEED_NET`'s subnet
-outside the container, or pass a pre-created firewall-restricted network via
-`SEED_NET_PRECREATED=1`, and remove any network this script creates on exit).
-Before exit, strip the complete mutable-resolver-state set
+which must **not** be a Docker built-in network such as `host`/`bridge`/`none`
+and must **not** be the `--internal` database network because it must reach the
+allowlisted mirror). To produce a valid `credentialFree: true` boundary seed
+that `run-db-workload.sh` accepts, pre-create a firewall-restricted mirror-only
+network on the host and pass `SEED_NET_PRECREATED=1 SEED_NET=<network>
+SEED_EGRESS_ATTESTATION="<rule summary>"`. Leaving `SEED_NET_PRECREATED=0`
+(default) creates a plain script-labelled bridge for local smoke-seeding only
+(removing it on exit) and writes `credentialFree: false`, which
+`run-db-workload.sh` refuses so an unfirewalled seed cannot silently feed a
+boundary round. Before exit, strip the complete mutable-resolver-state set
 (`_remote.repositories`, `*.lastUpdated`, `resolver-status.properties`,
 `maven-metadata-*.xml*`, `*.part`, `*.part.lock`, `*.tmp`) so negative-cache
 entries never ride into the read-only offline battery, refuse any symlinks in
 `$ARM_M2`, and write the `seed.json` provenance marker recording the resolved
-image digest (`@sha256:...`) and observed checks (`credentialFree: true` is
-emitted **only** when `$SEED_SETTINGS` passes the credential-free
-`<mirrorOf>*</mirrorOf>` check and the operator supplies a pre-created
-firewall-restricted network via `SEED_NET_PRECREATED=1` plus
-`SEED_EGRESS_ATTESTATION="<rule summary>"`). Save this block as a standalone
-script (for example `seed-db.sh`) and run it as a child process. Swap
-`-Pmysql-integration` for the target profile when warming another profile, and
-run containerized Maven steps as a non-root UID
+image digest (`@sha256:...`), `arm`, and observed checks. Save this block as a
+standalone script (for example `seed-db.sh`) and run it as a child process.
+Swap `-Pmysql-integration` for the target profile when warming another profile,
+and run containerized Maven steps as a non-root UID
 (`--user "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2`) so
 `$ARM_M2` stays removable by the host user:
 
@@ -269,6 +273,9 @@ SEED_EGRESS_ATTESTATION="${SEED_EGRESS_ATTESTATION:-}"
 
 case "$ARM" in
   ''|*[!A-Za-z0-9._-]*) echo "ARM must match [A-Za-z0-9._-]+" >&2; exit 2 ;;
+esac
+case "$SEED_NET" in
+  host|bridge|none|default) echo "Refusing built-in Docker network as SEED_NET: $SEED_NET" >&2; exit 2 ;;
 esac
 if [[ "$SEED_EGRESS_ATTESTATION" =~ [^A-Za-z0-9._:/=,+@\ -] ]]; then
   echo "SEED_EGRESS_ATTESTATION contains unsupported characters" >&2
@@ -373,16 +380,17 @@ if ! [[ "$SEED_IMAGE_DIGEST" =~ @sha256:[0-9a-f]{64}$ ]]; then
   exit 2
 fi
 
+RUN_OWNER="$$-$(openssl rand -hex 8)"
 SEED_CID="qwen-verify-seed-ctr-${PR}-${ROUND_ID}-${ARM}"
 SEED_CTR_CREATED=0
 SEED_NET_CREATED=0
 seed_cleanup() {
   local status=$?
   local rc=0
-  if [ "$SEED_CTR_CREATED" -eq 1 ] && docker inspect "$SEED_CID" >/dev/null 2>&1; then
+  if [ "$SEED_CTR_CREATED" -eq 1 ] && [ "$(docker inspect --format '{{index .Config.Labels "qwen-verify-owner"}}' "$SEED_CID" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
     docker rm -f "$SEED_CID" >/dev/null 2>&1 || rc=1
   fi
-  if [ "$SEED_NET_CREATED" -eq 1 ] && docker network inspect "$SEED_NET" >/dev/null 2>&1; then
+  if [ "$SEED_NET_CREATED" -eq 1 ] && [ "$(docker network inspect --format '{{index .Labels "qwen-verify-owner"}}' "$SEED_NET" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
     if ! docker network rm "$SEED_NET" >/dev/null; then
       docker network inspect --format '{{json .Containers}}' "$SEED_NET" >&2 || true
       rc=1
@@ -420,12 +428,12 @@ else
   # pass SEED_NET_PRECREATED=1 with an operator firewall-restricted network
   # and SEED_EGRESS_ATTESTATION to earn credentialFree:true in seed.json.
   SEED_NET_CREATED=1
-  docker network create --label qwen-verify-seed=1 "$SEED_NET" >/dev/null
+  docker network create --label qwen-verify-seed=1 --label "qwen-verify-owner=${RUN_OWNER}" "$SEED_NET" >/dev/null
 fi
 
 mkdir -p "$ARM_M2"
 SEED_CTR_CREATED=1
-docker create --name "$SEED_CID" -i --network "$SEED_NET" \
+docker create --name "$SEED_CID" --label "qwen-verify-owner=${RUN_OWNER}" -i --network "$SEED_NET" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2 \
   -v "${ARM_M2}:/m2" \
   -v "${SEED_SETTINGS}:/seed-settings.xml:ro" \
@@ -466,7 +474,7 @@ find /m2 \( \
 \) -delete
 SEED
 
-if [ -n "$(find "$ARM_M2" -type l -print -quit)" ]; then
+if [ -n "$(find "$ARM_M2" -type l -print | sed -n '1p')" ]; then
   echo "Refusing symlinks left inside ARM_M2 ($ARM_M2)" >&2
   exit 2
 fi
@@ -587,6 +595,7 @@ for fork in $(seq 1 "$FORKS"); do
   fi
 done
 
+RUN_OWNER="$$-$(openssl rand -hex 8)"
 DB_PASSWORD="$(openssl rand -hex 16)"
 QWEN_DB_PASSWORD="$(openssl rand -hex 16)"
 QWEN_O4_MYSQL_PASSWORD="$(openssl rand -hex 16)"
@@ -609,19 +618,19 @@ cleanup_on_error() {
   fi
   if [ "${#CONTAINERS[@]}" -gt 0 ]; then
     for c in "${CONTAINERS[@]}"; do
-      if docker inspect "$c" >/dev/null 2>&1; then
+      if [ "$(docker inspect --format '{{index .Config.Labels "qwen-verify-owner"}}' "$c" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
         docker rm -f "$c" >/dev/null 2>&1 || true
       fi
     done
   fi
   if [ "${#VOLUMES[@]}" -gt 0 ]; then
     for v in "${VOLUMES[@]}"; do
-      if docker volume inspect "$v" >/dev/null 2>&1; then
+      if [ "$(docker volume inspect --format '{{index .Labels "qwen-verify-owner"}}' "$v" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
         docker volume rm "$v" >/dev/null 2>&1 || true
       fi
     done
   fi
-  if [ "$NET_CREATED" -eq 1 ] && docker network inspect "$NET" >/dev/null 2>&1; then
+  if [ "$NET_CREATED" -eq 1 ] && [ "$(docker network inspect --format '{{index .Labels "qwen-verify-owner"}}' "$NET" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
     docker network rm "$NET" >/dev/null 2>&1 || true
   fi
   return "$status"
@@ -631,19 +640,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 NET_CREATED=1
-docker network create --internal "$NET"
+docker network create --internal --label "qwen-verify-owner=${RUN_OWNER}" "$NET"
 for fork in $(seq 1 "$FORKS"); do
   c="qwen-verify-mysql-${PR}-${ROUND_ID}-${ARM}-f${fork}"
   if [ "$STORAGE_MODE" = "volume" ]; then
     v="qwen-verify-mysql-vol-${PR}-${ROUND_ID}-${ARM}-f${fork}"
     VOLUMES+=("$v")
-    docker volume create "$v" >/dev/null
+    docker volume create --label "qwen-verify-owner=${RUN_OWNER}" "$v" >/dev/null
     mount_arg="type=volume,src=${v},dst=/var/lib/mysql"
   else
     mount_arg="type=tmpfs,destination=/var/lib/mysql"
   fi
   CONTAINERS+=("$c")
-  docker create --name "$c" --network "$NET" \
+  docker create --name "$c" --label "qwen-verify-owner=${RUN_OWNER}" --network "$NET" \
     --mount "$mount_arg" \
     --env MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
     mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin \
@@ -694,6 +703,7 @@ done
   umask 077
   set -C
   {
+    printf 'ARM=%q\n' "$ARM"
     printf 'NET=%q\n' "$NET"
     printf 'ARM_M2=%q\n' "$ARM_M2"
     printf 'DB_HOST=%q\n' "$DB_HOST"
@@ -744,6 +754,11 @@ STATE_FILE="${STATE_FILE:?set STATE_FILE to the 0600 env file written by setup}"
 source "$STATE_FILE"
 
 rc=0
+for wc in $(docker ps -aq --filter "label=qwen-verify-work-net=${NET}" 2>/dev/null || true); do
+  if [ -n "$wc" ]; then
+    docker rm -f "$wc" >/dev/null 2>&1 || rc=1
+  fi
+done
 if [ "${#CONTAINERS[@]}" -gt 0 ]; then
   for c in "${CONTAINERS[@]}"; do
     if docker inspect "$c" >/dev/null 2>&1; then
@@ -796,10 +811,16 @@ Additional Managed Agent engine requirements to verify when relevant:
     baseline in place rather than adding V2+ migrations, so recreate a fresh
     database per arm and whenever the baseline changes.
   - Hosted fault-gate ITs (`-Phosted-harness-mysql`) create `fg*_fire` tables
-    (`fg8b_fire`, `fg9b_fire`, `fg10c_fire`, `fg11b_fire`); if a Hosted IT is
-    killed before cleanup, a stray `fg*_fire` table fails schema validation, so
-    `-Phosted-harness-gates` boots on its own fresh pre-created catalog (CI
-    creates `qwen_admission_ci`).
+    (`fg8b_fire`, `fg9b_fire`, `fg10c_fire`, `fg11b_fire`);
+    `HostedMySqlIsolationExtension` truncates only `ma_`-prefixed tables while
+    `ManagedSchema.validate` requires exact table-set equality, so if a Hosted
+    IT is killed before cleanup, a stray `fg*_fire` table fails schema
+    validation on subsequent runs. Keep `-Phosted-harness-gates` on its own
+    fresh pre-created catalog (CI creates `qwen_admission_ci`), and after any
+    killed Hosted IT on `hosted_harness_test` either drop leftover fault-gate
+    tables before re-running
+    (`docker exec -e MYSQL_PWD="$DB_PASSWORD" "$DB_HOST" mysql --user=root hosted_harness_test -e 'DROP TABLE IF EXISTS fg8b_fire, fg9b_fire, fg10c_fire, fg11b_fire'`)
+    or tear down and re-setup the sidecar for a fresh datadir.
   - O4 (`-Po4-mysql-gates`): `O4MySqlDatabase` connects to an existing dedicated
     `/qwen_o4_[a-zA-Z0-9_]+` catalog (for example
     `CREATE DATABASE qwen_o4_gate;`; CI creates `qwen_o4_ci`) with only six
@@ -843,10 +864,13 @@ any filtered or skipped gate run must be recorded as _Not covered_.
 | `-Pevent-transport-multi-node-gates`                                                                                                                                          | Multi-node event transport with MySQL + broker                                      | Fresh pre-created catalog `event_transport_test`, MySQL 8.4 **plus** RocketMQ 5.5.1 (locally via `scripts/rocketmq-lite-broker.sh` — note its unauthenticated proxy/HA bind-address warning), `-Dmysql.url="jdbc:mysql://${DB_HOST}:3306/event_transport_test?allowPublicKeyRetrieval=true&useSSL=false"` and `-Dmysql.user` (hard-asserted alongside `qwen.cli.entry` and `qwen.gate.rocketmq.*` in `EventTransportMultiNodeGate` `@BeforeAll` — hard-fails rather than skipping), plus `-Dmysql.password` (not asserted in `@BeforeAll`; fails later at MySQL authentication if omitted), bundled `dist/cli.js` + Node 22 inside the Maven container, `-Dnode.executable`, `-Dqwen.cli.entry`, `-Dqwen.gate.rocketmq.endpoints`, `-Dqwen.gate.rocketmq.topic`, `-Dqwen.gate.rocketmq.work-dir`, `-Dgc.mq.endpoints`, `-Dgc.mq.topic`, `-Dgc.mq.group` (CI also passes `-Dqwen.gate.faketime.library`), unfiltered run + `REPORTS_OUT="${ARM_TREE}/packages/managed-agent-server/verification/target"` copy-out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js event-transport-multi-node "${ARM_TREE}/packages/managed-agent-server"`. If RocketMQ is absent locally, record under _Not covered_. |
 | `hosted-failover-e2e` CI job (`npm run test:e2e:managed-session-failover`, `npm run test:e2e:managed-inflight-failover`, `npm run test:e2e:managed-continuation-failover`, …) | Packaged server JAR + bundled CLI + private `mysqld` failover E2E                   | Run concrete script names (`npm run` does not expand globs; check `hosted-failover-e2e` in `.github/workflows/sdk-java.yml` for the full arm list and never report one script as full failover coverage). Requires the arm's server JAR built inside the credential-free container (`mvn -o --batch-mode --no-transfer-progress -Dmaven.repo.local=/m2 -f packages/managed-agent-server/pom.xml -DskipTests package`), bundled `dist/cli.js`, and local `java` (21), `mysqld`, `mysql`, and `mysqladmin` binaries (hard-required at load time by `scripts/run-managed-agent-server-e2e.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-Example focused offline workload sourcing `$STATE_FILE`, checking for a
-`credentialFree: true` `seed.json` marker, copying `$ARM_TREE` into a
-credential-free non-root `maven:3.9.11-eclipse-temurin-21` container (no
-writable host bind mount) attached to `$NET` with read-only `$ARM_M2`
+Example focused offline workload sourcing `$STATE_FILE`, checking `seed.json`
+for `credentialFree: true`, an `arm` matching `$STATE_FILE`'s `ARM`, and a
+pinned `@sha256` `image` matching the local `maven:3.9.11-eclipse-temurin-21`
+digest (running `$WORK_CID` from that exact digest and labelling it with
+`qwen-verify-work-net=$NET` so teardown also reaps hard-killed workload
+containers), copying `$ARM_TREE` into the credential-free non-root container
+(no writable host bind mount) attached to `$NET` with read-only `$ARM_M2`
 (`/m2:ro`), optionally copying `failsafe-reports` out to
 `"${REPORTS_OUT}/failsafe-reports"` before `$WORK_CID` is deleted (on both
 passing and failing runs — for gate completeness checks, set
@@ -893,10 +917,31 @@ if [ "$ARM_M2" = "/" ] || [ -L "$ARM_M2" ] || [ ! -f "${ARM_M2}/seed.json" ] || 
   echo "Refusing unseeded ARM_M2 ($ARM_M2): missing seed.json marker" >&2
   exit 2
 fi
-if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(d, dict) and d.get("credentialFree") is True else 1)' "${ARM_M2}/seed.json" 2>/dev/null; then
-  echo "Refusing non-credentialFree seed in ARM_M2 ($ARM_M2): see ${ARM_M2}/seed.json" >&2
-  exit 2
-fi
+WORK_IMAGE_DIGEST="$(python3 - "${ARM_M2}/seed.json" "${ARM:-}" <<'PY'
+import json
+import re
+import sys
+
+path, expected_arm = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+except Exception:
+    print("Refusing non-credentialFree seed in ARM_M2 (invalid seed.json): " + path, file=sys.stderr)
+    sys.exit(2)
+if not isinstance(d, dict) or d.get("credentialFree") is not True:
+    print("Refusing non-credentialFree seed in ARM_M2: see " + path, file=sys.stderr)
+    sys.exit(2)
+if not expected_arm or d.get("arm") != expected_arm:
+    print("Refusing cross-arm seed in ARM_M2: expected arm=" + expected_arm + ", got " + repr(d.get("arm")), file=sys.stderr)
+    sys.exit(2)
+img = d.get("image")
+if not isinstance(img, str) or not re.search(r"@sha256:[0-9a-f]{64}$", img):
+    print("Refusing seed without pinned @sha256 image digest: " + path, file=sys.stderr)
+    sys.exit(2)
+print(img)
+PY
+)"
 if [ -n "$REPORTS_OUT" ]; then
   while [ "$REPORTS_OUT" != "/" ] && [ "${REPORTS_OUT%/}" != "$REPORTS_OUT" ]; do
     REPORTS_OUT="${REPORTS_OUT%/}"
@@ -906,10 +951,21 @@ if [ -n "$REPORTS_OUT" ]; then
     exit 2
   fi
 fi
+LOCAL_WORK_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' maven:3.9.11-eclipse-temurin-21 2>/dev/null || true)"
+if [ "$LOCAL_WORK_DIGEST" != "$WORK_IMAGE_DIGEST" ]; then
+  echo "Refusing workload image digest drift: seed.json=$WORK_IMAGE_DIGEST, local maven:3.9.11-eclipse-temurin-21=$LOCAL_WORK_DIGEST" >&2
+  exit 2
+fi
 
+RUN_OWNER="$$-$(openssl rand -hex 8)"
 WORK_CID="qwen-verify-work-${NET}-$$"
 WORK_CTR_CREATED=0
-trap 'if [ "$WORK_CTR_CREATED" -eq 1 ] && docker inspect "$WORK_CID" >/dev/null 2>&1; then docker rm -f "$WORK_CID" >/dev/null 2>&1 || true; fi' EXIT
+work_cleanup() {
+  if [ "$WORK_CTR_CREATED" -eq 1 ] && [ "$(docker inspect --format '{{index .Config.Labels "qwen-verify-owner"}}' "$WORK_CID" 2>/dev/null || true)" = "$RUN_OWNER" ]; then
+    docker rm -f "$WORK_CID" >/dev/null 2>&1 || true
+  fi
+}
+trap work_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -919,7 +975,10 @@ if docker inspect "$WORK_CID" >/dev/null 2>&1; then
 fi
 
 WORK_CTR_CREATED=1
-docker create --name "$WORK_CID" -i --network "$NET" \
+docker create --name "$WORK_CID" \
+  --label "qwen-verify-owner=${RUN_OWNER}" \
+  --label "qwen-verify-work-net=${NET}" \
+  -i --network "$NET" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2 \
   -v "${ARM_M2}:/m2:ro" \
   -e DB_HOST="$DB_HOST" \
@@ -927,7 +986,7 @@ docker create --name "$WORK_CID" -i --network "$NET" \
   -e DB_PASSWORD="$DB_PASSWORD" \
   -e QWEN_DB_PASSWORD="$QWEN_DB_PASSWORD" \
   -e QWEN_O4_MYSQL_PASSWORD="$QWEN_O4_MYSQL_PASSWORD" \
-  maven:3.9.11-eclipse-temurin-21 bash -s >/dev/null
+  "$WORK_IMAGE_DIGEST" bash -s >/dev/null
 docker cp "$ARM_TREE" "${WORK_CID}:/work"
 
 set +e
@@ -951,7 +1010,7 @@ set -e
 if [ -n "$REPORTS_OUT" ]; then
   mkdir -p "$REPORTS_OUT"
   if docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "${REPORTS_OUT}/failsafe-reports"; then
-    if [ -n "$(find "${REPORTS_OUT}/failsafe-reports" -type l -print -quit)" ]; then
+    if [ -n "$(find "${REPORTS_OUT}/failsafe-reports" -type l -print | sed -n '1p')" ]; then
       rm -rf "${REPORTS_OUT}/failsafe-reports"
       echo "Refusing symlinks copied out in failsafe-reports (${REPORTS_OUT}/failsafe-reports)" >&2
       exit 2

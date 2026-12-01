@@ -15822,7 +15822,9 @@ describe('verify-pr database recipe', () => {
     for (const { body } of blocks) {
       const joined = body.replace(/\\\n\s*/g, ' ');
       for (const line of joined.split('\n')) {
-        const m = line.match(/\bdocker\s+(?:run|create)\s+.*$/);
+        const m = line.match(
+          /\bdocker\s+(?:container\s+)?(?:run|create)\s+.*$/,
+        );
         if (m) {
           cmds.push(m[0].trim());
         }
@@ -15841,7 +15843,9 @@ describe('verify-pr database recipe', () => {
         endIdx += 1;
         logical = logical.slice(0, -1) + ' ' + lines[endIdx].trim();
       }
-      const heredocMatch = /\bdocker\s+(?:run|start)\b/.test(logical)
+      const heredocMatch = /\bdocker\s+(?:container\s+)?(?:run|start)\b/.test(
+        logical,
+      )
         ? logical.match(/<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/)
         : null;
       if (heredocMatch) {
@@ -15916,10 +15920,13 @@ describe('verify-pr database recipe', () => {
     '-P',
   ]);
   const isSidecarOrDetachedDockerCmd = (cmd) => {
-    if (/\bmysql:\d+\.\d+\.\d+\b/.test(cmd)) return true;
-    if (!/^docker\s+run\b/.test(cmd)) return false;
+    if (/\bmysql(?::\d+\.\d+\.\d+|@sha256:[0-9a-f]{64})\b/.test(cmd)) {
+      return true;
+    }
+    if (!/^docker\s+(?:container\s+)?run\b/.test(cmd)) return false;
     const tokens = cmd.match(/(?:"[^"]*"|'[^']*'|\S+)/g) ?? [];
-    for (let i = 2; i < tokens.length; i += 1) {
+    const startIdx = tokens[1] === 'container' ? 3 : 2;
+    for (let i = startIdx; i < tokens.length; i += 1) {
       const t = tokens[i];
       if (!t.startsWith('-')) break;
       if (
@@ -16185,14 +16192,35 @@ describe('verify-pr database recipe', () => {
       }
     }
 
-    // No indented fences in database.md (R3-18), and direct unit checks on the
-    // fence extractor and detached/sidecar classifier helpers (R3-8, R3-18).
+    // No indented fences in database.md (R3-18), no GNU-only `find -quit`
+    // (f11, breaks macOS BSD find), and direct unit checks on the fence
+    // extractor and detached/sidecar classifier helpers (f3, R3-8, R3-18).
     expect(databaseRaw).not.toMatch(/^[ \t]+```/m);
+    expect(databaseRaw).not.toContain('-quit');
     expect(
       extractFencedBlocks(
         '  ```bash title="x"\n  docker run --network host a\n  ```\n',
       ),
     ).toHaveLength(1);
+    expect(
+      extractLogicalDockerContainerCmds([
+        {
+          body: 'docker container run --network host -v /root/.my.cnf:/root/.my.cnf mysql:8.4.6\n',
+        },
+      ]),
+    ).toEqual([
+      'docker container run --network host -v /root/.my.cnf:/root/.my.cnf mysql:8.4.6',
+    ]);
+    expect(
+      isSidecarOrDetachedDockerCmd(
+        'docker container run -d --network "$NET" alpine',
+      ),
+    ).toBe(true);
+    expect(
+      isSidecarOrDetachedDockerCmd(
+        `docker create --name "$c" --network "$NET" mysql@sha256:${'b'.repeat(64)}`,
+      ),
+    ).toBe(true);
     expect(
       isSidecarOrDetachedDockerCmd(
         'docker run -d=true --network "$NET" maven:3.9.11-eclipse-temurin-21',
@@ -16264,8 +16292,9 @@ describe('verify-pr database recipe', () => {
       b.includes('packages/sdk-java/qwencode/pom.xml'),
     );
     expect(seedBlock).toBeDefined();
+    expect(seedBlock).toContain('Refusing built-in Docker network as SEED_NET');
     expect(seedBlock).toContain(
-      'docker network create --label qwen-verify-seed=1 "$SEED_NET"',
+      'docker network create --label qwen-verify-seed=1 --label "qwen-verify-owner=${RUN_OWNER}" "$SEED_NET"',
     );
     expect(seedBlock).toContain(
       'Refusing script-created plain bridge under SEED_NET_PRECREATED=1',
@@ -16273,13 +16302,13 @@ describe('verify-pr database recipe', () => {
     expect(seedBlock).toContain('docker network rm "$SEED_NET"');
     const seedNetFlagIdx = seedBlock.indexOf('SEED_NET_CREATED=1');
     const seedNetCreateIdx = seedBlock.indexOf(
-      'docker network create --label qwen-verify-seed=1 "$SEED_NET"',
+      'docker network create --label qwen-verify-seed=1',
     );
     expect(seedNetFlagIdx).toBeGreaterThan(0);
     expect(seedNetFlagIdx).toBeLessThan(seedNetCreateIdx);
     const seedCtrFlagIdx = seedBlock.indexOf('SEED_CTR_CREATED=1');
     const seedCtrCreateIdx = seedBlock.indexOf(
-      'docker create --name "$SEED_CID" -i --network "$SEED_NET"',
+      'docker create --name "$SEED_CID" --label "qwen-verify-owner=${RUN_OWNER}" -i --network "$SEED_NET"',
     );
     expect(seedCtrFlagIdx).toBeGreaterThan(0);
     expect(seedCtrFlagIdx).toBeLessThan(seedCtrCreateIdx);
@@ -16305,6 +16334,21 @@ describe('verify-pr database recipe', () => {
     );
     expect(seedBlock).toContain('dependency:get');
     expect(seedBlock).toContain('Refusing non-empty ARM_M2');
+    // Parse the <<'SEED' container heredoc body directly with bash -n and pin
+    // the full `find /m2 (...) -delete` action, not only `-name` tokens (f4a).
+    const seedHeredocMatch = seedBlock.match(
+      /docker start -a -i "\$SEED_CID" <<'SEED'\n([\s\S]*?)\nSEED\n/,
+    );
+    expect(seedHeredocMatch).not.toBeNull();
+    const seedHeredocSyntax = spawnSync('bash', ['-n'], {
+      input: seedHeredocMatch[1],
+      encoding: 'utf8',
+    });
+    expect(seedHeredocSyntax.status, seedHeredocSyntax.stderr).toBe(0);
+    expect(seedHeredocSyntax.stderr).toBe('');
+    expect(seedHeredocMatch[1]).toMatch(
+      /find \/m2 \\\(\s*[\s\S]*?\\\)\s+-delete/,
+    );
     for (const pattern of [
       '_remote.repositories',
       '*.lastUpdated',
@@ -16314,19 +16358,28 @@ describe('verify-pr database recipe', () => {
       '*.part.lock',
       '*.tmp',
     ]) {
-      expect(seedBlock).toContain(`-name '${pattern}'`);
+      expect(seedHeredocMatch[1]).toContain(`-name '${pattern}'`);
     }
+    expect(seedBlock).toContain(
+      'find "$ARM_M2" -type l -print | sed -n \'1p\'',
+    );
     expect(seedBlock).toContain('Refusing symlinks left inside ARM_M2');
     expect(seedBlock).toContain('${ARM_M2}/seed.json');
     expect(seedBlock).toContain(`maven:${ciMavenVersion}-eclipse-temurin-21`);
 
     // Sidecar setup block: standalone-script instruction (R3-13), portable
-    // mktemp, container pre-check, record-before-create ordering (R3-17),
+    // mktemp, container pre-check, record-before-create + owner label (f7, R3-17),
     // --mount "$mount_arg" pinned directly on docker create (R3-16), both
     // mount_arg assignments pinned and no type=bind, live sdk-java.yml
     // MYSQL_DATABASE match.
     expect(databaseFlat).toContain(
       'Save the setup block as a standalone script (for example `setup-db.sh`) and run it as a child process (`bash setup-db.sh`) — never `source` it',
+    );
+    expect(databaseFlat).toContain(
+      'do not pre-create that network by hand — setup refuses pre-existing networks',
+    );
+    expect(databaseFlat).toContain(
+      'DROP TABLE IF EXISTS fg8b_fire, fg9b_fire, fg10c_fire, fg11b_fire',
     );
     const sidecarBlock = shellBlocks.find((b) =>
       b.includes('docker network create --internal'),
@@ -16346,12 +16399,14 @@ describe('verify-pr database recipe', () => {
     expect(sidecarBlock).not.toContain('type=bind');
     const netFlagIdx = sidecarBlock.indexOf('NET_CREATED=1');
     const netCreateIdx = sidecarBlock.indexOf(
-      'docker network create --internal "$NET"',
+      'docker network create --internal --label "qwen-verify-owner=${RUN_OWNER}" "$NET"',
     );
     expect(netFlagIdx).toBeGreaterThan(0);
     expect(netFlagIdx).toBeLessThan(netCreateIdx);
     const volumesPushIdx = sidecarBlock.indexOf('VOLUMES+=("$v")');
-    const volumeCreateIdx = sidecarBlock.indexOf('docker volume create "$v"');
+    const volumeCreateIdx = sidecarBlock.indexOf(
+      'docker volume create --label "qwen-verify-owner=${RUN_OWNER}" "$v"',
+    );
     expect(volumesPushIdx).toBeGreaterThan(0);
     expect(volumesPushIdx).toBeLessThan(volumeCreateIdx);
     const containersPushIdx = sidecarBlock.indexOf('CONTAINERS+=("$c")');
@@ -16420,7 +16475,9 @@ describe('verify-pr database recipe', () => {
       "ALTER USER 'o4_user'@'%' IDENTIFIED BY '${QWEN_O4_MYSQL_PASSWORD}';",
     );
 
-    // Offline workload block uses copy-in, /m2:ro, seed.json guard, pinned Maven.
+    // Offline workload block uses copy-in, /m2:ro, seed.json arm + digest +
+    // credentialFree checks (f9, f12), owner + work-net labels (f7, f10),
+    // portable symlink check (f11), and failing-gate copy-out (R3-1).
     const offlineItBlock = shellBlocks.find(
       (b) => b.includes('mvn -o ') && b.includes('failsafe:integration-test'),
     );
@@ -16429,12 +16486,16 @@ describe('verify-pr database recipe', () => {
     expect(offlineItBlock).toContain('ARM_M2 must be an absolute path');
     expect(offlineItBlock).toContain('Refusing unseeded ARM_M2');
     expect(offlineItBlock).toContain('Refusing non-credentialFree seed');
+    expect(offlineItBlock).toContain('Refusing cross-arm seed in ARM_M2');
+    expect(offlineItBlock).toContain('Refusing workload image digest drift');
     const workFlagIdx = offlineItBlock.indexOf('WORK_CTR_CREATED=1');
     const workCreateIdx = offlineItBlock.indexOf(
-      'docker create --name "$WORK_CID" -i --network "$NET"',
+      'docker create --name "$WORK_CID"',
     );
     expect(workFlagIdx).toBeGreaterThan(0);
     expect(workFlagIdx).toBeLessThan(workCreateIdx);
+    expect(offlineItBlock).toContain('--label "qwen-verify-work-net=${NET}"');
+    expect(offlineItBlock).toContain('"$WORK_IMAGE_DIGEST" bash -s');
     expect(offlineItBlock).toContain(
       'docker cp "$ARM_TREE" "${WORK_CID}:/work"',
     );
@@ -16443,6 +16504,9 @@ describe('verify-pr database recipe', () => {
     expect(offlineItBlock).toContain('exit "$wrc"');
     expect(offlineItBlock).toContain(
       'docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "${REPORTS_OUT}/failsafe-reports"',
+    );
+    expect(offlineItBlock).toContain(
+      'find "${REPORTS_OUT}/failsafe-reports" -type l -print | sed -n \'1p\'',
     );
     expect(offlineItBlock).toContain('-v "${ARM_M2}:/m2:ro"');
     expect(offlineItBlock).toContain('-e DB_HOST_1="$DB_HOST_1"');
@@ -16630,8 +16694,11 @@ describe('verify-pr database recipe', () => {
       const failStartFlag = join(dir, 'fail-docker-start');
       const failRmAbsentFlag = join(dir, 'fail-rm-absent');
       const badDigestFlag = join(dir, 'bad-digest');
+      const digestOverrideFile = join(dir, 'digest-override');
       const failReadyFlag = join(dir, 'fail-ready');
       const termDuringCreateFlag = join(dir, 'term-during-create');
+      const raceCreateFailFlag = join(dir, 'race-create-fail');
+      const raceNetFailFlag = join(dir, 'race-net-fail');
       const symlinkReportFlag = join(dir, 'symlink-report');
       const treeDir = join(dir, 'tree');
       const settingsFile = join(dir, 'seed-settings.xml');
@@ -16646,8 +16713,12 @@ describe('verify-pr database recipe', () => {
       mkdirSync(binDir, { recursive: true });
       mkdirSync(join(stateDir, 'nets'), { recursive: true });
       mkdirSync(join(stateDir, 'net-labels'), { recursive: true });
+      mkdirSync(join(stateDir, 'net-owners'), { recursive: true });
       mkdirSync(join(stateDir, 'vols'), { recursive: true });
+      mkdirSync(join(stateDir, 'vol-owners'), { recursive: true });
       mkdirSync(join(stateDir, 'ctrs'), { recursive: true });
+      mkdirSync(join(stateDir, 'ctr-owners'), { recursive: true });
+      mkdirSync(join(stateDir, 'work-nets'), { recursive: true });
       mkdirSync(treeDir, { recursive: true });
       writeFileSync(
         settingsFile,
@@ -16697,6 +16768,7 @@ describe('verify-pr database recipe', () => {
       );
 
       const fakeDigest = `maven@sha256:${'a'.repeat(64)}`;
+      const altDigest = `maven@sha256:${'b'.repeat(64)}`;
       const stubDocker = join(binDir, 'docker');
       writeFileSync(
         stubDocker,
@@ -16711,14 +16783,57 @@ if [ "$cmd" = "image" ] && [ "$sub" = "inspect" ]; then
     echo ""
     exit 0
   fi
+  if [ -f ${JSON.stringify(digestOverrideFile)} ]; then
+    cat ${JSON.stringify(digestOverrideFile)}
+    exit 0
+  fi
   echo ${JSON.stringify(fakeDigest)}
+  exit 0
+fi
+if [ "$cmd" = "ps" ]; then
+  want=""
+  shift
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--filter" ]; then
+      want="\${2#label=qwen-verify-work-net=}"
+      shift 2
+      continue
+    fi
+    shift
+  done
+  if [ -n "$want" ]; then
+    for f in "$STATE/work-nets"/*; do
+      [ -f "$f" ] || continue
+      if [ "$(cat "$f")" = "$want" ]; then
+        basename "$f"
+      fi
+    done
+  fi
   exit 0
 fi
 if [ "$cmd" = "network" ] && [ "$sub" = "create" ]; then
   net="\${@: -1}"
+  if [ -f ${JSON.stringify(raceNetFailFlag)} ]; then
+    touch "$STATE/nets/$net"
+    echo "foreign-owner-999" > "$STATE/net-owners/$net"
+    exit 1
+  fi
   touch "$STATE/nets/$net"
-  if [[ "$*" == *"qwen-verify-seed=1"* ]]; then
-    echo "1" > "$STATE/net-labels/$net"
+  owner=""
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--label" ]; then
+      case "$2" in
+        qwen-verify-seed=1) echo "1" > "$STATE/net-labels/$net" ;;
+        qwen-verify-owner=*) owner="\${2#qwen-verify-owner=}" ;;
+      esac
+      shift 2
+      continue
+    fi
+    shift
+  done
+  if [ -n "$owner" ]; then
+    echo "$owner" > "$STATE/net-owners/$net"
   fi
   exit 0
 fi
@@ -16727,38 +16842,60 @@ if [ "$cmd" = "network" ] && [ "$sub" = "inspect" ]; then
   if [ ! -f "$STATE/nets/$net" ]; then
     exit 1
   fi
-  if [[ "$*" == *"qwen-verify-seed"* ]]; then
-    if [ -f "$STATE/net-labels/$net" ]; then
-      cat "$STATE/net-labels/$net"
-    fi
+  if [[ "$*" == *'"qwen-verify-owner"'* ]]; then
+    [ -f "$STATE/net-owners/$net" ] && cat "$STATE/net-owners/$net"
+  elif [[ "$*" == *'"qwen-verify-seed"'* ]]; then
+    [ -f "$STATE/net-labels/$net" ] && cat "$STATE/net-labels/$net"
   fi
   exit 0
 fi
 if [ "$cmd" = "network" ] && [ "$sub" = "rm" ]; then
   net="\${@: -1}"
-  rm -f "$STATE/nets/$net" "$STATE/net-labels/$net"
+  rm -f "$STATE/nets/$net" "$STATE/net-labels/$net" "$STATE/net-owners/$net"
   exit 0
 fi
 if [ "$cmd" = "volume" ] && [ "$sub" = "create" ]; then
   vol="\${@: -1}"
   touch "$STATE/vols/$vol"
+  owner=""
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--label" ]; then
+      case "$2" in
+        qwen-verify-owner=*) owner="\${2#qwen-verify-owner=}" ;;
+      esac
+      shift 2
+      continue
+    fi
+    shift
+  done
+  if [ -n "$owner" ]; then
+    echo "$owner" > "$STATE/vol-owners/$vol"
+  fi
   exit 0
 fi
 if [ "$cmd" = "volume" ] && [ "$sub" = "inspect" ]; then
   vol="\${@: -1}"
-  [ -f "$STATE/vols/$vol" ]
-  exit $?
+  if [ ! -f "$STATE/vols/$vol" ]; then
+    exit 1
+  fi
+  if [[ "$*" == *"qwen-verify-owner"* ]]; then
+    [ -f "$STATE/vol-owners/$vol" ] && cat "$STATE/vol-owners/$vol"
+  fi
+  exit 0
 fi
 if [ "$cmd" = "volume" ] && [ "$sub" = "rm" ]; then
   if [ -f ${JSON.stringify(failVolFlag)} ]; then
     exit 1
   fi
   vol="\${@: -1}"
-  rm -f "$STATE/vols/$vol"
+  rm -f "$STATE/vols/$vol" "$STATE/vol-owners/$vol"
   exit 0
 fi
 if [ "$cmd" = "create" ]; then
   cname=""
+  owner=""
+  worknet=""
   shift
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--name" ]; then
@@ -16766,15 +16903,26 @@ if [ "$cmd" = "create" ]; then
       shift 2
       continue
     fi
+    if [ "$1" = "--label" ]; then
+      case "$2" in
+        qwen-verify-owner=*) owner="\${2#qwen-verify-owner=}" ;;
+        qwen-verify-work-net=*) worknet="\${2#qwen-verify-work-net=}" ;;
+      esac
+      shift 2
+      continue
+    fi
     shift
   done
-  if [ -n "$cname" ]; then
+  [ -n "$cname" ] || cname="stub-cid-123"
+  if [ -f ${JSON.stringify(raceCreateFailFlag)} ]; then
     touch "$STATE/ctrs/$cname"
-    echo "$cname"
-  else
-    touch "$STATE/ctrs/stub-cid-123"
-    echo "stub-cid-123"
+    echo "foreign-owner-999" > "$STATE/ctr-owners/$cname"
+    exit 1
   fi
+  touch "$STATE/ctrs/$cname"
+  [ -n "$owner" ] && echo "$owner" > "$STATE/ctr-owners/$cname"
+  [ -n "$worknet" ] && echo "$worknet" > "$STATE/work-nets/$cname"
+  echo "$cname"
   if [ -f ${JSON.stringify(termDuringCreateFlag)} ]; then
     kill -TERM "$PPID"
   fi
@@ -16806,7 +16954,7 @@ if [ "$cmd" = "rm" ]; then
   if [ ! -f "$STATE/ctrs/$ctr" ] && [ -f ${JSON.stringify(failRmAbsentFlag)} ]; then
     exit 1
   fi
-  rm -f "$STATE/ctrs/$ctr"
+  rm -f "$STATE/ctrs/$ctr" "$STATE/ctr-owners/$ctr" "$STATE/work-nets/$ctr"
   exit 0
 fi
 if [ "$cmd" = "inspect" ]; then
@@ -16819,8 +16967,13 @@ if [ "$cmd" = "inspect" ]; then
     echo "true"
     exit 0
   fi
-  [ -f "$STATE/ctrs/$ctr" ]
-  exit $?
+  if [ ! -f "$STATE/ctrs/$ctr" ]; then
+    exit 1
+  fi
+  if [[ "$*" == *"qwen-verify-owner"* ]]; then
+    [ -f "$STATE/ctr-owners/$ctr" ] && cat "$STATE/ctr-owners/$ctr"
+  fi
+  exit 0
 fi
 if [ "$cmd" = "exec" ] && [[ "$*" == *"mysqladmin ping"* ]] && [ -f ${JSON.stringify(failReadyFlag)} ]; then
   exit 1
@@ -16852,6 +17005,53 @@ exit 0
       // URL userinfo, ${...} interpolation, DTD, <server> credentials),
       // malformed digest, non-empty/symlink ARM_M2, symlink SEED_SETTINGS &
       // ARM_TREE -> exit 2 with 0 container creates.
+      // Built-in Docker networks (host/bridge/none/default) refused even under SEED_NET_PRECREATED=1 (f8).
+      for (const builtIn of ['host', 'bridge', 'none', 'default']) {
+        const builtInM2 = join(dir, `builtin-${builtIn}-m2`);
+        const seedBuiltIn = spawnSync('bash', ['-c', seedBlock], {
+          env: {
+            ...envBase,
+            PR: '18681',
+            ROUND_ID: `s0bi-${builtIn}`,
+            ARM: 'head',
+            ARM_TREE: treeDir,
+            ARM_M2: builtInM2,
+            SEED_SETTINGS: settingsFile,
+            SEED_NET: builtIn,
+            SEED_NET_PRECREATED: '1',
+            SEED_EGRESS_ATTESTATION: 'mirror-only 192.0.2.1:8080',
+          },
+          encoding: 'utf8',
+        });
+        expect(seedBuiltIn.status).toBe(2);
+        expect(seedBuiltIn.stderr).toContain(
+          `Refusing built-in Docker network as SEED_NET: ${builtIn}`,
+        );
+        expect(existsSync(join(builtInM2, 'seed.json'))).toBe(false);
+        expect(existsSync(logFile)).toBe(false);
+      }
+
+      // Unsupported characters in SEED_EGRESS_ATTESTATION exit 2 with 0 docker calls (f4c).
+      const seedBadAttest = spawnSync('bash', ['-c', seedBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 's0att',
+          ARM: 'head',
+          ARM_TREE: treeDir,
+          ARM_M2: join(dir, 'bad-attest-m2'),
+          SEED_SETTINGS: settingsFile,
+          SEED_NET_PRECREATED: '1',
+          SEED_EGRESS_ATTESTATION: 'mirror-only "host"',
+        },
+        encoding: 'utf8',
+      });
+      expect(seedBadAttest.status).toBe(2);
+      expect(seedBadAttest.stderr).toContain(
+        'SEED_EGRESS_ATTESTATION contains unsupported characters',
+      );
+      expect(existsSync(logFile)).toBe(false);
+
       const seedRelM2 = spawnSync('bash', ['-c', seedBlock], {
         env: {
           ...envBase,
@@ -17058,8 +17258,8 @@ exit 0
       expect(unattestedMarker.credentialFree).toBe(false);
       expect(unattestedMarker.image).toBe(fakeDigest);
       const unattestedCalls = readFileSync(logFile, 'utf8');
-      expect(unattestedCalls).toContain(
-        'network create --label qwen-verify-seed=1 qwen-verify-seed-18681-s3a-head',
+      expect(unattestedCalls).toMatch(
+        /network create --label qwen-verify-seed=1 --label qwen-verify-owner=\S+ qwen-verify-seed-18681-s3a-head/,
       );
       expect(unattestedCalls).toContain(
         'network rm qwen-verify-seed-18681-s3a-head',
@@ -17078,6 +17278,36 @@ exit 0
       );
       expect(unattestedCalls).toContain(
         'rm -f qwen-verify-seed-ctr-18681-s3a-head',
+      );
+
+      // Failed seed build (`docker start -a -i` exits 127) must NOT write seed.json and cleans up (f4d).
+      rmSync(logFile, { force: true });
+      writeFileSync(
+        join(stateDir, 'nets', 'qwen-verify-seed-18681-s3fail-head'),
+        '',
+        'utf8',
+      );
+      writeFileSync(failStartFlag, '1', 'utf8');
+      const failedSeedM2 = join(dir, 'failed-seed-m2');
+      const seedFailStart = spawnSync('bash', ['-c', seedBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 's3fail',
+          ARM: 'head',
+          ARM_TREE: treeDir,
+          ARM_M2: failedSeedM2,
+          SEED_SETTINGS: settingsFile,
+          SEED_NET_PRECREATED: '1',
+          SEED_EGRESS_ATTESTATION: 'mirror-only 192.0.2.1:8080',
+        },
+        encoding: 'utf8',
+      });
+      rmSync(failStartFlag, { force: true });
+      expect(seedFailStart.status).toBe(127);
+      expect(existsSync(join(failedSeedM2, 'seed.json'))).toBe(false);
+      expect(readFileSync(logFile, 'utf8')).toContain(
+        'rm -f qwen-verify-seed-ctr-18681-s3fail-head',
       );
 
       // Missing pre-created network under SEED_NET_PRECREATED=1 exits 2 before create.
@@ -17191,6 +17421,118 @@ exit 0
       expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
         'network inspect qwen-verify-db-18681-c1-head',
       ]);
+
+      // Pre-existing container & pre-existing volume exit 2 before any create (f4b).
+      rmSync(logFile, { force: true });
+      writeFileSync(
+        join(stateDir, 'ctrs', 'qwen-verify-mysql-18681-c2-head-f1'),
+        '',
+        'utf8',
+      );
+      const setupCtrColl = spawnSync('bash', ['-c', setupBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 'c2',
+          ARM: 'head',
+          ARM_M2: cleanM2,
+          STATE_FILE: join(dir, 'c2.env'),
+        },
+        encoding: 'utf8',
+      });
+      rmSync(join(stateDir, 'ctrs', 'qwen-verify-mysql-18681-c2-head-f1'), {
+        force: true,
+      });
+      expect(setupCtrColl.status).toBe(2);
+      expect(setupCtrColl.stderr).toContain('Refusing pre-existing container');
+      expect(readFileSync(logFile, 'utf8')).not.toContain('create --name');
+
+      rmSync(logFile, { force: true });
+      writeFileSync(
+        join(stateDir, 'vols', 'qwen-verify-mysql-vol-18681-c3-head-f1'),
+        '',
+        'utf8',
+      );
+      const setupVolColl = spawnSync('bash', ['-c', setupBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 'c3',
+          ARM: 'head',
+          ARM_M2: cleanM2,
+          STORAGE_MODE: 'volume',
+          STATE_FILE: join(dir, 'c3.env'),
+        },
+        encoding: 'utf8',
+      });
+      rmSync(join(stateDir, 'vols', 'qwen-verify-mysql-vol-18681-c3-head-f1'), {
+        force: true,
+      });
+      expect(setupVolColl.status).toBe(2);
+      expect(setupVolColl.stderr).toContain('Refusing pre-existing volume');
+      expect(readFileSync(logFile, 'utf8')).not.toContain('create --name');
+
+      // Name-race collisions where a foreign owner wins network or container
+      // create must NEVER delete the foreign-owned live resource (f7).
+      rmSync(logFile, { force: true });
+      writeFileSync(raceNetFailFlag, '1', 'utf8');
+      const raceNetState = join(dir, 'racenet.env');
+      const setupRaceNet = spawnSync('bash', ['-c', setupBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 'rn1',
+          ARM: 'head',
+          ARM_M2: cleanM2,
+          STATE_FILE: raceNetState,
+        },
+        encoding: 'utf8',
+      });
+      rmSync(raceNetFailFlag, { force: true });
+      expect(setupRaceNet.status).toBe(1);
+      expect(existsSync(raceNetState)).toBe(false);
+      expect(readFileSync(logFile, 'utf8')).not.toContain(
+        'network rm qwen-verify-db-18681-rn1-head',
+      );
+      expect(
+        existsSync(join(stateDir, 'nets', 'qwen-verify-db-18681-rn1-head')),
+      ).toBe(true);
+      rmSync(join(stateDir, 'nets', 'qwen-verify-db-18681-rn1-head'), {
+        force: true,
+      });
+
+      rmSync(logFile, { force: true });
+      writeFileSync(raceCreateFailFlag, '1', 'utf8');
+      const raceCtrState = join(dir, 'racectr.env');
+      const setupRaceCtr = spawnSync('bash', ['-c', setupBlock], {
+        env: {
+          ...envBase,
+          PR: '18681',
+          ROUND_ID: 'rc1',
+          ARM: 'head',
+          ARM_M2: cleanM2,
+          STATE_FILE: raceCtrState,
+        },
+        encoding: 'utf8',
+      });
+      rmSync(raceCreateFailFlag, { force: true });
+      expect(setupRaceCtr.status).toBe(1);
+      expect(existsSync(raceCtrState)).toBe(false);
+      const raceCtrCalls = readFileSync(logFile, 'utf8');
+      expect(raceCtrCalls).not.toContain(
+        'rm -f qwen-verify-mysql-18681-rc1-head-f1',
+      );
+      expect(raceCtrCalls).toContain(
+        'network rm qwen-verify-db-18681-rc1-head',
+      );
+      expect(
+        existsSync(
+          join(stateDir, 'ctrs', 'qwen-verify-mysql-18681-rc1-head-f1'),
+        ),
+      ).toBe(true);
+      rmSync(join(stateDir, 'ctrs', 'qwen-verify-mysql-18681-rc1-head-f1'), {
+        force: true,
+      });
 
       // SIGTERM arriving while docker create is in flight still removes the container (R3-17).
       rmSync(logFile, { force: true });
@@ -17318,15 +17660,16 @@ exit 0
         'qwen-verify-mysql-vol-18681-ok1-head-f2',
       );
       const setupOkCalls = readFileSync(logFile, 'utf8');
-      expect(setupOkCalls).toContain(
-        'volume create qwen-verify-mysql-vol-18681-ok1-head-f1',
+      expect(setupOkCalls).toMatch(
+        /volume create --label qwen-verify-owner=\S+ qwen-verify-mysql-vol-18681-ok1-head-f1/,
       );
-      expect(setupOkCalls).toContain(
-        'volume create qwen-verify-mysql-vol-18681-ok1-head-f2',
+      expect(setupOkCalls).toMatch(
+        /volume create --label qwen-verify-owner=\S+ qwen-verify-mysql-vol-18681-ok1-head-f2/,
       );
       expect(setupOkCalls).toContain(
         '--mount type=volume,src=qwen-verify-mysql-vol-18681-ok1-head-f1,dst=/var/lib/mysql',
       );
+      expect(liveStateText).toContain('ARM=head');
       const sqlOut = readFileSync(sqlFile, 'utf8');
       for (const catalog of [
         'managed_agent_test',
@@ -17436,13 +17779,22 @@ exit 0
         encoding: 'utf8',
       });
       expect(workOk.status, workOk.stderr).toBe(0);
-      const workCalls = readFileSync(logFile, 'utf8');
-      expect(workCalls).toMatch(
+      const workOkCalls = readFileSync(logFile, 'utf8');
+      expect(workOkCalls).toMatch(
         new RegExp(
           `cp ${treeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} qwen-verify-work-`,
         ),
       );
-      expect(workCalls).toContain(
+      const workCreateLine = workOkCalls
+        .split('\n')
+        .find((l) => l.startsWith('create --name qwen-verify-work-'));
+      expect(workCreateLine).toBeDefined();
+      expect(workCreateLine).toContain(fakeDigest);
+      expect(workCreateLine).not.toContain('maven:3.9.11-eclipse-temurin-21');
+      expect(workCreateLine).toContain(
+        'qwen-verify-work-net=qwen-verify-db-18681-ok1-head',
+      );
+      expect(workOkCalls).toContain(
         `:/work/packages/managed-agent-server/verification/target/failsafe-reports ${reportsOut}/failsafe-reports`,
       );
       expect(
@@ -17503,24 +17855,76 @@ exit 0
         ),
       ).toBe(true);
 
-      // Spoofed seed.json with credentialFree:false and string literal '"credentialFree":true' is refused.
+      // Spoofed / truthy non-boolean credentialFree values (`false` + decoy,
+      // `"true"`, `1`) are refused with exit 2 and 0 docker calls (m04-json-boolean).
+      for (const [label, payload] of [
+        [
+          'false-decoy',
+          {
+            credentialFree: false,
+            arm: 'head',
+            image: fakeDigest,
+            note: '"credentialFree":true',
+          },
+        ],
+        [
+          'string-true',
+          { credentialFree: 'true', arm: 'head', image: fakeDigest },
+        ],
+        ['number-one', { credentialFree: 1, arm: 'head', image: fakeDigest }],
+      ]) {
+        rmSync(logFile, { force: true });
+        const badM2 = join(dir, `spoofed-${label}-m2`);
+        mkdirSync(badM2, { recursive: true });
+        writeFileSync(
+          join(badM2, 'seed.json'),
+          JSON.stringify(payload) + '\n',
+          'utf8',
+        );
+        const badState = join(dir, `spoofed-${label}.env`);
+        writeFileSync(
+          badState,
+          [
+            'ARM=head',
+            'NET=net1',
+            `ARM_M2=${badM2}`,
+            'DB_HOST=db1',
+            'DB_HOST_1=db1',
+            'DB_PASSWORD=p',
+            'QWEN_DB_PASSWORD=q',
+            'QWEN_O4_MYSQL_PASSWORD=o',
+          ].join('\n') + '\n',
+          'utf8',
+        );
+        const res = spawnSync('bash', ['-c', workloadBlock], {
+          env: { ...envBase, STATE_FILE: badState, ARM_TREE: treeDir },
+          encoding: 'utf8',
+        });
+        expect(res.status, `${label}: ${res.stderr}`).toBe(2);
+        expect(res.stderr).toContain('Refusing non-credentialFree seed');
+        expect(existsSync(logFile)).toBe(false);
+      }
+
+      // Cross-arm mismatch (seed.json arm=base vs STATE_FILE ARM=head) exits 2 with 0 docker calls (f12).
       rmSync(logFile, { force: true });
-      const spoofedM2 = join(dir, 'spoofed-m2');
-      mkdirSync(spoofedM2, { recursive: true });
+      const baseArmM2 = join(dir, 'cross-arm-m2');
+      mkdirSync(baseArmM2, { recursive: true });
       writeFileSync(
-        join(spoofedM2, 'seed.json'),
+        join(baseArmM2, 'seed.json'),
         JSON.stringify({
-          credentialFree: false,
-          note: '"credentialFree":true',
+          credentialFree: true,
+          arm: 'base',
+          image: fakeDigest,
         }) + '\n',
         'utf8',
       );
-      const spoofedState = join(dir, 'spoofed.env');
+      const crossArmState = join(dir, 'cross-arm.env');
       writeFileSync(
-        spoofedState,
+        crossArmState,
         [
+          'ARM=head',
           'NET=net1',
-          `ARM_M2=${spoofedM2}`,
+          `ARM_M2=${baseArmM2}`,
           'DB_HOST=db1',
           'DB_HOST_1=db1',
           'DB_PASSWORD=p',
@@ -17529,13 +17933,29 @@ exit 0
         ].join('\n') + '\n',
         'utf8',
       );
-      const workSpoofed = spawnSync('bash', ['-c', workloadBlock], {
-        env: { ...envBase, STATE_FILE: spoofedState, ARM_TREE: treeDir },
+      const workCrossArm = spawnSync('bash', ['-c', workloadBlock], {
+        env: { ...envBase, STATE_FILE: crossArmState, ARM_TREE: treeDir },
         encoding: 'utf8',
       });
-      expect(workSpoofed.status).toBe(2);
-      expect(workSpoofed.stderr).toContain('Refusing non-credentialFree seed');
+      expect(workCrossArm.status).toBe(2);
+      expect(workCrossArm.stderr).toContain(
+        'Refusing cross-arm seed in ARM_M2',
+      );
       expect(existsSync(logFile)).toBe(false);
+
+      // Image digest drift (seed.json digest A vs local tag digest B) exits 2 before create (f9).
+      rmSync(logFile, { force: true });
+      writeFileSync(digestOverrideFile, `${altDigest}\n`, 'utf8');
+      const workDrift = spawnSync('bash', ['-c', workloadBlock], {
+        env: { ...envBase, STATE_FILE: liveState, ARM_TREE: treeDir },
+        encoding: 'utf8',
+      });
+      rmSync(digestOverrideFile, { force: true });
+      expect(workDrift.status).toBe(2);
+      expect(workDrift.stderr).toContain(
+        'Refusing workload image digest drift',
+      );
+      expect(readFileSync(logFile, 'utf8')).not.toContain('create --name');
 
       // Symlink inside copied-out failsafe-reports exits 2 and deletes the copied directory.
       rmSync(join(reportsOut, 'failsafe-reports'), {
@@ -17559,11 +17979,18 @@ exit 0
       );
       expect(existsSync(join(reportsOut, 'failsafe-reports'))).toBe(false);
 
-      // 4. Teardown fence: removes live containers, volumes, network and
-      // deletes STATE_FILE (m23, R3-6e); already-absent container stays
-      // idempotent and still deletes STATE_FILE (R3-5); failing volume rm
+      // 4. Teardown fence: removes orphaned labelled workload containers (f10),
+      // live sidecar containers, volumes, network and deletes STATE_FILE;
+      // already-absent container stays idempotent (R3-5); failing volume rm
       // exits 1 and preserves STATE_FILE.
       rmSync(logFile, { force: true });
+      const orphanWorkCtr = 'qwen-verify-work-orphan-999';
+      writeFileSync(join(stateDir, 'ctrs', orphanWorkCtr), '', 'utf8');
+      writeFileSync(
+        join(stateDir, 'work-nets', orphanWorkCtr),
+        'qwen-verify-db-18681-ok1-head\n',
+        'utf8',
+      );
       const tdRes = spawnSync('bash', ['-c', teardownBlock], {
         env: { ...envBase, STATE_FILE: liveState },
         encoding: 'utf8',
@@ -17571,6 +17998,12 @@ exit 0
       expect(tdRes.status, tdRes.stderr).toBe(0);
       expect(existsSync(liveState)).toBe(false);
       const calls = readFileSync(logFile, 'utf8').trim().split('\n');
+      const orphanRmIdx = calls.indexOf(`rm -f ${orphanWorkCtr}`);
+      const netRmIdx = calls.indexOf(
+        'network rm qwen-verify-db-18681-ok1-head',
+      );
+      expect(orphanRmIdx).toBeGreaterThanOrEqual(0);
+      expect(netRmIdx).toBeGreaterThan(orphanRmIdx);
       expect(calls).toContain('rm -f qwen-verify-mysql-18681-ok1-head-f1');
       expect(calls).toContain('rm -f qwen-verify-mysql-18681-ok1-head-f2');
       expect(calls).toContain(
@@ -17579,7 +18012,6 @@ exit 0
       expect(calls).toContain(
         'volume rm qwen-verify-mysql-vol-18681-ok1-head-f2',
       );
-      expect(calls).toContain('network rm qwen-verify-db-18681-ok1-head');
 
       // Already-absent containers (R3-5): docker rm would fail if called,
       // but inspect guards it so teardown exits 0 and removes STATE_FILE.
