@@ -337,6 +337,31 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(rosettaLogsFailure.element('#retry').hidden, true);
   assert.equal(rosettaLogsFailure.element('#choose').hidden, true);
 
+  // Conversely, on a Rosetta host showing a non-runtime (workspace) failure,
+  // a failed "Open logs" click must NOT switch the card to the download
+  // guidance or hide Retry/Choose (R3-1).
+  const rosettaWorkspaceLogsFailure = await createBootstrapHarness();
+  rosettaWorkspaceLogsFailure.listeners['workspace-failed']({
+    payload: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+  });
+  rosettaWorkspaceLogsFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+    isRosetta: true,
+    errorIsRuntime: false,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await rosettaWorkspaceLogsFailure.element('#logs').listeners.click();
+  assert.equal(
+    rosettaWorkspaceLogsFailure.element('#title').textContent,
+    'Logs could not open',
+  );
+  assert.equal(rosettaWorkspaceLogsFailure.element('#download').hidden, true);
+  assert.equal(rosettaWorkspaceLogsFailure.element('#retry').hidden, false);
+  assert.equal(rosettaWorkspaceLogsFailure.element('#choose').hidden, false);
+
   // A failed download keeps the crash output and shows the release address
   // instead of repainting them away (R1-4).
   const rosettaDownloadFailure = await createBootstrapHarness({

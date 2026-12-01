@@ -50,10 +50,14 @@ function setStatus(
   setWorkspace(kind === 'starting' ? '' : currentWorkspace);
 }
 
+function shouldShowRosettaDownload() {
+  return isRosetta && currentErrorIsRuntime;
+}
+
 function showRuntimeFailure(message, isRuntimeFailure = true) {
   currentError = message;
   currentErrorIsRuntime = isRuntimeFailure;
-  if (isRosetta && isRuntimeFailure) {
+  if (shouldShowRosettaDownload()) {
     setStatus(
       'error',
       'Intel version installed on Apple Silicon',
@@ -85,6 +89,7 @@ async function chooseWorkspace() {
     else
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
   } catch (failure) {
+    currentErrorIsRuntime = false;
     setStatus(
       'error',
       'Workspace could not start',
@@ -97,6 +102,7 @@ async function chooseWorkspace() {
 async function retryRuntime() {
   if (!invoke) return;
   snapshotOverrideStatus = 'starting';
+  currentErrorIsRuntime = false;
   setStatus(
     'starting',
     'Restarting Qwen Code',
@@ -105,6 +111,7 @@ async function retryRuntime() {
   try {
     await invoke('restart_runtime');
   } catch (failure) {
+    currentErrorIsRuntime = false;
     setStatus(
       'error',
       'Qwen Code could not restart',
@@ -121,6 +128,7 @@ async function installUpdate() {
   try {
     await invoke('install_update');
   } catch (failure) {
+    currentErrorIsRuntime = false;
     setStatus(
       'error',
       'Update failed',
@@ -144,7 +152,7 @@ async function openDownloadPage() {
       'Download page could not open',
       'The release address is included in the details below.',
       currentError ? `${currentError}\n\n${failureText}` : failureText,
-      { showDownload: isRosetta },
+      { showDownload: shouldShowRosettaDownload() },
     );
   }
 }
@@ -159,7 +167,7 @@ async function openLogs() {
       'Logs could not open',
       'Review the details or try again.',
       String(failure),
-      { showDownload: isRosetta },
+      { showDownload: shouldShowRosettaDownload() },
     );
   }
 }
@@ -184,6 +192,8 @@ async function initialize() {
   await Promise.all([
     listen('runtime-starting', ({ payload }) => {
       snapshotOverrideStatus = 'starting';
+      currentError = '';
+      currentErrorIsRuntime = false;
       currentWorkspace = String(payload || '');
       setStatus(
         'starting',

@@ -556,19 +556,19 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
         // of during setup.
         if create_if_missing {
             if let Err(error) = ensure_workspace_dir(&workspace) {
-                emit_runtime_failure(&app, generation, error, true);
+                emit_runtime_failure(&app, generation, error, false);
                 return;
             }
         }
         let canonical = match resolve_workspace(&workspace) {
             Ok(path) => path,
             Err(error) => {
-                emit_runtime_failure(&app, generation, error, true);
+                emit_runtime_failure(&app, generation, error, false);
                 return;
             }
         };
         if let Err(error) = state.settings.set_workspace(canonical.clone()) {
-            emit_runtime_failure(&app, generation, error, true);
+            emit_runtime_failure(&app, generation, error, false);
             return;
         }
         let registered = app.clone();
@@ -645,13 +645,21 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
             }
             Err(error) => {
                 clear_pending_runtime(&state, generation);
-                emit_runtime_failure(&app, generation, error, false);
+                emit_runtime_failure(&app, generation, error, true);
             }
         }
     });
 }
 
-fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, workspace_stage: bool) {
+fn failure_event_name(is_runtime_failure: bool) -> &'static str {
+    if is_runtime_failure {
+        "runtime-failed"
+    } else {
+        "workspace-failed"
+    }
+}
+
+fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runtime_failure: bool) {
     let state = app.state::<ApplicationState>();
     if state.start_generation.load(Ordering::SeqCst) != generation {
         return;
@@ -664,16 +672,9 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, workspa
     *lock(&state.last_error) = Some(error.clone());
     state
         .error_is_runtime
-        .store(!workspace_stage, Ordering::SeqCst);
+        .store(is_runtime_failure, Ordering::SeqCst);
     let _ = navigate_to_bootstrap(app);
-    let _ = app.emit(
-        if workspace_stage {
-            "workspace-failed"
-        } else {
-            "runtime-failed"
-        },
-        error,
-    );
+    let _ = app.emit(failure_event_name(is_runtime_failure), error);
 }
 
 fn stop_runtime(app: &AppHandle) {
@@ -967,9 +968,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::{
         bootstrap_workspace, default_workspace_override_dir, default_workspace_path,
-        ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url, is_rosetta_sysctl_output,
-        is_safe_external_url, is_same_origin, origin_of, updates_disabled_value, BootstrapState,
-        BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL,
+        ensure_workspace_dir, failure_event_name, is_allowed_navigation, is_bootstrap_url,
+        is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
+        updates_disabled_value, BootstrapState, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL,
     };
     #[cfg(target_os = "macos")]
     use super::{
@@ -1288,7 +1289,15 @@ mod tests {
     fn desktop_download_url_uses_https_release_page() {
         let url = Url::parse(DESKTOP_DOWNLOAD_URL).expect("download URL");
         assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("github.com"));
+        assert_eq!(url.path(), "/QwenLM/qwen-code/releases/tag/desktop-latest");
         assert!(is_safe_external_url(&url));
+    }
+
+    #[test]
+    fn failure_event_name_distinguishes_runtime_and_non_runtime_failures() {
+        assert_eq!(failure_event_name(true), "runtime-failed");
+        assert_eq!(failure_event_name(false), "workspace-failed");
     }
 
     #[test]
