@@ -38,6 +38,21 @@ const PREFERENCES_KEY = 'qwen-code-activity-options-v1';
 export const ACTIVITY_PREFERENCES_EVENT =
   'qwen-code-activity-preferences-changed';
 
+// The skipped-rows notice names each row the way the sidebar labels it:
+// trimmed display name, then the untitled label, then the session-id prefix.
+// A raw optional `displayName` would name an untitled conversation by an
+// empty string.
+function skippedSessionLabel(
+  session: ActivityEntry['session'],
+  untitledLabel?: string,
+): string {
+  return (
+    session.displayName?.trim() ||
+    untitledLabel ||
+    session.sessionId.slice(0, 8)
+  );
+}
+
 export function readActivityPreferences(): ActivityPreferences {
   try {
     const value: unknown = JSON.parse(
@@ -567,10 +582,18 @@ export function ActivityView({
               <p>
                 {t('activity.archiveSkippedDetached', {
                   names: skippedTargets
-                    .map((entry) => entry.session.displayName)
+                    .map((entry) =>
+                      skippedSessionLabel(
+                        entry.session,
+                        t('sidebar.untitledSession'),
+                      ),
+                    )
                     .join(', '),
                 })}
               </p>
+            )}
+            {archivableTargets.length === 0 && skippedTargets.length === 0 && (
+              <p>{t('activity.archiveAllGone')}</p>
             )}
             {archivableTargets.some((entry) => hasLiveWork(entry.session)) && (
               <p>{t('activity.archiveRunning')}</p>

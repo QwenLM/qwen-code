@@ -125,11 +125,14 @@ daemon 在构建目录时尽力而为地解析该信号：
   `hasRunningBackgroundTasks` 仍可能变化，因此客户端保留 detached 观测，
   由目录刷新更新该状态。
 - 探查结果缓存 45 秒（含「无信号」结果）。每次请求最多检查 100 个未缓存会话；
-  每个会话最多读取 256 个 shell sidecar（每个 16 KiB），其中最多对 128 个执行
-  进程探测。completed 记录、缺少进程启动标识的 failed 记录以及本次运行期的记录
-  在分类时无需探测，不消耗探测预算；cancelled 或带进程启动标识的 failed 记录仍
-  可能对应存活进程，会执行探测。超出读取上限的历史记录裁决为「未知」，等待保留
-  策略清理。打开的目录包含非 live 行
+  每个会话最多读取 256 个 shell sidecar 状态文件（每个 16 KiB）、对其中至多
+  128 个执行进程探测。读取预算在打开 sidecar 处计费（记录必须先读取才能分类）；
+  探测预算只在探测发生处计费：completed 记录、缺少进程启动标识的 failed 记录
+  以及本次运行期的记录在分类时无需探测，不消耗预算；cancelled 或带进程启动
+  标识的 failed 记录仍可能对应存活进程，会执行探测。触及任一上限时结论降级为
+  advisory `unknown`，它不拦截删除。扫描严格只读——sidecar 是面向模型的产物
+  （Shell 工具会指引模型读取它们），列表或搜索请求绝不清理已落定历史，修剪历史
+  属于生命周期层面的后续项。打开的目录包含非 live 行
   或带 detached 观测的 live 行时，每 60 秒协调刷新一次，即使 live 目录版本没有
   变化。
 
@@ -192,9 +195,10 @@ daemon 在构建目录时尽力而为地解析该信号：
   隐藏任何标记。
 - 忙标记与分支 / worktree 图标共用 meta 槽的尾位，因此 bg-only 行现在显示 spinner
   而不是该图标 —— 这与回合在跑的行本来就在做的取舍相同。
-- detached 扩展新增三个键：`background.detachedUnknown`（空心圆点的
-  tooltip）、`delete.mayStillBeRunning`（删除弹窗的提示）与
-  `delete.detachedRunningDisabled`（拦截删除的拒绝文案），四个词典（英文、
+- detached 扩展新增四个键：`background.detachedUnknown`（空心圆点的
+  tooltip）、`delete.mayStillBeRunning`（删除弹窗的提示）、
+  `delete.detachedRunningDisabled`（拦截删除的拒绝文案）与
+  `activity.archiveSkippedDetached`（归档弹窗的跳过提示），四个词典（英文、
   简体中文、繁体中文、俄语）均已翻译。
 
 ## 验证

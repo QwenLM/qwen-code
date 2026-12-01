@@ -2345,6 +2345,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'activity.confirmStopArchive': '停止並歸檔',
   'activity.archiveSkippedDetached': (v) =>
     `已跳過仍有分離的背景工作在執行的聊天：${v?.names ?? ''}。`,
+  'activity.archiveAllGone': '所選聊天已不在清單中，可能已在別處被歸檔或刪除。',
   'activity.cancel': '取消',
   'activity.undo': '撤銷歸檔',
   'activity.result': (v) =>

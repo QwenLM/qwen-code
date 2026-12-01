@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
+import fs, { type Dir } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,6 +69,16 @@ const TERMINAL = {
 const verified: ProcessInspector = () => 'alive-verified';
 const dead: ProcessInspector = () => 'dead';
 const unverifiable: ProcessInspector = () => 'alive-unverified';
+
+// opendir's traversal order is filesystem-dependent, so a test that depends
+// on where an entry lands pins the order with this fake Dir.
+function entriesInOrder(names: readonly string[]): Dir {
+  return (async function* () {
+    for (const name of names) {
+      yield { name, isFile: () => true, isDirectory: () => false };
+    }
+  })() as unknown as Dir;
+}
 
 function resolve(sessionIds: string[], inspector: ProcessInspector) {
   return resolveDetachedBackgroundWork({
@@ -376,6 +386,9 @@ describe('resolveDetachedBackgroundWork', () => {
     }
     expect((await resolve(['noisy'], dead)).get('noisy')).toBeUndefined();
 
+    // Probe budget without progress: an unverifiable claim stays on disk,
+    // so the 129th probe-eligible record caps the pass and the verdict is
+    // `unknown`.
     const crowded = path.join(tempRoot, 'background-shells', 'crowded');
     fs.mkdirSync(crowded, { recursive: true });
     for (let i = 0; i < 129; i += 1) {
@@ -385,15 +398,47 @@ describe('resolveDetachedBackgroundWork', () => {
         RUNNING(123),
       );
     }
+    expect((await resolve(['crowded'], unverifiable)).get('crowded')).toBe(
+      'unknown',
+    );
+    resetDetachedWorkProbeCache();
+
+    // The same shape with provably-dead pids still caps: the scan is
+    // single-pass and read-only, so the 129th probe-eligible record
+    // exhausts the budget and the verdict degrades to the conservative
+    // `unknown` — the disproven records stay on disk for a later scan.
     expect((await resolve(['crowded'], dead)).get('crowded')).toBe('unknown');
+    resetDetachedWorkProbeCache();
+  });
+
+  it('keeps every sidecar on disk (read-only scan)', async () => {
+    writeShellSidecar('s1', 'bg_a1', RUNNING(123));
+    writeShellSidecar('s1', 'bg_a2', TERMINAL);
+    const dir = path.join(tempRoot, 'background-shells', 's1');
+    expect((await resolve(['s1'], dead)).get('s1')).toBeUndefined();
+    // The scan is read-only: a disproven running claim and a shell-reported
+    // terminal record both stay on disk. The shell tool's guidance directs
+    // the model to read these files for terminal status and exit codes, and
+    // untrusted-runtime list/search requests must not write at all.
+    expect(fs.readdirSync(dir).sort()).toEqual([
+      'shell-bg_a1.status',
+      'shell-bg_a2.status',
+    ]);
+
+    writeShellSidecar('s2', 'bg_a1', RUNNING(123));
+    expect((await resolve(['s2'], unverifiable)).get('s2')).toBe('unknown');
+    // An unverifiable claim cannot be settled — deleting it would discard
+    // the only signal that a shell might still be running.
+    expect(
+      fs.readdirSync(path.join(tempRoot, 'background-shells', 's2')),
+    ).toHaveLength(1);
   });
 
   it('does not let accumulated completed sidecars exhaust the probe budget', async () => {
-    // Sidecars are never unlinked, so a session that has run hundreds of
-    // shells keeps every terminal record on disk. Those records are
-    // classified without a process probe and must not force the session
-    // into a permanent spurious `unknown` (R1-2); 200 terminal reads stay
-    // inside the 256-read budget too.
+    // Terminal records never reach the process probe, so a session that
+    // has run hundreds of shells cannot push its live claims past the
+    // probe budget (R1-2). Settled history is still charged against the
+    // read cap — 201 reads stay within 256 — and is never deleted.
     const settled = path.join(tempRoot, 'background-shells', 'settled');
     fs.mkdirSync(settled, { recursive: true });
     for (let i = 0; i < 200; i += 1) {
@@ -404,50 +449,118 @@ describe('resolveDetachedBackgroundWork', () => {
       );
     }
     writeShellSidecar('settled', 'bg_live', RUNNING(123));
-    expect((await resolve(['settled'], dead)).get('settled')).toBeUndefined();
+    expect((await resolve(['settled'], verified)).get('settled')).toBe(
+      'running',
+    );
+    // Read-only scan: the settled history and the registry-owned live
+    // claim all survive, and a cold scan re-verifies the live claim.
+    expect(fs.readdirSync(settled)).toHaveLength(201);
     resetDetachedWorkProbeCache();
     expect((await resolve(['settled'], verified)).get('settled')).toBe(
       'running',
     );
   });
 
-  it('caps status-file reads per session', async () => {
-    // The read budget bounds cold-cache disk traffic: a live shell just
-    // inside the cap is still found, but the 257th matched file gives up
-    // with `unknown` instead of opening every historical sidecar. History
-    // beyond the cap stays undiscovered until retention prunes it.
-    const bounded = path.join(tempRoot, 'background-shells', 'bounded');
-    fs.mkdirSync(bounded, { recursive: true });
-    for (let i = 0; i < 255; i += 1) {
+  it('keeps a live shell discoverable under settled history', async () => {
+    // The probe budget counts only records that reach the process probe, so
+    // settled history within the read cap can never hide a running shell
+    // behind a spurious `unknown` (R1-2); no deletion pass is needed to
+    // make that true.
+    const buried = path.join(tempRoot, 'background-shells', 'buried');
+    fs.mkdirSync(buried, { recursive: true });
+    for (let i = 0; i < 250; i += 1) {
+      writeShellSidecar('buried', `bg_${String(i).padStart(3, '0')}`, TERMINAL);
+    }
+    writeShellSidecar('buried', 'bg_live', RUNNING(123));
+    expect((await resolve(['buried'], verified)).get('buried')).toBe('running');
+    resetDetachedWorkProbeCache();
+
+    // Unrecognized records still cap the verdict at `unknown`, and since
+    // they never reach the process probe they consume none of its budget:
+    // 128 unrecognized records plus a live shell still resolve to
+    // `running`.
+    const capped = path.join(tempRoot, 'background-shells', 'capped');
+    fs.mkdirSync(capped, { recursive: true });
+    for (let i = 0; i < 128; i += 1) {
+      writeShellSidecar('capped', `bg_${String(i).padStart(3, '0')}`, {
+        ...TERMINAL,
+        status: 'unexpected',
+      });
+    }
+    writeShellSidecar('capped', 'bg_live', RUNNING(123));
+    expect((await resolve(['capped'], verified)).get('capped')).toBe('running');
+    resetDetachedWorkProbeCache();
+  });
+
+  it('caps status-file reads per session and keeps every file on disk', async () => {
+    // A record must be read before it can be classified, so the read cap
+    // is charged where the sidecar is opened — even for fully settled
+    // history. Past 256 reads the scan stops reading (exactly 256 sidecars
+    // are opened) and degrades to the advisory `unknown`; no file is ever
+    // removed (#17819).
+    const drained = path.join(tempRoot, 'background-shells', 'drained');
+    fs.mkdirSync(drained, { recursive: true });
+    for (let i = 0; i < 257; i += 1) {
       writeShellSidecar(
-        'bounded',
+        'drained',
         `bg_${String(i).padStart(3, '0')}`,
         TERMINAL,
       );
     }
-    writeShellSidecar('bounded', 'bg_live', RUNNING(123));
-    expect((await resolve(['bounded'], verified)).get('bounded')).toBe(
-      'running',
-    );
-    resetDetachedWorkProbeCache();
-
-    const capped = path.join(tempRoot, 'background-shells', 'capped');
-    fs.mkdirSync(capped, { recursive: true });
-    for (let i = 0; i < 257; i += 1) {
-      writeShellSidecar('capped', `bg_${String(i).padStart(3, '0')}`, TERMINAL);
-    }
     const openSpy = vi.spyOn(fs.promises, 'open');
     try {
-      expect((await resolve(['capped'], dead)).get('capped')).toBe('unknown');
-      // Pin the measured cap: exactly 256 status files opened, the 257th
-      // never read. A future regression that moves the budget check after
-      // the open would read one extra file and fail here.
+      expect((await resolve(['drained'], dead)).get('drained')).toBe('unknown');
       expect(
         openSpy.mock.calls.filter(([p]) => String(p).endsWith('.status')),
       ).toHaveLength(256);
+      expect(fs.readdirSync(drained)).toHaveLength(257);
     } finally {
       openSpy.mockRestore();
     }
+    resetDetachedWorkProbeCache();
+
+    // A live claim positioned beyond the read cap degrades the whole
+    // verdict to `unknown` without ever being probed — advisory only,
+    // deletion stays possible, and every sidecar survives for a later
+    // (trimmed-history) scan to classify. Directory order is not
+    // guaranteed, so the traversal order is pinned with a mocked opendir:
+    // with the live claim first it verifies to `running`; with it last the
+    // read cap stops the scan before the probe.
+    const buried = path.join(tempRoot, 'background-shells', 'buried-live');
+    fs.mkdirSync(buried, { recursive: true });
+    for (let i = 0; i < 260; i += 1) {
+      writeShellSidecar(
+        'buried-live',
+        `bg_${String(i).padStart(3, '0')}`,
+        TERMINAL,
+      );
+    }
+    writeShellSidecar('buried-live', 'bg_live', RUNNING(123));
+    const terminalNames = Array.from(
+      { length: 260 },
+      (_, i) => `shell-bg_${String(i).padStart(3, '0')}.status`,
+    );
+
+    const liveFirst = vi.fn(verified);
+    vi.spyOn(fsp, 'opendir').mockResolvedValueOnce(
+      entriesInOrder(['shell-bg_live.status', ...terminalNames]),
+    );
+    expect((await resolve(['buried-live'], liveFirst)).get('buried-live')).toBe(
+      'running',
+    );
+    expect(liveFirst).toHaveBeenCalledTimes(1);
+    resetDetachedWorkProbeCache();
+
+    const liveLast = vi.fn(verified);
+    vi.spyOn(fsp, 'opendir').mockResolvedValueOnce(
+      entriesInOrder([...terminalNames, 'shell-bg_live.status']),
+    );
+    expect((await resolve(['buried-live'], liveLast)).get('buried-live')).toBe(
+      'unknown',
+    );
+    expect(liveLast).not.toHaveBeenCalled();
+    // Read-only scan: all 261 sidecars survive for a later scan.
+    expect(fs.readdirSync(buried)).toHaveLength(261);
   });
 
   it('serves repeat probes from the TTL cache', async () => {
@@ -489,12 +602,18 @@ describe('resolveDetachedBackgroundWork', () => {
   });
 
   it('negative results are cached too, until the TTL expires', async () => {
+    // An unverifiable running claim keeps its sidecar on disk and its
+    // `unknown` verdict cached; once the TTL expires the probe re-runs and
+    // a claim that now verifies flips to `running`. A dead-disproven claim
+    // also stays on disk, but identity-verified death can never flip back.
     writeShellSidecar('s1', 'bg_a1', RUNNING(123));
     let calls = 0;
-    let verdict: ReturnType<ProcessInspector> = 'dead';
+    let verdict: ReturnType<ProcessInspector> = 'alive-unverified';
     const flipping: ProcessInspector = (...args) => {
       calls += 1;
-      return verdict === 'dead' ? dead(...args) : verified(...args);
+      return verdict === 'alive-unverified'
+        ? unverifiable(...args)
+        : verified(...args);
     };
     const t0 = 1_000_000;
     await resolveDetachedBackgroundWork({
@@ -503,14 +622,16 @@ describe('resolveDetachedBackgroundWork', () => {
       inspector: flipping,
       now: t0,
     });
-    // Still within TTL: the dead verdict sticks even though the shell died.
+    // Still within TTL: the unknown verdict sticks even though the shell
+    // would now verify.
     const fresh = await resolveDetachedBackgroundWork({
       sessionIds: ['s1'],
       projectTempDir: tempRoot,
       inspector: flipping,
       now: t0 + 1000,
     });
-    expect(fresh.get('s1')).toBeUndefined();
+    expect(fresh.get('s1')).toBe('unknown');
+    expect(calls).toBe(1);
     verdict = 'alive-verified';
     const afterExpiry = await resolveDetachedBackgroundWork({
       sessionIds: ['s1'],

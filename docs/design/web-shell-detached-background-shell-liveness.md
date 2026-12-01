@@ -66,7 +66,7 @@ Identity tokens are only written on Linux (procfs). On other platforms files car
 
 ### Integration
 
-- `session-list.ts`: both list paths probe the persisted rows on the page. For a live row, the resolver uses the live entry's creation time to exclude shells started in the current session lifetime. A shell from an earlier lifetime can coexist with work tracked by the live runtime.
+- `session-list.ts`: all three probe sites — the catalog-page enrichment, the workspace list path, and the content-search path (`searchWorkspaceSessionsForResponse`) — probe the persisted rows they return, including search hits that never loaded into a catalog page. For a live row, the resolver uses the live entry's creation time to exclude shells started in the current session lifetime. A shell from an earlier lifetime can coexist with work tracked by the live runtime.
 - Wire format: `detachedBackgroundWork?: 'running' | 'unknown'` on the session summary. Absent = no detached work observed; `not_running` is deliberately not representable (absent already carries it).
 - Client: live-state updates preserve the catalog's detached-shell observation. Either verified detached work or running live background work blocks deletion, and the UI shows one running indicator when both are present. An unknown detached observation still shows an advisory.
 - The 60 s slow catalog refresh includes subscribed non-live rows and live rows with a detached-shell observation. An orphan shell can exit without changing the catalog version.
@@ -75,6 +75,7 @@ Identity tokens are only written on Linux (procfs). On other platforms files car
 
 - Results are cached for 45 s per project temp directory and session, including "no signal" verdicts. Cache reuse requires the same live-entry cutoff.
 - At most 100 uncached sessions are probed per call; the rest roll over to later refreshes. Probing happens after pagination, never across the whole catalog.
+- The scan is strictly read-only: `.status` sidecars are model-facing artifacts (the shell tool's guidance points the model at them for terminal status and exit codes), and list/search paths may run against runtimes where any write is disallowed, so no scan deletes or rewrites a file — trimming settled history is a lifecycle concern outside the scan (follow-up). Two per-session caps bound a cold scan: at most 256 status-file reads, charged where a sidecar is opened (a record must be read before it can be classified, so even fully settled history consumes this budget), and at most 128 process probes, charged only for records that reach the process check. Records classifiable before the process probe — shell-reported terminal, failed without a token, and current-lifetime shells — never consume the probe budget, so settled history cannot exhaust it. Hitting either cap degrades the verdict to the advisory `unknown`, which never blocks deletion. Unrecognized or unreadable records still cap the verdict at `unknown`.
 - Every probe failure degrades to `unknown` or "no signal" — never an error — because this runs inside the list response path.
 
 ## Delete-time check (follow-up)
@@ -101,4 +102,5 @@ The list/UI layer can be bypassed by a direct `POST /sessions/delete` call. The 
 2. A persisted-only session whose detached shells all died on a namespace-less platform (or with a confirmed namespace match) shows no cue and can be deleted; where the namespace claim cannot be confirmed, it degrades to the unknown handling in criterion 3.
 3. A persisted-only session with an unverifiable claim shows an unknown cue and a dialog hint; deletion stays possible.
 4. Reopening the session and completing a new background task both preserve the delete guard while the old shell runs. Once a fresh probe confirms the old shell exited and the live session is idle, deletion is available.
-5. The list response path stays bounded: cache hit or budget rollover, never an unbounded scan.
+5. The list response path stays bounded: cache hit, session rollover, and two per-session caps — 256 status-file reads and 128 process probes charged only for process checks; hitting a cap degrades the verdict to advisory `unknown`, and no scan ever writes to the sidecar directory.
+6. A session found only through content search — outside the loaded catalog page — carries the same detached verdict: a verified-running orphaned shell blocks its deletion, and the search-path wiring is covered by a route-level test that fails when the live-rows argument is dropped.

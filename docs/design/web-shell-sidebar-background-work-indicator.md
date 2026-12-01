@@ -162,13 +162,18 @@ The daemon resolves the signal best-effort while building the catalog:
   client preserves the detached observation until the catalog refreshes it.
 - Probe results are cached for 45 s (absent verdicts included). Each request
   checks up to 100 uncached sessions and, per session, reads at most 256
-  shell sidecars (16 KiB each) and probes at most 128 of them. Completed
-  records, failed records without a process-start identity, and
-  current-lifetime records are classified without probing, so they do not
-  consume the probe budget; a cancelled record or a failed record carrying a
-  process-start identity may still map to a live process and is probed.
-  History beyond the read cap falls back to
-  `unknown` until retention prunes it. An open catalog with non-live rows or
+  shell sidecar status files (16 KiB each) and probes at most 128 of them as
+  processes. The read budget is charged where a sidecar is opened (a record
+  must be read before it can be classified); the probe budget is charged
+  only where the probe happens: completed records, failed records without a
+  process-start identity, and current-lifetime records are classified
+  without probing, so they do not consume it; a cancelled record or a failed
+  record carrying a process-start identity may still map to a live process
+  and is probed. Hitting either cap degrades the verdict to the advisory
+  `unknown`, which never blocks deletion. The scan is read-only — sidecars
+  are model-facing artifacts the shell tool directs the model to read — so
+  settled history is never pruned by a list or search request; trimming it
+  is a lifecycle follow-up. An open catalog with non-live rows or
   live rows carrying a detached observation reconciles every 60 s even when
   the live catalog version has not changed.
 
@@ -253,9 +258,10 @@ The client treats the two grades differently, mirroring the existing
 - The busy marker shares the meta slot's trailing position with the branch /
   worktree icon, so a background-only row now shows the spinner instead of that
   icon — the same tradeoff a row with a running turn already makes.
-- The detached extension adds three keys — `background.detachedUnknown` (the
+- The detached extension adds four keys — `background.detachedUnknown` (the
   hollow dot's tooltip), `delete.mayStillBeRunning` (the delete dialog's
-  advisory), and `delete.detachedRunningDisabled` (the blocked-delete refusal)
+  advisory), `delete.detachedRunningDisabled` (the blocked-delete refusal), and
+  `activity.archiveSkippedDetached` (the archive dialog's skipped-rows notice)
   — translated in all four dictionaries (English, Simplified Chinese,
   Traditional Chinese, and Russian).
 

@@ -48,11 +48,19 @@ export type ProcessInspector = (
 
 const DEFAULT_CACHE_TTL_MS = 45_000;
 const MAX_SESSIONS_PER_REFRESH = 100;
-const MAX_DIRECTORY_ENTRIES = 128;
-// Reads exceed probes 2:1 so the verified "129 accumulated terminal records
-// before a live shell" shape stays fully classified; beyond this cap the
-// verdict falls back to `unknown` and the leak is retention's problem.
+// Two per-session caps bound a cold-cache scan (#17819). Status-file reads
+// are charged where a sidecar is opened: a record must be read before it can
+// be classified, so even fully settled history consumes this budget and a
+// long history cannot grow a list/search request's disk traffic without
+// bound. The probe budget is charged only where the process probe happens,
+// so settled records (completed, failed without a token, current-lifetime
+// shells) never consume it. Hitting either cap degrades the verdict to the
+// advisory `unknown` — which never blocks deletion — rather than erroring.
+// The scan stays read-only (sidecars are model-facing artifacts the shell
+// tool instructs the model to read); trimming accumulated history is a
+// lifecycle concern outside this scan.
 const MAX_STATUS_FILE_READS = 256;
+const MAX_DIRECTORY_ENTRIES = 128;
 const MAX_STATUS_BYTES = 16 * 1024;
 
 const defaultInspector: ProcessInspector = (pid, procStart, pidNs) => {
@@ -184,6 +192,15 @@ async function readStatusFile(
  * a running shell with a verified-live pid, `'unknown'` when a running
  * claim could not be settled either way, undefined when the session has no
  * sidecars or every running claim was disproven.
+ *
+ * The scan is strictly read-only: `.status` sidecars are model-facing
+ * artifacts (the shell tool's guidance points the model at them for
+ * terminal status and exit codes) and list/search paths may run against
+ * runtimes where any write is disallowed, so no code path here unlinks or
+ * rewrites a file. Two caps bound a cold scan — at most 256 status-file
+ * reads and at most 128 process probes; the probe budget is charged only
+ * for records that reach the process check, and hitting either cap
+ * degrades the verdict to `unknown`.
  */
 async function probeSession(
   sessionId: string,
@@ -208,16 +225,13 @@ async function probeSession(
   try {
     for await (const entry of entries) {
       signal?.throwIfAborted();
-      // Directory noise (output files, temp droppings) never consumes either
-      // budget: unrelated entries must not push a real verdict to `unknown`
+      // Directory noise (output files, temp droppings) consumes no budget:
+      // unrelated entries must not push a real verdict to `unknown`
       // (#17819).
       if (!SHELL_STATUS_PATTERN.test(entry.name)) continue;
-      // The read budget bounds cold-cache disk traffic per session, since
-      // sidecars are never unlinked and terminal records keep accumulating.
-      // The probe budget bounds process inspection. Both are conservative:
-      // exhausting one without a verdict reports `unknown`, never `idle`.
-      // A running shell beyond the read cap stays undiscovered — retention
-      // of historical sidecars must keep directories below this bound.
+      // A record must be read before it can be classified, so the read cap
+      // is charged where the sidecar is opened and bounds a cold scan's
+      // file traffic regardless of what the records turn out to say.
       if (++reads > MAX_STATUS_FILE_READS) return 'unknown';
       const sidecar = entry.isFile()
         ? await readStatusFile(path.join(directory, entry.name)).catch(
@@ -239,9 +253,13 @@ async function probeSession(
       if (
         status === 'completed' ||
         (status === 'failed' && procStart === undefined)
-      )
+      ) {
+        // The shell reported its own exit — nothing to verify, and the
+        // file stays: this scan never deletes a record the model may
+        // still be directed to read.
         continue;
-      // Cancellation and transport errors can be recorded before exit.
+      }
+      // Unrecognized or malformed claims cannot be settled either way.
       if (
         status !== 'running' &&
         status !== 'cancelled' &&
@@ -258,10 +276,13 @@ async function probeSession(
       // Charge the probe budget only where the probe happens. Records
       // classified above as settled — completed, failed without a procStart,
       // or started in the current live session — never reach a probe, so the
-      // sidecars a long-lived session accumulates cannot exhaust it and
-      // force a spurious permanent `unknown`. Cancelled records and failed
-      // records carrying a procStart still probe: they can predate exit.
-      if (++probes > MAX_DIRECTORY_ENTRIES) return 'unknown';
+      // sidecars a long-lived session accumulates cannot exhaust it; only
+      // the read cap (charged earlier, per sidecar opened) bounds them.
+      // Cancelled records and failed records carrying a procStart still
+      // probe: they can predate exit.
+      if (++probes > MAX_DIRECTORY_ENTRIES) {
+        return 'unknown';
+      }
       const pidNs = sidecar?.['pidNs'];
       const probe = inspector(
         pid,
@@ -270,6 +291,9 @@ async function probeSession(
       );
       if (probe === 'alive-verified') return 'running';
       if (probe === 'alive-unverified') unknown = true;
+      // `dead`: the identity-checked pid is provably gone — the claim
+      // contributes nothing. The disproven record stays on disk: this scan
+      // is read-only, and the file may still be read by the model.
     }
   } catch {
     signal?.throwIfAborted();

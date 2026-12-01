@@ -15,7 +15,9 @@ vi.mock('../../i18n', () => ({
   useI18n: () => ({
     language: 'en',
     t: (key: string, vars?: Record<string, string | number>) => {
-      const message = ACTIVITY_MESSAGES_EN[key];
+      const message =
+        ACTIVITY_MESSAGES_EN[key] ??
+        (key === 'sidebar.untitledSession' ? 'Untitled session' : undefined);
       return typeof message === 'function' ? message(vars) : (message ?? key);
     },
   }),
@@ -578,10 +580,38 @@ describe('ActivityView', () => {
     await menuClick('Archive chats');
     props.entries = [];
     await render();
+    // Every paragraph of the body resolves from the target sets, so the
+    // all-gone state must still explain itself instead of rendering a bare
+    // title with a permanently disabled button (R2-2).
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('no longer in the list');
     const confirm = button('Archive');
     expect(confirm.disabled).toBe(true);
     await act(async () => confirm.click());
     expect(props.onArchive).not.toHaveBeenCalled();
+  });
+
+  it('names a skipped untitled session the way the sidebar labels it', async () => {
+    // The skipped-rows notice falls back the way the sidebar labels rows
+    // (trimmed displayName, untitled label, id prefix); a raw optional
+    // displayName would name the conversation by an empty string (R2-3).
+    const orphan = makeEntry('sid12345678');
+    props.entries = [
+      {
+        ...orphan,
+        session: {
+          ...orphan.session,
+          displayName: undefined,
+          detachedBackgroundWork: 'running',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Skipped — detached background');
+    expect(dialog?.textContent).toContain('Untitled session');
+    expect(dialog?.textContent).not.toContain(': .');
   });
 
   it('disables the bulk archive when every candidate has detached work', async () => {

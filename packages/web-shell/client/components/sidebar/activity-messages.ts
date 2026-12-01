@@ -23,6 +23,8 @@ export const ACTIVITY_MESSAGES_EN: Record<string, Message> = {
   'activity.confirmStopArchive': 'Stop and archive',
   'activity.archiveSkippedDetached': (v) =>
     `Skipped — detached background work is still running: ${v?.names ?? ''}.`,
+  'activity.archiveAllGone':
+    'The selected conversations are no longer in the list; they may have been archived or deleted elsewhere.',
   'activity.cancel': 'Cancel',
   'activity.undo': 'Undo',
   'activity.result': (v) =>
@@ -65,6 +67,7 @@ export const ACTIVITY_MESSAGES_ZH: Record<string, Message> = {
   'activity.confirmStopArchive': '停止并归档',
   'activity.archiveSkippedDetached': (v) =>
     `已跳过仍有分离的后台任务在运行的聊天：${v?.names ?? ''}。`,
+  'activity.archiveAllGone': '所选聊天已不在列表中，可能已在别处被归档或删除。',
   'activity.cancel': '取消',
   'activity.undo': '撤销归档',
   'activity.result': (v) =>
@@ -106,6 +109,8 @@ export const ACTIVITY_MESSAGES_RU: Record<string, Message> = {
   'activity.confirmStopArchive': 'Остановить и архивировать',
   'activity.archiveSkippedDetached': (v) =>
     `Пропущены разговоры, чья фоновая задача всё ещё выполняется отдельно: ${v?.names ?? ''}.`,
+  'activity.archiveAllGone':
+    'Выбранные разговоры больше не в списке; возможно, они были заархивированы или удалены в другом месте.',
   'activity.cancel': 'Отмена',
   'activity.undo': 'Отменить',
   'activity.result': (v) =>
