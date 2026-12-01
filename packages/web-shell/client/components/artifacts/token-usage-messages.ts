@@ -62,7 +62,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     `API · ${v?.count ?? 0} ${String(v?.count) === '1' ? 'request' : 'requests'}`,
   'tokenUsage.calls': (v) =>
     `${v?.count ?? 0} ${String(v?.count) === '1' ? 'call' : 'calls'}`,
-  'tokenUsage.failedCount': (v) => `${v?.count ?? 0} failed`,
+  'tokenUsage.unsuccessfulCount': (v) => `${v?.count ?? 0} unsuccessful`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · avg ${v?.duration ?? ''} · ${v?.success ?? 0}/${v?.count ?? 0} succeeded`,
   'tokenUsage.fullToolDetail': (v) =>
@@ -162,7 +162,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `工具 ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
   'tokenUsage.apiRequests': (v) => `API · ${v?.count ?? 0} 次`,
   'tokenUsage.calls': (v) => `${v?.count ?? 0} 次`,
-  'tokenUsage.failedCount': (v) => `${v?.count ?? 0} 次失败`,
+  'tokenUsage.unsuccessfulCount': (v) => `${v?.count ?? 0} 次未成功`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.fullToolDetail': (v) =>
@@ -260,7 +260,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
     `API · ${v?.count ?? 0} ${ruPlural(v?.count, 'запрос', 'запроса', 'запросов')}`,
   'tokenUsage.calls': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'вызов', 'вызова', 'вызовов')}`,
-  'tokenUsage.failedCount': (v) => `ошибок: ${v?.count ?? 0}`,
+  'tokenUsage.unsuccessfulCount': (v) => `безуспешно: ${v?.count ?? 0}`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · в среднем ${v?.duration ?? ''} · успешно ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.fullToolDetail': (v) =>

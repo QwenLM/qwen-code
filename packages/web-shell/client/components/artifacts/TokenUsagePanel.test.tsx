@@ -294,6 +294,9 @@ describe('TokenUsagePanel', () => {
       false,
       false,
     ]);
+    expect(boards[1]?.querySelector(':scope > summary')?.textContent).toContain(
+      'API 54.3% · Tools 45.7%',
+    );
     // A closed board still says what is inside.
     expect(
       boards.map((board) => {
@@ -307,7 +310,7 @@ describe('TokenUsagePanel', () => {
       'Input 1M (cache rate: 30.0%) · Output 350K',
       'API 54.3% · Tools 45.7%',
       '2 models · 4/5',
-      '10 calls · 1 failed',
+      '10 calls · 1 unsuccessful',
       '6 timed requests',
     ]);
   });
@@ -363,7 +366,7 @@ describe('TokenUsagePanel', () => {
     ]);
     expect(rows(tools).map((row) => rowCells(row).slice(1))).toEqual([
       ['avg 400ms', '7 calls', '70.0%'],
-      ['avg 300ms · 1 failed', '3 calls', '30.0%'],
+      ['avg 300ms · 1 unsuccessful', '3 calls', '30.0%'],
     ]);
   });
 
@@ -1041,13 +1044,13 @@ describe('TokenUsagePanel', () => {
               ['API · 4 次', '3.2s', '39.5%'],
               ['7 次', '2.8s', '34.6%'],
               ['API · 1 次', '1.2s', '14.8%'],
-              ['3 次 · 1 次失败', '900ms', '11.1%'],
+              ['3 次 · 1 次未成功', '900ms', '11.1%'],
             ]
           : [
               ['API · 4 requests', '3.2s', '39.5%'],
               ['7 calls', '2.8s', '34.6%'],
               ['API · 1 request', '1.2s', '14.8%'],
-              ['3 calls · 1 failed', '900ms', '11.1%'],
+              ['3 calls · 1 unsuccessful', '900ms', '11.1%'],
             ],
       );
       // Models keep their color; tools share the neutral swatch.
@@ -1147,7 +1150,7 @@ describe('TokenUsagePanel', () => {
       (row) => row.textContent,
     );
     expect(diagnostics).toHaveLength(5);
-    expect(diagnostics[0]).toContain('2 calls · 1 failed');
+    expect(diagnostics[0]).toContain('2 calls · 1 unsuccessful');
     expect(diagnostics[0]).toContain(
       'agent · 1m 40s average per full call · 1/2 succeeded',
     );
@@ -1192,7 +1195,7 @@ describe('TokenUsagePanel', () => {
     ]);
     const exec = rows(time)[2]!;
     expect(rowCells(exec).slice(1)).toEqual([
-      '2 calls · 1 failed',
+      '2 calls · 1 unsuccessful',
       '2.0s',
       '18.0%',
     ]);

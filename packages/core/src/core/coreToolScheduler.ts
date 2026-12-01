@@ -4577,17 +4577,19 @@ export class CoreToolScheduler {
               shouldFirePermissionDeniedForAutoMode(decision, outcome)
             ) {
               try {
-                await runInRequestGoalContext(reqInfo, () =>
-                  this.config
-                    .getHookSystem?.()
-                    ?.firePermissionDeniedEvent(
-                      canonicalName,
-                      toolParams,
-                      reqInfo.callId,
-                      getAutoModePermissionDeniedReason(decision),
-                      signal,
-                      reqInfo.callId,
-                    ),
+                await this.withToolHookApiTiming(reqInfo.callId, async () =>
+                  runInRequestGoalContext(reqInfo, () =>
+                    this.config
+                      .getHookSystem?.()
+                      ?.firePermissionDeniedEvent(
+                        canonicalName,
+                        toolParams,
+                        reqInfo.callId,
+                        getAutoModePermissionDeniedReason(decision),
+                        signal,
+                        reqInfo.callId,
+                      ),
+                  ),
                 );
               } catch (hookError) {
                 debugLogger.warn(
@@ -9274,21 +9276,25 @@ export class CoreToolScheduler {
             shouldFirePermissionDeniedForAutoMode(decision, outcome)
           ) {
             try {
-              await runInRequestGoalContext(pendingTool.request, () =>
-                runWithHookExecutionOwner(
-                  this.hookOwners.get(pendingTool.request.callId),
-                  () =>
-                    this.config
-                      .getHookSystem?.()
-                      ?.firePermissionDeniedEvent(
-                        pendingTool.request.name,
-                        toolParams,
-                        pendingTool.request.callId,
-                        getAutoModePermissionDeniedReason(decision),
-                        signal,
-                        pendingTool.request.callId,
-                      ),
-                ),
+              await this.withToolHookApiTiming(
+                pendingTool.request.callId,
+                async () =>
+                  runInRequestGoalContext(pendingTool.request, () =>
+                    runWithHookExecutionOwner(
+                      this.hookOwners.get(pendingTool.request.callId),
+                      () =>
+                        this.config
+                          .getHookSystem?.()
+                          ?.firePermissionDeniedEvent(
+                            pendingTool.request.name,
+                            toolParams,
+                            pendingTool.request.callId,
+                            getAutoModePermissionDeniedReason(decision),
+                            signal,
+                            pendingTool.request.callId,
+                          ),
+                    ),
+                  ),
               );
             } catch (hookError) {
               debugLogger.warn(

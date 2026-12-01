@@ -34,7 +34,7 @@ The panel itself had also grown by accretion:
 
 The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has two parts: headline figures on top, and five collapsible boards below, each its own card, ordered Tokens, Time, Models, Tools and Speed trend. The figures answer the common questions without a click; the boards hold the detail.
 
-Every board is a `<details>` element. Tokens starts open and the others start collapsed, until the user changes that. Its summary line stays informative while closed: Tokens and Time show their composition bar, Models shows the model count and the request outcome, Tools shows calls and failures, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
+Every board is a `<details>` element. Tokens starts open and the others start collapsed, until the user changes that. Tokens and Time show their composition bars, and the collapsed Time header labels both shares. Models shows the model count and the request outcome, Tools shows total and unsuccessful calls, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
 
 ### Hero
 
@@ -56,9 +56,9 @@ The session success rate is not a headline figure. The Models board summary stat
   - Ordinary tools contribute their recorded call duration, including any wait for approval, minus prompt hook time already recorded as API latency. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
 - The board summary is the time bar; the open board starts with the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
-- Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average recorded call duration and successes.
+- Tool rows show their call count and highlight unsuccessful calls, including cancellations. Opening a tool row shows the wire name, average recorded call duration and successes.
 - The five longest rows show first. A "Show N more · duration" button reveals the rest.
-- "Excluded tool time" shows known overlap and unallocated time separately. Expanding it shows each affected tool's call count, failures, and average recorded call duration. A note explains that tool durations include time spent waiting for approval.
+- "Excluded tool time" shows known overlap and unallocated time separately. Expanding it shows each affected tool's call count, unsuccessful calls and average recorded call duration. A note explains that tool durations include time spent waiting for approval.
 
 ### Models
 
@@ -68,7 +68,7 @@ The session success rate is not a headline figure. The Models board summary stat
 
 ### Tools
 
-- One row per tool, ranked by call count: average recorded duration, failures, calls and share of all calls. The Time board ranks the same tools by duration instead.
+- Tools are ranked by call count. Each row shows the average recorded duration, total and unsuccessful calls, and share of all calls. The Time board ranks the same tools by duration.
 - Shown only when the daemon reports per-tool details.
 
 ### Speed trend

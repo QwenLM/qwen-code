@@ -218,6 +218,16 @@
   min-width: 2px;
 }
 
+.timeComposition {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+
+.section[open] > .sectionHeader .timeCompositionLabel {
+  display: none;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -374,7 +384,7 @@ details.row > .rowHead {
   overflow-wrap: anywhere;
 }
 
-.failCount {
+.unsuccessfulCount {
   color: var(--warning-color);
 }
 

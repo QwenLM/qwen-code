@@ -3924,7 +3924,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     `工具 ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
   'tokenUsage.apiRequests': (v) => `API · ${v?.count ?? 0} 次`,
   'tokenUsage.calls': (v) => `${v?.count ?? 0} 次`,
-  'tokenUsage.failedCount': (v) => `${v?.count ?? 0} 次失敗`,
+  'tokenUsage.unsuccessfulCount': (v) => `${v?.count ?? 0} 次未成功`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.fullToolDetail': (v) =>

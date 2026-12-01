@@ -296,6 +296,14 @@ for (const { width, language, theme } of [
           nodes.map((node) => (node as HTMLDetailsElement).open),
         ),
       ).toEqual([true, false, false, false, false]);
+      const time = panel.getByTestId('token-usage-time');
+      const timeSummary = time.locator(':scope > summary');
+      const timeShares = timeSummary.getByText(
+        zh ? 'API 70.4% · 工具 29.6%' : 'API 70.4% · Tools 29.6%',
+        { exact: true },
+      );
+      await expect(timeShares).toBeVisible();
+      await checkContrast(timeShares, 'color', 4.5);
       await expect(
         panel
           .getByTestId('token-usage-performance')
@@ -374,7 +382,7 @@ for (const { width, language, theme } of [
         await checkContrast(item, 'color', 4.5);
       }
 
-      const time = panel.getByTestId('token-usage-time');
+      await expect(timeShares).toBeHidden();
       await expect(time.locator(':scope > div > ul > li')).toHaveText(
         zh
           ? ['API 54m 34s · 70.4%', '工具 22m 58s · 29.6%']
@@ -401,7 +409,12 @@ for (const { width, language, theme } of [
           '2m',
           '2.6%',
         ],
-        ['agent', zh ? '2 次 · 1 次失败' : '2 calls · 1 failed', '2m', '2.6%'],
+        [
+          'agent',
+          zh ? '2 次 · 1 次未成功' : '2 calls · 1 unsuccessful',
+          '2m',
+          '2.6%',
+        ],
       ]);
       // A model keeps its color across the token and time rows.
       const timeColors = await swatchColors(timeRows);
@@ -424,10 +437,10 @@ for (const { width, language, theme } of [
       ]);
       const fetchRow = time.locator('details[title="web_fetch"]');
       await expect(fetchRow.locator('summary')).toContainText(
-        zh ? '2 次 · 1 次失败' : '2 calls · 1 failed',
+        zh ? '2 次 · 1 次未成功' : '2 calls · 1 unsuccessful',
       );
       await checkContrast(
-        fetchRow.getByText(zh ? '1 次失败' : '1 failed'),
+        fetchRow.getByText(zh ? '1 次未成功' : '1 unsuccessful'),
         'color',
         4.5,
       );

@@ -384,9 +384,9 @@ function useTimeBreakdown(
         <>
           {t('tokenUsage.calls', { count: formatCount(tool.count) })}
           {tool.fail > 0 && (
-            <span className={styles.failCount}>
+            <span className={styles.unsuccessfulCount}>
               {' · '}
-              {t('tokenUsage.failedCount', {
+              {t('tokenUsage.unsuccessfulCount', {
                 count: formatCount(tool.fail),
               })}
             </span>
@@ -530,7 +530,7 @@ function CompositionBar({
   parts: Array<{ key: string; share: number; kind: string }>;
 }) {
   return (
-    <div className={styles.composition} role="img" aria-label={label}>
+    <span className={styles.composition} role="img" aria-label={label}>
       {parts.map((part) =>
         part.share > 0 ? (
           <span
@@ -541,7 +541,7 @@ function CompositionBar({
           />
         ) : null,
       )}
-    </div>
+    </span>
   );
 }
 
@@ -818,21 +818,27 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
   const visible = showAll ? time.rows : time.rows.slice(0, TIME_ROW_LIMIT);
   const apiShare = percentOf(time.apiMs, total).toFixed(1);
   const toolShare = total > 0 ? (100 - Number(apiShare)).toFixed(1) : '0.0';
+  const compositionLabel = t('tokenUsage.timeComposition', {
+    api: apiShare,
+    tools: toolShare,
+  });
   return (
     <Section
       id="time"
       title={t('tokenUsage.time')}
       summary={
-        <CompositionBar
-          label={t('tokenUsage.timeComposition', {
-            api: apiShare,
-            tools: toolShare,
-          })}
-          parts={[
-            { key: 'api', kind: 'api', share: time.apiMs },
-            { key: 'tools', kind: 'tools', share: time.toolMs },
-          ]}
-        />
+        <span className={styles.timeComposition}>
+          <span className={styles.timeCompositionLabel} aria-hidden="true">
+            {compositionLabel}
+          </span>
+          <CompositionBar
+            label={compositionLabel}
+            parts={[
+              { key: 'api', kind: 'api', share: time.apiMs },
+              { key: 'tools', kind: 'tools', share: time.toolMs },
+            ]}
+          />
+        </span>
       }
     >
       <div className={styles.bodyHeader}>
@@ -990,9 +996,11 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
         <>
           {t('tokenUsage.calls', { count: formatCount(totalCalls) })}
           {totalFail > 0 && (
-            <span className={styles.failCount}>
+            <span className={styles.unsuccessfulCount}>
               {' · '}
-              {t('tokenUsage.failedCount', { count: formatCount(totalFail) })}
+              {t('tokenUsage.unsuccessfulCount', {
+                count: formatCount(totalFail),
+              })}
             </span>
           )}
         </>
@@ -1010,9 +1018,9 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
                   duration: formatDuration(tool.durationMs / tool.count),
                 })}
                 {tool.fail > 0 && (
-                  <span className={styles.failCount}>
+                  <span className={styles.unsuccessfulCount}>
                     {' · '}
-                    {t('tokenUsage.failedCount', {
+                    {t('tokenUsage.unsuccessfulCount', {
                       count: formatCount(tool.fail),
                     })}
                   </span>
