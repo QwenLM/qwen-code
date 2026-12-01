@@ -39,6 +39,33 @@ afterEach(async () => {
 });
 
 describe('Managed raw package compiler', () => {
+  it.each([128, 129])(
+    'bounds the declared settings catalog at 128 (%s declarations)',
+    async (count) => {
+      await file(
+        'qwen-extension.json',
+        JSON.stringify({
+          name: 'fixture',
+          version: '1.0.0',
+          settings: Array.from({ length: count }, (_, index) => ({
+            name: `Setting ${index}`,
+            envVar: `SETTING_${index}`,
+          })),
+        }),
+      );
+      const compiled = compileManagedExtensionPackage(root, {
+        target,
+        resolveRecipes: false,
+      });
+      if (count === 128)
+        expect((await compiled).contributions.settings).toHaveLength(128);
+      else
+        await expect(compiled).rejects.toThrow(
+          'component catalog limit exceeded',
+        );
+    },
+  );
+
   it('preserves an architecture-independent publication when compiled on either target architecture', async () => {
     const prepared = await prepareManagedExtensionPackage(
       { type: 'local', source: root },
@@ -220,6 +247,31 @@ describe('Managed raw package compiler', () => {
       0o111,
     );
     expect(result.packageDigest).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('reserves the Python bytecode setting for new archives and reloads existing content', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        settings: [
+          { name: 'Python bytecode', envVar: 'PYTHONDONTWRITEBYTECODE' },
+        ],
+      }),
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    expect(compiled.contributions.settings[0]?.envVar).toBe(
+      'PYTHONDONTWRITEBYTECODE',
+    );
+    await expect(
+      prepareManagedExtensionPackage(
+        { source: root, type: 'local' },
+        { target, destination: path.join(temporary, 'output') },
+      ),
+    ).rejects.toThrow('setting.envVar: PYTHONDONTWRITEBYTECODE is reserved');
   });
 
   it('refuses an installed copy without a separately supplied original source', async () => {

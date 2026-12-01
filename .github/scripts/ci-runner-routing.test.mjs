@@ -2,14 +2,16 @@
 // qwen-autofix.yml scan lane, the trusted-PR lanes of #13245, and the
 // control-plane jobs that run no PR code.
 //
-// classify_pr's own runner is unconditional ECS (kill-switch excepted):
-// the gate executes only trusted base-SHA code with a read-only token, and
-// keeping it on hosted for forks queued the whole fork CI chain behind a
-// scarce pool (2026-10-31 decision, same accepted risk class as lint).
+// classify_pr's own runner is association-gated ECS (kill-switch excepted):
+// a pull_request run executes the PR's own YAML, so the clause is throughput
+// policy, not an enforceable trust boundary. The policy is stated once, in
+// docs/design/2026-10-31-lint-static-ecs-routing.md; this file pins its shape —
+// including the repository-name guard, which keeps a fork named `qwen-code`
+// from being sent to a pool it cannot reach.
 // The association routing for DOWNSTREAM lanes lives in the `pick_runner`
 // shell step, which publishes `ubuntu_runner` (association-gated) and
-// `lint_runner` (untrusted forks default to hosted). The matrix below
-// pins the gate's unconditional routing AND that ubuntu_runner keeps the
+// `lint_runner` (untrusted forks use the disposable ARM64 pool). The matrix below
+// pins the gate's association-gated routing AND that ubuntu_runner keeps the
 // association gate for the test/integration lanes.
 //
 // test_windows carries a deliberately different policy. A pull_request run
@@ -61,7 +63,27 @@ const pickRunner = ciDoc.jobs.classify_pr.steps.find(
 // label, unwrapped here to the array it names. Any term the substitutions
 // do not recognise fails loud, so an edited expression is re-read here
 // instead of silently outgrowing the matrix.
-function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
+// Substitutes the routing inputs into a real workflow expression and evaluates
+// the remaining &&/||/parenthesis skeleton. Shared by every runs-on matrix and
+// the routed `timeout-minutes` ceilings, so a lane and its ceiling are priced
+// by the same terms: a ceiling that stops matching its selector fails here.
+function evalExpression(
+  expression,
+  {
+    ecsDisabled,
+    eventName,
+    sameRepo,
+    assoc,
+    repoName = 'QwenLM/qwen-code',
+    dispatchRunner = 'self-hosted',
+    verifiedWrite = false,
+  },
+) {
+  const hasPullRequestPayload =
+    eventName === 'pull_request' ||
+    eventName === 'pull_request_target' ||
+    eventName === 'pull_request_review' ||
+    eventName === 'pull_request_review_comment';
   const substitutions = [
     [/vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/, String(!ecsDisabled)],
     [
@@ -69,6 +91,22 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
       String(eventName === 'merge_group'),
     ],
     [/github\.event_name == 'push'/, String(eventName === 'push')],
+    [
+      /github\.event_name == 'issue_comment'/,
+      String(eventName === 'issue_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review_comment'/,
+      String(eventName === 'pull_request_review_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review'/,
+      String(eventName === 'pull_request_review'),
+    ],
+    [
+      /github\.event_name == 'workflow_dispatch'/,
+      String(eventName === 'workflow_dispatch'),
+    ],
     // Longest term first as a convention; both patterns are quote-anchored
     // (the closing quote is part of each regex), so neither can match
     // inside the other and the substitution order is behaviorally inert.
@@ -88,16 +126,39 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
       /github\.event_name == 'pull_request'/,
       String(eventName === 'pull_request'),
     ],
-    [/github\.repository == 'QwenLM\/qwen-code'/, 'true'],
+    [
+      /github\.repository == 'QwenLM\/qwen-code'/,
+      String(repoName === 'QwenLM/qwen-code'),
+    ],
+    [
+      /github\.event\.inputs\.linux_runner != 'hosted'/,
+      String(dispatchRunner !== 'hosted'),
+    ],
     [
       /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
       String(sameRepo),
     ],
     [
+      /github\.event\.pull_request\.head\.repo\.full_name != github\.repository/,
+      String(!sameRepo),
+    ],
+    [
+      /needs\.(?:precheck-pr|authorize)\.outputs\.verified_write_permission == 'true'/,
+      String(verifiedWrite),
+    ],
+    [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
+    [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
       String(TRUSTED.includes(assoc)),
     ],
-    [/github\.repository == 'QwenLM\/qwen-code'/, 'true'],
+    [
+      /github\.repository == 'QwenLM\/qwen-code'/,
+      String(repoName === 'QwenLM/qwen-code'),
+    ],
+    [
+      /github\.event\.inputs\.linux_runner != 'hosted'/,
+      String(dispatchRunner !== 'hosted'),
+    ],
   ];
   let expr = expression.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
   for (const [term, value] of substitutions) {
@@ -109,8 +170,12 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
     /github\.|vars\.|contains\(|fromJSON\(/,
     `routing expression carries a term the matrix does not model: ${expr}`,
   );
-  const selected = new Function(`return (${expr});`)();
-  assert.ok(Array.isArray(selected), `no runner label selected: ${expr}`);
+  return new Function(`return (${expr});`)();
+}
+
+function evalRunsOn(expression, inputs) {
+  const selected = evalExpression(expression, inputs);
+  assert.ok(Array.isArray(selected), `no runner label selected: ${expression}`);
   return selected;
 }
 
@@ -123,8 +188,6 @@ function runPickRunnerOutputs({
   eventName,
   dispatch,
   fleet,
-  ephemeralEnabled,
-  ephemeralArch,
 }) {
   const tmp = mkdtempSync(join(tmpdir(), 'pick-runner-'));
   const outputFile = join(tmp, 'github_output');
@@ -135,8 +198,6 @@ function runPickRunnerOutputs({
       ECS_DISABLED: ecsDisabled ? 'true' : '',
       EVENT_NAME: eventName,
       LINUX_RUNNER_FLEET: fleet ?? '',
-      EPHEMERAL_ENABLED: ephemeralEnabled ?? '',
-      EPHEMERAL_ARCH: ephemeralArch ?? '',
       DISPATCH_LINUX_RUNNER: dispatch ?? '',
       GITHUB_OUTPUT: outputFile,
     },
@@ -190,12 +251,13 @@ const ASSOCIATIONS = [
 ];
 
 describe('ci.yml classify_pr runner routing', () => {
-  it('the gate routes every association to ECS; the kill-switch wins', () => {
-    // classify executes trusted base-SHA code only, so its own runner needs
-    // no association gate — a hosted gate queued the entire fork CI chain.
-    // The downstream ubuntu_runner keeps the gate (next test).
+  it('the gate routes trusted authors and same-repo to ECS; untrusted forks stay hosted', () => {
+    // Pins the DEFAULT routing (the header carries the threat model): trusted
+    // associations and same-repo PRs land on ECS, everything else stays hosted
+    // — not a boundary a fork cannot cross. The kill-switch wins for everyone.
     for (const sameRepo of [true, false]) {
       for (const assoc of ASSOCIATIONS) {
+        const isTrusted = sameRepo || TRUSTED.includes(assoc);
         assert.deepEqual(
           evalRunsOn(classifyRunsOn, {
             ecsDisabled: false,
@@ -203,8 +265,8 @@ describe('ci.yml classify_pr runner routing', () => {
             sameRepo,
             assoc,
           }),
-          JSON.parse(ECS),
-          `gate sameRepo=${sameRepo} assoc='${assoc}' must reach ECS`,
+          JSON.parse(isTrusted ? ECS : HOSTED),
+          `gate sameRepo=${sameRepo} assoc='${assoc}' must ${isTrusted ? 'reach ECS' : 'stay hosted'}`,
         );
         assert.deepEqual(
           evalRunsOn(classifyRunsOn, {
@@ -217,6 +279,82 @@ describe('ci.yml classify_pr runner routing', () => {
           `kill-switch must revert the gate (assoc='${assoc}')`,
         );
       }
+    }
+    // dispatch reaches ECS too ("the merge queue, pushes to main, and dispatch"
+    // above). An earlier revision of this PR gated on the PR clauses alone, so
+    // dispatch — whose github.event.pull_request is empty — fell to hosted.
+    // Only users with write access can dispatch, and they already reach ECS via
+    // same-repo PRs and push, so this adds no reachability (unchanged vs base).
+    for (const assoc of ['', 'NONE', 'OWNER']) {
+      assert.deepEqual(
+        evalRunsOn(classifyRunsOn, {
+          ecsDisabled: false,
+          eventName: 'workflow_dispatch',
+          sameRepo: false,
+          assoc,
+        }),
+        JSON.parse(ECS),
+        `dispatch (assoc='${assoc}') must reach ECS`,
+      );
+    }
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: true,
+        eventName: 'workflow_dispatch',
+        sameRepo: false,
+        assoc: 'OWNER',
+      }),
+      JSON.parse(HOSTED),
+      'dispatch kill-switch must revert to hosted',
+    );
+    // A maintainer who asks for hosted gets hosted here too: `pick_runner`
+    // treats the `linux_runner` input as authoritative for the downstream
+    // lanes, and a gate that ignored it would sit on the pool the maintainer
+    // just drained. (The arm64 option is a residual with no bound: the gate has
+    // no arm64 labels, so it asks the x64 pool, and `timeout-minutes` cannot
+    // cover the wait because its clock starts only at pickup — with no x64
+    // runner online, `classify_pr` queues unbounded.)
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: false,
+        eventName: 'workflow_dispatch',
+        sameRepo: false,
+        assoc: '',
+        dispatchRunner: 'hosted',
+      }),
+      JSON.parse(HOSTED),
+      'dispatch with linux_runner=hosted must stay hosted',
+    );
+    // Only THIS repository. A fork named `qwen-code` satisfies
+    // `head.repo.full_name == github.repository`, and without the name guard it
+    // routes to a pool it cannot reach: classify_pr never finishes, so no lane
+    // gets a verdict at all.
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request',
+        sameRepo: true,
+        assoc: 'OWNER',
+        repoName: 'alice/qwen-code',
+      }),
+      JSON.parse(HOSTED),
+      'a fork named qwen-code must not reach the pool',
+    );
+    // merge_group has an empty PR context too. Pin it against the gate's own
+    // runs-on — the pick_runner shell tests below cover the downstream lanes,
+    // not this expression. Without these rows, deleting the merge_group clause
+    // silently demotes the queue to hosted with every test still green.
+    for (const ecsDisabled of [false, true]) {
+      assert.deepEqual(
+        evalRunsOn(classifyRunsOn, {
+          ecsDisabled,
+          eventName: 'merge_group',
+          sameRepo: false,
+          assoc: '',
+        }),
+        JSON.parse(ecsDisabled ? HOSTED : ECS),
+        `merge_group (ecsDisabled=${ecsDisabled})`,
+      );
     }
   });
 
@@ -296,12 +434,13 @@ describe('ci.yml classify_pr runner routing', () => {
     }
   });
 
-  it('the gate expression is unconditional except the kill-switch', () => {
-    // Structural pins: no association/head-repo clause may creep back into
-    // the gate (it would re-queue fork CI on hosted), and the kill-switch
-    // must stay the single escape hatch.
-    assert.doesNotMatch(classifyRunsOn, /author_association/);
-    assert.doesNotMatch(classifyRunsOn, /head\.repo\.full_name/);
+  it('the gate expression requires trusted author or same-repo for self-hosted', () => {
+    // Structural pins for the DEFAULT routing: the gate keeps the association
+    // and head-repo clauses so unreviewed forks stay off the pool by default —
+    // throughput policy, not a fence (a fork can rewrite this whole YAML in the
+    // same diff; see the header). The kill-switch must stay as an escape hatch.
+    assert.match(classifyRunsOn, /author_association/);
+    assert.match(classifyRunsOn, /head\.repo\.full_name/);
     assert.match(
       classifyRunsOn,
       /vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/,
@@ -314,7 +453,34 @@ describe('ci.yml lint_runner routing', () => {
   const ARM = '["self-hosted", "linux", "arm64"]';
   const lintRunner = (inputs) => runPickRunnerOutputs(inputs).lintRunner;
 
-  it('keeps untrusted fork lint hosted when the disposable switch is unset', () => {
+  // The disposable-pool config and the CI selectors are one contract: a label
+  // rename on either side leaves every fork PR queued forever with no failed
+  // check to point at. Pin them together (#16551 review).
+  it('publishes exactly the labels the disposable-pool config registers', () => {
+    const config = JSON.parse(
+      readFileSync(
+        join(
+          workflowsDir,
+          '..',
+          '..',
+          'scripts',
+          'ci',
+          'ephemeral-runner',
+          'config.example.json',
+        ),
+        'utf8',
+      ),
+    );
+    const fork = runPickRunnerOutputs({
+      eventName: 'pull_request',
+      sameRepo: false,
+      assoc: 'NONE',
+    });
+    assert.deepEqual(JSON.parse(fork.prTestRunner), config.labels);
+    assert.deepEqual(JSON.parse(fork.lintRunner), config.labels);
+  });
+
+  it('routes untrusted fork lint to the disposable pool without variables', () => {
     for (const sameRepo of [true, false]) {
       for (const assoc of ASSOCIATIONS) {
         assert.equal(
@@ -324,7 +490,9 @@ describe('ci.yml lint_runner routing', () => {
             assoc,
             eventName: 'pull_request',
           }),
-          sameRepo || TRUSTED.includes(assoc) ? ECS : HOSTED,
+          sameRepo || TRUSTED.includes(assoc)
+            ? ECS
+            : '["self-hosted", "ecs-qwen-ephemeral"]',
           `lint sameRepo=${sameRepo} assoc='${assoc}'`,
         );
       }
@@ -451,42 +619,59 @@ describe('ci.yml lint_runner routing', () => {
 });
 
 describe('ci.yml disposable runner routing', () => {
-  it('keeps all selected fork jobs hosted unless the switch is exactly true', () => {
-    for (const ephemeralEnabled of [undefined, '', 'false', 'invalid']) {
-      const out = runPickRunnerOutputs({
-        eventName: 'pull_request',
-        sameRepo: false,
-        assoc: 'NONE',
-        ephemeralEnabled,
-      });
-      assert.equal(out.prTestRunner, HOSTED);
-      assert.equal(out.lintRunner, HOSTED);
-    }
-  });
-  it('selects ARM64 only when explicitly configured', () => {
-    const inputs = {
+  it('selects the formal ARM64 pool when repository variables are empty', () => {
+    const selected = runPickRunnerOutputs({
       eventName: 'pull_request',
       sameRepo: false,
       assoc: 'NONE',
-      ephemeralEnabled: 'true',
-    };
-    const arm = '["self-hosted", "linux", "arm64", "ecs-qwen-ephemeral"]';
-    assert.equal(
-      runPickRunnerOutputs({ ...inputs, ephemeralArch: 'arm64' }).prTestRunner,
-      arm,
+    });
+    const arm = '["self-hosted", "ecs-qwen-ephemeral"]';
+    assert.equal(selected.prTestRunner, arm);
+    assert.equal(selected.lintRunner, arm);
+    assert.equal(selected.ubuntuRunner, HOSTED);
+    const genericArm = JSON.parse(
+      runPickRunnerOutputs({
+        eventName: 'workflow_dispatch',
+        dispatch: 'self-hosted-arm64',
+      }).ubuntuRunner,
     );
     assert.equal(
-      runPickRunnerOutputs({ ...inputs, ephemeralArch: 'arm64' }).lintRunner,
-      arm,
+      genericArm.every((label) => JSON.parse(arm).includes(label)),
+      false,
+      'generic ARM64 jobs must not match the disposable pool',
+    );
+    assert.equal(pickRunner.env.EPHEMERAL_ENABLED, undefined);
+    assert.equal(pickRunner.env.EPHEMERAL_ARCH, undefined);
+    assert.equal(
+      existsSync(join(workflowsDir, 'ephemeral-runner-smoke.yml')),
+      false,
     );
     assert.equal(
-      runPickRunnerOutputs({ ...inputs, ephemeralArch: 'invalid' })
-        .prTestRunner,
-      '["self-hosted", "linux", "x64", "ecs-qwen-ephemeral"]',
+      existsSync(join(workflowsDir, 'ci-runner-routing.yml')),
+      false,
+    );
+    const example = JSON.parse(
+      readFileSync(
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          '..',
+          '..',
+          'scripts',
+          'ci',
+          'ephemeral-runner',
+          'config.example.json',
+        ),
+        'utf8',
+      ),
+    );
+    assert.deepEqual(
+      example.labels,
+      JSON.parse(arm),
+      'the example runner registration must match the fork routing selector',
     );
   });
-  it('routes only untrusted fork jobs to the disposable pool when enabled', () => {
-    const ephemeral = '["self-hosted", "linux", "x64", "ecs-qwen-ephemeral"]';
+  it('routes only untrusted fork jobs to the disposable pool', () => {
+    const ephemeral = '["self-hosted", "ecs-qwen-ephemeral"]';
     for (const eventName of [
       'pull_request',
       'push',
@@ -499,10 +684,6 @@ describe('ci.yml disposable runner routing', () => {
             for (const fleet of ['', 'hosted', 'arm64']) {
               const inputs = { eventName, sameRepo, assoc, ecsDisabled, fleet };
               const baseline = runPickRunnerOutputs(inputs);
-              const enabled = runPickRunnerOutputs({
-                ...inputs,
-                ephemeralEnabled: 'true',
-              });
               const selected =
                 eventName === 'pull_request' &&
                 !sameRepo &&
@@ -510,16 +691,15 @@ describe('ci.yml disposable runner routing', () => {
                 !ecsDisabled &&
                 fleet !== 'hosted';
               assert.equal(
-                enabled.prTestRunner,
+                baseline.prTestRunner,
                 selected ? ephemeral : baseline.ubuntuRunner,
                 JSON.stringify(inputs),
               );
               assert.equal(
-                enabled.lintRunner,
-                selected ? ephemeral : baseline.lintRunner,
+                baseline.lintRunner,
+                selected ? ephemeral : baseline.ubuntuRunner,
                 JSON.stringify(inputs),
               );
-              assert.equal(enabled.ubuntuRunner, baseline.ubuntuRunner);
             }
           }
         }
@@ -568,11 +748,15 @@ describe('ci.yml lint HOME isolation', () => {
   // The `$GITHUB_ENV` writers, by value. It is last-write-wins, so an added
   // HOME/USERPROFILE writer (or a dropped `HOME=%s`) must break equality;
   // COREPACK_HOME stays inside the run-unique home (corepack does not
-  // re-verify entries on cache hit — a shared home is a poisoning channel)
-  // and XDG_CACHE_HOME rides the SHA-256-verified linter-archive cache.
+  // re-verify entries on cache hit — a shared home is a poisoning channel),
+  // XDG_CACHE_HOME rides the SHA-256-verified linter-archive cache, and
+  // XDG_DATA_HOME carries pnpm's store — shared only behind the trust gate
+  // asserted separately below, because pnpm's store check is a corruption
+  // check and not a trust boundary.
   const ENV_WRITES = [
     'printf \'HOME=%s\\nUSERPROFILE=%s\\n\' "$home" "$home" >> "${GITHUB_ENV}"',
     'printf \'XDG_CACHE_HOME=%s\\n\' "${RUNNER_TOOL_CACHE}/qwen-ci-cache" >> "${GITHUB_ENV}"',
+    'printf \'XDG_DATA_HOME=%s\\n\' "${RUNNER_TOOL_CACHE}/qwen-ci-data" >> "${GITHUB_ENV}"',
     'printf \'COREPACK_HOME=%s\\n\' "${home}/.cache/node/corepack" >> "${GITHUB_ENV}"',
   ];
 
@@ -693,7 +877,7 @@ describe('ci.yml lint HOME isolation', () => {
       assert.deepEqual(
         lines.filter((line) => line.includes('${GITHUB_ENV}')),
         ENV_WRITES,
-        `${id} must publish exactly HOME/USERPROFILE, XDG_CACHE_HOME and COREPACK_HOME via GITHUB_ENV`,
+        `${id} must publish exactly HOME/USERPROFILE, XDG_CACHE_HOME, XDG_DATA_HOME and COREPACK_HOME via GITHUB_ENV`,
       );
       // GITHUB_ENV is last-write-wins, so the guard cannot stop at step 0: a
       // later step that republishes an isolated key silently reverts the home
@@ -703,7 +887,7 @@ describe('ci.yml lint HOME isolation', () => {
       // `[^\w]`, not `\s`: the realistic form is `printf 'HOME=%s\n'` inside
       // quotes, which a whitespace-only prefix let through.
       const ISOLATED_KEY =
-        /(^|[^\w])(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME)=/;
+        /(^|[^\w])(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME|XDG_DATA_HOME)=/;
       for (const [index, step] of steps.entries()) {
         if (index === 0) continue;
         for (const line of String(step.run ?? '')
@@ -716,10 +900,152 @@ describe('ci.yml lint HOME isolation', () => {
         }
         for (const key of Object.keys(step.env ?? {})) {
           assert.ok(
-            !/^(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME)$/.test(key),
+            !/^(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME|XDG_DATA_HOME)$/.test(
+              key,
+            ),
             `${id} step ${index} (${step.name}) must not override ${key} for a single step`,
           );
         }
+      }
+    }
+  });
+
+  it('shares the pnpm store only on the trusted persistent fleet', () => {
+    // pnpm resolves its store through XDG_DATA_HOME. Inside the per-run home
+    // the store is reclaimed with it, so every run refetched ~2300 packages;
+    // the tail of that distribution overran the install step's 30-minute cap
+    // (PR #18543, lint job 140553347054: 30m13s, killed two packages short).
+    //
+    // The store check is NOT what licenses sharing it. pnpm's verifyFile()
+    // skips the digest read whenever size and mtime still match the index, so
+    // an equal-length write that restores mtime is adopted silently — measured
+    // on 11.24.0 with a fresh store per arm: in-place r+b, truncate and atomic
+    // replace ALL landed the poisoned bytes (`reused 1, downloaded 0`), and only
+    // leaving mtime bumped triggered a refetch. pnpm's own source states that
+    // verification "does not make a store writable by untrusted users safe".
+    // What licenses sharing is therefore the TRUST GATE: every writer must
+    // already be trusted. That gate is what these assertions pin.
+    for (const [id, job] of ungated) {
+      const step = (job.steps ?? [])[0] ?? {};
+      const run = String(step.run ?? '');
+      const eligible = String(step.env?.SHARED_STORE_ELIGIBLE ?? '');
+      assert.ok(eligible, `${id} must gate the shared store on an expression`);
+      // Both halves by value: self-hosted (hosted has no warm store to reuse)
+      // and the ephemeral exclusion (pick_runner sends untrusted forks there).
+      // Dropping either one re-admits an untrusted writer to a persistent store.
+      assert.ok(
+        eligible.includes("runner.environment == 'self-hosted'"),
+        `${id} shared store must require the persistent self-hosted fleet`,
+      );
+      assert.ok(
+        /!contains\(needs\.classify_pr\.outputs\.lint_runner,\s*'ephemeral'\)/.test(
+          eligible,
+        ),
+        `${id} shared store must exclude the ephemeral pool untrusted forks land on`,
+      );
+
+      const lines = run.split('\n').map((line) => line.trim());
+      const guardIndex = lines.indexOf(
+        'if [ "${SHARED_STORE_ELIGIBLE}" = "true" ]; then',
+      );
+      const endIndex = lines.indexOf('fi', guardIndex + 1);
+      assert.ok(
+        guardIndex >= 0,
+        `${id} must guard the shared store with a shell if`,
+      );
+      assert.ok(endIndex > guardIndex, `${id} guard must be closed`);
+      const guarded = lines.slice(guardIndex + 1, endIndex);
+
+      // The publish AND the mkdir must both sit inside the guard: publishing
+      // unconditionally is the poisoning channel, and mkdir outside it would
+      // create the shared directory on untrusted runs too.
+      const writer = guarded.find((line) =>
+        line.startsWith("printf 'XDG_DATA_HOME=%s\\n'"),
+      );
+      assert.ok(writer, `${id} must publish XDG_DATA_HOME inside the guard`);
+      assert.ok(
+        writer.includes('"${RUNNER_TOOL_CACHE}/qwen-ci-data"'),
+        `${id} pnpm store must ride the persistent tool cache, not the per-run home`,
+      );
+      assert.ok(
+        !writer.includes('$home'),
+        `${id} XDG_DATA_HOME must not resolve inside the run-unique home`,
+      );
+      assert.ok(
+        guarded.some(
+          (line) =>
+            line.startsWith('mkdir -p') &&
+            line.includes('"${RUNNER_TOOL_CACHE}/qwen-ci-data"'),
+        ),
+        `${id} must create the shared data directory inside the guard`,
+      );
+      // Nothing else may leak into the guarded block, and the unguarded part
+      // must not create or publish the shared path at all.
+      const unguarded = [
+        ...lines.slice(0, guardIndex),
+        ...lines.slice(endIndex + 1),
+      ];
+      assert.ok(
+        !unguarded.some((line) => line.includes('qwen-ci-data')),
+        `${id} must not touch the shared store path outside the trust gate`,
+      );
+      // corepack does NOT re-verify on hit, so it stays per-run unconditionally.
+      assert.ok(
+        unguarded.some(
+          (line) =>
+            line.startsWith("printf 'COREPACK_HOME=%s\\n'") &&
+            line.includes('"${home}/.cache/node/corepack"'),
+        ),
+        `${id} COREPACK_HOME must stay inside the run-unique home, ungated`,
+      );
+    }
+
+    // Turning the check off does not create the poisoning channel (mtime already
+    // does), but it removes the corruption safety net the trusted fleet relies
+    // on. Both config surfaces are pinned: pnpm reads verifyStoreIntegrity from
+    // pnpm-workspace.yaml as well, and that one is NOT visible in .npmrc —
+    // measured with `pnpm config list --json` on 11.24.0.
+    const npmrc = readFileSync(
+      new URL('../../.npmrc', import.meta.url),
+      'utf8',
+    );
+    assert.ok(
+      !/verify[-_]store[-_]integrity\s*=\s*false/i.test(npmrc),
+      '.npmrc must not disable pnpm store integrity verification',
+    );
+    const workspace = readFileSync(
+      new URL('../../pnpm-workspace.yaml', import.meta.url),
+      'utf8',
+    );
+    assert.ok(
+      !/verify[-_]?store[-_]?integrity\s*:\s*false/i.test(workspace),
+      'pnpm-workspace.yaml must not disable pnpm store integrity verification',
+    );
+  });
+
+  it('every path the lanes publish is reaper-selectable', () => {
+    // reap-isolated-home.sh selects this run's daemons by the home-bearing env
+    // keys it knows about, then removes the home. A published path missing from
+    // that list is a daemon the reaper cannot see: `rm -rf` then races it and
+    // fails with ENOTEMPTY, reddening a job whose tests all passed (the failure
+    // that script exists to remove, measured on job 130495062334). The two
+    // files are coupled, so pin the coupling rather than each side alone.
+    const reap = readFileSync(
+      new URL(
+        '../../.github/scripts/ci/reap-isolated-home.sh',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const declared = reap.match(/^HOME_KEYS='([^']+)'/m);
+    assert.ok(declared, 'reaper must declare HOME_KEYS');
+    const known = declared[1].split(/\s+/);
+    for (const writer of ENV_WRITES) {
+      for (const match of writer.matchAll(/([A-Z_]+)=%s/g)) {
+        assert.ok(
+          known.includes(match[1]),
+          `reaper HOME_KEYS must cover ${match[1]}, which the lanes publish via GITHUB_ENV`,
+        );
       }
     }
   });
@@ -751,12 +1077,542 @@ describe('ci.yml lint HOME isolation', () => {
       // The realized removal by value, never $HOME: any `qwen-*` path passes a
       // substring check, so a retargeted `rm -rf` (or an `echo` stand-in)
       // would leave the run-unique home to accumulate on this persistent pool.
+      //
+      // The reap runs BEFORE the removal and in the SAME step: a daemon that
+      // outlived the suite recreates entries under the home while `rm -rf`
+      // unlinks them, and rmdir loses with ENOTEMPTY (job 130495062334: 223
+      // tests passed, then the required check went red on the cleanup). A
+      // separate step could be skipped by an `if`, and the cleanup must stay
+      // this lane's last step, so the ordering is pinned inside the run body.
+      //
+      // The helper owns the removal so the workflow does not grow past the size
+      // ratchet. The fallback matters: `always()` reaches this step with no
+      // checkout, or one predating the helper, and neither may redden the job.
       assert.equal(
         String(clean.run),
-        `rm -rf -- "\${RUNNER_TEMP}/${HOME_TEMPLATE[id]}"`,
-        `${id} must reclaim the exact run-unique HOME the create step built`,
+        `h="\${RUNNER_TEMP}/${HOME_TEMPLATE[id]}"; ` +
+          '{ [ -f .github/scripts/ci/reap-isolated-home.sh ] && ' +
+          'bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || ' +
+          'rm -rf -- "$h" || true',
+        `${id} must reap this run's daemons, then reclaim the exact run-unique HOME the create step built`,
       );
     }
+  });
+});
+
+describe('credential-free jobs on the disposable pool', () => {
+  // The label's single source of truth is the pool config the classifier
+  // contract test already reads: a rename on either side must red this
+  // suite, not leave the capture requesting a label no runner advertises.
+  const EPHEMERAL = JSON.parse(
+    readFileSync(
+      join(
+        workflowsDir,
+        '..',
+        '..',
+        'scripts',
+        'ci',
+        'ephemeral-runner',
+        'config.example.json',
+      ),
+      'utf8',
+    ),
+  ).labels;
+
+  it('ci.yml test_ubuntu: the checkout-free gate follows the shards fleet', () => {
+    // A REQUIRED context must not sit behind a manually sized pool: pinned
+    // to ecs-qwen-ephemeral it queued 110 minutes with an empty runner_name
+    // (job 128729488158) while its sibling jobs were served in ~3. It now
+    // reads the classifier's ubuntu_runner, so it lands wherever the
+    // shards ran and the kill-switch keeps working through the classifier
+    // — including on fork runs, where repository variables arrive empty.
+    const job = ciDoc.jobs.test_ubuntu;
+    assert.equal(
+      String(job['runs-on']),
+      '${{ fromJSON(needs.classify_pr.outputs.ubuntu_runner || \'["ubuntu-latest"]\') }}',
+    );
+    for (const eventName of ['pull_request', 'push', 'merge_group']) {
+      for (const sameRepo of [true, false]) {
+        for (const assoc of ASSOCIATIONS) {
+          assert.deepEqual(
+            JSON.parse(
+              runPickRunner({ eventName, sameRepo, assoc, ecsDisabled: true }),
+            ),
+            JSON.parse(HOSTED),
+            `kill-switch must revert the gate on ${eventName} sameRepo=${sameRepo} assoc='${assoc}'`,
+          );
+        }
+      }
+    }
+    // The gate must never queue on the disposable pool, and it must sit
+    // with the shards: hosted for untrusted forks, persistent fleet for
+    // trusted events.
+    assert.deepEqual(
+      JSON.parse(
+        runPickRunner({
+          eventName: 'pull_request',
+          sameRepo: false,
+          assoc: 'NONE',
+          ecsDisabled: false,
+        }),
+      ),
+      JSON.parse(HOSTED),
+    );
+    assert.deepEqual(
+      JSON.parse(
+        runPickRunner({
+          eventName: 'push',
+          sameRepo: true,
+          assoc: 'OWNER',
+          ecsDisabled: false,
+        }),
+      ),
+      JSON.parse(ECS),
+    );
+    assert.ok(
+      !job.steps.some((s) =>
+        String(s.uses || '').startsWith('actions/checkout'),
+      ),
+      'the gate must stay checkout-free wherever it is routed',
+    );
+  });
+
+  it('web-shell-visuals.yml capture: PR renders split on trust like the managed lanes', () => {
+    // The capture builds and renders untrusted PR code with a read-only token
+    // and no secrets on BOTH self-hosted arms, so the split is capacity, not a
+    // new trust boundary. It joins the split the managed lanes took in #17279:
+    // the disposable pool is sized for untrusted forks, and leaving trusted PRs
+    // there made every maintainer render queue behind fork traffic. Assert the
+    // effect per association rather than pinning the selector text, so flipping
+    // a term and updating a literal in the same commit cannot pass.
+    const doc = parse(
+      readFileSync(join(workflowsDir, 'web-shell-visuals.yml'), 'utf8'),
+    );
+    const runsOn = String(doc.jobs.capture['runs-on']);
+    assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: false,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `capture PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        // Where repository variables are visible the kill-switch must return
+        // every PR arm to hosted, trusted or not.
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: true,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert capture to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // A foreign repository must never reach either self-hosted arm: this
+    // workflow is copied by forks, and the repo term is what keeps a fork's own
+    // run off the upstream fleet.
+    for (const sameRepo of [true, false]) {
+      assert.deepEqual(
+        evalRunsOn(runsOn, {
+          ecsDisabled: false,
+          eventName: 'pull_request',
+          sameRepo,
+          assoc: 'OWNER',
+          repoName: 'someone/qwen-code',
+        }),
+        JSON.parse(HOSTED),
+        `a foreign repository must stay hosted sameRepo=${sameRepo}`,
+      );
+    }
+    // The pool image bakes Chromium and its system libraries, and it keeps the
+    // tree root-owned so a job cannot rewrite a browser. A job's own
+    // `playwright install` cannot even verify there: playwright writes a lock
+    // and a `.links` entry into the registry before it checks what is present.
+    // The pool image is what sets PLAYWRIGHT_BROWSERS_PATH, so the install step
+    // must skip on it.
+    const install = doc.jobs.capture.steps.find(
+      (step) => step.name === 'Install Playwright Chromium',
+    );
+    assert.ok(install, 'the capture job must keep its browser install step');
+    assert.ok(
+      String(install.run).includes(
+        'if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then',
+      ),
+      'the browser install must skip on the pool image',
+    );
+    // Only the event-scoped read-only GITHUB_TOKEN may reach the disposable
+    // pool through this workflow; any other secret reference breaks the
+    // pool's no-long-lived-secrets boundary. Walk every parsed ${{ … }}
+    // expression instead of regexing raw text: `toJSON(secrets)` and
+    // bracket forms must fail too, while the header's prose ("NO
+    // secrets") stays invisible. One rule: an expression may mention the
+    // secrets context only as exactly `secrets.GITHUB_TOKEN`.
+    const expressions = [];
+    const walk = (node) => {
+      if (typeof node === 'string') {
+        for (const m of node.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+          expressions.push(m[1]);
+        }
+      } else if (Array.isArray(node)) {
+        node.forEach(walk);
+      } else if (node && typeof node === 'object') {
+        Object.values(node).forEach(walk);
+      }
+    };
+    walk(doc);
+    const assertNoForeignSecrets = (exprs) => {
+      for (const expr of exprs) {
+        if (!/\bsecrets\b/.test(expr)) continue;
+        const stripped = expr.replaceAll('secrets.GITHUB_TOKEN', '');
+        assert.ok(
+          !/\bsecrets\b/.test(stripped),
+          `expression reaches beyond the read-only event token: ${expr}`,
+        );
+      }
+    };
+    assertNoForeignSecrets(expressions);
+    // Sensitivity fixtures: the forms the old raw-text regexes missed.
+    for (const bad of [
+      "${{ secrets['MODEL_KEY'] }}",
+      '${{ secrets["MODEL_KEY"] }}',
+      '${{ toJSON(secrets) }}',
+    ]) {
+      assert.throws(
+        () => assertNoForeignSecrets([bad.slice(3, -3)]),
+        /read-only event token/,
+        `guard must reject ${bad}`,
+      );
+    }
+    assertNoForeignSecrets([' secrets.GITHUB_TOKEN ']);
+    assert.equal(doc.permissions.contents, 'read');
+    // A job-level permissions block REPLACES the workflow-level one, so
+    // workflow-level 'read' alone does not bound the capture's token.
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      for (const scope of Object.values(job.permissions ?? {})) {
+        assert.ok(
+          scope === 'read' || scope === 'none',
+          `job ${id} must not widen its token beyond read/none`,
+        );
+      }
+    }
+    // The pool half of the nodejs.org split (the tui-parity shape): the
+    // hosted setup-node download and pnpm cache stay hosted-only, the pool
+    // reuses the image's Node behind the preflight, and the disk floor
+    // fails fast before two full installs on a shared host.
+    const steps = doc.jobs.capture.steps;
+    const hostedOnly = steps.filter(
+      (s) =>
+        String(s.uses || '').startsWith('actions/setup-node') ||
+        s.uses === './.github/actions/pnpm-store-cache',
+    );
+    assert.equal(hostedOnly.length, 2);
+    for (const s of hostedOnly) {
+      assert.equal(s.if, "${{ runner.environment == 'github-hosted' }}");
+    }
+    const preflight = steps.find(
+      (s) => s.uses === './.github/actions/self-hosted-node',
+    );
+    assert.equal(preflight?.if, "${{ runner.environment == 'self-hosted' }}");
+    const diskFloor = steps.find((s) =>
+      String(s.run || '').includes('check-disk-floor.sh'),
+    );
+    assert.equal(diskFloor?.if, "${{ runner.environment == 'self-hosted' }}");
+    // The shared 2 GiB default passed a slot with 14.6 GB free / 89% used
+    // and pnpm died on ENOSPC minutes later (run 42478651795). This lane
+    // carries its own floor AND a percent ceiling that refuses that shape;
+    // deleting either override must red this pin.
+    assert.equal(diskFloor?.env?.DISK_FLOOR_MIN_FREE_KB, '8388608');
+    assert.ok(
+      Number(diskFloor?.env?.DISK_FLOOR_MAX_USED_PCT) < 89,
+      'the ceiling must refuse the measured 89%-used failure slot',
+    );
+    // The pool pays two cold installs (measured: 22m18s install,
+    // Chromium still downloading at 36m48s), so the hosted 45-minute cap
+    // cancels the job before any render. The ceiling is routed like
+    // runs-on — runner.environment is not available in timeout-minutes —
+    // keyed off the same switch term: self-hosted (not disabled) 90, else 45.
+    // Unlike managed-host it deliberately does NOT split on trust: only the
+    // pool image bakes Chromium, so the fleet arm can pay a browser download the
+    // pool skips and needs the same headroom. Splitting it here would price the
+    // fleet at the hosted 45 — and the first fleet run (job 141358577155) took
+    // 61m31s end to end, so that ceiling would have cancelled it.
+    assert.equal(
+      String(doc.jobs.capture['timeout-minutes']),
+      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
+    );
+    // Unpinned workers size Chromium from the HOST's cores inside a 4-CPU
+    // container: the first pooled run lost its runner to CPU/memory
+    // starvation mid-render (run 42494910412). Both render passes must
+    // carry the smoke lane's --workers=2.
+    const renders = steps.filter((s) =>
+      String(s.run || '').includes('test:e2e:visuals'),
+    );
+    assert.equal(renders.length, 2);
+    for (const s of renders) {
+      assert.match(String(s.run), /--workers=2/);
+    }
+    // Both passes write to FIXED paths under runner.temp, which on the
+    // persistent fleet outlives the job. Derive the dir set from the captures'
+    // own env rather than hardcoding a pair, so a renamed or newly added output
+    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // gate reopens the hole on exactly the arm that needs it) and sit above both
+    // renders: the after pass is continue-on-error, the base pass is skipped on a
+    // failed merge-base/checkout/install, and compose has no `if:` — so an
+    // inherited capture set would be diffed as THIS PR's baseline and uploaded
+    // as its preview. serve-ab.yml carries the same step for the same reason.
+    const outputDirs = new Set();
+    for (const s of steps) {
+      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
+      if (dir === undefined) continue;
+      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
+      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
+      outputDirs.add(under[1]);
+    }
+    assert.equal(
+      outputDirs.size,
+      2,
+      'expected the after and before output dirs',
+    );
+    const clear = steps.find((s) => {
+      const run = String(s.run || '');
+      return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
+    });
+    assert.ok(
+      clear,
+      'the capture must clear inherited runner.temp output dirs',
+    );
+    assert.equal(
+      clear.if,
+      undefined,
+      'the clear must be unconditional — gating it reopens the stale-baseline hole',
+    );
+    for (const dir of outputDirs) {
+      assert.ok(
+        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        `the clear must remove ${dir}, with the :? guard against an unset variable`,
+      );
+    }
+    for (const s of renders) {
+      assert.ok(
+        steps.indexOf(clear) < steps.indexOf(s),
+        `the clear must precede ${s.name}`,
+      );
+    }
+    // The slim image needs the DejaVu baseline and ffmpeg at runtime; the
+    // install must stay best-effort so its own failure degrades the
+    // preview instead of sinking it. Pin the WHOLE package list: the
+    // warning prose also says "ffmpeg", and re-adding fonts-dejavu-mono
+    // (no bookworm build) fails the entire apt transaction — a mutation
+    // that survived every earlier revision of this suite.
+    const fonts = steps.find((s) =>
+      String(s.run || '').includes('fonts-dejavu-core'),
+    );
+    assert.equal(fonts?.if, "${{ runner.environment == 'self-hosted' }}");
+    assert.match(
+      String(fonts.run),
+      /apt-get install -y --no-install-recommends fonts-dejavu-core ffmpeg; then/,
+    );
+    assert.ok(
+      !String(fonts.run).includes('fonts-dejavu-mono'),
+      'fonts-dejavu-mono has no bookworm build and sinks the transaction',
+    );
+    // Bounded apt calls: a blackholed mirror must land in the warning
+    // branch, not hang until the job cap (Acquire::* + lock timeout, the
+    // pooled-apt convention). And verify the baseline after installing —
+    // a half-applied transaction otherwise renders drifted shots green.
+    assert.match(String(fonts.run), /Acquire::http::Timeout/);
+    assert.match(String(fonts.run), /DPkg::Lock::Timeout/);
+    assert.match(String(fonts.run), /fc-match[^\n]*sans-serif/);
+    assert.match(String(fonts.run), /fc-match[^\n]*monospace/);
+    // The step carries no continue-on-error: what keeps a failed install from
+    // sinking the job is the shell guard, and the warning has to sit in that
+    // guard's failure branch (`else` today, `||` would do). Asserting only
+    // /::warning:: would pin the prose, not the degradation path.
+    assert.match(
+      String(fonts.run),
+      /(?:else\s*\n\s*|\|\|\s*)echo "::warning::/,
+    );
+  });
+
+  it('web-shell-managed-host.yml build: trusted events and trusted PRs use ECS; untrusted forks stay ephemeral', () => {
+    // Same credential-free boundary on both self-hosted arms, but the
+    // disposable pool is sized for untrusted forks: a trusted PR or post-merge
+    // push queueing there delays a fork job that has nowhere else to run.
+    // Trusted repo triggers (push/dispatch/merge_group) and trusted PRs take
+    // the persistent x64 fleet; only untrusted fork PRs keep the disposable
+    // pool. Kill-switch and fork-repo runs revert every trigger to hosted.
+    const doc = parse(
+      readFileSync(join(workflowsDir, 'web-shell-managed-host.yml'), 'utf8'),
+    );
+    const runsOn = String(doc.jobs.build['runs-on']);
+    const timeout = String(doc.jobs.build['timeout-minutes']);
+    for (const eventName of ['push', 'workflow_dispatch', 'merge_group']) {
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: false, sameRepo: true }),
+        JSON.parse(ECS),
+        `managed-host ${eventName} must route to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: true, sameRepo: true }),
+        JSON.parse(HOSTED),
+        `managed-host ${eventName} kill-switch must revert to hosted`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, {
+          eventName,
+          ecsDisabled: false,
+          sameRepo: true,
+          repoName: 'fork/qwen-code',
+        }),
+        JSON.parse(HOSTED),
+        `managed-host ${eventName} on non-upstream repo must stay hosted`,
+      );
+    }
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `managed-host PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        // Where repository variables are visible the kill-switch must return
+        // every PR arm to hosted, trusted or not.
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert managed-host PR builds to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // The ceiling must be priced by the arm actually selected: 90 buys the
+    // disposable pool's cold install, while the warm persistent fleet and the
+    // hosted fallback keep 20.
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.equal(
+          evalExpression(timeout, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? 20 : 90,
+          `managed-host ceiling sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        assert.equal(
+          evalExpression(timeout, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
+          20,
+          `kill-switch must price managed-host PR builds as hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    for (const eventName of ['push', 'workflow_dispatch', 'merge_group']) {
+      for (const ecsDisabled of [false, true]) {
+        for (const [sameRepo, assoc] of [
+          [true, 'OWNER'],
+          [false, 'NONE'],
+        ]) {
+          assert.equal(
+            evalExpression(timeout, {
+              eventName,
+              ecsDisabled,
+              sameRepo,
+              assoc,
+            }),
+            20,
+            `managed-host ${eventName} keeps the warm-pool ceiling sameRepo=${sameRepo} assoc='${assoc}' ecsDisabled=${ecsDisabled}`,
+          );
+        }
+      }
+    }
+  });
+
+  it('managed-agent-loop.yml managed-loop: trusted events and trusted PRs use ECS; untrusted forks stay ephemeral', () => {
+    const doc = parse(
+      readFileSync(join(workflowsDir, 'managed-agent-loop.yml'), 'utf8'),
+    );
+    const runsOn = String(doc.jobs['managed-loop']['runs-on']);
+    for (const eventName of [
+      'push',
+      'workflow_dispatch',
+      'merge_group',
+      'schedule',
+    ]) {
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: false, sameRepo: true }),
+        JSON.parse(ECS),
+        `managed-loop ${eventName} must route to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: true, sameRepo: true }),
+        JSON.parse(HOSTED),
+        `managed-loop ${eventName} kill-switch must revert to hosted`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, {
+          eventName,
+          ecsDisabled: false,
+          sameRepo: true,
+          repoName: 'fork/qwen-code',
+        }),
+        JSON.parse(HOSTED),
+        `managed-loop ${eventName} on non-upstream repo must stay hosted`,
+      );
+    }
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `managed-loop PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert managed-loop to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // The lane must not request the generic ARM64 label: the disposable pool
+    // deliberately omits it so broad ARM64 selectors cannot admit fork jobs.
+    assert.doesNotMatch(runsOn, /"arm64"/);
   });
 });
 
@@ -1162,6 +2018,200 @@ describe('e2e.yml e2e-test-linux runner routing', () => {
     assert.ok(preflight, 'the pool lane must use the pre-installed Node');
     assert.equal(preflight.if, "${{ runner.environment == 'self-hosted' }}");
   });
+
+  it('routes e2e-interactive-opentui identically to e2e-test-linux and keeps setup-node hosted-only', () => {
+    const opentui = e2eDoc.jobs['e2e-interactive-opentui'];
+    const opentuiRunsOn = String(opentui['runs-on']);
+    assert.equal(opentuiRunsOn, runsOn);
+    for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
+      assert.deepEqual(
+        evalRunsOn(opentuiRunsOn, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          assoc: '',
+        }),
+        ECS_LABELS,
+      );
+    }
+    assert.deepEqual(
+      evalRunsOn(opentuiRunsOn, {
+        ecsDisabled: true,
+        eventName: 'push',
+        sameRepo: true,
+        assoc: 'OWNER',
+      }),
+      HOSTED_LABELS,
+    );
+    const setup = opentui.steps.find((s) =>
+      String(s.uses || '').startsWith('actions/setup-node'),
+    );
+    assert.ok(setup);
+    assert.equal(setup.if, "${{ runner.environment == 'github-hosted' }}");
+    const preflight = opentui.steps.find(
+      (s) => s.uses === './.github/actions/self-hosted-node',
+    );
+    assert.ok(preflight);
+    assert.equal(preflight.if, "${{ runner.environment == 'self-hosted' }}");
+  });
+});
+
+describe('qwen-pr-safety-precheck.yml runner routing', () => {
+  const precheckDoc = parse(
+    readFileSync(join(workflowsDir, 'qwen-pr-safety-precheck.yml'), 'utf8'),
+  );
+  const runsOn = String(precheckDoc.jobs.precheck['runs-on']);
+
+  it('routes upstream precheck runs to ECS with repo guard and kill-switch', () => {
+    assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'NONE',
+      }),
+      ['self-hosted', 'linux', 'x64', 'ecs-qwen'],
+    );
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: true,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'OWNER',
+      }),
+      ['ubuntu-latest'],
+    );
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'OWNER',
+        repoName: 'fork/qwen-code',
+      }),
+      ['ubuntu-latest'],
+    );
+  });
+
+  it('matches qwen-ci-flaky-rerun checkout-hardening env contract key-for-key', () => {
+    const flakyDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-ci-flaky-rerun.yml'), 'utf8'),
+    );
+    const findCheckoutEnv = (job) =>
+      job.steps.find((s) =>
+        String(s.uses ?? '').startsWith('actions/checkout@'),
+      )?.env;
+    const stripPath = (env) =>
+      Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'PATH'));
+    const precheckEnv = findCheckoutEnv(precheckDoc.jobs.precheck);
+    const classifyEnv = findCheckoutEnv(flakyDoc.jobs.classify);
+    const actEnv = findCheckoutEnv(flakyDoc.jobs.act);
+    assert.ok(precheckEnv && classifyEnv && actEnv);
+    assert.equal(
+      precheckEnv.PATH,
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    );
+    assert.deepEqual(stripPath(precheckEnv), stripPath(classifyEnv));
+    assert.deepEqual(stripPath(precheckEnv), stripPath(actEnv));
+  });
+
+  it('evaluates review and triage authorize/review-pr routing across PR, review-comment, and fork cells', () => {
+    const reviewDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-code-pr-review.yml'), 'utf8'),
+    );
+    const triageDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+    );
+    const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
+    const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
+    const HOSTED_LABELS = ['ubuntu-latest'];
+
+    const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
+    const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
+    const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
+
+    // Write-verified fork pull_request_target reaches ECS on all three gates.
+    assert.deepEqual(
+      evalRunsOn(reviewAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(reviewJob, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      REVIEW_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(triageAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+
+    // Unverified fork pull_request_target stays hosted on all three gates.
+    for (const expr of [reviewAuth, reviewJob, triageAuth]) {
+      assert.deepEqual(
+        evalRunsOn(expr, {
+          ecsDisabled: false,
+          eventName: 'pull_request_target',
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        HOSTED_LABELS,
+      );
+    }
+
+    // Review/comment triggers on fork PRs reach ECS on review authorize + review-pr.
+    for (const eventName of [
+      'issue_comment',
+      'pull_request_review',
+      'pull_request_review_comment',
+      'workflow_dispatch',
+    ]) {
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        ECS_LABELS,
+        `review authorize must route ${eventName} to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewJob, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        REVIEW_LABELS,
+        `review-pr must route ${eventName} to ecs-review`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: true,
+          eventName,
+          sameRepo: true,
+          verifiedWrite: true,
+        }),
+        HOSTED_LABELS,
+        `kill-switch must revert review authorize on ${eventName}`,
+      );
+    }
+  });
 });
 
 describe('qwen-autofix.yml scan-lane runner routing', () => {
@@ -1275,6 +2325,18 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
       'mysql-integration',
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-harness-mysql',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-failover-e2e',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
     ],
     // The gate's own jobs report the would-be required check, so a starved
     // hosted queue must not hold them; fork PRs and fork approvals stay hosted.
@@ -1394,6 +2456,18 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     assert.equal(doc.jobs.publish['runs-on'], 'ubuntu-latest');
   });
 
+  it('release-managed-agent-reference.yml tracks the seed helper for PRs', () => {
+    const doc = parse(
+      readFileSync(
+        join(workflowsDir, 'release-managed-agent-reference.yml'),
+        'utf8',
+      ),
+    );
+    assert.ok(
+      doc.on.pull_request.paths.includes('.github/scripts/maven-cache-seed.sh'),
+    );
+  });
+
   it('release-managed-agent-reference.yml build is safe on a shared pool host', () => {
     const text = readFileSync(
       join(workflowsDir, 'release-managed-agent-reference.yml'),
@@ -1415,11 +2489,22 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     );
     assert.match(remove.if, /always\(\)/);
     const run = (name) => build.steps.find((s) => s.name === name).run;
-    assert.match(run('Build Java components'), /-Dmaven\.repo\.local=/);
-    assert.match(
-      run('Build Java components'),
-      /rm -rf -- "\$\{repo\}\/com\/alibaba\/qwencode-sdk" "\$\{repo\}\/com\/alibaba\/"qwen-managed-agent-\*/,
+    const buildJava = run('Build Java components');
+    assert.match(buildJava, /-Dmaven\.repo\.local=/);
+    assert.ok(buildJava.includes('source "${seed_helper}"'));
+    assert.doesNotMatch(buildJava, /\bcurl\b/);
+    assert.ok(!buildJava.includes('mktemp'));
+    assert.doesNotMatch(buildJava, /seed_mount_guard\(\) \{/);
+    const seedHelper = readFileSync(
+      '.github/scripts/maven-cache-seed.sh',
+      'utf8',
     );
+    assert.match(seedHelper, /find -P "\$\{repo\}" -xdev -depth/);
+    assert.match(
+      seedHelper,
+      /-path '\*\/com\/alibaba\/qwencode-sdk' -o -path '\*\/com\/alibaba\/qwencode-sdk\/\*' -o -path '\*\/com\/alibaba\/qwen-managed-agent-\*' -o -path '\*\/com\/alibaba\/qwen-managed-agent-\*\/\*'/,
+    );
+    assert.match(seedHelper, /-delete \|\| exit 1/);
     assert.match(
       run('Assemble reference distribution'),
       /rm -rf -- "\$\{RUNNER_TEMP\}\/managed-agent-reference"\n\s*node scripts\/package-managed-agent-reference\.mjs/,
@@ -1607,9 +2692,11 @@ describe('control-plane jobs moved off the hosted queue', () => {
           job.steps[heal].if,
           "${{ runner.environment == 'self-hosted' }}",
         );
-        // Cone mode rejects a file entry the reused index holds as a file.
+        // Cone mode rejects a file entry the reused index holds as a file,
+        // and a reused workspace can inherit non-cone mode from another
+        // job, so the pattern must cover the owner map under either mode.
         for (const step of checkouts) {
-          assert.equal(step.with['sparse-checkout'], '.github/scripts');
+          assert.equal(step.with['sparse-checkout'], '.github');
           assert.equal(step.with['sparse-checkout-cone-mode'], undefined);
         }
       });
@@ -1720,4 +2807,44 @@ describe('credential-free release fanout routing (#15465)', () => {
       }
     });
   }
+});
+
+// The patrol holds CI_BOT_PAT and runs a sandboxed agent, so its routing is
+// evaluated here rather than left to substring pins: `== 'true'` contains
+// every term a `includes("!= 'true'")` style assertion looks for, and an
+// inverted kill switch would send every round to the pool it just disabled.
+describe('CI failure patrol routing (#16462)', () => {
+  const doc = parse(
+    readFileSync(join(workflowsDir, 'qwen-ci-flaky-rerun.yml'), 'utf8'),
+  );
+  const events = Object.keys(doc.on);
+  it('reaches the pool only for this repository with the switch off', () => {
+    assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch']);
+    for (const jobName of ['classify', 'act']) {
+      const expression = doc.jobs[jobName]['runs-on'];
+      for (const eventName of events) {
+        assert.deepEqual(
+          evalRunsOn(expression, { eventName, ecsDisabled: false }),
+          JSON.parse(ECS),
+          `${jobName} on ${eventName} with the fleet enabled`,
+        );
+        assert.deepEqual(
+          evalRunsOn(expression, { eventName, ecsDisabled: true }),
+          JSON.parse(HOSTED),
+          `${jobName} on ${eventName} with the fleet disabled`,
+        );
+        assert.deepEqual(
+          evalRunsOn(
+            expression.replace(
+              "github.repository == 'QwenLM/qwen-code'",
+              'false',
+            ),
+            { eventName, ecsDisabled: false },
+          ),
+          JSON.parse(HOSTED),
+          `${jobName} on ${eventName} in a fork`,
+        );
+      }
+    }
+  });
 });

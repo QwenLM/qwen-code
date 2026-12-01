@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -43,6 +44,7 @@ import java.nio.file.Path;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,6 +64,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 // lives here.
 public final class HostedGateTestSupport {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    static List<JsonNode> comparablePublicEvents(List<JsonNode> events) {
+        var ids = new HashMap<String, Integer>();
+        return events.stream().map(event -> {
+            var copy = (ObjectNode) event.deepCopy();
+            copy.remove(List.of("sequence", "created_at", "event_id"));
+            normalizeEventIds(copy, List.of("session_id", "turn_id", "item_id", "content_part_id"), ids);
+            if (copy.get("data") instanceof ObjectNode data) {
+                data.remove("sourceSequence");
+                normalizeEventIds(data, List.of("sessionId", "turnId", "itemId", "contentPartId", "actionId", "operationId"), ids);
+            }
+            return (JsonNode) copy;
+        }).toList();
+    }
+
+    private static void normalizeEventIds(ObjectNode event, List<String> keys, Map<String, Integer> ids) {
+        for (String key : keys) {
+            if (event.path(key).isTextual()) {
+                event.put(key, ids.computeIfAbsent(event.path(key).textValue(), id -> ids.size() + 1));
+            }
+        }
+    }
 
     // Bounds of reservePort's window: below the default ephemeral ranges of
     // Linux (32768-60999) and macOS (49152-65535).
@@ -452,28 +476,24 @@ public final class HostedGateTestSupport {
                 .registerSingleton("toolPublicationOss", new AliyunObjectStoreClient(oss)));
     }
 
-    // The extension-record JDBC read, led by the Session's scope key: the
+    // The extension-record JDBC read, led by the Session's (tenant_id, session_id): the
     // unindexed tenant+session-only form scans every byte the lane has
     // written so far, so the record read leads with the same key.
     static List<JsonNode> extensionRecords(JdbcTemplate jdbc, String tenant,
             String sessionId, String domain) {
         try {
-            String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant,
-                    sessionId);
             var rows = jdbc.queryForList(
                     "SELECT record_id, record_resource_id FROM"
-                            + " ma_session_record WHERE session_scope_key = ?"
-                            + " AND tenant_id = ? AND session_id = ? AND"
+                            + " ma_session_record WHERE tenant_id = ? AND session_id = ? AND"
                             + " domain = ? ORDER BY gmt_create, record_id",
-                    scope, tenant, sessionId, domain);
+                    tenant, sessionId, domain);
             var records = new ArrayList<JsonNode>();
             for (var row : rows) {
                 var resources = jdbc.queryForList(
                         "SELECT CONVERT(inline_bytes USING utf8mb4) AS body"
-                                + " FROM ma_resource WHERE session_scope_key"
-                                + " = ? AND resource_id = ? AND tenant_id = ?"
-                                + " AND session_id = ?", scope,
-                        row.get("record_resource_id"), tenant, sessionId);
+                                + " FROM ma_resource WHERE tenant_id = ?"
+                                + " AND session_id = ? AND resource_id = ?",
+                        tenant, sessionId, row.get("record_resource_id"));
                 assertThat(resources).as(domain + " record body").hasSize(1);
                 records.add(JSON.readTree(
                         resources.getFirst().get("body").toString()));

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.DaemonTransportException;
 import com.alibaba.qwen.code.daemon.HostedHarnessGenerationException;
 import com.alibaba.qwen.code.daemon.HostedHarnessStreamIdleException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessGenerationFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
@@ -30,6 +31,18 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class HarnessSdkValuesTest {
+    @Test
+    void attachmentRecoverySignalSurvivesTheSdkBoundary() throws Exception {
+        var refused = sdk(DaemonHttpException.class, new Class<?>[] {String.class, int.class, String.class},
+                "submit", 404, "{\"code\":\"hosted_session_not_found\"}");
+        var lost = new HarnessAttachmentLostFailure(HarnessSdkValues.runtime(refused));
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.submit("tenant", "session", "prompt", java.util.List.of(), "digest")).thenThrow(lost);
+        assertThatThrownBy(() -> new SdkHarnessBoundary(delegate).submit("tenant", "session", "prompt",
+                java.util.List.of(), "digest")).isSameAs(lost)
+                .hasCauseInstanceOf(HarnessHttpFailure.class);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void boundaryForwardsModelConfigurationCapability(boolean supported) {
@@ -37,6 +50,48 @@ class HarnessSdkValuesTest {
         when(delegate.supportsModelConfiguration()).thenReturn(supported);
         assertThat(new SdkHarnessBoundary(delegate).supportsModelConfiguration()).isEqualTo(supported);
         verify(delegate).supportsModelConfiguration();
+    }
+
+    @Test
+    void boundaryForwardsSideQueriesAndConvertsTheTargetsFailures() throws Exception {
+        var delegate = mock(HarnessConnector.class);
+        var target = mock(HarnessConnector.SideQueryTarget.class);
+        when(delegate.supportsSideQueries()).thenReturn(true);
+        when(delegate.prepareSideQuery("tenant", "session")).thenReturn(target);
+        when(target.instanceId()).thenReturn("pod-a");
+        when(target.submit(Map.of("queryId", "q"))).thenReturn(Map.of("queryId", "q", "active", true));
+        var transport = sdk(DaemonTransportException.class, new Class<?>[] {String.class}, "reset");
+        when(target.status("q", Map.of())).thenThrow(transport);
+
+        var boundary = new SdkHarnessBoundary(delegate);
+        assertThat(boundary.supportsSideQueries()).isTrue();
+        var prepared = boundary.prepareSideQuery("tenant", "session");
+        assertThat(prepared.instanceId()).isEqualTo("pod-a");
+        assertThat(prepared.submit(Map.of("queryId", "q"))).containsEntry("active", true);
+        assertThatThrownBy(() -> prepared.status("q", Map.of())).isInstanceOf(HarnessTransportFailure.class);
+        prepared.cancel("q", Map.of());
+        prepared.close();
+        verify(target).cancel("q", Map.of());
+        verify(target).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsPersonalMemoryCapability(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsPersonalMemory()).thenReturn(supported);
+        assertThat(new SdkHarnessBoundary(delegate).supportsPersonalMemory()).isEqualTo(supported);
+        verify(delegate).supportsPersonalMemory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsSavedLifecycleCapability(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsSavedLifecycle("hosted-workspace-external-files/1")).thenReturn(supported);
+        assertThat(new SdkHarnessBoundary(delegate).supportsSavedLifecycle("hosted-workspace-external-files/1"))
+                .isEqualTo(supported);
+        verify(delegate).supportsSavedLifecycle("hosted-workspace-external-files/1");
     }
 
     @Test

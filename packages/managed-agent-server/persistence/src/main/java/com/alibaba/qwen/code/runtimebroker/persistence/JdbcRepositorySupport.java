@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.StoreFailureException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 
 import javax.sql.DataSource;
 
@@ -17,7 +19,48 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
-final class JdbcRepositorySupport {
+public final class JdbcRepositorySupport {
+    static final String BINDING_COLUMNS =
+            String.join(
+                    ", ",
+                    "binding_id",
+                    "request_id",
+                    "scope_id",
+                    "tenant_id",
+                    "workspace_id",
+                    "workspace_generation",
+                    "canonical_cwd",
+                    "capability_digest",
+                    "isolation_class",
+                    "isolation_key",
+                    "provisioner_kind",
+                    "runtime_generation",
+                    "binding_state",
+                    "provision_request_id",
+                    "provision_seed_ciphertext",
+                    "credential_key_id",
+                    "resource_handle_version",
+                    "resource_handle_json",
+                    "runtime_instance_id",
+                    "runtime_endpoint",
+                    "runtime_lease_id",
+                    "runtime_epoch",
+                    "runtime_credential_ciphertext",
+                    "runtime_credential_key_id",
+                    "attestation_generation",
+                    "is_drain_requested",
+                    "operation_owner",
+                    "operation_lease_until",
+                    "operation_generation",
+                    "record_version",
+                    "last_health_at",
+                    "last_reconciled_at",
+                    "last_active_at",
+                    "storage_id",
+                    "loss_evidence_json",
+                    "stop_evidence_json",
+                    "drain_receipt_json");
+
     private JdbcRepositorySupport() {
     }
 
@@ -36,7 +79,7 @@ final class JdbcRepositorySupport {
         return RuntimeRequestKeys.scopeKey(scope);
     }
 
-    static String valueKey(String value) {
+    public static String valueKey(String value) {
         return RuntimeRequestKeys.valueKey(value);
     }
 
@@ -168,23 +211,42 @@ final class JdbcRepositorySupport {
         return false;
     }
 
-    static void setIdentity(java.sql.PreparedStatement statement, int index, String value) throws SQLException {
-        statement.setBytes(index, value == null ? null
-                : com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(value));
+    public static void setIdentity(PreparedStatement statement, int index, String value) throws SQLException {
+        // Connector/J does not support ParameterMetaData by default; only H2
+        // needs the binary-column probe. MySQL binds text through the driver.
+        if ("H2".equals(statement.getConnection().getMetaData().getDatabaseProductName())) {
+            int type = statement.getParameterMetaData().getParameterType(index);
+            if (type == Types.BINARY
+                    || type == Types.VARBINARY
+                    || type == Types.LONGVARBINARY) {
+                statement.setBytes(index, value == null ? null
+                        : ManagedSchemaKeys.identity(value));
+                return;
+            }
+        }
+        statement.setString(index, value);
     }
 
-    static void setStringParameter(java.sql.PreparedStatement statement, int index, String value)
+    static void setStringParameter(PreparedStatement statement, int index, String value)
             throws SQLException {
         if ("H2".equals(statement.getConnection().getMetaData().getDatabaseProductName())) {
             int type = statement.getParameterMetaData().getParameterType(index);
-            if (type == java.sql.Types.BINARY
-                    || type == java.sql.Types.VARBINARY
-                    || type == java.sql.Types.LONGVARBINARY) {
+            if (type == Types.BINARY
+                    || type == Types.VARBINARY
+                    || type == Types.LONGVARBINARY) {
                 setIdentity(statement, index, value);
                 return;
             }
         }
         statement.setString(index, value);
+    }
+
+    static RuntimeBrokerException unverifiedWorkspaceHolder() {
+        return new RuntimeBrokerException(
+                409,
+                "workspace_close_identity_unverified",
+                "Original Workspace holder differs",
+                false);
     }
 
     static StoreFailureException failure(SQLException exception) {

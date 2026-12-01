@@ -2,8 +2,11 @@ package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -88,6 +91,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsPersonalMemory() {
+        return call(delegate::supportsPersonalMemory);
+    }
+
+    @Override
     public boolean supportsUserMessageQueue() {
         return call(delegate::supportsUserMessageQueue);
     }
@@ -95,6 +103,89 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsContextCompression() {
         return call(delegate::supportsContextCompression);
+    }
+
+    @Override
+    public boolean supportsSideQueries() {
+        return call(delegate::supportsSideQueries);
+    }
+
+    @Override
+    public SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
+        return call(() -> {
+            var prepared = delegate.prepareSideQuery(tenantId, sessionId);
+            return new SideQueryTarget() {
+                @Override public String instanceId() { return prepared.instanceId(); }
+                @Override public String bootId() { return prepared.bootId(); }
+                @Override public Map<String, Object> submit(Map<String, Object> body) {
+                    return call(() -> prepared.submit(body));
+                }
+                @Override public Map<String, Object> status(String queryId, Map<String, Object> claim) {
+                    return call(() -> prepared.status(queryId, claim));
+                }
+                @Override public void cancel(String queryId, Map<String, Object> claim) {
+                    run(() -> prepared.cancel(queryId, claim));
+                }
+                @Override public void close() { run(prepared::close); }
+            };
+        });
+    }
+
+    @Override
+    public boolean supportsEventIngest() {
+        return call(delegate::supportsEventIngest);
+    }
+
+    @Override
+    public boolean acceptsWorkPullClaims(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsWorkPullClaims(instanceId, bootId));
+    }
+
+    @Override
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
+        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities, placesNew));
+    }
+
+    @Override
+    public boolean awaitsContract() {
+        return call(delegate::awaitsContract);
+    }
+
+    @Override
+    public boolean pullOnly() {
+        return call(delegate::pullOnly);
+    }
+
+    @Override
+    public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
+    }
+
+    @Override
+    public Map<String, Object> claimLoad(String tenantId, String sessionId,
+            HarnessPlacementStore.Placement placement) {
+        return call(() -> delegate.claimLoad(tenantId, sessionId, placement));
+    }
+
+    @Override
+    public void onClaimDemand(Runnable listener) {
+        delegate.onClaimDemand(listener);
+    }
+
+    @Override
+    public void requestAnswered(String tenantId, String requestId) {
+        delegate.requestAnswered(tenantId, requestId);
+    }
+
+    @Override
+    public String pullHolderBoot(String tenantId, String sessionId) {
+        return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
+    }
+
+    @Override
+    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
     }
 
     @Override
@@ -134,6 +225,22 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsClientFiles() {
+        return call(delegate::supportsClientFiles);
+    }
+
+    @Override
+    public boolean supportsClientFiles(SessionRecord session) {
+        return call(() -> delegate.supportsClientFiles(session));
+    }
+
+    @Override
+    public Map<String, Object> clientFilesOperation(String tenantId, String sessionId,
+            Map<String, Object> body) {
+        return call(() -> delegate.clientFilesOperation(tenantId, sessionId, body));
+    }
+
+    @Override
     public boolean supportsMcpManagement() {
         return call(delegate::supportsMcpManagement);
     }
@@ -159,6 +266,42 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsPackagePreparation() { return call(delegate::supportsPackagePreparation); }
+
+    @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
+        return call(() -> delegate.preparePackage(metadata, source));
+    }
+
+    @Override
+    public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
+        return call(() -> delegate.inspectPackage(metadata, source));
+    }
+
+    @Override
+    public Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
+        return call(() -> delegate.previewPackage(metadata, source));
+    }
+
+    @Override
+    public boolean supportsRuntimeSkillImport() { return call(delegate::supportsRuntimeSkillImport); }
+
+    @Override
+    public Map<String, Object> runtimeSkillCandidates(String tenant, String session) {
+        return call(() -> delegate.runtimeSkillCandidates(tenant, session));
+    }
+
+    @Override
+    public Map<String, Object> runtimeSkillSnapshot(String tenant, String session, Map<String, Object> request) {
+        return call(() -> delegate.runtimeSkillSnapshot(tenant, session, request));
+    }
+
+    @Override
+    public Map<String, Object> runtimeSkillArchive(String tenant, String session, Map<String, Object> request) {
+        return call(() -> delegate.runtimeSkillArchive(tenant, session, request));
+    }
+
+    @Override
     public Map<String, Object> applyExtensions(String tenantId, String sessionId, Map<String, Object> command) {
         return call(() -> delegate.applyExtensions(tenantId, sessionId, command));
     }
@@ -181,6 +324,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsLifecycle(String profile) {
         return call(() -> delegate.supportsLifecycle(profile));
+    }
+
+    @Override
+    public boolean supportsSavedLifecycle(String profile) {
+        return call(() -> delegate.supportsSavedLifecycle(profile));
     }
 
     @Override
@@ -267,6 +415,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public RecoveryStatus inspectUnattachedRecovery(SessionRecord session, String promptId) {
+        return call(() -> delegate.inspectUnattachedRecovery(session, promptId));
+    }
+
+    @Override
     public Attachment cachedRecoveryAttachment(String tenantId, String sessionId) {
         return call(() -> delegate.cachedRecoveryAttachment(tenantId, sessionId));
     }
@@ -280,6 +433,12 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest) {
         return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest));
+    }
+
+    @Override
+    public Admission submit(String tenantId, String sessionId, String promptId,
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId));
     }
 
     @Override

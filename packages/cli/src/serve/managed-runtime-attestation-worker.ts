@@ -11,9 +11,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
 import express from 'express';
-import { MANAGED_TOOL_RESULT_ROUTES } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import {
-  OWNED_MANAGED_RUNTIME_ROUTES,
   ownedManagedRuntimeRouteGate,
   registerManagedRuntimeAttestationRoute,
   type ManagedRuntimeAttestationIdentity,
@@ -25,7 +23,6 @@ import {
   type ManagedContextReady,
 } from './managed-context-envelope.js';
 import {
-  MANAGED_CONTEXT_WORKER_ROUTES,
   ManagedContextMount,
   registerManagedContextRoutes,
 } from './managed-context-worker.js';
@@ -39,27 +36,22 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import {
-  MANAGED_EXTENSION_RETIRE_ROUTE,
-  MANAGED_EXTENSION_RUNTIME_ROUTE,
-  MANAGED_EXTENSION_UPLOAD_ROUTE,
-} from './managed-extension-runtime.js';
-import { MANAGED_EXTENSION_COMMAND_ROUTE } from './managed-extension-command-runtime.js';
-import { PUBLICATION_INSTALL_ROUTE } from './remote-shell-result-publication.js';
-import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
-import {
-  ManagedShellPublisherRegistry,
-  MANAGED_SHELL_PUBLISHER_ROUTE,
-} from './managed-shell-publisher.js';
+  isWorkspaceToolCapability,
+  MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
+} from './managed-workspace-activation.js';
+import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
+import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
+import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
 import { scrubAndReportInheritedLoaderEnv } from '../config/shared-env-keys.js';
-import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
 import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-worker.js';
 import {
   parseManagedCsiBoot,
   type ManagedCsiBoot,
 } from './managed-csi-envelope.js';
 import { ManagedCsiMount } from './managed-csi-mount.js';
-import { CSI_FILES_RETIREMENT_CAPABILITY_DIGEST } from './managed-csi-file-profile.js';
+import { isCsiFilesCapability } from './managed-csi-file-profile.js';
 import {
   parseManagedCsiFileBoot,
   parseManagedCsiFileJson,
@@ -70,9 +62,6 @@ import {
   type ManagedCsiFileWorkerHandle,
 } from './managed-csi-file-worker.js';
 import {
-  MANAGED_CSI_ATTEST_ROUTE,
-  MANAGED_CSI_DRAIN_ROUTE,
-  MANAGED_CSI_ACK_ROUTE,
   registerManagedCsiAttestationRoute,
   registerManagedCsiDrainRoute,
   registerManagedCsiAckRoute,
@@ -173,7 +162,7 @@ function parseWorkerBoot(
     throw new Error(INVALID_BOOT_MESSAGE);
   }
   if (isExactBoot(parsed)) {
-    if (parsed.capabilityDigest === CSI_FILES_RETIREMENT_CAPABILITY_DIGEST)
+    if (isCsiFilesCapability(parsed.capabilityDigest))
       throw new Error(INVALID_BOOT_MESSAGE);
     return parsed;
   }
@@ -181,7 +170,7 @@ function parseWorkerBoot(
     // Boot v2 is UTF-8: bytes that are not are refused, never replaced.
     new TextDecoder('utf-8', { fatal: true }).decode(document);
     const boot = parseManagedContextBoot(parsed);
-    if (boot.capabilityDigest === CSI_FILES_RETIREMENT_CAPABILITY_DIGEST)
+    if (isCsiFilesCapability(boot.capabilityDigest))
       throw new Error(INVALID_BOOT_MESSAGE);
     return boot;
   } catch {
@@ -280,16 +269,25 @@ export async function startManagedRuntimeAttestationWorker(
       : resolved;
   if (
     externalBoot &&
-    (!containerMode || capturePublisher || remotePublishers || sshRuntime)
+    (!containerMode ||
+      capturePublisher ||
+      (remotePublishers && !externalBoot.managedExtensions) ||
+      sshRuntime)
   )
     throw new Error(INVALID_BOOT_MESSAGE);
   if (
-    boot.capabilityDigest === CSI_FILES_RETIREMENT_CAPABILITY_DIGEST ||
+    isCsiFilesCapability(boot.capabilityDigest) ||
     (csiBoot !== undefined && !containerMode) ||
     (containerMode &&
       csiBoot === undefined &&
       ((boot.version !== 1 && !externalBoot) ||
-        boot.isolationClass !== 'session'))
+        // A shared resident external Workspace boots workspace-isolated; admit
+        // that on the external boot path only. Plain v1 boots keep the session
+        // requirement.
+        (externalBoot
+          ? boot.isolationClass !== 'session' &&
+            boot.isolationClass !== 'workspace'
+          : boot.isolationClass !== 'session')))
   ) {
     throw new Error(INVALID_BOOT_MESSAGE);
   }
@@ -320,24 +318,27 @@ export async function startManagedRuntimeAttestationWorker(
       registerManagedCsiAttestationRoute(app, csiBoot, csiMount);
     }
     if (boot.version === 2) {
-      const ledger = publication
-        ? ManagedRuntimeLedger.create({
-            workFile: path.join(publication.directory, 'worker-ledger.json'),
-            worker: {
-              pid: process.pid,
-              pgid: process.pid,
-              hostPid: process.ppid,
-              incarnation: boot.runtimeIncarnation,
-              startedAt: Date.now(),
-            },
-          })
-        : (sshRuntime?.ledger ??
-          managedRuntimeLedgerFromEnvironment(boot.runtimeIncarnation));
+      const ledger =
+        publication && !boot.managedExtensions
+          ? ManagedRuntimeLedger.create({
+              workFile: path.join(publication.directory, 'worker-ledger.json'),
+              worker: {
+                pid: process.pid,
+                pgid: process.pid,
+                hostPid: process.ppid,
+                incarnation: boot.runtimeIncarnation,
+                startedAt: Date.now(),
+              },
+            })
+          : (sshRuntime?.ledger ??
+            managedRuntimeLedgerFromEnvironment(boot.runtimeIncarnation));
       ledger?.watch();
       executor = registerManagedContextRoutes(
         app,
         boot,
-        publication ?? capturePublisher,
+        boot.managedExtensions
+          ? capturePublisher
+          : (publication ?? capturePublisher),
         remotePublishers,
         sshRuntime
           ? new ManagedContextMount(boot.mountRoot, () =>
@@ -345,9 +346,13 @@ export async function startManagedRuntimeAttestationWorker(
             )
           : (externalMount ?? csiMount),
         ledger,
-        sshRuntime !== undefined || externalBoot !== undefined,
+        sshRuntime ? 'ssh' : externalBoot ? 'external' : undefined,
       );
       sshRuntime?.register(app, boot, executor);
+      // The main listener mounts the same publication channels as the
+      // dedicated listener; the route plan gates them from the same
+      // `publication` flag (#15685's shared-channel contract).
+      publication?.register(app, executor);
     } else {
       registerManagedRuntimeAttestationRoute(app, boot);
       // A Managed session's host names one ledger per worker incarnation and
@@ -378,66 +383,36 @@ export async function startManagedRuntimeAttestationWorker(
   } catch (error) {
     return closeCsiMountAfterError(csiMount, error);
   }
+  const routePlan = resolveManagedRuntimeWorkerRoutePlan({
+    bootVersion: boot.version === 2 ? 2 : 1,
+    capabilityDigest: boot.capabilityDigest,
+    managedExtensions:
+      boot.version === 2 && boot.managedExtensions !== undefined,
+    csi: csiBoot !== undefined,
+    sshRoute: sshRuntime?.route,
+    capturePublisher: capturePublisher !== undefined,
+    remotePublishers: remotePublishers !== undefined,
+    publication: publication !== undefined,
+  });
   const server = createServer(
-    ownedManagedRuntimeRouteGate(
-      app,
-      boot.version === 2
-        ? capturePublisher ||
-          remotePublishers ||
-          boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST ||
-          boot.managedExtensions !== undefined
-          ? [
-              ...MANAGED_CONTEXT_WORKER_ROUTES,
-              ...(boot.managedExtensions
-                ? [
-                    MANAGED_EXTENSION_RUNTIME_ROUTE,
-                    MANAGED_EXTENSION_UPLOAD_ROUTE,
-                    MANAGED_EXTENSION_RETIRE_ROUTE,
-                    MANAGED_EXTENSION_COMMAND_ROUTE,
-                  ]
-                : []),
-              ...(csiBoot
-                ? [
-                    MANAGED_CSI_ATTEST_ROUTE,
-                    MANAGED_CSI_DRAIN_ROUTE,
-                    MANAGED_CSI_ACK_ROUTE,
-                  ]
-                : []),
-              ...MANAGED_TOOL_RESULT_ROUTES,
-              ...(sshRuntime ? [sshRuntime.route] : []),
-              ...(remotePublishers ? [MANAGED_SHELL_PUBLISHER_ROUTE] : []),
-              ...(!capturePublisher &&
-              !publication &&
-              (boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST ||
-                boot.managedExtensions !== undefined)
-                ? [PUBLICATION_INSTALL_ROUTE]
-                : []),
-            ]
-          : [
-              ...MANAGED_CONTEXT_WORKER_ROUTES,
-              ...(boot.managedExtensions
-                ? [
-                    MANAGED_EXTENSION_RUNTIME_ROUTE,
-                    MANAGED_EXTENSION_UPLOAD_ROUTE,
-                    MANAGED_EXTENSION_RETIRE_ROUTE,
-                    MANAGED_EXTENSION_COMMAND_ROUTE,
-                  ]
-                : []),
-              ...(csiBoot
-                ? [
-                    MANAGED_CSI_ATTEST_ROUTE,
-                    MANAGED_CSI_DRAIN_ROUTE,
-                    MANAGED_CSI_ACK_ROUTE,
-                  ]
-                : []),
-            ]
-        : [...OWNED_MANAGED_RUNTIME_ROUTES, MANAGED_RUNTIME_PROVIDER_ROUTE],
-    ),
+    ownedManagedRuntimeRouteGate(app, routePlan.routes),
   );
   server.maxHeadersCount = 32;
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
   server.keepAliveTimeout = 1_000;
+  const terminals =
+    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
+      ? new ManagedRuntimeTerminals(
+          boot,
+          boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+          process.env,
+        )
+      : undefined;
+  if (terminals) {
+    terminals.register(server);
+    registerManagedTerminalRoutes(app, boot, terminals);
+  }
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -531,6 +506,7 @@ export async function startManagedRuntimeAttestationWorker(
     close: () => {
       closing ??= (async () => {
         const errors: unknown[] = [];
+        terminals?.dispose();
         try {
           await executor.close();
         } catch (error) {
@@ -624,9 +600,7 @@ export async function readManagedRuntimeContainerBoot(
       parsed.version === 3
     ) {
       const boot = parseManagedCsiBoot(parsed);
-      if (
-        boot.context.capabilityDigest === CSI_FILES_RETIREMENT_CAPABILITY_DIGEST
-      )
+      if (isCsiFilesCapability(boot.context.capabilityDigest))
         throw new Error(INVALID_BOOT_MESSAGE);
       return boot;
     }
@@ -690,10 +664,17 @@ export async function runManagedRuntimeAttestationWorker(
     boot,
     undefined,
     contextBoot.version === 2 &&
-      !('storage' in contextBoot) &&
-      (contextBoot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST ||
+      (!('storage' in contextBoot) ||
+        contextBoot.managedExtensions !== undefined) &&
+      (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
         contextBoot.managedExtensions !== undefined)
-      ? new ManagedShellPublisherRegistry()
+      ? new ManagedShellPublisherRegistry({
+          // Phase 3b: the worker-owned background capture is gated by the
+          // worker capability, off by default until the registration chain
+          // and characterization prove resident equivalence.
+          enabled: process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1',
+          workspaceId: (contextBoot as { workspaceId?: string }).workspaceId,
+        })
       : undefined,
     containerBootPath !== undefined,
   ).catch((error: unknown) => {

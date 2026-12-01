@@ -12,10 +12,15 @@ import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import {
+  assertWorktreeRootContainment,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { canonicalizeWorkspace } from './acp-session-bridge.js';
 import { parseCallerSuppliedSessionId } from '../config/session-id.js';
 import type { SendBridgeError } from './server/error-response.js';
+import { tryReadRuntimeWorktreeRoot } from './server/worktree-root.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
 import type {
   WorkspaceEntry,
@@ -279,6 +284,28 @@ export function sendConversationRuntimeUnavailable(res: Response): void {
     code: 'conversation_runtime_unavailable',
     retryable: true,
   });
+}
+
+/** Maps a ConversationRuntimeActivityGate rejection to the declared 503.
+ * Shared by every surface that runs work inside the gate so the draining
+ * response stays byte-identical across them. Returns false for any other
+ * error, leaving the caller's own handling in charge. */
+export function sendDaemonDrainingError(
+  res: Response,
+  error: unknown,
+): boolean {
+  if (
+    !error ||
+    typeof error !== 'object' ||
+    (error as { code?: unknown }).code !== 'daemon_draining'
+  ) {
+    return false;
+  }
+  res.status(503).json({
+    error: 'The daemon is draining and no longer accepts work.',
+    code: 'daemon_draining',
+  });
+  return true;
 }
 
 export function sendWorkspaceRuntimeUnavailable(
@@ -695,10 +722,25 @@ export async function resolveSessionManagedGitCwd(
   const repoTop = await fsPromises.realpath(stdout.trim()).catch(() => null);
   if (repoTop === null) return null;
   if (requested === workspace) return requested;
-  const managedRoot = path.join(repoTop, '.qwen', 'worktrees');
+  const parsedWorktreeRoot =
+    tryReadRuntimeWorktreeRoot(runtime) ?? parseWorktreeRoot(undefined);
+  const candidateManagedRoot = path.join(
+    repoTop,
+    ...parsedWorktreeRoot.segments,
+  );
+  const contained = await assertWorktreeRootContainment(
+    repoTop,
+    candidateManagedRoot,
+    parsedWorktreeRoot,
+    path.join(repoTop, '.git'),
+  ).then(
+    () => true,
+    () => false,
+  );
+  const managedRoot: string | null = contained ? candidateManagedRoot : null;
   if (
     isWithinRoot(requested, workspace) &&
-    !isWithinRoot(requested, managedRoot)
+    (managedRoot === null || !isWithinRoot(requested, managedRoot))
   ) {
     if (!(await isLinkedWorktreeOrUnknown(requested))) {
       return requested;
@@ -715,7 +757,9 @@ export async function resolveSessionManagedGitCwd(
       return requested;
     }
   }
-  if (!isWithinRoot(requested, managedRoot)) return null;
+  if (managedRoot === null || !isWithinRoot(requested, managedRoot)) {
+    return null;
+  }
   const [workspaceCommonDir, requestedCommonDir] = await Promise.all([
     resolveGitCommonDir(workspace),
     resolveGitCommonDir(requested),

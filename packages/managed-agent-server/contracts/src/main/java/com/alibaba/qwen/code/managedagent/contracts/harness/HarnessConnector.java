@@ -4,8 +4,11 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 
@@ -19,6 +22,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
@@ -48,11 +52,83 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsModelSelection() { return false; }
 
+    public default boolean supportsPersonalMemory() { return false; }
+
     public default boolean supportsModelConfiguration() { return false; }
 
     public default boolean supportsUserMessageQueue() { return false; }
 
     public default boolean supportsContextCompression() { return false; }
+
+    public default boolean supportsSideQueries() { return false; }
+
+    /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
+    public default boolean supportsEventIngest() { return false; }
+
+    /**
+     * Whether a work-pull poller with this instance and boot may claim: a negotiated pool member, or a holder-channel
+     * poller recorded with {@link #recordHolderPoller}.
+     */
+    public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
+
+    /**
+     * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
+     * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     * {@code placesNew}: whether this poll advertised first-placement/1 with a free slot.
+     */
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
+    }
+
+    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
+    /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
+    public default boolean pullOnly() { return false; }
+
+    /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
+    public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
+    public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
+        throw new UnsupportedOperationException("Work-pull claims are unavailable");
+    }
+
+    /** Runs after a push path records claim demand on this Java instance. */
+    public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
+    }
+
+    /**
+     * The boot of the live work poller that holds the Session, which is reached only through that poller's own
+     * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
+     * is unreachable either way, and its Session waits for a claim.
+     */
+    public default String pullHolderBoot(String tenantId, String sessionId) {
+        return null;
+    }
+
+    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
+    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        throw new UnsupportedOperationException("Hosted event push is unavailable");
+    }
+
+    /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
+    public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
+        throw new UnsupportedOperationException("Side queries are unavailable");
+    }
+
+    public interface SideQueryTarget extends AutoCloseable {
+        public String instanceId();
+        public String bootId();
+        public Map<String, Object> submit(Map<String, Object> body);
+        public Map<String, Object> status(String queryId, Map<String, Object> claim);
+        public void cancel(String queryId, Map<String, Object> claim);
+        @Override public void close();
+    }
 
     @FunctionalInterface
     public interface ContextCompressionSubmission {
@@ -94,7 +170,56 @@ public interface HarnessConnector extends AutoCloseable {
         throw new UnsupportedOperationException("MCP management is unavailable");
     }
 
+    public default boolean supportsClientFiles() { return false; }
+
+    /**
+     * Session-aware client-files admission: must answer the same question the
+     * register route answers, so the capability is never advertised for a
+     * Session whose registration the Harness would refuse (foregroundOnly or
+     * no tool profile). Defaults to the parameterless capability.
+     */
+    public default boolean supportsClientFiles(StoreModels.SessionRecord session) {
+        return supportsClientFiles();
+    }
+
+    /** Registers or unregisters the Session's client filesystem relay. */
+    public default Map<String, Object> clientFilesOperation(String tenantId, String sessionId, Map<String, Object> body) {
+        throw new UnsupportedOperationException("Client files registration is unavailable");
+    }
+
     public default boolean supportsSessionExtensions() { return false; }
+
+    public default boolean supportsPackagePreparation() { return false; }
+
+    public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {
+        @Override public void close() throws IOException { archive.close(); }
+    }
+
+    public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
+        throw new UnsupportedOperationException("Managed package preparation is unavailable");
+    }
+
+    public default Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
+        throw new UnsupportedOperationException("Managed package inspection is unavailable");
+    }
+
+    public default Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
+        throw new UnsupportedOperationException("Managed package preview is unavailable");
+    }
+
+    public default boolean supportsRuntimeSkillImport() { return false; }
+
+    public default Map<String, Object> runtimeSkillCandidates(String tenant, String session) {
+        throw new UnsupportedOperationException("Runtime Skill import is unavailable");
+    }
+
+    public default Map<String, Object> runtimeSkillSnapshot(String tenant, String session, Map<String, Object> request) {
+        throw new UnsupportedOperationException("Runtime Skill import is unavailable");
+    }
+
+    public default Map<String, Object> runtimeSkillArchive(String tenant, String session, Map<String, Object> request) {
+        throw new UnsupportedOperationException("Runtime Skill import is unavailable");
+    }
 
     public default Map<String, Object> applyExtensions(String tenantId, String sessionId, Map<String, Object> command) {
         throw new UnsupportedOperationException("Extension management is unavailable");
@@ -112,6 +237,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsLifecycle(String profile) {
         return WorkspaceToolProfiles.FILES.equals(profile) && supportsLifecycle();
+    }
+
+    default boolean supportsSavedLifecycle(String profile) {
+        return supportsLifecycle(profile);
     }
 
     public default void prepareLifecycleResources(StoreModels.OperationRecord operation) {
@@ -201,6 +330,14 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
+    /**
+     * Reads resident evidence for a Session view without supplying replay identity.
+     * Returns null when the connector has no resident evidence. A failed read throws.
+     */
+    public default RecoveryStatus inspectUnattachedRecovery(StoreModels.SessionRecord session, String promptId) {
+        return null;
+    }
+
     /** Returns only cached replay identity, without loading or acquiring anything. */
     public default Attachment cachedRecoveryAttachment(String tenantId, String sessionId) {
         return null;
@@ -213,6 +350,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest);
+
+    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
+    public default Admission submit(String tenantId, String sessionId, String promptId,
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+        throw new UnsupportedOperationException("Hosted event ingest is unavailable");
+    }
 
     public default Admission continueManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,
@@ -340,8 +483,15 @@ public interface HarnessConnector extends AutoCloseable {
      * Loads a Session whose committed wake nobody holds, so its wake pump runs
      * the waiting input (EventTransport wake consumer, phase MQ2c). A wake
      * drives new work, so this takes the new-work admission the relay verbs
-     * take. Returns false, loading nothing, when this node already holds an
-     * attachment for the Session.
+     * take. The caller must have observed no live writer under the SQL wake
+     * fence: under that fence a cached attachment is stale (a suspended
+     * Session's sealed writer leaves one behind), so this removes exactly the
+     * observed reference and its recovery marker before the recovery load.
+     * The MCP management cache holds its own references (a management-only
+     * load never publishes into the attachment map), so its observed
+     * reference is evicted under the same per-key identity rule.
+     * A concurrent load that published a newer attachment keeps it, and this
+     * returns false, loading nothing, when the Session is already held.
      */
     public default boolean activateForWake(String tenantId, String sessionId) {
         throw new UnsupportedOperationException(

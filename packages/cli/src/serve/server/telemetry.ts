@@ -36,7 +36,7 @@ export { getDaemonTelemetryInboundTraceId } from './telemetry-context.js';
 type LegacySessionTelemetryAttribution = 'handler_resolved' | 'pre_resolved';
 
 interface LegacySessionTelemetryRoute {
-  method: 'DELETE' | 'GET' | 'PATCH' | 'POST';
+  method: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
   path: string;
   attribution: LegacySessionTelemetryAttribution;
   route: string;
@@ -48,6 +48,18 @@ export const legacySessionTelemetryRoutes = [
     path: '/sessions/live-state',
     attribution: 'handler_resolved',
     route: 'POST /sessions/live-state',
+  },
+  {
+    method: 'POST',
+    path: '/sessions/recovery',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery',
+  },
+  {
+    method: 'POST',
+    path: '/sessions/recovery/continue',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/continue',
   },
   {
     method: 'POST',
@@ -81,6 +93,30 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/worktree-restore',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/worktree-restore',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/worktree-branch',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/worktree-branch',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/worktree-handoff',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/worktree-handoff',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/move',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/move',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/branch',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/branch',
@@ -96,6 +132,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/side-task',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/side-task',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-sessions',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-sessions',
   },
   {
     method: 'POST',
@@ -126,6 +168,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/turn-index',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/turn-index',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/turns/:promptId/hooks',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/turns/:promptId/hooks',
   },
   {
     method: 'GET',
@@ -201,6 +249,18 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'GET',
+    path: '/session/:id/retirements/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/retirements/:operationId',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/retirements/:operationId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/retirements/:operationId',
+  },
+  {
+    method: 'GET',
     path: '/session/:id/resources',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/resources',
@@ -252,6 +312,18 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/sources/:sourceId',
     attribution: 'handler_resolved',
     route: 'DELETE /session/:id/sources/:sourceId',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/generated-ui/state/:cardId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/generated-ui/state/:cardId',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/generated-ui/state/:cardId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/generated-ui/state/:cardId',
   },
   {
     method: 'POST',
@@ -417,6 +489,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/feedback',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/feedback',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/config-option',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/config-option',
@@ -426,6 +504,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/recap',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/recap',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mod-row',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mod-row',
   },
   {
     method: 'POST',
@@ -732,6 +816,15 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceTurnIndex[1]),
     };
   }
+  const workspaceTurnHooks = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/turns\/[^/]+\/hooks$/,
+  );
+  if (workspaceTurnHooks?.[1] && req.method === 'GET') {
+    return {
+      route: 'GET /workspaces/:workspace/session/:id/turns/:promptId/hooks',
+      sessionId: decodePathSegment(workspaceTurnHooks[1]),
+    };
+  }
   const workspaceToolCalls = path.match(
     /^\/workspaces\/[^/]+\/session\/([^/]+)\/tool-calls$/,
   );
@@ -803,6 +896,7 @@ export function resolveDaemonTelemetryRoute(
     if (req.method === 'POST') {
       if (
         suffix === '/workspace/settings' ||
+        suffix === '/workspace/settings/vision-bridge' ||
         suffix === '/workspace/voice' ||
         suffix === '/workspace/voice/transcribe' ||
         suffix === '/workspace/permissions' ||

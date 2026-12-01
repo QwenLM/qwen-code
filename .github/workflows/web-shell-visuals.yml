@@ -9,8 +9,14 @@ name: 'Web-shell Visuals'
 #
 # Security model: this workflow BUILDS AND RENDERS untrusted PR code, so it runs
 # on the `pull_request` trigger (fork PRs get a read-only token and NO secrets),
-# on an ephemeral hosted runner, with `contents: read` and no secrets of its
-# own. It produces only image/video bytes as an artifact. The privileged step
+# with `contents: read` and no secrets of its own. Both self-hosted arms share
+# that credential-free boundary, so the split between them is capacity, not
+# trust: trusted PRs (same repo, or authored by OWNER/MEMBER/COLLABORATOR) take
+# the persistent ecs-qwen fleet the rest of their CI already uses, and only
+# untrusted fork PRs keep the disposable ecs-qwen-ephemeral pool. The repository
+# kill-switch keeps a hosted fallback for contexts where repository variables
+# are available.
+# It produces only image/video bytes as an artifact. The privileged step
 # that needs a write token — pushing the images and commenting on the PR — lives
 # in the separate workflow_run workflow that never checks out PR code.
 on:
@@ -53,12 +59,46 @@ defaults:
 
 jobs:
   capture:
-    name: 'Capture web-shell visuals (ubuntu-latest, Node 22.x)'
+    name: 'Capture web-shell visuals (Node 22.x)'
     if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-    runs-on: 'ubuntu-latest'
-    # Leave room for cold dependency setup before both render passes.
-    timeout-minutes: 45
+    # The capture executes PR code without long-lived credentials on either
+    # self-hosted arm, so this split is capacity, not a new trust boundary: the
+    # disposable pool is sized for untrusted forks, and a trusted PR queueing
+    # there delays a fork job that has nowhere else to run. Mirrors ci.yml's
+    # classify_pr trust rule and the managed-host / managed-loop selectors.
+    # Fork runs receive empty repository variables, so the kill-switch cannot
+    # reach them; the fork-path escape is changing this selector on main.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && ((github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
+    # Cold-store pool runs measured 22m+ installs before any render, so both
+    # self-hosted arms get 90 and the hosted fallback keeps 45. Unlike the
+    # managed-host ceiling this one deliberately does NOT split on trust: only
+    # the pool image bakes Chromium and sets PLAYWRIGHT_BROWSERS_PATH, so a fleet
+    # render can pay a browser download the pool skips on top of the same two
+    # render passes. The first fleet run (job 141358577155) took 61m31s end to
+    # end, so the hosted 45 would have cancelled it.
+    # runner.environment is not available here; key off the same kill-switch
+    # term runs-on reads.
+    # Rationale and measurements: docs/design/2026-11-07-ephemeral-container-runners.md.
+    timeout-minutes: "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}"
     steps:
+      # The trusted arm lands on runners whose workspaces survive between jobs,
+      # so root-owned leftovers and leftover sparse indexes must be healed
+      # before checkout, exactly as the managed lanes do. Pinned by
+      # qwen-runner-checkout-workflow.test.js.
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
       - name: 'Checkout PR head'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
@@ -67,11 +107,28 @@ jobs:
           persist-credentials: false
 
       - name: 'Set up Node.js 22.x'
+        if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
           package-manager-cache: false
           registry-url: 'https://registry.npmjs.org/'
+
+      # The pool reuses the image's Node 22: nodejs.org may be unreachable
+      # through its egress proxy (the ci.yml / tui-parity split).
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        env:
+          # Lane-calibrated: the shared 2 GiB default passed an 89%-used
+          # slot that ENOSPC'd minutes later (run 42478651795); the percent
+          # ceiling is what refuses that shape.
+          DISK_FLOOR_MIN_FREE_KB: '8388608'
+          DISK_FLOOR_MAX_USED_PCT: '85'
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Cache pnpm store (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
@@ -87,14 +144,67 @@ jobs:
       - name: 'Install dependencies'
         run: 'corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only'
 
+      # The pool image bakes Chromium and its system libraries, and it keeps
+      # that tree root-owned so a job cannot rewrite a browser. A job's own
+      # `playwright install` therefore cannot even verify there: playwright
+      # writes a lock and a `.links` entry into the registry before it checks
+      # what is present. The pool image is what sets PLAYWRIGHT_BROWSERS_PATH,
+      # so it selects the skip.
       - name: 'Install Playwright Chromium'
-        run: 'npx playwright install --with-deps chromium'
+        run: |-
+          if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+            echo 'browsers baked into the image, skipping install'
+          else
+            npx playwright install --with-deps chromium
+          fi
+
+      # The slim pool image lacks the DejaVu baseline (#15383) and ffmpeg.
+      # One best-effort apt step supplies both: without the fonts the shots
+      # would render in a fallback family, without ffmpeg the inline GIFs
+      # degrade to .webm-only. The archive is a hard requirement (the
+      # preceding --with-deps step needs it); only THIS extra install
+      # degrades, with bounded apt calls so a stall lands in the warning
+      # branch. fonts-dejavu-mono must never be added: no bookworm build,
+      # and one unknown package fails the whole transaction incl. ffmpeg.
+      - name: 'Install font baseline and ffmpeg (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          apt_config="${RUNNER_TEMP}/apt-visuals.conf"
+          printf '%s\n' 'DPkg::Lock::Timeout "300";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "2";' > "${apt_config}"
+          if sudo -n env APT_CONFIG="${apt_config}" apt-get update -qq \
+            && sudo -n env APT_CONFIG="${apt_config}" DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fonts-dejavu-core ffmpeg; then
+            sudo -n fc-cache -f >/dev/null 2>&1 || true
+            # A half-applied transaction otherwise renders drifted shots
+            # green (~26 px, #15383).
+            if ! fc-match -f '%{family}' sans-serif | grep -q DejaVu \
+              || ! fc-match -f '%{family}' monospace | grep -q DejaVu; then
+              echo "::warning::font baseline still drifted after install; screenshots may not match the DejaVu metrics."
+            fi
+          else
+            echo "::warning::could not install fonts-dejavu/ffmpeg from the Debian archive; screenshots may use a fallback font and flow recordings stay .webm-only (no inline GIFs)."
+          fi
 
       - name: 'Choose web-shell Playwright port'
         run: |-
           port="$(node -e "const net=require('node:net');const server=net.createServer();server.listen(0,'127.0.0.1',()=>{console.log(server.address().port);server.close();});")"
           echo "PLAYWRIGHT_PORT=${port}" >> "${GITHUB_ENV}"
           echo "Using web-shell Playwright port ${port}"
+
+      # Unconditional, and BEFORE either render: on the persistent fleet
+      # `${RUNNER_TEMP}` outlives a job, and both output dirs sit at fixed paths
+      # under it. Nothing else clears them — the after pass is continue-on-error,
+      # the base pass is skipped whenever the merge-base lookup or the base
+      # checkout/install fails, and the compose step has no `if:` — so an
+      # inherited capture set would be diffed as THIS PR's baseline and uploaded
+      # as its preview, with another PR's image in the `PR base (before)` panel.
+      # gifs/ and video/ are only mkdir -p'd, so stale recordings would be
+      # converted and uploaded too. Same shape as serve-ab.yml's own
+      # `Clear stale capture dirs`; `:?` keeps an unset variable from turning the
+      # target into `/web-shell-visuals`.
+      - name: 'Clear stale capture dirs'
+        run: |-
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP:?}/web-shell-before" "${RUNNER_TEMP:?}/web-shell-visuals"
 
       # continue-on-error: a single failing/timing-out scenario must NOT discard
       # the whole preview. Playwright writes each PNG/webm as its test passes, so
@@ -112,7 +222,10 @@ jobs:
         continue-on-error: true
         env:
           WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ runner.temp }}/web-shell-visuals'
-        run: 'npm run test:e2e:visuals --workspace=packages/web-shell'
+        # Two workers like the pooled smoke lane: os.cpus() sees the host's
+        # cores inside the 4-CPU container, and an unpinned run starved the
+        # runner itself (run 42494910412).
+        run: 'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2'
 
       # --- Before/after: render the PR's MERGE-BASE too, then keep only CHANGED
       # views. The merge-base — NOT the base-branch tip — is the correct "before"
@@ -186,13 +299,29 @@ jobs:
       # screenshot spec, append it here too. The video-flow specs
       # (flows.spec.ts) and the animation-harness test (harness.spec.ts) stay
       # out — the base arm discards recordings, so rendering them is waste.
+      # New visual specs do not exist in the merge-base. Inject only those
+      # missing cases, which must keep explicit before/after assertions for the
+      # two UI contracts, and never overwrite a scenario the base already owns.
+      - name: 'Stage new before-render visual scenarios'
+        if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
+        working-directory: 'base'
+        run: |-
+          for scenario in \
+            'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'; do
+            if [ -f "../${scenario}" ] && [ ! -f "${scenario}" ]; then
+              cp "../${scenario}" "${scenario}"
+            fi
+          done
+
       - name: 'Capture before (base) screenshots'
         if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
         working-directory: 'base'
         continue-on-error: true
         env:
           WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ runner.temp }}/web-shell-before'
-        run: 'npm run test:e2e:visuals --workspace=packages/web-shell -- screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts'
+          WEB_SHELL_VISUALS_ARM: 'before'
+        run: 'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts mobile-session-list.spec.ts'
 
       - name: 'Compose before/after and keep only changed views'
         env:

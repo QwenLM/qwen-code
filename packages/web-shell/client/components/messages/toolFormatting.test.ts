@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import {
+  EXPANDED_TOOL_PAYLOAD_LENGTH,
   extractRawOutputText,
+  formatJsonPayload,
   formatToolDisplayName,
   getAgentCurrentToolHint,
   getSubagentDetailsUnavailableReason,
   getToolDescription,
   getToolResultSummary,
+  isMachineToolDescription,
   getToolSummaryDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
@@ -24,6 +27,104 @@ function tool(overrides: Partial<ACPToolCall>): ACPToolCall {
 }
 
 describe('toolFormatting', () => {
+  it('treats a producer-prefixed shell title as machine text', () => {
+    const shell = tool({
+      toolName: 'run_shell_command',
+      title: 'Shell: ls [in /workspace/مجلد]',
+      args: { command: 'ls', directory: '/workspace/مجلد' },
+    });
+    expect(
+      isMachineToolDescription(shell, 'Shell: ls [in /workspace/مجلد]'),
+    ).toBe(true);
+    expect(isMachineToolDescription(shell, 'ls [in /workspace/مجلد]')).toBe(
+      true,
+    );
+  });
+
+  it('treats a producer-prefixed grep title as machine text', () => {
+    const grep = tool({
+      toolName: 'grep_search',
+      title: "Grep: 'نمط' in مجلد",
+      args: { pattern: 'نمط', path: 'مجلد' },
+    });
+    expect(isMachineToolDescription(grep, "Grep: 'نمط' in مجلد")).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'grep_search',
+          title: "Grep: 'نمط' in the notes",
+          args: {
+            pattern: 'نمط',
+            description: "'نمط' in the notes",
+          },
+        }),
+        "Grep: 'نمط' in the notes",
+      ),
+    ).toBe(false);
+  });
+
+  it('matches a cwd-relative path title when the workspace is known', () => {
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'WriteFile: مجلد/ملف.ts',
+          args: { file_path: '/workspace/مجلد/ملف.ts' },
+        }),
+        'WriteFile: مجلد/ملف.ts',
+        '/workspace',
+      ),
+    ).toBe(true);
+  });
+
+  it('isolates an out-of-workspace path the producer rendered in full', () => {
+    const cwd = '/workspace';
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Writing to /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Writing to /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'read_file',
+          title: 'ReadFile: /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'ReadFile: /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'edit',
+          title: 'Edit: Create /tmp/ملف.ts',
+          args: { file_path: '/tmp/ملف.ts' },
+        }),
+        'Edit: Create /tmp/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Explain /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Explain /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(false);
+  });
+
   it('matches CLI-style user shell command display names', () => {
     expect(formatToolDisplayName('shell')).toBe('Shell Command');
     expect(formatToolDisplayName('run_shell_command')).toBe('Shell');
@@ -606,6 +707,85 @@ describe('toolFormatting', () => {
         'Shell',
       );
     });
+  });
+});
+
+describe('formatJsonPayload', () => {
+  it('pretty-prints a compact object', () => {
+    expect(formatJsonPayload('{"a":1,"b":[2]}')).toEqual({
+      text: '{\n  "a": 1,\n  "b": [\n    2\n  ]\n}',
+      json: true,
+    });
+  });
+
+  it('pretty-prints an array of objects', () => {
+    const formatted = formatJsonPayload('[{"id":1}]');
+    expect(formatted.json).toBe(true);
+    expect(formatted.text).toBe('[\n  {\n    "id": 1\n  }\n]');
+  });
+
+  it('keeps an already indented document as JSON', () => {
+    expect(formatJsonPayload('{\n  "a": 1\n}')).toEqual({
+      text: '{\n  "a": 1\n}',
+      json: true,
+    });
+  });
+
+  it('leaves JSON Lines exactly as recorded', () => {
+    const text = '{"a":1}\n{"b":2}';
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
+  });
+
+  it('leaves a mixed JSON-lines payload untouched', () => {
+    const text = '{"a":1}\nnot json';
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
+  });
+
+  it.each(['hello', '42', '"text"', 'null', '{"a":'])(
+    'leaves %s untouched',
+    (text) => {
+      expect(formatJsonPayload(text)).toEqual({ text, json: false });
+    },
+  );
+
+  it('leaves non-canonical number literals as recorded', () => {
+    const text =
+      '{"n":1.2345678901234567890,"id":12345678901234567890,"neg":-0,"exp":1e3,"amount":1.10,"tiny":1e-400,"huge":1e400}';
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
+  });
+
+  it('leaves duplicate keys and their order as recorded', () => {
+    const text = '{"a":1,"a":2,"500":"server error","200":"ok"}';
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
+  });
+
+  it('preserves escaped string contents', () => {
+    const text = '{"s":"a\\"b}{","n":1}';
+    expect(formatJsonPayload(text)).toEqual({
+      text: '{\n  "s": "a\\"b}{",\n  "n": 1\n}',
+      json: true,
+    });
+  });
+
+  it('leaves deeply nested small JSON unformatted', () => {
+    const text = '{"a":'.repeat(40) + '1' + '}'.repeat(40);
+    expect(JSON.stringify(JSON.parse(text), null, 2).length).toBeLessThan(
+      EXPANDED_TOOL_PAYLOAD_LENGTH,
+    );
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
+  });
+
+  it('falls back when formatted output exceeds the render cap', () => {
+    const text = '{"a":1}';
+    expect(formatJsonPayload(text, 5)).toEqual({ text, json: false });
+  });
+
+  it('leaves an oversized payload alone instead of parsing it', () => {
+    const text = JSON.stringify({
+      value: 'x'.repeat(EXPANDED_TOOL_PAYLOAD_LENGTH),
+    });
+    expect(text.length).toBeGreaterThan(EXPANDED_TOOL_PAYLOAD_LENGTH);
+    expect(formatJsonPayload(text)).toEqual({ text, json: false });
   });
 });
 
