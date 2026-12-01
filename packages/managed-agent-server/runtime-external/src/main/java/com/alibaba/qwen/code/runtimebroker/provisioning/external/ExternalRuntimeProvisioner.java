@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -19,6 +20,8 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.net.URI;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -531,7 +534,8 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         var request = binding.getRequest();
         var seed = binding.getProvisionSeed();
         if (WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(request)
-                && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
+                && (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                        || WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request))) {
             String cwd = request.getScope().getCanonicalCwd();
             if (seed == null || !kind().equals(request.getProvisionerKind())
                     || seed.getEpoch() > 9_007_199_254_740_991L
@@ -539,8 +543,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                             .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
                 throw conflict();
             }
-            validateHandleFields(request, seed, binding.getResourceHandle());
-            if (!(binding.getResourceHandle().getValue().get("identity") instanceof String identity)
+            var handle = binding.getResourceHandle();
+            validateHandleFields(request, seed, handle);
+            if (!hasHistoricalHandleShape(request, handle)
+                    || !(handle.getValue().get("identity") instanceof String identity)
                     || !identity.matches("[0-9a-f]{64}")) {
                 throw conflict();
             }
@@ -551,6 +557,28 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         if (binding.getLease() != null
                 && !seed.matches(binding.getLease())) {
             throw conflict();
+        }
+    }
+
+    private static boolean hasHistoricalHandleShape(RuntimeProvisionRequest request, RuntimeResourceHandle handle) {
+        var values = handle.getValue();
+        if (values.size() == 4) {
+            return true;
+        }
+        if (values.size() != 5 || !ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(
+                request.getScope().getCapabilityDigest())
+                || !(values.get("managedExtensions") instanceof Map<?, ?> extensions)
+                || !(extensions.get("cacheDirectory") instanceof String cacheDirectory)) {
+            return false;
+        }
+        try {
+            // The saved cache belongs to the Worker. A POSIX root stays absolute on a Windows Broker.
+            boolean absolute = cacheDirectory.startsWith("/") || Path.of(cacheDirectory).isAbsolute();
+            return absolute && cacheDirectory.indexOf('\0') < 0 && extensions.equals(Map.of("enabled", true,
+                    "mode", ManagedExtensionExecutionProfile.mode(request.getScope().getCapabilityDigest()),
+                    "cacheDirectory", cacheDirectory));
+        } catch (InvalidPathException invalidPath) {
+            return false;
         }
     }
 
@@ -610,22 +638,22 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, Map<String, Object> boot) {
         validateHandleFields(request, seed, handle);
-        if (!identity(request, boot).equals(handle.getValue().get("identity"))) {
+        var configuration = handleConfiguration(request);
+        if (handle.getValue().size() != 4 + configuration.size()
+                || !handle.getValue().entrySet().containsAll(configuration.entrySet())
+                || !identity(request, boot).equals(handle.getValue().get("identity"))) {
             throw conflict();
         }
     }
 
     private void validateHandleFields(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle) {
-        var configuration = handleConfiguration(request);
         if (!supportsStartupRecovery(handle) || handle.getVersion() != handleVersion(request)
-                || handle.getValue().size() != 4 + configuration.size()
                 || !providerId.equals(handle.getValue().get("providerId"))
                 || !seed.getProvisionRequestId().equals(handle.getValue().get("provisionRequestId"))) {
             throw conflict();
         }
-        if (!Map.of("requestId", seed.getProvisionRequestId()).equals(handle.getValue().get("provider"))
-                || !handle.getValue().entrySet().containsAll(configuration.entrySet())) {
+        if (!Map.of("requestId", seed.getProvisionRequestId()).equals(handle.getValue().get("provider"))) {
             throw conflict();
         }
     }

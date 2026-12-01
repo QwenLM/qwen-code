@@ -90,6 +90,10 @@ public interface HarnessConnector extends AutoCloseable {
     public default void onClaimDemand(Runnable listener) {
     }
 
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
+    }
+
     /**
      * The boot of the live work poller that holds the Session, which is reached only through that poller's own
      * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder

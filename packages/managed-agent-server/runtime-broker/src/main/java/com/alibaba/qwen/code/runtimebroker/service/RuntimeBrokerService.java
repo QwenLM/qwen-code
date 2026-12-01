@@ -129,18 +129,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeHoldInventory holdInventory;
     private final RuntimeObservationCoordinator observationCoordinator;
 
-    /**
-     * H4b: the live physical Runtime binding of a Harness Session — how
-     * the child result relay and the close cascade confirm the child
-     * Session's Runtime identity and generation. {@code warm()} creates
-     * the binding when the Hosted tool turn is constructed, so it exists
-     * even for a child that finishes without ever acquiring a tool
-     * Session. Only READY rows answer: a drained, lost, recovering or
-     * released binding no longer holds the live Runtime it would pin.
-     * "Latest" is the greatest READY binding id across the whole
-     * traversal — the page a row lands on says nothing, and
-     * {@code generation} is not consulted for the choice.
-     */
     public RuntimeBindingRecord findLatestBindingByHarnessSession(
             String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, true);
@@ -374,7 +362,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return warm(harnessSessionId, null);
     }
 
-    /** 只读查询可信会话对应的当前 Workspace 绑定，不分配也不预热运行时。 */
+    /** Reads the original placement without creating a slot or warming a worker. */
     public CompletionStage<RuntimeBindingRecord> findBindingForHarnessSession(
             String tenantId, String harnessSessionId) {
         return harnessLifecycle.findBindingForHarnessSession(tenantId, harnessSessionId);

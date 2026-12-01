@@ -54,6 +54,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final URI CHANNEL_URI = URI.create("http://holder-channel.invalid");
     private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
     private volatile HarnessRequestStore requests;
+    private final HolderWaits waits;
     private final AtomicInteger next = new AtomicInteger();
     private static final int REAPER_BATCH_SIZE = 32;
     private static final Set<String> REAPER_DEFER_CODES = Set.of("harness_owner_still_live",
@@ -67,10 +68,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile Contract contract;
     private volatile boolean closed;
     private static final long CLAIM_FALLBACK_MILLIS = 30_000;
-    // A caller waits this long for a claim before it answers the wait code and retries, rechecking at the
-    // channel's reply cadence.
+    // A caller waits this long for a claim before it answers the wait code and retries.
     private static final long CLAIM_WAIT_MILLIS = 2_000;
-    private static final long CLAIM_RECHECK_MILLIS = 100;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
     private volatile boolean workPullEnabled;
@@ -157,6 +156,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 }
             }, 0, 5, TimeUnit.SECONDS);
         }
+        this.waits = new HolderWaits(placements, () -> requests);
     }
 
     private HostedHarnessClient connect(HarnessDiscovery.Endpoint endpoint) {
@@ -398,18 +398,21 @@ public class HarnessPoolConnector implements HarnessConnector {
     /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
     private Selected awaitClaim(String tenant, String session) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
-        while (!closed && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(CLAIM_RECHECK_MILLIS);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return null;
+        try (var signal = waits.claim(tenant, session)) {
+            while (!closed) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                signal.await(remaining);
+                Holder holder = placements.holder(tenant, session);
+                if (pullHeld(holder) && holder.live()) {
+                    Placement placement = holder.placement();
+                    return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+                }
             }
-            Holder holder = placements.holder(tenant, session);
-            if (pullHeld(holder) && holder.live()) {
-                Placement placement = holder.placement();
-                return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
-            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
         return null;
     }
@@ -453,7 +456,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             if (existing != null) {
                 return existing.member();
             }
-            var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, store,
+            var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, store, waits,
                     () -> demandListener.run(), () -> polledCapabilities(owner));
             try {
                 var settings = properties.getHarness();
@@ -571,6 +574,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public void onClaimDemand(Runnable listener) {
         demandListener = listener;
+    }
+
+    @Override
+    public void requestAnswered(String tenant, String requestId) {
+        waits.answered(tenant, requestId);
     }
 
     private static ManagedAgentException unavailable() {
@@ -928,6 +936,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     public void close() {
         closed = true;
         refreshes.shutdownNow();
+        waits.close();
         discovery.close();
         members.values().forEach(member -> member.connector.close());
         members.clear();

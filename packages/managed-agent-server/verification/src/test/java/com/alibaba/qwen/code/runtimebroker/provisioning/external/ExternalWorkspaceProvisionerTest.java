@@ -190,6 +190,8 @@ class ExternalWorkspaceProvisionerTest {
         assertEquals("workspace", client.boot().get("isolationClass"));
         assertEquals(expected, client.boot().get("managedExtensions"));
         assertEquals(expected, placement.handle().getValue().get("managedExtensions"));
+        assertEquals(placement.handle(), join(provisioner.ensureResource(
+                placement.request(), placement.seed(), placement.handle())));
     }
 
     @Test
@@ -526,13 +528,34 @@ class ExternalWorkspaceProvisionerTest {
         var original = historicalTerminalOriginal();
 
         assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(original.getRequest()));
-        assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(original.getRequest()));
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(original.getRequest()));
         assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original));
         assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original.withState(
                 RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now())));
         assertTrue(client.provisions.isEmpty());
         assertTrue(client.observes.isEmpty());
         assertTrue(client.reattaches.isEmpty());
+    }
+
+    @Test
+    void historicalTerminalValidationRequiresAllFourCanonicalHandleFields() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
+        var handle = original.getResourceHandle();
+
+        assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(original.getRequest()));
+        assertEquals(4, handle.getValue().size());
+        assertDoesNotThrow(() -> subject.validateTerminalOriginal(original));
+
+        var values = new LinkedHashMap<>(handle.getValue());
+        values.remove("provider");
+        values.put("unexpected", "field");
+        var malformed = new RuntimeResourceHandle(handle.getKind(), handle.getVersion(), values);
+        var failure = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(malformed, Instant.now())));
+        assertEquals(409, failure.getStatusCode());
+        assertEquals("runtime_broker_resource_conflict", failure.getCode());
+        assertFalse(failure.isRetryable());
     }
 
     @Test
@@ -557,7 +580,7 @@ class ExternalWorkspaceProvisionerTest {
     @Test
     void historicalTerminalValidationDoesNotAdmitProvisionReconcileOrAcquisition() throws Exception {
         var subject = provisioner(registration(PROVIDER, 1, MOUNT));
-        var original = historicalTerminalOriginal();
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
         subject.validateTerminalOriginal(original);
 
         failure(subject.ensureResource(original.getRequest(), original.getProvisionSeed(), original.getResourceHandle()));
@@ -582,6 +605,12 @@ class ExternalWorkspaceProvisionerTest {
                 Map.of("provisionRequestId", "other-request"),
                 Map.of("provider", Map.of("requestId", "other-request")),
                 Map.of("identity", "not-a-digest"),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "relative")),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/\0extensions")),
+                Map.of("managedExtensions", Map.of("enabled", false, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/extensions")),
                 Map.of("unexpected", "field"))) {
             var values = new LinkedHashMap<>(handle.getValue());
             values.putAll(change);
@@ -603,15 +632,57 @@ class ExternalWorkspaceProvisionerTest {
                 original.withResourceHandle(null, Instant.now())));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"C:/workspace", "/workspace/../elsewhere", "/workspace/."})
+    void historicalTerminalValidationRefusesANoncanonicalExternalMount(String mount) {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", mount,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null,
+                ExternalWorkspaceProvisioner.KIND, ALIAS);
+        var malformed = draining(request, original.getProvisionSeed(), original.getResourceHandle(),
+                original.getLease(), false).withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                        original.getLease(), Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
+    }
+
+    @Test
+    void historicalTerminalValidationRefusesAnEpochOutsideTheWireRange() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal();
+        var seed = original.getProvisionSeed();
+        var outOfRange = new RuntimeProvisionSeed(seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(),
+                seed.getGatewayIncarnation(), seed.getLeaseId(), 9_007_199_254_740_992L, seed.getToken());
+        var malformed = draining(original.getRequest(), outOfRange, original.getResourceHandle(), null, false)
+                .withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now());
+
+        var refusal = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(malformed));
+
+        assertEquals("runtime_broker_resource_conflict", refusal.getCode());
+    }
+
     private static RuntimeBindingRecord historicalTerminalOriginal() {
+        return historicalTerminalOriginal(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+    }
+
+    private static RuntimeBindingRecord historicalTerminalOriginal(String digest) {
         var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
-                "sha256:" + "c".repeat(64), "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
+                digest, "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
         var seed = RuntimeProvisionSeed.create("binding-a", 1);
         // The original digest is opaque here; the retirement service must demand
         // an independent match against the trusted host's persisted launch.
-        var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, Map.of(
+        var values = new LinkedHashMap<String, Object>(Map.of(
                 "providerId", PROVIDER, "provisionRequestId", seed.getProvisionRequestId(),
                 "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId())));
+        if (ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest)) {
+            values.put("managedExtensions",
+                    Map.of("enabled", true, "mode", "developer-process-group",
+                            "cacheDirectory", "/var/cache/extensions"));
+        }
+        var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, values);
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
                 seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         return draining(request, seed, handle, lease, false).withState(
