@@ -194,6 +194,21 @@ describe('HookPlanner', () => {
       expect(result!.hookConfigs).toHaveLength(1);
     });
 
+    it('deduplicates exec-form hooks only when their args match too', () => {
+      const exec = (args: string[]) =>
+        entry(PreToolUse, {
+          config: { type: HookType.Command, command: 'node', args },
+        });
+      register(exec(['a.js']), exec(['a.js']), exec(['b.js']));
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(result!.hookConfigs).toMatchObject([
+        { args: ['a.js'] },
+        { args: ['b.js'] },
+      ]);
+    });
+
     it('should not deduplicate prompt hooks that only share the first 50 characters', () => {
       const sharedPrefix = 'a'.repeat(50);
       const [entry1, entry2] = ['first', 'second'].map((which) =>
