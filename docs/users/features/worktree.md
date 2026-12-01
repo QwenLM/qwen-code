@@ -240,7 +240,7 @@ config/*.json
 | -------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | **Configured** | `.worktreeinclude`, committed to the repo                                                                               | `settings.json`, per developer                  |
 | **Effect**     | copy (independent file)                                                                                                 | symlink (shared file)                           |
-| **Applies to** | worktrees the CLI creates (`--worktree`, `enter_worktree`, agent isolation). Not Agent Arena, not the daemon's sessions | general-purpose worktrees only, not Agent Arena |
+| **Applies to** | every worktree-creation path that runs the same setup: `--worktree`, `enter_worktree`, agent isolation, Web Shell / daemon session worktrees, and Agent Arena (Arena is the one path whose copied set has no journal bound) | general-purpose worktrees only, not Agent Arena |
 
 Reach for a copy when an agent editing the file inside the worktree must not touch your main checkout — which is exactly the case for `.env`. Reach for a symlink when the content is large and read-mostly: copying `node_modules` costs gigabytes per worktree.
 

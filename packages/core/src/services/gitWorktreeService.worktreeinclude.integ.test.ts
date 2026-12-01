@@ -766,6 +766,35 @@ describe('GitWorktreeService.setupWorktrees() — .worktreeinclude', () => {
     ).resolves.toBe(false);
   });
 
+  it('waives a collapsed ignored directory whose carried files are all pristine', async () => {
+    // `status --ignored=matching` collapses a fully ignored directory into
+    // one `!! .local/` record, while the carried entries are the files
+    // inside it. The reaper must still read the checkout clean.
+    await writeIgnoredFixtures();
+    await fs.writeFile(
+      path.join(repoRoot, WORKTREE_INCLUDE_FILE),
+      '.local/\n',
+    );
+    gitIn(repoRoot, 'add', '-f', WORKTREE_INCLUDE_FILE);
+    gitIn(repoRoot, 'commit', '-q', '-m', 'include list', '--no-verify');
+
+    const service = new GitWorktreeService(repoRoot, baseDir);
+    const created = await service.createUserWorktree('local', 'main');
+    expect(created.success).toBe(true);
+
+    await expect(
+      worktreeHasWork(created.worktree!.path, created.carriedEntries),
+    ).resolves.toBe(false);
+
+    await fs.writeFile(
+      path.join(created.worktree!.path, '.local', 'top.txt'),
+      'edited\n',
+    );
+    await expect(
+      worktreeHasWork(created.worktree!.path, created.carriedEntries),
+    ).resolves.toBe(true);
+  });
+
   it('copies from the session checkout, not the service checkout', async () => {
     // A session that edited `.env` in its own worktree must get that value.
     // The tracked/untracked overlay already comes from `dirtyStateSource`;

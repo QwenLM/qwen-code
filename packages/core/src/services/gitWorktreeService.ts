@@ -1027,6 +1027,21 @@ async function hasNonCarriedWork(
         }
         waived = 'carried-overlay';
       } else if (
+        status === '!!' &&
+        entry.endsWith('/') &&
+        [...carried].some(([rel, stored]) =>
+          rel.startsWith(entry) &&
+          carriedEntryMatches(stored, current.get(rel), '!!'),
+        )
+      ) {
+        // `--ignored=matching` collapses a fully ignored directory into one
+        // `!! dir/` record, while the carried entries are the files inside
+        // it. Without this the directory-shaped include still reads as work,
+        // and the sweep and reaper keep the checkout forever. Only entries
+        // that match their carry-time identity qualify; the loop below still
+        // sees any carried file that drifted.
+        waived = 'carried-overlay';
+      } else if (
         (status === '!!' || status === '??') &&
         (entry === WORKTREE_SESSION_FILE ||
           WORKTREE_SESSION_TMP_PATTERN.test(entry))
@@ -5343,9 +5358,26 @@ export class GitWorktreeService {
         ignorecase: await this.destinationFoldsCase(repoRoot),
       });
       matcher.add(patterns);
+      // Creating any worktree writes the worktree root into the shared
+      // `info/exclude`, so every existing sibling checkout under it appears
+      // in this listing — its gitignored files and its tracked ones. A
+      // pattern such as `.env` would then copy each sibling's `.env` into the
+      // new checkout, and each later creation would nest the previous copies.
+      const worktreesDir = path.relative(repoRoot, this.getUserWorktreesDir());
+      const underWorktrees =
+        worktreesDir !== '' &&
+        worktreesDir !== '..' &&
+        !worktreesDir.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(worktreesDir);
+      const worktreesPrefix = underWorktrees
+        ? `${worktreesDir.split(path.sep).join('/')}/`
+        : null;
       const selected = ignored
         .filter(
-          (candidate) => !candidate.endsWith('/') && matcher.ignores(candidate),
+          (candidate) =>
+            !candidate.endsWith('/') &&
+            matcher.ignores(candidate) &&
+            (worktreesPrefix === null || !candidate.startsWith(worktreesPrefix)),
         )
         .sort();
       const bounded = trimToJournalBudget(selected, maxCarriedBytes);
