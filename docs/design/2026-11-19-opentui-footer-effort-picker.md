@@ -128,6 +128,8 @@ displayed.
 - Provider-specific budget knobs are not mapped to the canonical ladder.
 - The status line is split into three text runs for the click target. A visual
   check after rebasing on the selection-clipboard PR is required.
+- While a turn is streaming, the footer supplies no click handler and renders
+  the tier as plain text; changing effort mid-turn is not supported.
 - A raw persistence error is surfaced as technical text and is not translated.
 
 ## Validation
@@ -145,7 +147,7 @@ displayed.
 ## Acceptance criteria
 
 - Clicking the tier opens the picker; clicking any other status-line run does
-  not.
+  not. While a turn is streaming the tier is plain text, not a click target.
 - A drag selection that ends on the tier does not open the picker.
 - Choosing a tier persists it through the same writer and scope Ink uses
   (`model.preferences[routeKey].reasoning.effort`, or the legacy

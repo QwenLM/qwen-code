@@ -1655,10 +1655,12 @@ describe('OpenTuiEffortDialog', () => {
       userTier?: string;
       workspaceOwnsProviders?: boolean;
       modelGenerationConfig?: Record<string, unknown>;
+      modelPreferenceKey?: string;
     } = {},
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
+    const setModelPreferences = vi.fn();
     let applied = reasoningEffort;
     const setReasoningEffort = vi.fn((tier: string) => {
       applied = tier;
@@ -1711,18 +1713,24 @@ describe('OpenTuiEffortDialog', () => {
     const config = {
       getModel: () => 'deepseek-v4-pro',
       getAuthType: () => 'openai',
-      getModelPreferenceKey: () => undefined,
+      getModelPreferenceKey: () => options.modelPreferenceKey,
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getContentGeneratorConfig: () => generation,
       getResolvedModelConfig: () => ({
         capabilities: { reasoning: capability },
       }),
+      setModelPreferences,
     } as unknown as Config;
     const settings = {
       isTrusted: true,
       user: { settings: userSettings },
       workspace: { settings: workspaceSettings },
+      merged: userSettings,
+      forScope: (scope: SettingScope) =>
+        scope === SettingScope.Workspace
+          ? { settings: workspaceSettings }
+          : { settings: userSettings },
       setValue,
     } as unknown as LoadedSettings;
     render(
@@ -1738,6 +1746,7 @@ describe('OpenTuiEffortDialog', () => {
     return {
       setValue,
       setReasoningEffort,
+      setModelPreferences,
       notify,
       generation,
       userSettings,
@@ -1817,6 +1826,25 @@ describe('OpenTuiEffortDialog', () => {
       expect.stringContaining('Reasoning effort: high'),
       'info',
     );
+  });
+
+  it('persists a per-model preference when the config exposes a key', () => {
+    const modelKey = 'openai/deepseek-v4-pro';
+    const harness = renderEffortDialog('max', undefined, false, undefined, {
+      modelPreferenceKey: modelKey,
+    });
+    press('down');
+    press('return');
+
+    expect(harness.setReasoningEffort).not.toHaveBeenCalled();
+    expect(harness.setValue).toHaveBeenCalledWith(
+      SettingScope.User,
+      ['model', 'preferences', modelKey, 'reasoning', 'effort'],
+      'high',
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(harness.setModelPreferences).toHaveBeenCalled();
   });
 
   it('preserves static model.generationConfig and nested reasoning knobs', () => {

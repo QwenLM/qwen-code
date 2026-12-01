@@ -520,6 +520,30 @@ describe('OpenTuiFooter', () => {
     expect(onOpenEffort).toHaveBeenCalledOnce();
   });
 
+  it('keeps the tier inert during a streaming turn', () => {
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={true}
+        statusLine={{
+          lines: ['qwen3-coder-plus high · extra'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    // No handler is supplied mid-turn, so the tier is not split into a click
+    // target; the whole status line stays plain selectable text.
+    expect(screen.queryByText('high')).toBeNull();
+    expect(screen.getByText(/qwen3-coder-plus high/)).not.toBeNull();
+  });
+
   it('leaves an ANSI-bearing status line inert', () => {
     const onOpenEffort = vi.fn();
     render(

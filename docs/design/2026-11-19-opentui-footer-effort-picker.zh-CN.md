@@ -72,6 +72,7 @@ Footer 以 `openedFromFooter: true` 打开 effort 对话框。对话框：
 - System/SystemDefaults 设置由 operator 拥有，此 picker 不会写入。
 - Provider 专属 budget knob 不会映射到 canonical ladder。
 - Status line 为了点击目标拆成三个 text run；rebase 到 selection-clipboard PR 后需要做一次视觉确认。
+- 回合串流期间 footer 不提供点击 handler，tier 保持纯文本；不支持在回合进行中切换 effort。
 - 原始持久化错误以技术文字显示，未翻译。
 
 ## 验证
@@ -82,7 +83,7 @@ Footer 以 `openedFromFooter: true` 打开 effort 对话框。对话框：
 
 ## 验收标准
 
-- 点击 tier 会打开 picker；点击其他 status-line 内容不会。
+- 点击 tier 会打开 picker；点击其他 status-line 内容不会。回合串流期间 tier 是纯文本，不是点击目标。
 - 拖拽选择后在 tier 上放开不会打开 picker。
 - 选择 tier 后会通过与 Ink 相同的 writer 与 scope 持久化（`model.preferences[routeKey].reasoning.effort`，或没有 preference key 时的旧版 `model.reasoningEffort`）。Footer 会依显示路径重新渲染；当 static knob 在请求时仍胜出，它可能显示刚选的 tier，而请求会保留配置的 static 值。
 - 重启后选择的 tier 仍生效，除非用户配置的 static knob 压过它，行为与 Ink `/effort` 一致。

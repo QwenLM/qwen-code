@@ -461,7 +461,7 @@ export function OpenTuiFooter({
         <box flexDirection="column" width={statusWidth}>
           {statusLine.lines.length > 0 &&
             statusLines.map((line, index) => {
-              if (effortSpan?.lineIndex !== index) {
+              if (effortSpan?.lineIndex !== index || !onOpenEffort) {
                 return (
                   <text
                     key={index}
