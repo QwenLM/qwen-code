@@ -939,6 +939,43 @@ no `executionApproval`, and relies on the host launcher's
    the gateway enabled, unconfigured private repositories, unapproved hosts,
    and MySQL/Hosted integration layers stay under _Not covered_.
 
+### Local bwrap recipe (lightweight trusted-shared-kernel, Linux without Docker)
+
+When running on a Linux host with Bubblewrap (`bwrap`) and unprivileged user
+namespaces — without Docker or when lower startup overhead is desired — you can
+run a **trusted-shared-kernel** round (`local-owner` or `collaborator` with
+zero mandatory escalations) through the host-owned launcher instead of the
+Docker recipe. External, fork, unknown, or escalated PRs are refused
+fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
+
+1. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing `--preflight`
+   (verifies a non-symlink system `bwrap` binary, live 6-namespace unsharing of
+   `user`, `mnt`, `pid`, `net`, `ipc`, and `uts`, minimal tmpfs root, dropped
+   capabilities, live seccomp blocking of nested `CLONE_NEWUSER`, and truthful
+   resource-budget reporting of `cgroup-v2` vs `prlimit-only` on cgroup v1
+   hosts; exits 0 when ready, 1 otherwise).
+2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
+   (host prepare classifies PR trust and refuses with exit 3 if the PR requires
+   `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`
+   gate are used; do not synthesize `/.dockerenv` or `/run/.containerenv`
+   inside `bwrap`).
+3. **Run the host-orchestrated bwrap round** using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
+   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`,
+   `--artifact-dir`, `--pr-clone`, optional `--toolchain` and `--run-checker`,
+   and the sandboxed command after `--`. It constructs a minimal tmpfs root
+   (never bind-mounting host root read-only and never mounting host `$HOME`),
+   injects synthesized `passwd`, `group`, `hosts`, and `nsswitch.conf` files
+   via `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+   seccomp BPF filter, isolates networking (`--unshare-all`), reaps the worker
+   process group and scratch files via
+   `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, and writes host-owned
+   `execution-record.json` and post-teardown `boundary.json` (`mode: "bwrap"`).
+   Stick with Docker when a round needs OCI image isolation, Python 3.11+ on
+   EL8 hosts, Playwright WebKit libraries, MySQL service containers, or
+   multi-UID `chown`.
+
 ## Watch mode (local only)
 
 `/verify-pr <n> --watch` installs a standing trigger instead of running once: a
@@ -1653,7 +1690,8 @@ For runner-backed VM rounds (`microvm` or `provider-vm`, such as Firecracker,
 vfkit, or provider VM), run the same per-round refresh, compare, and
 `guard.sha256` extraction above, then keep the runner's host execution record,
 digest, and vault artifact directory in the same final check together with the
-guard flags:
+guard flags (host-orchestrated `bwrap` rounds pass the same `--execution-record`
+and `--execution-record-sha256` flags):
 
 ```bash
 node <trusted-clone>/scripts/verify-pr-check.mjs \

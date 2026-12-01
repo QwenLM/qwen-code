@@ -764,6 +764,7 @@ export function buildExecutionRecord({
   workerExe = null,
   workerExitEvidence = null,
   providerLifecycle = null,
+  bwrapIsolation = null,
   prTrust = null,
   executionClass = null,
 }) {
@@ -814,6 +815,12 @@ export function buildExecutionRecord({
     record.workerExitEvidence = workerExitEvidence;
   } else if (backend === 'provider-vm') {
     record.providerLifecycle = providerLifecycle;
+  } else if (backend === 'bwrap') {
+    if (supervisorPid !== null) record.supervisorPid = supervisorPid;
+    record.workerPid = workerPid;
+    record.workerExe = workerExe;
+    record.workerExitEvidence = workerExitEvidence;
+    record.bwrapIsolation = bwrapIsolation;
   }
   return record;
 }
@@ -856,7 +863,9 @@ export function writeExecutionRecordAndBoundary({
   const liveErrors = [];
   if (
     verifyLivePid &&
-    (normalized.backend === 'firecracker' || normalized.backend === 'vfkit') &&
+    (normalized.backend === 'firecracker' ||
+      normalized.backend === 'vfkit' ||
+      normalized.backend === 'bwrap') &&
     Number.isInteger(normalized.workerPid) &&
     normalized.workerPid > 1 &&
     inspectPidState(normalized.workerPid).alive
@@ -921,6 +930,8 @@ export function writeExecutionRecordAndBoundary({
   let mode;
   if (normalized.executionClass === 'hardware-isolated') {
     mode = normalized.backend === 'provider-vm' ? 'vm' : 'microvm';
+  } else if (normalized.backend === 'bwrap') {
+    mode = 'bwrap';
   } else {
     mode = 'container';
   }

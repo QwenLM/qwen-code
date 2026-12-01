@@ -1,0 +1,95 @@
+# Bubblewrap (`bwrap`) Lightweight Backend for `/verify-pr`
+
+[English](2026-12-01-verify-pr-bwrap-backend.md) | [简体中文](2026-12-01-verify-pr-bwrap-backend.zh-CN.md)
+
+**Status:** Implemented (2026-12-01)
+**Date:** 2026-12-01
+**Related:** [Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-pr-tiered-microvm.md), [Local MicroVM Orchestration for `/verify-pr`](2026-11-28-verify-pr-vm-local-orchestration.md)
+
+## 1. Problem Statement
+
+[Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-pr-tiered-microvm.md) divides PR verification into two execution classes:
+
+- `hardware-isolated` for forks, external or unknown authors, sponsored runs, and mandatory high-risk escalations (`firecracker`, `vfkit`, or `provider-vm`).
+- `trusted-shared-kernel` for verified `local-owner` and `collaborator` PRs with zero mandatory escalations.
+
+In v1, `LIGHTWEIGHT_BACKENDS` only contained `['container']` (Docker/OCI containers). On Linux developer hosts or ECS instances where Docker is unavailable, restricted, or adds ~288 ms per invocation cold-start overhead, maintainers lacked a native credential-free lightweight sandbox for trusted PRs without dropping to an explicit `--execution host` waiver.
+
+At the same time, [Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-pr-tiered-microvm.md) §2.2 explicitly warned why two naive Bubblewrap approaches are unsafe:
+
+1. **Mounting `/` read-only (`--ro-bind / /`)** leaves host `$HOME` and host credentials readable inside the sandbox.
+2. **Fabricating `/.dockerenv` or `/run/.containerenv` from unprivileged `bwrap`** breaks the container gate's marker assumption: a bare-host `bwrap` process mounting `/home` and binding `/dev/null` onto `/.dockerenv` with `HOME=/tmp/empty-home` passes `--require-isolation` while still reading `$HOST_HOME/.npmrc`.
+
+## 2. Goals and Non-Goals
+
+### Goals
+
+- Add `bwrap` as a second opt-in backend in `LIGHTWEIGHT_BACKENDS = ['container', 'bwrap']` strictly scoped to `executionClass === 'trusted-shared-kernel'`.
+- Preserve 100% backward compatibility: omitting `--execution` or `preferredBackend` still selects `container`.
+- Enforce **minimal tmpfs root** credential isolation (`--tmpfs /` with explicit read-only binds for `/usr`, `/etc/ld.so.cache`, selected toolchains under `/opt/*`, and `/trusted-scripts`; never mounting `/` or host `$HOME`).
+- Replace guest self-certification (`boundary-gate.json` / `/.dockerenv`) with **D9 host-owned `execution-record.json`** and post-teardown host-written `boundary.json` (`mode: "bwrap"`).
+- Enforce fail-closed namespace isolation (`--unshare-all`, `--die-with-parent`, `--new-session`), `env -i` environment clearing (compatible with `bwrap 0.4.0` lacking `--clearenv`), minimal synthesized `/etc/{passwd,group,hosts,nsswitch.conf}` via `--ro-bind-data`, seccomp blocking of nested user namespaces (`CLONE_NEWUSER`), and optional UDS model proxy bridging over `verify-pr-model-proxy.mjs --socket`.
+- Honestly disclose host resource-budget enforcement (`resourceBudgetMode: "cgroup-v2" | "prlimit-only"`), because cgroup v1 hosts cannot enforce unprivileged `systemd-run --user` memory limits.
+
+### Non-Goals
+
+- Never permits `bwrap` for `hardware-isolated` PRs (`external`, `unknown`, forks, sponsored runs, `QWEN_VERIFY_FORCE_HARDWARE=1`, or any mandatory escalation hit).
+- Does not replace Docker for rounds needing OCI image isolation, Python 3.11+ on EL8 hosts (where `/usr/bin/python3` is 3.6.8), Playwright WebKit system libraries, MySQL service containers, or multi-UID `chown`.
+- Does not weaken or modify `hardware-isolated` backend selection or CI workflows.
+
+## 3. Architecture and Design Decisions
+
+### D1: Dedicated `mode: "bwrap"` with Host-Owned `execution-record.json` (No Fake Container Markers)
+
+`BOUNDARY_MODES` is extended to `['container', 'bwrap', 'microvm', 'vm', 'waived']` and `LIGHTWEIGHT_BACKENDS` to `['container', 'bwrap']`.
+
+- `verify-pr-check.mjs` refuses `boundary.json (mode: "bwrap")` unless backed by a host-held `--execution-record` whose `backend === "bwrap"`, `executionClass === "trusted-shared-kernel"`, `teardownStatus === "destroyed"`, `diskDestroyed === true`, `tokenRevoked === true`, `outputStatus === "complete"`, `workerPid > 1`, non-empty `workerExe`, `workerExitEvidence === "absent"`, and valid `bwrapIsolation` metadata all verify.
+- `mode: "bwrap"` never uses `boundary-gate.json`, `/.dockerenv`, or `/run/.containerenv`. Guest-planted `boundary.json` files cannot self-certify.
+- If the host `--context` requires `executionClass === "hardware-isolated"` (or carries a host/VM `executionApproval`), `verify-pr-check.mjs` refuses `mode: "bwrap"` fail-closed.
+- `boundaryLineWarnings()` flags reports whose `**Boundary.**` disclosure contradicts `mode: "bwrap"` by claiming a VM, microVM, waiver, or Docker image (`node:<n>` / `--network none`).
+
+### D2: Minimal `tmpfs` Root and Synthesized `/etc` Files (Compatible with `bwrap 0.4.0`)
+
+`scripts/verify-pr-bwrap-host.mjs` constructs the sandbox root from `--tmpfs /` rather than `--ro-bind / /`:
+
+- Read-only system mounts: `/usr` plus usr-merge symlinks or read-only directory binds matching the host layout for `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc/ld.so.cache`, and optional `/etc/alternatives`, `/etc/ssl`, `/etc/pki`.
+- Synthesized minimal `/etc` files injected via `--ro-bind-data <fd>` (zero exposure of host `/etc`):
+  - `/etc/passwd` and `/etc/group` (single `verify` entry for the current UID/GID so `os.userInfo()` succeeds without reading host `/etc/passwd`).
+  - `/etc/hosts` (`127.0.0.1 localhost`, `::1 localhost`) and `/etc/nsswitch.conf` (`hosts: files`) so Vite/Vitest and local loopback servers resolve `localhost` under `--unshare-net`.
+- Ephemeral `--tmpfs /tmp` and `--tmpfs /home/verify` (`HOME=/home/verify`); host `$HOME` is never mounted.
+- Explicit `--toolchain <host-dir>:<name>` bindings mount only approved toolchain directories read-only at `/opt/<name>`. Binding `/`, `/home`, `$HOME`, or any credential directory (`.ssh`, `.aws`, `.azure`, `.config/gh`, `.config/gcloud`, `.kube`, `.docker`, `.npmrc`, `.git-credentials`, `.netrc`) is refused fail-closed.
+- Environment clearing runs via outer `/usr/bin/env -i` rather than `bwrap --clearenv` so EL8/Alibaba Cloud Linux 3 hosts shipping `bwrap 0.4.0` work out of the box. Known credential env vars (`CREDENTIAL_ENV`) are rejected if passed via `envVars`.
+
+### D3: Seccomp Blocking of Nested User Namespaces
+
+Because `bwrap` runs inside an unprivileged user namespace, a process inside the sandbox can otherwise call `unshare(CLONE_NEWUSER)` / nested `bwrap`. `buildNestedUsernsSeccompBpf()` generates a zero-dependency classic BPF filter (`struct sock_filter[]`) for `x64` (`AUDIT_ARCH_X86_64`) and `arm64` (`AUDIT_ARCH_AARCH64`) loaded via `bwrap --seccomp <fd>`:
+
+- Verifies `seccomp_data.arch` (returns `EPERM` on mismatch to block compat-ABI syscall confusion).
+- Denies `SYS_unshare` and `SYS_clone` when `CLONE_NEWUSER` (`0x10000000`) is set in `args[0]` (`SECCOMP_RET_ERRNO | EPERM`).
+- Returns `ENOSYS` for `SYS_clone3` (standard container runtime pattern so glibc `pthread_create` and Node `worker_threads` fall back cleanly to `clone`, which is filtered for `CLONE_NEWUSER`).
+- Allows all other syscalls (`SECCOMP_RET_ALLOW`).
+
+`probeBwrapCapabilities()` verifies both positive and negative enforcement live on the host: `Seccomp: 2` is observed, nested `unshare --user true` fails with `EPERM`, and normal execution succeeds.
+
+### D4: Network Isolation and Optional UDS Model Proxy
+
+- Default execution uses `--unshare-all` (including `--unshare-net`), leaving only a private sandbox `lo` interface: host loopback TCP and external TCP fail (`ECONNREFUSED` / `ENETUNREACH`), host abstract Unix sockets are unreachable, while sandbox-internal `127.0.0.1` servers (Vitest, test rigs) work normally.
+- When `proxyOptions` is provided, `runBwrapRound()` starts `createModelProxy()` on a private host Unix domain socket (`socketDir/model.sock`) with a per-round token file, read-only binds `socketDir` to `/proxy`, and exposes `QWEN_VERIFY_PROXY_SOCKET=/proxy/model.sock` and `QWEN_VERIFY_PROXY_TOKEN` inside the sandbox. Teardown closes the server, revokes the token file via `reapOwnership()`, and deletes `socketDir`.
+
+### D5: Honest Resource-Budget Disclosure and Lifecycle Teardown
+
+- On cgroup v2 hosts with user delegation, `resourceBudgetMode` is reported as `"cgroup-v2"`; on cgroup v1 hosts (such as Alibaba Cloud Linux 3 / kernel 5.10, where `systemd-run --user -p MemoryMax=...` silently does not enforce memory limits), `resourceBudgetMode` is honestly recorded as `"prlimit-only"`, applying per-process `prlimit --fsize` by default while keeping `--nproc` opt-in (`--max-nproc <n>`) because Linux accounts `RLIMIT_NPROC` per real host UID across all sessions even inside a user namespace.
+- `runBwrapRound()` spawns `bwrap` in a dedicated process group (`detached: true`), persists `ownership.json` via `writeOwnershipRecord()`, enforces `timeoutSec`, runs `reapOwnership()` to guarantee worker absence, scratch cleanup, and token revocation, then finalizes `execution-record.json` and `boundary.json (mode: "bwrap")` via `writeExecutionRecordAndBoundary({ verifyLivePid: true })`.
+- `verify-pr-prepare.mjs --execution bwrap --context-out <path>` refuses any PR that classifies as `hardware-isolated` before writing snapshots or calling review-state APIs.
+
+## 4. Constraints and Residual Risks
+
+- **Shared host kernel:** `bwrap` shares the host Linux kernel; it provides credential, filesystem, PID, IPC, UTS, and network confinement for trusted PRs, not hardware virtualization.
+- **Shared host userland:** tools come from host `/usr` and mounted `/opt/*` directories rather than a pinned OCI image. Host Python 3.6.8 on EL8 cannot run Python 3.7+ suites, and single-UID userns mappings (`<uid> 0 1`) cause `chown` to fail with `EINVAL`.
+- **No `tmpfs --size` on `bwrap 0.4.0`:** older `bwrap` builds do not support `--size` for `--tmpfs`, and cgroup v1 hosts lack unprivileged memory/PIDs cgroup quotas (`resourceBudgetMode: "prlimit-only"`).
+
+## 5. Validation Plan and Acceptance Criteria
+
+- `scripts/tests/verify-pr-bwrap-host.test.js` passes unit tests for BPF generation, launch-plan rejection of unsafe binds/env vars, and live Linux integration tests covering `--preflight`, 6-namespace unsharing, live seccomp blocking of nested `unshare --user` / `bwrap` while Node `worker_threads` succeed, credential/symlink hiding, `--unshare-net` + UDS model proxy round-trip with token revocation, full `runBwrapRound` -> `verify-pr-check.mjs` pass, and fail-closed refusals (escalated/external PR, tampered digest, timeout reaping, forged `boundary.json`).
+- Updated suites `verify-pr-check.test.js`, `verify-pr-prepare.test.js`, `verify-pr-vm-lifecycle.test.js`, `verify-pr-vm-runner.test.js`, `verify-pr-model-proxy.test.js`, and `qwen-triage-workflow.test.js` all pass without regression.
+- `npm run lint` and `npm run format` checks pass cleanly on all modified and new files.

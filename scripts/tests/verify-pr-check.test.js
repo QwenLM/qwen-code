@@ -839,7 +839,9 @@ describe('checkBoundary', () => {
   it('refuses an unknown mode', () => {
     expect(
       checkBoundary(JSON.stringify({ mode: 'host' })).errors.join('\n'),
-    ).toMatch(/mode must be one of container \| microvm \| vm \| waived/);
+    ).toMatch(
+      /mode must be one of container \| bwrap \| microvm \| vm \| waived/,
+    );
   });
 
   it('refuses a container declaration without a detail', () => {
@@ -6695,4 +6697,223 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
       }
     },
   );
+});
+
+describe('bwrap lightweight backend contract', () => {
+  const BASE = 'a'.repeat(40);
+  const sha256 = (text) =>
+    createHash('sha256').update(text, 'utf8').digest('hex');
+  const ANCHOR = {
+    expectedBase: BASE,
+    expectedHead: HEAD,
+    coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 17185 },
+    expectedContextSha256: 'c'.repeat(64),
+  };
+
+  function makeBwrapExecRecord(overrides = {}) {
+    return {
+      schemaVersion: 'verify-pr-exec-record-v1',
+      runId: 'bw-run-01',
+      repo: 'QwenLM/qwen-code',
+      pr: 17185,
+      baseRefOid: BASE,
+      headRefOid: HEAD,
+      contextDigest: 'c'.repeat(64),
+      prTrust: 'collaborator',
+      executionClass: 'trusted-shared-kernel',
+      backend: 'bwrap',
+      backendVersion: '0.4.0',
+      platform: 'linux-x64',
+      trustedInputDigest: 'a'.repeat(64),
+      launchPolicyDigest: 'b'.repeat(64),
+      startedAt: '2026-12-01T10:00:00.000Z',
+      endedAt: '2026-12-01T10:01:00.000Z',
+      destroyedAt: '2026-12-01T10:01:01.000Z',
+      teardownStatus: 'destroyed',
+      diskDestroyed: true,
+      tokenRevoked: true,
+      outputStatus: 'complete',
+      workerPid: 43210,
+      workerExe: '/usr/bin/bwrap',
+      workerExitEvidence: 'absent',
+      bwrapIsolation: {
+        namespacesUnshared: ['user', 'mnt', 'pid', 'net', 'ipc', 'uts'],
+        minimalRoot: true,
+        credentialFreeEnv: true,
+        seccompNestedUsernsBlocked: true,
+        resourceBudgetMode: 'prlimit-only',
+      },
+      ...overrides,
+    };
+  }
+
+  function makeBwrapBoundary(rec, recText, overrides = {}) {
+    return {
+      mode: 'bwrap',
+      backend: rec.backend,
+      executionClass: rec.executionClass,
+      prTrust: rec.prTrust,
+      runId: rec.runId,
+      headRefOid: rec.headRefOid,
+      executionRecordSha256: sha256(recText),
+      writtenBy: 'verify-pr-vm-lifecycle',
+      writtenAfterTeardown: true,
+      ...overrides,
+    };
+  }
+
+  it('accepts a valid trusted-shared-kernel bwrap execution-record and mode:bwrap boundary, and refuses missing/invalid isolation fields or hardware-isolated downgrade', () => {
+    const rec = makeBwrapExecRecord();
+    const recText = JSON.stringify(rec);
+    const recSha = sha256(recText);
+
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        expectedSha256: recSha,
+        actualSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    const boundaryText = JSON.stringify(makeBwrapBoundary(rec, recText));
+    expect(
+      checkBoundary(boundaryText, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    // Guest-written boundary.json without host --execution-record is refused.
+    expect(checkBoundary(boundaryText, null).errors.join('\n')).toMatch(
+      /mode bwrap requires a host-held --execution-record/,
+    );
+
+    // Hardware-isolated requirement refuses bwrap execution-record and boundary.
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        requiredExecutionClass: 'hardware-isolated',
+      }).errors.join('\n'),
+    ).toMatch(
+      /violates host context requirement executionClass=hardware-isolated/,
+    );
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ prTrust: 'external' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/prTrust=external requires executionClass=hardware-isolated/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({ executionClass: 'hardware-isolated' }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/executionClass=hardware-isolated requires backend in/);
+
+    // Missing namespaces, non-minimal root (--ro-bind / /), or bad budget mode refused.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              namespacesUnshared: ['user', 'mnt'],
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/missing required namespaces: pid, net, ipc, uts/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, minimalRoot: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/minimalRoot must be true/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              resourceBudgetMode: 'unlimited',
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/resourceBudgetMode must be one of cgroup-v2 \| prlimit-only/);
+
+    // Container boundary contradicting a bwrap execution-record is refused.
+    expect(
+      checkBoundary(
+        JSON.stringify({ mode: 'container', detail: 'node:22-bookworm' }),
+        JSON.stringify({
+          gate: 'require-isolation',
+          passed: true,
+          observed: ['/.dockerenv'],
+          signals: ['/.dockerenv'],
+          credentialFree: true,
+        }),
+        { executionRecord: rec },
+      ).errors.join('\n'),
+    ).toMatch(
+      /mode container contradicts execution-record\.json backend="bwrap"/,
+    );
+
+    // Hardware-isolated checkArtifacts rejects mode:bwrap.
+    const hwCheck = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+      requiredExecutionClass: 'hardware-isolated',
+    });
+    expect(hwCheck.errors.join('\n')).toMatch(
+      /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
+    );
+
+    // Contradictory Boundary prose claiming a VM or Docker image in a bwrap report triggers a warning.
+    const proseWarn = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Ran in node:22-bookworm with --network none.\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+    });
+    expect(proseWarn.errors).toEqual([]);
+    expect(proseWarn.warnings.join('\n')).toMatch(
+      /boundary\.json records a bwrap sandbox/,
+    );
+
+    // Preflight host/VM executionApproval contradicts mode:bwrap.
+    const approvalConflict = executionApprovalErrors(boundaryText, {
+      executionApproval: commentApproval({ mode: 'waived' }),
+    });
+    expect(approvalConflict.join('\n')).toMatch(
+      /contradicts boundary\.json mode bwrap/,
+    );
+  });
 });

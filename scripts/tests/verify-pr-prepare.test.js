@@ -1353,7 +1353,9 @@ describe('parseArgs', () => {
     });
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'other']).error,
-    ).toMatch(/--execution must be container \| microvm \| vm \| host/);
+    ).toMatch(
+      /--execution must be container \| bwrap \| microvm \| vm \| host/,
+    );
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'microvm']).error,
     ).toMatch(/--execution microvm needs --context-out/);
@@ -5891,6 +5893,100 @@ describe('trust classification and mandatory escalation (§4)', () => {
       const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
       expect(artMatch).not.toBeNull();
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
+    });
+  });
+
+  describe('--execution bwrap host preflight', () => {
+    it('writes a host snapshot for trusted-shared-kernel PRs, prints bwrap launch guidance, and refuses hardware-isolated PRs or approval flags', () => {
+      const { dir, base, head } = makeRepo();
+      const fakeGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        isCrossRepository: false,
+      });
+      const outDir = makeTmpDir();
+
+      // Missing --context-out or combining with waiver approval flags is refused.
+      const missingOut = runPrepare(
+        dir,
+        ['42', '--repo', REPO, '--execution', 'bwrap'],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(missingOut.status).toBe(2);
+      expect(missingOut.stderr).toContain(
+        '--execution bwrap needs --context-out',
+      );
+
+      const badApproval = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--context-out',
+          join(outDir, 'bad.json'),
+          '--trust-pr-head',
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(badApproval.status).toBe(2);
+      expect(badApproval.stderr).toContain(
+        '--execution bwrap does not take approval options',
+      );
+
+      // Trusted local-owner non-fork PR succeeds and prints verify-pr-bwrap-host.mjs guidance.
+      const trustedOut = join(outDir, 'trusted-pr42.json');
+      const okRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          trustedOut,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(okRes.status, okRes.stderr).toBe(0);
+      expect(okRes.stdout).toMatch(/\bexecution\s+bwrap\b/);
+      expect(okRes.stdout).toContain('verify-pr-bwrap-host.mjs run');
+      const written = JSON.parse(readFileSync(trustedOut, 'utf8'));
+      expect(written.trustClassification).toMatchObject({
+        prTrust: 'local-owner',
+        executionClass: 'trusted-shared-kernel',
+        headRefOid: head,
+      });
+      expect(written.executionApproval).toBeUndefined();
+
+      // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
+      const forkGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        isCrossRepository: true,
+      });
+      const forkOut = join(outDir, 'fork-pr42.json');
+      const forkRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          forkOut,
+        ],
+        { ...gitEnv, ...forkGhEnv },
+      );
+      expect(forkRes.status).toBe(3);
+      expect(forkRes.stderr).toContain(
+        '--execution bwrap requires executionClass=trusted-shared-kernel',
+      );
+      expect(existsSync(forkOut)).toBe(false);
     });
   });
 });

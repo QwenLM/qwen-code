@@ -130,17 +130,29 @@ export function selectBackend({
   vfkitAvailable = false,
   seatbeltEnforcing = false,
   providerConfigured = false,
+  bwrapAvailable = false,
 } = {}) {
   if (executionClass === 'trusted-shared-kernel') {
     if (
       preferredBackend &&
       preferredBackend !== 'container' &&
+      preferredBackend !== 'bwrap' &&
       !['firecracker', 'vfkit', 'provider-vm'].includes(preferredBackend)
     ) {
       return {
         backend: null,
         error: `unsupported backend ${JSON.stringify(preferredBackend)}`,
       };
+    }
+    if (preferredBackend === 'bwrap') {
+      const canBwrap = platform === 'linux' && bwrapAvailable === true;
+      return canBwrap
+        ? { backend: 'bwrap', error: null }
+        : {
+            backend: null,
+            error:
+              'bwrap backend requested but Linux bubblewrap with unprivileged user namespaces is unavailable (refusing downgrade)',
+          };
     }
     if (
       preferredBackend &&
@@ -2785,6 +2797,7 @@ async function main(argv) {
       vfkitAvailable: false,
       seatbeltEnforcing: false,
       providerConfigured: false,
+      bwrapAvailable: false,
       firecrackerBin: null,
       jailerBin: null,
       vfkitBin: null,
@@ -2833,6 +2846,8 @@ async function main(argv) {
         parsed.vfkitAvailable = true;
       } else if (allowSelectFlags && arg === '--seatbelt-enforcing') {
         parsed.seatbeltEnforcing = true;
+      } else if (allowSelectFlags && arg === '--bwrap') {
+        parsed.bwrapAvailable = true;
       } else if (arg === '--provider-configured') {
         parsed.providerConfigured = true;
       } else if (arg === '--firecracker-bin') {
@@ -3069,10 +3084,13 @@ async function main(argv) {
   }
   if (
     opts.useProbe &&
-    (opts.kvmAvailable || opts.vfkitAvailable || opts.seatbeltEnforcing)
+    (opts.kvmAvailable ||
+      opts.vfkitAvailable ||
+      opts.seatbeltEnforcing ||
+      opts.bwrapAvailable)
   ) {
     process.stderr.write(
-      'verify-pr vm-runner select: --probe cannot be combined with manual --kvm/--vfkit/--seatbelt-enforcing flags\n',
+      'verify-pr vm-runner select: --probe cannot be combined with manual --kvm/--vfkit/--seatbelt-enforcing/--bwrap flags\n',
     );
     return 2;
   }
@@ -3130,6 +3148,7 @@ async function main(argv) {
     vfkitAvailable,
     seatbeltEnforcing,
     providerConfigured,
+    bwrapAvailable: opts.bwrapAvailable,
   });
   process.stdout.write(
     `${JSON.stringify({ executionClass, ...decision, ...(probe ? { probe } : {}) }, null, 2)}\n`,

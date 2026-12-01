@@ -80,7 +80,7 @@ import {
 
 const OID = /^[0-9a-f]{40}$/;
 const REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
-const EXECUTION_MODES = ['container', 'microvm', 'vm', 'host'];
+const EXECUTION_MODES = ['container', 'bwrap', 'microvm', 'vm', 'host'];
 const PERMISSIONS = ['admin', 'maintain', 'write'];
 const APPROVAL_PERMALINK =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/(\d+)#issuecomment-(\d+)$/;
@@ -98,7 +98,7 @@ const FIELDS = [
 ].join(',');
 
 const HELP = `Usage: node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> [--execution container] [--context-out <path>] [--local-owner] [--sponsored]
-       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution microvm --context-out <path> [--local-owner] [--sponsored]
+       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution bwrap|microvm --context-out <path> [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution vm|host --round <n> --reason <text> --context-out <path> (--trust-pr-head | --approval <permalink> --state-root <trusted-dir>) [--attestation <text>] [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs --require-isolation [--artifact-dir <round-dir>]
 
@@ -432,7 +432,7 @@ export function classifyPrTrust({
  */
 export const CREDENTIAL_FREE_ATTESTATION = 'QWEN_VERIFY_CREDENTIAL_FREE';
 
-const CREDENTIAL_ENV = [
+export const CREDENTIAL_ENV = Object.freeze([
   'GOOGLE_APPLICATION_CREDENTIALS',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
@@ -447,9 +447,9 @@ const CREDENTIAL_ENV = [
   'KUBECONFIG',
   // An arbitrary mount list can carry anything, so it cannot be attested to.
   'SANDBOX_MOUNTS',
-];
+]);
 
-const CREDENTIAL_PATHS = [
+export const CREDENTIAL_PATHS = Object.freeze([
   ['.config/gcloud', '~/.config/gcloud'],
   ['.aws', '~/.aws'],
   ['.azure', '~/.azure'],
@@ -461,7 +461,7 @@ const CREDENTIAL_PATHS = [
   // The persistent form of GH_TOKEN/GITHUB_TOKEN and a registry token.
   ['.config/gh', '~/.config/gh'],
   ['.npmrc', '~/.npmrc'],
-];
+]);
 
 /**
  * Known credential signals. An empty list is not proof of a clean boundary —
@@ -766,7 +766,9 @@ export function parseArgs(argv) {
   }
   options.execution ??= 'container';
   if (!EXECUTION_MODES.includes(options.execution)) {
-    return { error: '--execution must be container | microvm | vm | host' };
+    return {
+      error: '--execution must be container | bwrap | microvm | vm | host',
+    };
   }
   const approvalOptions =
     options.trustPrHead ||
@@ -780,6 +782,16 @@ export function parseArgs(argv) {
       return {
         error: '--execution container does not take approval options',
       };
+    }
+  } else if (options.execution === 'bwrap') {
+    if (approvalOptions) {
+      return {
+        error:
+          '--execution bwrap does not take approval options (host-launched bwrap rounds are certified by host execution-record.json, not waivers)',
+      };
+    }
+    if (!options.contextOut) {
+      return { error: '--execution bwrap needs --context-out' };
     }
   } else if (options.execution === 'microvm') {
     if (approvalOptions) {
@@ -2294,6 +2306,20 @@ function main(argv) {
     ...(authorPerm.error ? { permissionError: authorPerm.error } : {}),
   };
 
+  if (
+    options.execution === 'bwrap' &&
+    trust.executionClass !== 'trusted-shared-kernel'
+  ) {
+    const reasons =
+      trust.escalationReasons.length > 0
+        ? ` (${trust.escalationReasons.slice(0, 3).join(', ')}${trust.escalationReasons.length > 3 ? ', …' : ''})`
+        : '';
+    return fail(
+      3,
+      `--execution bwrap requires executionClass=trusted-shared-kernel, but this PR classified as ${trust.prTrust} -> ${trust.executionClass}${reasons}; refusing downgrade — use --execution microvm (or a provider-vm / maintainer waiver)`,
+    );
+  }
+
   // The host-held snapshot carries the slug too: the checker compares a
   // waiver's approval permalink against these coordinates, and gh's field
   // selector has no repo member, so it is added where the snapshot is
@@ -2624,6 +2650,17 @@ function main(argv) {
       'Never hand-write a host/VM declaration after the battery. The container',
       'gate writes boundary-gate.json into the artifact directory; the checker',
       'requires that record alongside the container declaration.',
+    ]);
+  } else if (options.execution === 'bwrap') {
+    report([
+      '',
+      'Next: launch the trusted-shared-kernel bwrap round from the trusted checkout',
+      'using the host snapshot above (no --require-isolation gate and no waiver):',
+      '',
+      `  node <trusted-clone>/scripts/verify-pr-bwrap-host.mjs run --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --launcher-dir <host-launcher-dir> --artifact-dir "${artifacts}" --pr-clone "${root}" -- <cmd> [args...]`,
+      '',
+      'The host launcher writes execution-record.json and boundary.json',
+      '(mode:"bwrap") only after sandbox teardown and can invoke verify-pr-check.mjs.',
     ]);
   } else if (options.execution === 'microvm') {
     report([
