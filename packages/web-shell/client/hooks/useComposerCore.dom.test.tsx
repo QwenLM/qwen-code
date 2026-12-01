@@ -4252,9 +4252,16 @@ it('does not store a recalled history entry as the prepared session draft', asyn
       await act(async () => {});
     },
   );
-  // The allocation must not wipe the editor: the recalled entry stays until
-  // the user edits or submits it.
+  // The editor keeps the recalled entry, and the recalled entry never becomes
+  // the session's draft — not on allocation, and not on the next switch.
   expect(latest!.getText()).toBe('recalled prompt');
+  expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
+    'recalled prompt',
+  );
+  // Ending browse/search on allocation would lift the only guard that keeps
+  // the recalled entry out of the session's draft on the next switch.
+  mounted.switchSession('other-session', '/work/b');
+  await act(async () => {});
   expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
     'recalled prompt',
   );

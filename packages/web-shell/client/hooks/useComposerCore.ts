@@ -5506,12 +5506,23 @@ export function useComposerCore(
         workspaceCwd: storageScopeKey,
         storageKey: composerDraftStorageKey,
       };
-      // During history browse/search the document is the recalled entry, not
-      // the draft. The identity above moves with the session; the recalled
-      // document must not be persisted as its draft, so leave browse/search
-      // and keep the editor text until the user edits or submits it.
+      // During history browse/search the document is a recalled entry, not the
+      // user's draft. Keep the flags set — they suppress both draft-save paths
+      // — while moving the attachments and the assignment bookkeeping to the
+      // new session and clearing the pre-session draft record.
       if (wasBrowsingHistory || wasSearchingHistory) {
-        endBrowseAndSearch();
+        if (composerDraftStorageKey)
+          enqueueDraftAttachments(composerDraftStorageKey, previousAttachments);
+        if (assignment.storageKey !== composerDraftStorageKey) {
+          saveComposerDraft(assignment.storageKey, '');
+          forgetDraftAttachments(assignment.storageKey);
+        }
+        if (assignment.canMigrate()) {
+          assignment.storageKey = composerDraftStorageKey;
+          assignment.editsAtSubmit = composerDraftStorageKey
+            ? composerDraftEdits.get(composerDraftStorageKey)
+            : undefined;
+        }
         return;
       }
       saveComposerDraft(
