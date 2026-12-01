@@ -238,8 +238,8 @@ async function testBootstrapWorkspaceVisibility() {
     /Rosetta 2.*Apple Silicon \(arm64\)/,
   );
   assert.equal(rosettaEarlyFailure.element('#download').hidden, false);
-  assert.equal(rosettaEarlyFailure.element('#choose').hidden, true);
-  assert.equal(rosettaEarlyFailure.element('#retry').hidden, true);
+  assert.equal(rosettaEarlyFailure.element('#choose').hidden, false);
+  assert.equal(rosettaEarlyFailure.element('#retry').hidden, false);
   assert.equal(
     rosettaEarlyFailure.element('#error').textContent,
     'Check failed: 12 == (*__error()).',
@@ -261,8 +261,8 @@ async function testBootstrapWorkspaceVisibility() {
     'Intel version installed on Apple Silicon',
   );
   assert.equal(rosettaSnapshotFailure.element('#download').hidden, false);
-  assert.equal(rosettaSnapshotFailure.element('#choose').hidden, true);
-  assert.equal(rosettaSnapshotFailure.element('#retry').hidden, true);
+  assert.equal(rosettaSnapshotFailure.element('#choose').hidden, false);
+  assert.equal(rosettaSnapshotFailure.element('#retry').hidden, false);
 
   const genericSnapshotFailure = await createBootstrapHarness();
   genericSnapshotFailure.resolveBootstrapState({
@@ -306,8 +306,8 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(genericEventFailure.element('#choose').hidden, false);
   assert.equal(genericEventFailure.element('#retry').hidden, false);
 
-  // A failed "Open logs" click must not drop the download button or bring
-  // back the unusable recovery buttons on the Rosetta card (R1-2).
+  // A failed "Open logs" click must keep the download button and recovery
+  // buttons available on the Rosetta card (R1-2).
   const rosettaLogsFailure = await createBootstrapHarness();
   rosettaLogsFailure.listeners['runtime-failed']({
     payload: {
@@ -329,8 +329,8 @@ async function testBootstrapWorkspaceVisibility() {
     'Logs could not open',
   );
   assert.equal(rosettaLogsFailure.element('#download').hidden, false);
-  assert.equal(rosettaLogsFailure.element('#retry').hidden, true);
-  assert.equal(rosettaLogsFailure.element('#choose').hidden, true);
+  assert.equal(rosettaLogsFailure.element('#retry').hidden, false);
+  assert.equal(rosettaLogsFailure.element('#choose').hidden, false);
 
   // Conversely, when showing a generic failure, a failed "Open logs" click
   // must NOT switch the card to the download guidance or hide Retry/Choose

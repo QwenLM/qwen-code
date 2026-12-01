@@ -42,9 +42,10 @@ function setStatus(
   error.style.display = failure ? 'block' : 'none';
   error.textContent = failure;
   download.hidden = !showDownload;
-  retry.hidden = kind !== 'error' || showDownload;
-  choose.hidden = kind === 'starting' || showDownload;
+  retry.hidden = kind !== 'error';
+  choose.hidden = kind === 'starting';
   choose.disabled = kind === 'starting';
+  choose.classList?.toggle('primary', !showDownload);
   update.hidden = showDownload || !updateVersion;
   setWorkspace(kind === 'starting' ? '' : currentWorkspace);
 }
