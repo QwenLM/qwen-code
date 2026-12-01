@@ -499,6 +499,14 @@ it('search-tab-enter-and-escape', () =>
           'live prompt history must reach search',
         );
         await press(sequence);
+        if (sequence === '\x1b[1;2A' || sequence === '\x1b[1;2B') {
+          // Shift+arrows scroll the transcript while reverse search stays open.
+          // Follow the newest output again before checking the submitted reply.
+          expect(await frame('search-after-transcript-scroll')).toContain(
+            '(r:)',
+          );
+          await press('\x1b[1;5F');
+        }
         await submit('SEARCH_BETA');
       }
       await type('ALPHA');
@@ -731,19 +739,34 @@ for (const key of ['c', 'd'] as const) {
           expect(Date.now() - first).toBeLessThan(850);
           await press('\x03', false);
         } else {
+          // The transcript echoes the same prompt. Only the row between the
+          // composer's rules proves that Ctrl+D restored the editable draft.
+          const composerRow = async (label: string) => {
+            const lines = (await frame(label)).split('\n');
+            const rule = (line?: string) => /^\s*─{20,}/.test(line ?? '');
+            return lines
+              .find(
+                (line, i) =>
+                  line.trimStart().startsWith('> ') &&
+                  rule(lines[i - 1]) &&
+                  rule(lines[i + 1]),
+              )
+              ?.trim();
+          };
           await until(
-            async () => /^> CANCEL_ORIGINAL\s*$/m.test(await frame('restored')),
+            async () => (await composerRow('restored')) === '> CANCEL_ORIGINAL',
             'cancelled prompt returns to composer',
           );
           release();
           await press('\x04');
           expect(session.exitResult()).toBeUndefined();
-          expect(await frame('restored-d-noop')).toMatch(
-            /^> CANCEL_ORIGINAL\s*$/m,
+          expect(await composerRow('restored-d-noop')).toBe(
+            '> CANCEL_ORIGINAL',
           );
           await press('\x7f'.repeat('CANCEL_ORIGINAL'.length));
           await until(
-            async () => /^>\s+Type your message/m.test(await frame('empty')),
+            async () =>
+              /^>\s+Type your message/.test((await composerRow('empty')) ?? ''),
             'explicitly clear restored prompt',
           );
           const armed = Date.now();
