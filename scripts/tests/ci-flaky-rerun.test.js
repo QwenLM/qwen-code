@@ -547,10 +547,24 @@ describe('ci flaky rerun patrol', () => {
     expect(created.title).toBe(
       'deflake: packages/core/src/utils/shell-ast-parser-lazy.test.ts › shellAstParser lazy runtime › loads web-tree-sitter on first use',
     );
+    // The autofix labels alone are not enough: without the triage labels the issue
+    // sits outside the label set every other deflake issue carries until triage's
+    // `opened` run adds them — 3.5 minutes after creation on #18696.
     expect(created.labels).toEqual([
+      'type/bug',
+      'scope/testing',
+      'priority/P3',
       'status/ready-for-agent',
       'autofix/approved',
     ]);
+    // Scope and category are per-issue — triage picks the right pair (web-shell,
+    // cli, core, ui, development), so the generic set must not pre-empt it.
+    for (const label of created.labels) {
+      expect(label.startsWith('scope/') && label !== 'scope/testing').toBe(
+        false,
+      );
+      expect(label.startsWith('category/')).toBe(false);
+    }
     expect(created.body).toContain(deflakeMarker(flaky()));
     expect(created.body).toContain('.qwen/skills/deflake/SKILL.md');
     expect(created.body).toContain('<details>');
