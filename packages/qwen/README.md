@@ -8,10 +8,12 @@ During the coexistence period the workspace is named `@qwen-code/qwen-code-next`
 
 ```bash
 npm run build
-node packages/qwen/dist/main.js
+QWEN_CONFIG_DIR=$(mktemp -d) node packages/qwen/dist/main.js
 ```
 
-On startup, `QwenSettingsService` automatically migrates 0.28 user-level `~/.qwen/settings.json` keys additively in place (preserving comments and legacy 0.28 keys so coexisting 0.28 hosts such as `qwen serve`, Web Shell and the VS Code extension keep working) and adapts project-level `.qwen/settings.json` files in memory without modifying tracked repository files. If you still want an isolated config directory, pass `QWEN_CONFIG_DIR=$(mktemp -d)`.
+Use a separate `QWEN_CONFIG_DIR` for now. Settings compatibility with the 0.28 format is not in place yet, so changing settings from the new TUI can write keys that `qwen serve`, Web Shell and the VS Code extension do not read.
+
+When pointing at an existing 0.28 config directory, `QwenSettingsService` automatically migrates supported 0.28 user-level `settings.json` keys additively in place (preserving comments and legacy keys) and adapts project-level `.qwen/settings.json` files in memory without modifying tracked repository files. Note that migration is one-way: existing Harness keys take precedence over legacy keys and later edits in one version do not sync back to the other.
 
 Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both this package and `packages/cli` declare the `qwen` bin.
 
