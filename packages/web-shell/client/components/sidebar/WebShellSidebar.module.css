@@ -575,6 +575,11 @@ button.livePendingSession:hover {
   .liveSessionSpinner {
     animation: none;
   }
+  /* The popover dot is a surface this status line adds; the row's own pulse
+     predates the guard and stays untouched here. */
+  .sessionDetailsStatusDot .sessionStatusDot {
+    animation: none;
+  }
 }
 
 .projectsHeader {
@@ -1252,6 +1257,17 @@ button.livePendingSession:hover {
   flex: 0 0 14px;
   color: var(--muted-foreground);
   stroke-width: 1.6;
+}
+
+/* The running/background status reuses the row's pulsing dot; the slot keeps
+   the 14px icon column so the text aligns with the other detail rows. */
+.sessionDetailsStatusDot {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .sessionDetailsRow span {
