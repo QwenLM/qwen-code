@@ -146,7 +146,9 @@ public class JdbcManagedWorkspaceRegistry
                 && (!WorkspaceToolProfiles.isExternalShell(profile) || !registered.ephemeral())
                 && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId())
                 && ("workspace".equals(registered.isolationClass())
-                        ? WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile) : ".".equals(binding.getCwdRelative()));
+                        ? WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+                                || WorkspaceToolProfiles.isPublicShell(profile)
+                        : ".".equals(binding.getCwdRelative()));
     }
 
     @Autowired(required = false)
@@ -425,8 +427,12 @@ public class JdbcManagedWorkspaceRegistry
                     && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
                             .equals(descriptorRef(row.configRef(), row.policyRef()))
                     && state != null && state.current()
-                    && (files || !"workspace".equals(state.isolationClass())
-                            && (extensions || shell && "EXTERNAL".equals(row.storageKind())))
+                    // managedExternal() already restricted rows to EXTERNAL/EPHEMERAL;
+                    // extensions (like files) support both session and workspace isolation,
+                    // while external foreground-Shell stays session-isolated EXTERNAL only.
+                    && (files || extensions
+                            || !"workspace".equals(state.isolationClass())
+                                    && shell && "EXTERNAL".equals(row.storageKind()))
                     && row.workspaceId().equals(state.tenantWorkspaceId())
                     && properties.getRuntimeBroker().getExternalProviderId().equals(state.providerId());
         }

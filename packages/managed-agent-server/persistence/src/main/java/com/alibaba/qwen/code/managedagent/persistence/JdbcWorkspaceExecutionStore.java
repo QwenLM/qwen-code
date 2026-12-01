@@ -242,12 +242,16 @@ public class JdbcWorkspaceExecutionStore
             claim(context, session);
             return;
         }
+        // Lifecycle recovery switches only the session admission fence from ACTIVE-only
+        // to the live cleanup lifecycle claim; JdbcExternalWorkspaceOwnership.claim still
+        // enforces ma_storage_owner FOR UPDATE, READY && !isDrainRequested(), and held().
+        boolean lifecycleRecovery = session.getSession().getScope().getLifecycleAuthority() != null;
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), true,
+                session.getSession().getHarnessSessionId(), !lifecycleRecovery,
                 (connection, owner, current) -> {
-                JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
-                return null;
-            });
+                    JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
+                    return null;
+                });
     }
 
     public boolean isHeld(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,

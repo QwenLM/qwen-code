@@ -244,5 +244,4 @@ final class WorkspaceAttachmentAuthorizer {
         }
         return actors.getFirst();
     }
-
 }

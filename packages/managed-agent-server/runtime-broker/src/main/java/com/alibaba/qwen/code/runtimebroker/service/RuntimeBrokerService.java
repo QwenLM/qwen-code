@@ -717,7 +717,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 } finally {
                     context.unlock();
                 }
-                return reclaimMount(context, record);
+                return reclaimMount(context, record, authority);
             });
         }
         // A Runtime Session this process does not hold yet admits new work
@@ -780,7 +780,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
             }
             selected.mountClaim(mountClaimId);
-            return reclaimMount(selected, saved);
+            return reclaimMount(selected, saved, authority);
         });
     }
 
@@ -790,8 +790,14 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     // holder-conditioned, so a mount still held is left as it is and one a
     // rival took answers the retryable busy refusal.
     private CompletionStage<RuntimeSessionRecord> reclaimMount(SessionContext context,
-            RuntimeSessionRecord record) {
-        return safeStage(() -> transport.reclaimMount(context.lease(), context.session()))
+            RuntimeSessionRecord record, RuntimeLifecycleAuthority authority) {
+        // Always derive lifecycle authority from the caller's admitted request (clearing any
+        // cached context authority when authority is null) so ordinary work never enters recovery.
+        RuntimeSession session = authority == null && context.session().getScope().getLifecycleAuthority() == null
+                ? context.session()
+                : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
+                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority));
+        return safeStage(() -> transport.reclaimMount(context.lease(), session))
                 .thenApply(ignored -> record);
     }
 
@@ -1780,7 +1786,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             } finally {
                 context.unlock();
             }
-            return reclaimMount(context, record);
+            return reclaimMount(context, record, session.getScope().getLifecycleAuthority());
         });
     }
 

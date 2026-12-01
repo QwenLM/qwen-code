@@ -775,4 +775,119 @@ class ExternalWorkspaceOwnershipTest {
                 .isEqualTo(RuntimeSessionRecord.State.RELEASED);
         assertThat(ownership.hasHolder(binding)).isFalse();
     }
+
+    @Test
+    void pinnedDefinitionExternalExtensionClaimAndLifecycleRecoveryReclaim() throws Exception {
+        String agentId = "agent_" + "c".repeat(32);
+        String digest = "d".repeat(64);
+        jdbc.update("UPDATE ma_session SET agent_id = ?, agent_revision = '1', agent_definition_digest = NULL,"
+                + " tool_profile = 'hosted-workspace-shell/1' WHERE session_id = 'harness'", agentId);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/remote/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var request = new RuntimeProvisionRequest(scope, "harness", ExternalWorkspaceProvisioner.KIND, "workspace");
+        var created = bindings.findOrCreate(request);
+        created = bindings.claimOperation(created.getBindingId(), "provisioner", Duration.ofMinutes(1));
+        ExternalRuntimeClient noNetwork = new ExternalRuntimeClient() {
+            @Override
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No allocation in ownership fixture"));
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No observation in ownership fixture"));
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
+                return CompletableFuture.failedFuture(new AssertionError("No reattach in ownership fixture"));
+            }
+        };
+        RuntimeBindingRecord extBinding;
+        try (var provider = new ExternalWorkspaceProvisioner(noNetwork, registrations, "provider",
+                Duration.ofSeconds(5), "/worker/extension-cache")) {
+            var handle = provider.ensureResource(request, created.getProvisionSeed(), null).toCompletableFuture().get();
+            var seed = created.getProvisionSeed();
+            var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:19220"),
+                    seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            extBinding = bindings.compareAndSet(created, created.withAttestation(lease, handle, Instant.now(), Instant.now()));
+        }
+        extBinding = bindings.releaseOperation(extBinding.getBindingId(), extBinding.getOperationOwner(),
+                extBinding.getOperationGeneration());
+        var extSession = sessions.findOrCreate(new RuntimeSessionRecord(new RuntimeSession("harness", "mcp-owner",
+                "bootstrap", scope), extBinding.getBindingId(), extBinding.getGeneration(),
+                RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        extSession = sessions.compareAndSet(extSession, extSession.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+
+        var missingDigestBinding = extBinding;
+        var missingDigestSession = extSession;
+        assertThatThrownBy(() -> ownership.claim(context, missingDigestSession, missingDigestBinding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        jdbc.update("UPDATE ma_session SET agent_definition_digest = ? WHERE session_id = 'harness'", digest);
+        ownership.claim(context, extSession, extBinding, bindings);
+        ownership.assertHeld(context, extSession, extBinding, bindings);
+
+        new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+                .executeWithoutResult(status -> jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+                    RuntimeAdmissionFences.beginHarnessLifecycle(connection, "tenant", "harness", "close-op");
+                    return null;
+                }));
+        long now = jdbc.queryForObject("SELECT " + com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime.SQL_NOW, Long.class);
+        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE session_id = 'harness'");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', claim_generation = 1, claim_lease_until = ?"
+                + " WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'", now + 60_000);
+        var authority = new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("close-op", 1);
+        var lifecycleSession = new RuntimeSessionRecord(
+                new RuntimeSession("harness", "mcp-owner", "bootstrap", scope.withLifecycleAuthority(authority)),
+                extSession.getBindingId(), extSession.getRuntimeGeneration(), extSession.getState(),
+                extSession.getVersion(), extSession.getLastActiveAt());
+        var wrongAuthoritySession = new RuntimeSessionRecord(
+                new RuntimeSession("harness", "mcp-owner", "bootstrap",
+                        scope.withLifecycleAuthority(new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("close-op", 2))),
+                extSession.getBindingId(), extSession.getRuntimeGeneration(), extSession.getState(),
+                extSession.getVersion(), extSession.getLastActiveAt());
+
+        assertThat(ownership.isHeld(context, lifecycleSession, extBinding, bindings)).isTrue();
+        // Hand back membership while keeping the READY binding, then reclaim with live lifecycle authority.
+        ownership.release(context, lifecycleSession, extBinding, bindings);
+        assertThat(ownership.isHeld(context, lifecycleSession, extBinding, bindings)).isFalse();
+        assertThatThrownBy(() -> ownership.claim(context, missingDigestSession, missingDigestBinding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+        assertThatThrownBy(() -> ownership.claim(context, wrongAuthoritySession, missingDigestBinding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("runtime_admission_closed"));
+        ownership.claim(context, lifecycleSession, extBinding, bindings);
+        assertThat(ownership.isHeld(context, lifecycleSession, extBinding, bindings)).isTrue();
+
+        // A RELEASING Runtime Session that still holds storage must pass isHeld() during close.
+        var releasingSession = bindings.beginSessionRelease(sessions, executions, extSession);
+        var releasingLifecycleSession = new RuntimeSessionRecord(
+                new RuntimeSession("harness", "mcp-owner", "bootstrap", scope.withLifecycleAuthority(authority)),
+                releasingSession.getBindingId(), releasingSession.getRuntimeGeneration(), releasingSession.getState(),
+                releasingSession.getVersion(), releasingSession.getLastActiveAt());
+        assertThat(releasingLifecycleSession.getState()).isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        assertThat(ownership.isHeld(context, releasingLifecycleSession, extBinding, bindings)).isTrue();
+        jdbc.update("UPDATE ma_runtime_session SET session_state = 'READY' WHERE runtime_session_id = 'mcp-owner'");
+
+        // A READY binding with drainRequested set must refuse lifecycle-recovery claim.
+        var drainRequestedBinding = bindings.claimOperation(extBinding.getBindingId(), "drainer", Duration.ofMinutes(1));
+        drainRequestedBinding = bindings.compareAndSet(drainRequestedBinding,
+                drainRequestedBinding.withDrainRequested(true, Instant.now()));
+        var drainRequested = drainRequestedBinding;
+        assertThat(drainRequested.getState()).isEqualTo(RuntimeBindingRecord.State.READY);
+        assertThatThrownBy(() -> ownership.claim(context, lifecycleSession, drainRequested, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        var drainingBinding = bindings.compareAndSet(drainRequestedBinding,
+                drainRequestedBinding.withState(RuntimeBindingRecord.State.DRAINING,
+                        drainRequestedBinding.getLease(), Instant.now()));
+        var draining = drainingBinding;
+        assertThatThrownBy(() -> ownership.claim(context, lifecycleSession, draining, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+    }
 }
