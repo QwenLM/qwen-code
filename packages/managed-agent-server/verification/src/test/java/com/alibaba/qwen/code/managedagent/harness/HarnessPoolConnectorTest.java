@@ -1288,6 +1288,39 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void pullOnlyLifecycleWaitsForAClaimAndItsCloseReachesOnlyALiveHolder() {
+        var placements = placementStore();
+        var operation = new OperationRecord("tenant", "session", "close", OperationKind.CLOSE, "request", "PENDING",
+                "ADMITTED", "LEASED", "ACTIVE", null, "worker", 7, 0, null, 1);
+        when(placements.get("tenant", "session"))
+                .thenReturn(new Placement("tenant", "session", "workspace", "gone", "boot", 2, "RELEASED"));
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        when(channelLeaf.closeSession("tenant", "session")).thenReturn(boot);
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pullOnly(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            assertThatThrownBy(() -> pool.settleLifecycle(operation)).isInstanceOf(HarnessClaimWait.class);
+            verify(placements).recordDemand("tenant", "session");
+            // A close opens nothing: without a live holder it asks no Harness and records no demand.
+            assertThat(pool.closeSession(operation)).isNull();
+            verify(placements).recordDemand(anyString(), anyString());
+
+            var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+            doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+            assertThat(pool.closeSession(operation)).isEqualTo(boot);
+            verify(placements).recordDemand(anyString(), anyString());
+            verify(channelLeaf, never()).settleLifecycle(any());
+            verify(placements, never()).takeoverForLifecycle(any(), any(), any(), any());
+            verify(placements, never()).assignForLifecycle(any(), any(), any());
+        }
+    }
+
+    @Test
     void aHoldersChannelSetsThePullOnlyContractWhereNoPollerArrived() {
         var placements = placementStore();
         var channelLeaf = leaf();

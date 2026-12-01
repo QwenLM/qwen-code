@@ -114,13 +114,13 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 ### 候选与认领
 
-- **候选。** 纯 Pull 模式下，候选查询还接受状态为 `CLOSING`、`ARCHIVING` 或 `DELETING` 的 Session，head 条件与 `ACTIVE` 的相同。这些候选只提供给声明 `first-placement/1` 的 holder-channel poller，且一律是 placement-only，因为生命周期权限由协调器自己的 load 携带。
-- **认领。** 对这类候选，`claim` 读取该 Session 当前未结束的生命周期操作，并带着它经 `lockEligible` 执行 takeover（没有 placement 的 Session 则执行 assignment）：先加租户的生命周期锁和工具发布锁，再锁 Session 行，再执行 `requireLifecycleClaim`。这正是 `takeoverForLifecycle` 执行的校验。若操作的 claim 已过期或已转移，认领以 `workspace_lifecycle_claim_fenced` 被拒绝，poll 把该错误码加入跳过列表。
+- **候选。** 纯 Pull 模式下，声明 `first-placement/1` 的 holder-channel poller 的候选查询还接受状态为 `CLOSING`、`ARCHIVING` 或 `DELETING` 的 Session，head 条件与 `ACTIVE` 的相同，前提是该类未结束的操作处于 leased 状态且其 claim 尚未过期。候选携带该操作的 claim：操作 ID、类型、claim generation、owner 和生命周期协议版本。这类候选，以及再次提供的这类预留，一律是 placement-only，因为生命周期权限由协调器自己的 load 携带。
+- **认领。** poll 用 `claimForLifecycle` 认领这类候选：它带着候选中的操作 claim，经 `lockEligible` 执行 takeover（没有 placement 的 Session 则执行 assignment）：先加租户的生命周期锁和工具发布锁，再锁 Session 行，再执行 `requireLifecycleClaim`。这正是 `takeoverForLifecycle` 执行的校验。若操作的 claim 在读取候选之后已过期或已转移，认领以 `workspace_lifecycle_claim_fenced` 被拒绝，poll 把该错误码加入跳过列表。
 - **加锁顺序。** 只对生命周期候选，poll 认领先加租户锁再锁 Session 行，与 `assignForLifecycle` 的顺序相同。
 
 ### 协调器
 
-`SessionLifecycleCoordinator` 把 `harness_placement_released` 加入它视为可自行消除的拒绝（`SELF_CLEARING_DAEMON_REFUSALS`）。该等待不消耗操作的重试预算；超过预算后，操作以该错误码发布为 `recovery_blocked`，等待容量的操作因此保持可见。
+`SessionLifecycleCoordinator` 已经把 `harness_placement_released` 视为池等待（`HarnessCoordinator.isPoolWait`），与此前生命周期 selection 返回的 503 `harness_pool_unavailable` 相同。该等待不消耗操作的重试预算；超过预算后，操作以该错误码发布为 `recovery_blocked`，等待容量的操作因此保持可见。协调器只改动标记：close 返回了应答的 boot 时，才记录 settle 已到达 Harness。
 
 ## 7. Side query
 
@@ -253,11 +253,12 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - `contracts/.../security/WriterCredentialPolicy.java`：两个按用途区分的 HMAC。
 - `control-plane/.../session/HarnessWorkPoll.java`：投递时恢复新增字段，向 `first-placement/1` poller 提供生命周期候选，以及跳过的错误码。
 - `control-plane/.../session/HarnessCoordinator.java`：认领截止时间。
-- `control-plane/.../session/SessionLifecycleCoordinator.java`：可自行消除的等待，以及只在 close 确有应答时设置标记。
+- `control-plane/.../session/SessionLifecycleCoordinator.java`：只在 close 确有应答时设置标记。
 - `control-plane/.../session/ManagedSideQueryService.java`：在执行器任务中、带 Session 准备 target。
 - `control-plane/.../session/ClientFilesRelayService.java`：派生的注册 token。
 - `persistence/.../ManagedSideQueryStore.java`：派生的 claim token。
-- `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与认领，以及 gauge 查询。
+- `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与 `claimForLifecycle`，以及 gauge 查询。
+- `contracts/.../harness/HarnessConnector.java` 和 `SdkHarnessBoundary.java`：`pullOnly()`，work poll 读取它来提供生命周期候选。
 - `control-plane/.../session/` 下新增一个 gauge binder。
 
 ### 部署
