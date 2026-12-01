@@ -217,13 +217,16 @@ const ESCALATION_RULES = [
   {
     reason: 'build-or-install-script',
     test: (p) =>
-      (/^scripts\//i.test(p) &&
-        !/^scripts\/tests\//i.test(p) &&
-        /\.(?:[cm]?[jt]sx?|py)$/i.test(p)) ||
-      (/^packages\/.+\/(?:scripts\/.*\.(?:[cm]?[jt]sx?|py)|(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py))$/i.test(
+      !/(?:^|\/)(?:__tests__|tests?|fixtures)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(
         p,
       ) &&
-        !/(?:^|\/)(?:__tests__\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(p)),
+      (/^(?:scripts|(?:packages|integrations)\/.+\/scripts)\/.*\.(?:[cm]?[jt]sx?|py)$/i.test(
+        p,
+      ) ||
+        /^(?:packages|integrations)\/(?:[^/]+|[^/]+\/[^/]+)\/(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py)$/i.test(
+          p,
+        ) ||
+        /(?:^|\/)(?:esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs)$/i.test(p)),
   },
   {
     reason: 'agent-control-config',

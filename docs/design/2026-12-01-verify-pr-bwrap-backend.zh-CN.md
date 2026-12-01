@@ -59,7 +59,7 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 - 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`。
 - 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）或任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`）均以 fail-closed 拒绝。
 - 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用；若 `envVars` 包含已知凭据环境变量（`CREDENTIAL_ENV`，含 `CI_BOT_PAT`、`QWEN_CODE_BOT_TOKEN`、`REVIEW_OPENAI_API_KEY`、`ACTIONS_RUNTIME_TOKEN`、`NPM_TOKEN`、`NODE_AUTH_TOKEN`、`DASHSCOPE_API_KEY`、`ANTHROPIC_API_KEY`）、`HOME`/`QWEN_HOME` 覆写或通用密钥命名变量（仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）则拒绝启动。
-- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；同时将 `scripts/`（不含 `scripts/tests/`）与 `packages/*/scripts/` 下的构建/安装脚本纳入 `build-or-install-script` 强制升级规则，直接路由至 `hardware-isolated`。
+- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；同时将 `scripts/`、`packages/**/scripts/` 与 `integrations/**/scripts/` 下的构建/安装脚本（`.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`/`.py`，排除 `__tests__`/`test`/`tests`/`fixtures` 及 `*.test.*`/`*.spec.*`）、`packages/` 与 `integrations/` 下 1–2 层包根的生命周期/构建脚本（`build`/`install`/`postinstall`/`preinstall`/`prepare`）以及 `esbuild*`/`build.mjs` 构建入口纳入 `build-or-install-script` 强制升级规则，直接路由至 `hardware-isolated`，同时避免误升级常规 `/src/` 源码或测试夹具。
 
 ### D3：通过 Seccomp 禁止嵌套 User Namespace
 
