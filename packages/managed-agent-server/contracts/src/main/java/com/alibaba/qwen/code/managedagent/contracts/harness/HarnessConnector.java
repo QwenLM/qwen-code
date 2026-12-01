@@ -78,6 +78,9 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
     }
 
+    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
 
