@@ -4401,12 +4401,15 @@ jobs:
 
           # Explicit env -i allowlist for PR-controlled install/build scripts
           # so leaked runner, Actions, or bot tokens never reach lifecycle hooks.
+          # Forward the step-level QWEN_SKIP_PREPARE knob (defaulting to 1 when
+          # invoked standalone without the step env) as the single source of truth.
           BUILD_ENV=(
             "HOME=/home/node"
             "USER=node"
             "PATH=$PATH"
             "LANG=${LANG:-C.UTF-8}"
             "CI=${CI:-true}"
+            "QWEN_SKIP_PREPARE=${QWEN_SKIP_PREPARE:-1}"
           )
           for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy COREPACK_HOME; do
             if [ -n "${!proxy_var:-}" ]; then
@@ -4436,7 +4439,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -i "${BUILD_ENV[@]}" QWEN_SKIP_PREPARE=1 \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -4453,7 +4456,7 @@ jobs:
               printf '\n%s\n' "pnpm install failed with exit code ${install_status} after ${install_attempt} attempts."
             else
               printf '\n%s\n' '$ npm run build'
-              runuser -u node -- env -i "${BUILD_ENV[@]}" QWEN_SKIP_PREPARE=1 \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 npm run build
               build_status=$?
               if [ "$build_status" -ne 0 ]; then

@@ -20,12 +20,11 @@
 #    GitHub clears `pull_requests` to `[]` on merge (observed on merged PR
 #    #18643 run 46254483868) and REDIRECTS it to another open PR sharing the
 #    head branch, so `pull_requests[].number == PR` alone misses the run.
-#    Runs created before `run-name` landed still match via that field, or via
-#    `head_repository.full_name == GITHUB_REPOSITORY && head_branch == PR_HEAD_BRANCH`
-#    when `pull_requests` is empty — but ONLY when the run carries no pin.
-#    `pull_requests` is computed from the PRs open at read time, so two PRs on
-#    one head branch each list both numbers; letting a pinned run match through
-#    the legacy arms would cancel the OTHER (still open) PR's round.
+#    Runs created before `run-name` landed have no attribution key that survives
+#    merge/close: `pull_requests` may contain multiple PRs sharing a head branch,
+#    or become empty and redirect to another still-open PR. They are therefore
+#    not cancellable safely and must finish naturally. Never substitute branch
+#    identity or an arbitrary `pull_requests[].number` for the exact run-name.
 # 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
 #    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
 #    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
@@ -57,7 +56,10 @@ jobs:
     name: 'Cancel in-flight verify runs'
     if: "github.repository == 'QwenLM/qwen-code'"
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 5
+    # Worst case per stuck/throttled run: up to 12x5s poll + 2x20s force-cancel
+    # throttle backoff (+ up to 2x20s plain-cancel throttle backoff) ≈ 100–140s.
+    # 20m covers a multi-run burst plus the finalize step's reads and PATCHes.
+    timeout-minutes: 20
     permissions:
       actions: 'write'
       issues: 'read'
@@ -66,35 +68,62 @@ jobs:
       - name: 'Cancel active verify runs for this PR'
         env:
           GH_TOKEN: '${{ github.token }}'
+          FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
           PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
-          PR_HEAD_BRANCH: '${{ github.event.pull_request.head.ref }}'
           PR_CLOSED_AT: '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}'
           VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
         run: |-
           set -euo pipefail
           if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
-            echo "::warning::Unexpected PR_NUMBER='${PR_NUMBER:-}'; refusing to cancel."
-            exit 0
+            echo "::error::Unexpected PR_NUMBER='${PR_NUMBER:-}'; refusing to cancel."
+            exit 1
+          fi
+          if [ -n "${FINALIZE_IDS:-}" ]; then
+            : > "$FINALIZE_IDS"
           fi
 
-          # Fail-closed live state check, with three distinct answers:
-          #   0 = confirmed closed, 1 = confirmed NOT closed, 2 = unreadable.
-          # A single 5xx / secondary rate limit must not be reported as "the PR
-          # was reopened", so the read is retried like the producer's, and an
-          # unreadable answer is annotated rather than passed off as a fact.
-          # No retry may let a cancel proceed without a confirmed `closed`.
-          check_pr_still_closed() {
-            local st attempt
+          # Bounded retry helper for one-shot close-event reads: a single 502 or
+          # secondary rate limit must not drop a source or skip an active run.
+          read_with_retry() {
+            local out='' err='' attempt sleep_for
+            err="$(mktemp)"
             for attempt in 1 2 3; do
-              st="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
-              if [ -n "$st" ]; then
-                [ "$st" = "closed" ] && return 0
-                return 1
+              if out="$(gh api "$@" 2>"$err")"; then
+                printf '%s' "$out"
+                rm -f "$err"
+                return 0
               fi
-              [ "$attempt" -lt 3 ] && sleep 2
+              if [ "$attempt" -lt 3 ]; then
+                sleep_for=2
+                if grep -qiE 'secondary rate limit|rate limit|HTTP 429' "$err"; then
+                  sleep_for=20
+                fi
+                sleep "$sleep_for"
+              fi
             done
-            return 2
+            if [ -s "$err" ]; then
+              head -n 1 "$err" >&2
+            fi
+            rm -f "$err"
+            return 1
+          }
+
+          # Fail-closed live state check, with three distinct answers:
+          #   0 = confirmed closed, 1 = confirmed open, 2 = unreadable.
+          # Never use `|| true` on `gh api`: real non-2xx responses write their
+          # JSON/HTML error body to stdout, which would otherwise look non-empty
+          # and misclassify a rate limit or 5xx as a reopened PR (false green).
+          check_pr_still_closed() {
+            local st=''
+            if ! st="$(read_with_retry "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state')"; then
+              return 2
+            fi
+            case "$st" in
+              closed) return 0 ;;
+              open) return 1 ;;
+              *) return 2 ;;
+            esac
           }
           pr_state_rc=0
           check_pr_still_closed || pr_state_rc=$?
@@ -102,6 +131,7 @@ jobs:
             if [ "$pr_state_rc" -eq 2 ]; then
               echo "::warning::Could not confirm PR #${PR_NUMBER} state; refusing to cancel."
               echo "Could not confirm PR #${PR_NUMBER} state after retries; no runs cancelled." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             else
               echo "PR #${PR_NUMBER} is no longer closed; skipping cancellation." >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -130,50 +160,31 @@ jobs:
           # display_title, so a prefix-only match would let a crafted subject
           # ("Qwen Triage — PR/Issue #42 run-name: …") impersonate a pin, and
           # `#42` would also match `#423`.
-          # Legacy fallback, ONLY for runs with no pin: `pull_requests[].number
-          # == PR`, or empty `pull_requests` matching same-repo `head_branch`.
-          # A pinned run must never be reachable through those arms — GitHub
-          # builds `pull_requests` from the PRs OPEN AT READ TIME whose head
-          # matches, so two same-repo PRs on one head branch (a backport to a
-          # release branch is the ordinary case) each list both numbers, and
-          # closing B would otherwise cancel A's in-flight round.
-          # "Pinned" means the WHOLE title is the run-name shape and nothing
-          # else: a pre-run-name run whose commit subject merely STARTS with
-          # that prefix is still a legacy run, and treating it as pinned would
-          # both mis-attribute it and drop the closing PR's own legacy run.
+          # There is deliberately NO legacy fallback. `pull_requests` is
+          # computed from the PRs OPEN AT READ TIME whose head matches: two
+          # same-repo PRs on one head branch each list both numbers, and it can
+          # become empty after close. Neither it nor a shared head_branch proves
+          # run ownership; both would let closing B cancel A's in-flight round.
+          # A pre-run-name run therefore finishes naturally rather than risking
+          # an irreversible cancel of another PR's verification.
           if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
             source1_read_ok=true
             for status in in_progress queued waiting pending; do
-              if ! page_ids="$(
-                gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
-                  --paginate \
-                  | jq -sr \
-                    --argjson pr "$PR_NUMBER" \
-                    --arg repo "$GITHUB_REPOSITORY" \
-                    --arg branch "${PR_HEAD_BRANCH:-}" \
-                    --arg closed_at "${PR_CLOSED_AT:-}" \
-                    '[.[].workflow_runs[]?
-                      | select(.event == "pull_request_target")
-                      | select(
-                          ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
-                          or (
-                            ((.display_title // "") | test("^Qwen Triage — PR/Issue #[0-9]+$") | not)
-                            and (
-                              any(.pull_requests[]?; .number == $pr)
-                              or (
-                                ((.pull_requests // []) | length == 0)
-                                and ($branch != "")
-                                and .head_repository.full_name == $repo
-                                and .head_branch == $branch
-                              )
-                            )
-                          )
-                        )
-                      | select($closed_at == "" or ((.created_at // "") <= $closed_at))
-                      | .id]
-                    | unique | .[]' \
-                  2>/dev/null
+              if raw_runs="$(
+                read_with_retry "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
+                  --paginate
+              )" && page_ids="$(
+                jq -sr --argjson pr "$PR_NUMBER" --arg closed_at "${PR_CLOSED_AT:-}" \
+                  '[.[].workflow_runs[]?
+                    | select(.event == "pull_request_target")
+                    | select((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
+                    | select($closed_at == "" or ((.created_at // "") <= $closed_at))
+                    | .id]
+                  | unique | .[]' \
+                  <<< "$raw_runs" 2>/dev/null
               )"; then
+                :
+              else
                 echo "::warning::Could not list ${status} qwen-triage runs; Source 1 may be incomplete."
                 echo "Warning: failed to list ${status} qwen-triage runs." >> "$GITHUB_STEP_SUMMARY"
                 source1_read_ok=false
@@ -194,23 +205,40 @@ jobs:
           # on both same-repo and fork PRs without risking cross-PR cancels).
           # Only trust the header block of comments authored by VERIFY_BOT_LOGIN
           # so third-party comments cannot forge another PR's run ID.
+          other_running_authors=''
           if [ -n "${VERIFY_BOT_LOGIN:-}" ]; then
-            if comment_ids="$(
-              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            if raw_comments="$(
+              read_with_retry "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
                 --method GET \
                 --paginate \
-                -F per_page=100 \
-                | jq -sr --arg bot "$VERIFY_BOT_LOGIN" \
-                  'def header: split("\n\n")[0] | split("\n");
-                   [.[][] | select(((.body // "") | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
-                      | (.body | header) as $h
-                      | select(any($h[]; . == "<!-- qwen-triage:verify-state=running -->"))
-                      | $h[]
-                      | capture("^<!-- qwen-triage:verify-run=(?<id>[0-9]+) -->$").id]
-                   | unique | .[]' \
-                2>/dev/null
+                -F per_page=100
+            )" && comment_ids="$(
+              jq -sr --arg bot "$VERIFY_BOT_LOGIN" \
+                'def header: gsub("\r\n"; "\n") | split("\n\n")[0] | split("\n");
+                 [.[][] | select(((.body // "") | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
+                    | (.body | header) as $h
+                    | select(any($h[]; . == "<!-- qwen-triage:verify-state=running -->"))
+                    | $h[]
+                    | capture("^<!-- qwen-triage:verify-run=(?<id>[0-9]+) -->$").id]
+                 | unique | .[]' \
+                <<< "$raw_comments" 2>/dev/null
             )"; then
               source2_read_ok=true
+              if [ -z "$comment_ids" ]; then
+                other_running_authors="$(
+                  jq -sr --arg bot "$VERIFY_BOT_LOGIN" \
+                    'def header: gsub("\r\n"; "\n") | split("\n\n")[0] | split("\n");
+                     [.[][] | select(((.body // "") | startswith("<!-- qwen-triage:verify -->")) and (.user.login // "") != $bot)
+                        | (.body | header) as $h
+                        | select(any($h[]; . == "<!-- qwen-triage:verify-state=running -->"))
+                        | .user.login // "unknown"]
+                     | unique | join(", ")' \
+                    <<< "$raw_comments" 2>/dev/null || true
+                )"
+                if [ -n "$other_running_authors" ]; then
+                  echo "::notice::Found verify-state=running marker(s) authored by [${other_running_authors}], not VERIFY_BOT_LOGIN='${VERIFY_BOT_LOGIN}'; ignored as non-matching (check REVIEW_BOT_LOGIN if the bot identity changed)."
+                fi
+              fi
             else
               echo "::warning::Could not list comments for PR #${PR_NUMBER}; Source 2 may be incomplete."
               echo "Warning: failed to list comments for PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
@@ -227,9 +255,14 @@ jobs:
 
           if [ "${#candidate_ids[@]}" -eq 0 ]; then
             if [ "$source1_read_ok" = true ] && [ "$source2_read_ok" = true ]; then
-              echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$other_running_authors" ]; then
+                echo "No runs cancelled for closed PR #${PR_NUMBER}; verify-state=running marker(s) from other author(s) (${other_running_authors}) did not match VERIFY_BOT_LOGIN='${VERIFY_BOT_LOGIN}'." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+              fi
             else
               echo "No candidates cancelled for closed PR #${PR_NUMBER} (lookup incomplete; see warnings above)." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             fi
             exit 0
           fi
@@ -240,22 +273,32 @@ jobs:
           for rid in "${candidate_ids[@]}"; do
             # Defence in depth: confirm the run belongs to qwen-triage.yml, is
             # not already completed, and predates this close event.
-            if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
+            if ! run_json="$(read_with_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}")"; then
               echo "::warning::Could not inspect run ${rid}; skipping cancel."
-              skipped=$((skipped + 1))
+              failed=$((failed + 1))
               continue
             fi
             if ! jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
               '.path == ".github/workflows/qwen-triage.yml" and .status != "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
               <<< "$run_json" >/dev/null 2>&1; then
+              # A round that already terminated by OTHER means (hand cancel,
+              # dead runner, an earlier sweep that died) orphaned its receipt
+              # too — but ONLY a completed run may be finalized. A receipt
+              # still saying `running` on a live round is Source 2's only
+              # attribution key, so rewriting it would blind the next close.
+              if jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
+                '.path == ".github/workflows/qwen-triage.yml" and .status == "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
+                <<< "$run_json" >/dev/null 2>&1; then
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+              fi
               skipped=$((skipped + 1))
               continue
             fi
             # Only cancel runs that actually have an unfinished `verify` job;
             # never interrupt a run whose verify job was skipped or already done.
-            if ! jobs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=30" --paginate 2>/dev/null)"; then
+            if ! jobs_json="$(read_with_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=30" --paginate)"; then
               echo "::warning::Could not inspect jobs for run ${rid}; skipping cancel."
-              skipped=$((skipped + 1))
+              failed=$((failed + 1))
               continue
             fi
             if ! jq -se '[.[].jobs[]? | select(.name == "verify" and .status != "completed")] | length > 0' <<< "$jobs_json" >/dev/null 2>&1; then
@@ -273,32 +316,154 @@ jobs:
             fi
             if [ "$loop_rc" -eq 2 ]; then
               echo "::warning::Could not confirm PR #${PR_NUMBER} state before cancelling run ${rid}; skipping it."
-              skipped=$((skipped + 1))
+              failed=$((failed + 1))
               continue
             fi
             err_file="$(mktemp)"
-            # The cancel is the one action this workflow exists to perform, and
-            # `closed` fires once — a single transient 500 would leak the round
-            # for good. Retry bounded (job timeout is 5 min); 409 stays terminal.
+            # Closed fires once. 409 may mean "not queued yet", and a 500 or 403
+            # secondary limit is not proof that a cancel was not committed.
             cancel_outcome='failed'
             for attempt in 1 2 3; do
               if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
                 cancel_outcome='cancelled'
                 break
               fi
-              if grep -q '409' "$err_file"; then
+              if grep -qE 'HTTP 409' "$err_file"; then
                 cancel_outcome='gone'
                 break
               fi
+              if grep -qiE 'secondary rate limit|rate limit|HTTP 429' "$err_file"; then
+                [ "$attempt" -lt 3 ] && sleep 20 && continue
+              fi
               [ "$attempt" -lt 3 ] && sleep 2
             done
+            if [ "$cancel_outcome" = 'failed' ]; then
+              echo "::notice::Plain cancel failed for run ${rid} after retries; checking whether it landed and preparing force-cancel if still live."
+            fi
+            # Neither an accepted POST nor its error is termination evidence.
+            # Poll EVERY attempted cancel, including 409, throttles and 5xx:
+            # read-back may show a committed cancel. If still live, force-cancel
+            # is the bounded last resort. Measured on PR #18699: plain cancel
+            # accepted at 06:30:54Z, run still in_progress 2.5 min later;
+            # force-cancel landed within 45 s.
+            {
+              # An unreadable status is a retry, never a verdict.
+              force_ok=true
+              force_error_kind='none'
+              force_throttle_attempts=0
+              saw_readable=false
+              ever_readable=false
+              st=''
+              for probe in $(seq 1 12); do
+                sleep 5
+                st=''
+                if raw_st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null)"; then
+                  [[ "$raw_st" =~ ^[a-z_]+$ ]] && st="$raw_st"
+                fi
+                saw_readable=false
+                [ -n "$st" ] && saw_readable=true && ever_readable=true
+                [ "$st" = 'completed' ] && break
+                if [ "$probe" = 1 ]; then
+                  echo "Run ${rid} not confirmed completed after the cancel request (${cancel_outcome}); escalating to force-cancel."
+                  # Same transient class the plain cancel retries for: one
+                  # 502 here must not abandon the fallback of last resort.
+                  # Primary 403 is a terminal refusal; 409 means the run may
+                  # already be finished (read-back decides); throttled 403/429
+                  # and 5xx are retried, and the poll continues so a late
+                  # landing still counts.
+                  for fattempt in 1 2 3; do
+                    if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
+                      break
+                    fi
+                    # Remember the LAST observed failure, not a sticky flag:
+                    # throttle -> hard 403 is a refusal, not an all-throttle claim.
+                    force_error_kind='generic'
+                    # 409 means the run may have finished — read-back decides.
+                    if grep -qE 'HTTP 409' "$err_file"; then
+                      break
+                    fi
+                    if grep -qiE 'secondary rate limit|rate limit|HTTP 429' "$err_file"; then
+                      force_error_kind='throttled'
+                      force_throttle_attempts=$((force_throttle_attempts + 1))
+                      [ "$fattempt" -lt 3 ] && sleep 20 && continue
+                    elif grep -qE 'HTTP 403' "$err_file"; then
+                      force_ok=false
+                      force_error_kind='refused'
+                      echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
+                      echo "force-cancel refused for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                      break
+                    fi
+                    if [ "$fattempt" = 3 ]; then
+                      force_ok=false
+                      if [ "$force_error_kind" = 'throttled' ]; then
+                        echo "::warning::force-cancel was THROTTLED for run ${rid} after retries: $(head -n 1 "$err_file")"
+                        if [ "$force_throttle_attempts" -eq 3 ]; then
+                          echo "Run ${rid}: force-cancel throttled on every attempt (secondary rate limit)." >> "$GITHUB_STEP_SUMMARY"
+                        else
+                          echo "Run ${rid}: force-cancel was still throttled on the final attempt." >> "$GITHUB_STEP_SUMMARY"
+                        fi
+                      else
+                        echo "::warning::force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")"
+                        echo "force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                      fi
+                    fi
+                    [ "$fattempt" -lt 3 ] && sleep 2
+                  done
+
+                fi
+              done
+              # The read-back outranks the escalation's outcome: a confirmed
+              # `completed` means the round ended, whether or not force-cancel
+              # was accepted.
+              if [ "$st" = 'completed' ]; then
+                cancel_outcome='cancelled'
+              elif [ "$force_ok" != true ] && [ "$force_error_kind" = 'throttled' ]; then
+                cancel_outcome='throttled'
+              elif [ "$force_ok" != true ] && [ "$force_error_kind" = 'refused' ]; then
+                cancel_outcome='refused'
+              elif [ "$force_ok" != true ] && [ "$force_error_kind" = 'generic' ]; then
+                cancel_outcome='force_failed'
+              elif [ "$ever_readable" != true ]; then
+                # No read ever succeeded: say that, not a termination verdict.
+                cancel_outcome='unreadable'
+              elif [ "$saw_readable" != true ]; then
+                # Earlier reads succeeded but the last one is unreadable.
+                cancel_outcome='late_unreadable'
+              else
+                cancel_outcome='stuck'
+              fi
+            }
             case "$cancel_outcome" in
               cancelled)
                 echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
                 cancelled=$((cancelled + 1))
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
                 ;;
-              gone)
-                echo "Run ${rid} already finished or cancelled (HTTP 409)."
+              stuck)
+                echo "::warning::Run ${rid} has not completed after the bounded cancel/force-cancel poll; it may keep running."
+                echo "Run ${rid} did not terminate after force-cancel; still not completed." >> "$GITHUB_STEP_SUMMARY"
+                # Still hand the id to finalize: if the cancel lands after the
+                # poll window, finalize's own `run_now == completed` check will
+                # close the receipt instead of stranding it; a genuinely live
+                # run is still left untouched by that same guard.
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+                failed=$((failed + 1))
+                ;;
+              refused|throttled|force_failed)
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+                failed=$((failed + 1))
+                ;;
+              unreadable)
+                echo "::warning::Could not confirm whether run ${rid} terminated; no readable status before the poll deadline."
+                echo "Run ${rid}: status unreadable throughout the poll; termination unconfirmed." >> "$GITHUB_STEP_SUMMARY"
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+                failed=$((failed + 1))
+                ;;
+              late_unreadable)
+                echo "::warning::Run ${rid} was readable earlier in the poll, but its final status could not be read; termination unconfirmed."
+                echo "Run ${rid}: final status unreadable after earlier readable polls; termination unconfirmed." >> "$GITHUB_STEP_SUMMARY"
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+                failed=$((failed + 1))
                 ;;
               *)
                 echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
@@ -310,3 +475,200 @@ jobs:
           done
 
           echo "PR #${PR_NUMBER} closed: cancelled ${cancelled} active verify run(s) (checked ${#candidate_ids[@]}, skipped ${skipped}, failed ${failed})." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -gt 0 ] || [ "$source1_read_ok" != true ] || [ "$source2_read_ok" != true ]; then
+            echo "::error::The closed-PR sweep was incomplete; see warnings above. Live receipts were left untouched."
+            exit 1
+          fi
+
+      # Separate step, separate identity: the receipt is authored by the
+      # review bot (Resolve PR posts it with CI_BOT_PAT), and GitHub refuses
+      # an edit of another identity's comment. The sweep above runs on
+      # github.token, so finalizing there would 403 on every receipt.
+      - name: 'Finalize running receipts for closed PR'
+        if: 'always()'
+        env:
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+          VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
+          FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
+          RUN_URL_BASE: '${{ github.server_url }}/${{ github.repository }}/actions/runs'
+        run: |-
+          set -euo pipefail
+          [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || exit 1
+          [ -s "${FINALIZE_IDS:-/nonexistent}" ] || exit 0
+          if [ -z "${VERIFY_BOT_LOGIN:-}" ] || [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Recorded terminated runs exist but the receipt publisher identity is unavailable."
+            echo "Receipt finalization requires CI_BOT_PAT and the producer bot login." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # Fail closed after bounded retries; give GitHub's rate-limit window
+          # a real wait rather than two 2-second sleeps. The final word is never
+          # taken from a retry error on an irreversible write.
+          read_with_retry() {
+            local out='' err='' attempt sleep_for
+            err="$(mktemp)"
+            for attempt in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                printf '%s' "$out"
+                rm -f "$err"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep_for=2
+                if grep -qiE 'secondary rate limit|rate limit|HTTP 429' "$err"; then
+                  sleep_for=20
+                fi
+                sleep "$sleep_for"
+              fi
+            done
+            if [ -s "$err" ]; then
+              head -n 1 "$err" >&2
+            fi
+            rm -f "$err"
+            return 1
+          }
+          # A completed run is handed off before the sweep's reopen break can
+          # run. Re-read the PR here so we never write "closed" onto an open PR.
+          if ! final_pr_state="$(read_with_retry "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state')"; then
+            echo "::warning::Could not confirm PR state before finalizing receipts."
+            echo "Could not confirm PR state; no receipts finalized." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          case "$final_pr_state" in
+            closed) ;;
+            open)
+              echo "PR #${PR_NUMBER} is open, not closed; skipping receipt finalization." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+            *)
+              echo "::warning::Unexpected PR state '${final_pr_state}' before finalizing receipts; refusing to write."
+              echo "Could not confirm PR state; no receipts finalized." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+              ;;
+          esac
+          # ONE listing for the whole sweep, not one per cancelled run.
+          if ! comments_json="$(
+            read_with_retry "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              --method GET --paginate -F per_page=100
+          )"; then
+            echo "::warning::Could not list comments to finalize running receipts."
+            echo "Could not list comments; running receipts were not finalized." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          finalized=0
+          no_match=0
+          total=0
+          finalize_failed=0
+          while IFS= read -r rid; do
+            [[ "$rid" =~ ^[0-9]+$ ]] || continue
+            total=$((total + 1))
+            # Same header grammar as the producer and Source 2: markers only
+            # count before the first blank line, and only on a bot-owned body.
+            cids="$(
+              jq -rs --arg bot "$VERIFY_BOT_LOGIN" \
+                --arg m '<!-- qwen-triage:verify -->' \
+                --arg s '<!-- qwen-triage:verify-state=running -->' \
+                --arg run "<!-- qwen-triage:verify-run=${rid} -->" \
+                '[.[][] | select(((.body // "") | startswith($m)) and .user.login == $bot)
+                  | select((.body // "") | gsub("\r\n"; "\n") | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
+                  | .id] | .[]' <<< "$comments_json"
+            )"
+            if [ -z "$cids" ]; then
+              # A round still queued at close has no receipt yet, and a round
+              # already finalized by the publisher no longer carries the running
+              # marker. Both are normal, so aggregate instead of warning per run.
+              no_match=$((no_match + 1))
+              continue
+            fi
+            while IFS= read -r cid; do
+            [[ "$cid" =~ ^[0-9]+$ ]] || continue
+            # The listing is a snapshot. If the publisher turned this receipt
+            # into a real report in between, re-reading it here shows the
+            # running marker gone and we leave the report alone.
+            if ! live="$(read_with_retry "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body')"; then
+              echo "::warning::Could not re-read receipt ${cid} for run ${rid}; leaving it untouched."
+              echo "Could not re-read receipt ${cid} (run ${rid}); not finalized." >> "$GITHUB_STEP_SUMMARY"
+              finalize_failed=$((finalize_failed + 1))
+              continue
+            fi
+            live_header="$(printf '%s\n' "$live" | tr -d '\r' | sed -n '1,/^$/p')"
+            if ! grep -Fqx '<!-- qwen-triage:verify -->' <<< "$live_header" \
+              || ! grep -Fqx '<!-- qwen-triage:verify-state=running -->' <<< "$live_header" \
+              || ! grep -Fqx "<!-- qwen-triage:verify-run=${rid} -->" <<< "$live_header"; then
+              continue
+            fi
+            # The earlier completed read can be stale because a re-run keeps
+            # the same run id, and late-landing cancels are also handed off
+            # here. Re-check termination right before the irreversible write:
+            # only a confirmed `completed` run may lose its running receipt.
+            if ! run_now="$(read_with_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status')"; then
+              echo "::warning::Could not re-confirm run ${rid} termination before finalizing receipt ${cid}; leaving it untouched."
+              echo "Could not re-confirm run ${rid} termination; receipt ${cid} not finalized." >> "$GITHUB_STEP_SUMMARY"
+              finalize_failed=$((finalize_failed + 1))
+              continue
+            fi
+            if [ "$run_now" != 'completed' ]; then
+              echo "::warning::Run ${rid} is ${run_now}, not completed; leaving its active receipt ${cid} untouched."
+              echo "Run ${rid} is ${run_now}, not completed; receipt ${cid} was not finalized." >> "$GITHUB_STEP_SUMMARY"
+              finalize_failed=$((finalize_failed + 1))
+              continue
+            fi
+            if ! pr_now="$(read_with_retry "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state')"; then
+              echo "::warning::Could not re-confirm PR state before finalizing receipt ${cid}; skipping it."
+              echo "Could not re-confirm PR state for receipt ${cid}; not finalized." >> "$GITHUB_STEP_SUMMARY"
+              finalize_failed=$((finalize_failed + 1))
+              continue
+            fi
+            case "$pr_now" in
+              closed) ;;
+              open)
+                echo "PR #${PR_NUMBER} reopened (open) during receipt finalization; stopping."
+                echo "PR #${PR_NUMBER} reopened during finalization; no more receipts rewritten." >> "$GITHUB_STEP_SUMMARY"
+                break 2
+                ;;
+              *)
+                echo "::warning::Unexpected PR state '${pr_now}' before finalizing receipt ${cid}; skipping it."
+                echo "Could not re-confirm PR state for receipt ${cid}; not finalized." >> "$GITHUB_STEP_SUMMARY"
+                finalize_failed=$((finalize_failed + 1))
+                continue
+                ;;
+            esac
+            body_file="$(mktemp)"
+            {
+              printf '%s\n' '<!-- qwen-triage:verify -->'
+              printf '%s\n' "<!-- qwen-triage:verify-run=${rid} -->"
+              printf '\n'
+              printf '**Sandboxed verification: ⚠️ incomplete — round ended** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
+              printf 'The PR is closed and this round is no longer running. See the workflow run for the outcome and per-round logs.\n\n'
+              printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 本轮已结束</summary>\n\n'
+              printf 'PR 已关闭，本轮已不再运行。本轮结果与日志请见工作流运行。\n\n'
+              printf '</details>\n\n'
+              printf '%s\n' '— _Qwen Code · sandboxed verification_'
+            } > "$body_file"
+            patch_ok=false
+            if read_with_retry --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
+              -F body=@"$body_file" >/dev/null; then
+              patch_ok=true
+            fi
+            if [ "$patch_ok" = true ]; then
+              echo "Finalized running receipt ${cid} for run ${rid}."
+              finalized=$((finalized + 1))
+            else
+              echo "::warning::Could not finalize running receipt ${cid} for run ${rid}."
+              echo "Could not finalize running receipt ${cid} (run ${rid})." >> "$GITHUB_STEP_SUMMARY"
+              finalize_failed=$((finalize_failed + 1))
+            fi
+            rm -f "$body_file"
+            done <<< "$cids"
+          done < "$FINALIZE_IDS"
+          if [ "$finalized" -gt 0 ]; then
+            echo "Finalized ${finalized} running receipt(s) for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$no_match" -gt 0 ]; then
+            echo "::notice::No running receipt found for ${no_match} of ${total} recorded run(s) (normal when a round never reached Resolve PR or was already finalized by the publisher)."
+            echo "No running receipt found for ${no_match}/${total} recorded run(s) (normal when a round never started or was already finalized)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$finalize_failed" -gt 0 ]; then
+            echo "::error::Receipt finalization was incomplete for ${finalize_failed} receipt(s); live or unreadable rounds were left untouched."
+            exit 1
+          fi

@@ -594,6 +594,11 @@ import {
 } from '../ui/commands/contextCommand.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
+import {
+  formatCommandHook,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
   executeGeneration,
@@ -1687,6 +1692,9 @@ type QwenMcpServerConfig = {
 type QwenHookConfig = {
   type: 'command' | 'http';
   command?: string;
+  /** The settings read returns null for invalid configured args. */
+  args?: string[] | null;
+  invalidReason?: string;
   url?: string;
   headers?: Record<string, string>;
   allowedEnvVars?: string[];
@@ -2728,7 +2736,10 @@ function isHookEvent(value: unknown): value is QwenHookEvent {
   );
 }
 
-function normalizeHookConfig(value: unknown): QwenHookConfig {
+function normalizeHookConfig(
+  value: unknown,
+  configured?: Record<string, unknown>,
+): QwenHookConfig {
   const input = toRecord(value);
   const type = input['type'];
   if (type !== 'command' && type !== 'http') {
@@ -2740,13 +2751,37 @@ function normalizeHookConfig(value: unknown): QwenHookConfig {
   const config: QwenHookConfig = { type };
   if (type === 'command') {
     const command = input['command'];
-    if (typeof command !== 'string' || !command.trim()) {
+    const args = input['args'];
+    if (!isNonBlankHookCommand(command)) {
       throw RequestError.invalidParams(
         undefined,
         'Command hooks require a command',
       );
     }
-    config.command = command.trim();
+    if (args === undefined) {
+      config.command = command.trim();
+    } else {
+      const configuredCommand = configured?.['command'];
+      config.command =
+        typeof configuredCommand === 'string' ? configuredCommand : command;
+      if (!isCommandHookArgs(args)) {
+        const reason = 'Command hook args must be a list of strings';
+        if (configured === undefined) {
+          throw RequestError.invalidParams(undefined, reason);
+        }
+        // Keep the handler visible and prevent an unchanged echo from
+        // turning it into a shell hook.
+        config.args = null;
+        config.invalidReason = reason;
+      } else {
+        const configuredArgs = configured
+          ? (configured['args'] ?? input['argsForDisplay'])
+          : undefined;
+        config.args = [
+          ...(isCommandHookArgs(configuredArgs) ? configuredArgs : args),
+        ];
+      }
+    }
     config.env = normalizeStringRecord(input['env']);
     if (typeof input['async'] === 'boolean') config.async = input['async'];
     const shell = input['shell'];
@@ -2772,7 +2807,10 @@ function normalizeHookConfig(value: unknown): QwenHookConfig {
   return config;
 }
 
-function normalizeHookDefinition(value: unknown): QwenHookDefinition {
+function normalizeHookDefinition(
+  value: unknown,
+  configuredValue?: unknown,
+): QwenHookDefinition {
   const input = toRecord(value);
   const hooks = input['hooks'];
   if (!Array.isArray(hooks) || hooks.length === 0) {
@@ -2781,8 +2819,20 @@ function normalizeHookDefinition(value: unknown): QwenHookDefinition {
       'Hook definition requires at least one hook',
     );
   }
+  const configuredHooks = toRecord(configuredValue)['hooks'];
   const definition: QwenHookDefinition = {
-    hooks: hooks.map(normalizeHookConfig),
+    hooks: hooks.map((hook, index) =>
+      normalizeHookConfig(
+        hook,
+        configuredValue === undefined
+          ? undefined
+          : toRecord(
+              Array.isArray(configuredHooks)
+                ? configuredHooks[index]
+                : undefined,
+            ),
+      ),
+    ),
   };
   if (typeof input['matcher'] === 'string') {
     definition.matcher = input['matcher'];
@@ -2797,6 +2847,7 @@ function readHooks(
   source: Record<string, unknown>,
   scope: QwenSettingsScope | 'extension',
   extensionName?: string,
+  configuredHooks?: unknown,
 ): Array<{
   event: QwenHookEvent;
   scope: QwenSettingsScope | 'extension';
@@ -2805,6 +2856,7 @@ function readHooks(
   extensionName?: string;
 }> {
   const hooksRoot = toRecord(source['hooks']);
+  const configuredRoot = toRecord(configuredHooks);
   const entries: Array<{
     event: QwenHookEvent;
     scope: QwenSettingsScope | 'extension';
@@ -2814,6 +2866,7 @@ function readHooks(
   }> = [];
   for (const event of QWEN_HOOK_EVENTS) {
     const eventHooks = hooksRoot[event];
+    const configuredEventHooks = configuredRoot[event];
     if (!Array.isArray(eventHooks)) continue;
     eventHooks.forEach((hookValue, index) => {
       try {
@@ -2821,7 +2874,14 @@ function readHooks(
           event,
           scope,
           index,
-          hook: redactHookSecrets(normalizeHookDefinition(hookValue)),
+          hook: redactHookSecrets(
+            normalizeHookDefinition(
+              hookValue,
+              (Array.isArray(configuredEventHooks)
+                ? configuredEventHooks[index]
+                : undefined) ?? null,
+            ),
+          ),
           extensionName,
         });
       } catch (error) {
@@ -8125,9 +8185,21 @@ class QwenAgent implements Agent {
         mergedMcpByName.set(entry.name, entry);
       }
     }
+    const userHooks = readHooks(
+      userSettings,
+      'user',
+      undefined,
+      settings.user.originalSettings?.hooks,
+    );
+    const workspaceHooks = readHooks(
+      workspaceSettings,
+      'workspace',
+      undefined,
+      settings.workspace.originalSettings?.hooks,
+    );
     const mergedHooks = [
-      ...readHooks(userSettings, 'user'),
-      ...(settings.isTrusted ? readHooks(workspaceSettings, 'workspace') : []),
+      ...userHooks,
+      ...(settings.isTrusted ? workspaceHooks : []),
     ];
 
     return {
@@ -8135,13 +8207,13 @@ class QwenAgent implements Agent {
         path: settings.user.path,
         values: readCoreSettingValues(userSettings),
         mcpServers: readMcpServers(userSettings, 'user'),
-        hooks: readHooks(userSettings, 'user'),
+        hooks: userHooks,
       },
       workspace: {
         path: settings.workspace.path,
         values: readCoreSettingValues(workspaceSettings),
         mcpServers: readMcpServers(workspaceSettings, 'workspace'),
-        hooks: readHooks(workspaceSettings, 'workspace'),
+        hooks: workspaceHooks,
       },
       merged: {
         values: readCoreSettingValues(mergedSettings),
@@ -10203,6 +10275,9 @@ class QwenAgent implements Agent {
         return {
           type: 'command',
           command: config.command,
+          ...(config.args !== undefined
+            ? { commandText: formatCommandHook(config) }
+            : {}),
           ...(config.name !== undefined ? { name: config.name } : {}),
           ...(config.description !== undefined
             ? { description: config.description }
@@ -16284,10 +16359,9 @@ class QwenAgent implements Agent {
         const settingsCwd = requestedCwd || this.config.getTargetDir();
         const settings = this.loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
-        const scope =
-          settingScope === SettingScope.Workspace ? 'workspace' : 'user';
-        const existing = readScopeSettings(settings, scope);
-        const hooksRoot = { ...toRecord(existing['hooks']) };
+        const hooksRoot = {
+          ...toRecord(settings.forScope(settingScope).originalSettings.hooks),
+        };
         const eventHooks = Array.isArray(hooksRoot[event])
           ? [...(hooksRoot[event] as unknown[])]
           : [];
@@ -16319,8 +16393,8 @@ class QwenAgent implements Agent {
         }
         hooksRoot[event] = eventHooks;
         settings.setValue(settingScope, 'hooks', hooksRoot);
-        // `setValue` already persisted to disk and recomputed the in-memory
-        // merged view, so reloading from disk here is redundant I/O.
+        // The saved block is raw. Restore the resolved view before adopting it.
+        settings.reloadScopeFromDisk(settingScope);
         this.adoptRequestSettings(settings, settingsCwd);
         return this.buildCoreSettings(settings, settingsCwd);
       }
@@ -16341,10 +16415,9 @@ class QwenAgent implements Agent {
         const settingsCwd = requestedCwd || this.config.getTargetDir();
         const settings = this.loadRequestSettings(settingsCwd);
         const settingScope = toSettingsScope(params['scope']);
-        const scope =
-          settingScope === SettingScope.Workspace ? 'workspace' : 'user';
-        const existing = readScopeSettings(settings, scope);
-        const hooksRoot = { ...toRecord(existing['hooks']) };
+        const hooksRoot = {
+          ...toRecord(settings.forScope(settingScope).originalSettings.hooks),
+        };
         const eventHooks = Array.isArray(hooksRoot[event])
           ? [...(hooksRoot[event] as unknown[])]
           : [];
@@ -16357,8 +16430,7 @@ class QwenAgent implements Agent {
         eventHooks.splice(index, 1);
         hooksRoot[event] = eventHooks;
         settings.setValue(settingScope, 'hooks', hooksRoot);
-        // `setValue` already persisted to disk and recomputed the in-memory
-        // merged view, so reloading from disk here is redundant I/O.
+        settings.reloadScopeFromDisk(settingScope);
         this.adoptRequestSettings(settings, settingsCwd);
         return this.buildCoreSettings(settings, settingsCwd);
       }
