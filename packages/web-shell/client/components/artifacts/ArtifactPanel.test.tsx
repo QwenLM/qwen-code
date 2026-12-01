@@ -7929,6 +7929,13 @@ describe('ArtifactPanel zh coverage', () => {
     );
     expect(close?.getAttribute('aria-label')).toBe('关闭 Issue 9059');
     expect(close?.getAttribute('title')).toBe('关闭');
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('链接');
+    expect(text).toContain('外部链接');
+    expect(text).toContain('可用');
+    expect(text).not.toContain('external_url');
+    expect(text).not.toContain('available');
   });
 
   it('keeps the artifact detail copy in English', async () => {
@@ -7947,6 +7954,9 @@ describe('ArtifactPanel zh coverage', () => {
     );
     expect(container.textContent).toContain('Location');
     expect(container.textContent).toContain('Open link');
+    expect(container.textContent).toContain('link');
+    expect(container.textContent).toContain('external_url');
+    expect(container.textContent).toContain('available');
     const close = container.querySelector<HTMLButtonElement>(
       '[class*="tabCloseButton"]',
     );

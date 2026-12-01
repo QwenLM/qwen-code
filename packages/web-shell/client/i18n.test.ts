@@ -1364,7 +1364,47 @@ const ZH_COVERAGE_NEW_KEYS = [
   'at.nextTab',
   'composer.removeTag',
   'composer.removeImage',
+  'spinner.label',
+  'artifact.value.kind.Audio',
+  'artifact.value.kind.HTML',
+  'artifact.value.kind.Markdown',
+  'artifact.value.kind.PDF',
+  'artifact.value.kind.Image',
+  'artifact.value.kind.Video',
+  'artifact.value.kind.Word',
+  'artifact.value.kind.Excel',
+  'artifact.value.kind.PowerPoint',
+  'artifact.value.kind.CSV',
+  'artifact.value.kind.Notebook',
+  'artifact.value.kind.Document',
+  'artifact.value.kind.file',
+  'artifact.value.kind.link',
+  'artifact.value.kind.other',
+  'artifact.value.kind.artifact',
+  'artifact.value.storage.workspace',
+  'artifact.value.storage.external_url',
+  'artifact.value.storage.managed',
+  'artifact.value.storage.published',
+  'artifact.value.source.tool',
+  'artifact.value.source.hook',
+  'artifact.value.source.client',
+  'artifact.value.status.available',
+  'artifact.value.status.missing',
+  'artifact.value.status.changed',
 ] as const;
+
+// Protocol tokens and acronyms deliberately stay identical across locales;
+// the parity guard asserts that invariance explicitly instead of demanding a
+// different translation.
+const INVARIANT_PROTOCOL_KEYS = new Set<string>([
+  'artifact.value.kind.HTML',
+  'artifact.value.kind.Markdown',
+  'artifact.value.kind.PDF',
+  'artifact.value.kind.Word',
+  'artifact.value.kind.Excel',
+  'artifact.value.kind.PowerPoint',
+  'artifact.value.kind.CSV',
+]);
 
 describe('zh coverage sweep catalog parity', () => {
   it('carries every new key in EN, zh-CN, and zh-TW, with ru falling back to EN', () => {
@@ -1375,7 +1415,11 @@ describe('zh coverage sweep catalog parity', () => {
       for (const language of ['zh-CN', 'zh-TW'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
-        expect(translated).not.toBe(en);
+        if (INVARIANT_PROTOCOL_KEYS.has(key)) {
+          expect(translated).toBe(en);
+        } else {
+          expect(translated).not.toBe(en);
+        }
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
@@ -1446,6 +1490,24 @@ describe('zh coverage sweep catalog parity', () => {
       '差異不可用：boom',
     );
     expect(tw('composer.removeTag', { name: 'x.png' })).toBe('移除 x.png');
+  });
+
+  it('pins the localized artifact protocol values', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    const tw = getTranslator('zh-TW');
+    expect(zh('spinner.label')).toBe('加载中...');
+    expect(tw('spinner.label')).toBe('載入中…');
+    expect(en('spinner.label')).toBe('Loading');
+    expect(zh('artifact.value.kind.link')).toBe('链接');
+    expect(tw('artifact.value.kind.link')).toBe('連結');
+    expect(zh('artifact.value.storage.external_url')).toBe('外部链接');
+    expect(zh('artifact.value.source.tool')).toBe('工具');
+    expect(zh('artifact.value.status.available')).toBe('可用');
+    expect(tw('artifact.value.storage.published')).toBe('已發佈');
+    expect(en('artifact.value.storage.external_url')).toBe('external_url');
+    expect(en('artifact.value.status.available')).toBe('available');
+    expect(en('artifact.value.kind.link')).toBe('link');
   });
 
   it('keeps the English copy byte-identical', () => {

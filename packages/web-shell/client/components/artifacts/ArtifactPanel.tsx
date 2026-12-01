@@ -4204,11 +4204,24 @@ export function ArtifactDetail({
         <div className={styles.fieldGrid}>
           <Field
             label={t('artifact.field.type')}
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
-          <Field label={t('artifact.field.storage')} value={artifact.storage} />
-          <Field label={t('artifact.field.status')} value={artifact.status} />
-          <Field label={t('artifact.field.source')} value={artifact.source} />
+          <Field
+            label={t('artifact.field.storage')}
+            value={artifactProtocolValue('storage', artifact.storage, t)}
+          />
+          <Field
+            label={t('artifact.field.status')}
+            value={artifactProtocolValue('status', artifact.status, t)}
+          />
+          <Field
+            label={t('artifact.field.source')}
+            value={artifactProtocolValue('source', artifact.source, t)}
+          />
           <Field
             label={t('artifact.field.size')}
             value={formatArtifactSize(artifact.sizeBytes)}
@@ -4410,7 +4423,11 @@ function DownloadableWorkspaceArtifact({
         <div className={styles.fieldGrid}>
           <Field
             label={t('artifact.field.type')}
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
           <Field
             label={t('artifact.field.size')}
@@ -4422,7 +4439,11 @@ function DownloadableWorkspaceArtifact({
           {artifact.status !== 'available' && artifact.status !== 'changed' ? (
             <Field
               label={t('artifact.field.status')}
-              value={artifact.status ?? 'missing'}
+              value={artifactProtocolValue(
+                'status',
+                artifact.status ?? 'missing',
+                t,
+              )}
             />
           ) : null}
         </div>
@@ -5625,6 +5646,18 @@ function artifactTime(iso?: string): string | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? iso : formatTimestamp(ms);
+}
+
+// Closed protocol sets are localized through the catalog; unknown protocol
+// values pass through verbatim.
+function artifactProtocolValue(
+  group: 'kind' | 'storage' | 'source' | 'status',
+  value: string,
+  t: (key: string) => string,
+): string {
+  const key = `artifact.value.${group}.${value}`;
+  const localized = t(key);
+  return localized === key ? value : localized;
 }
 
 function metadataField(

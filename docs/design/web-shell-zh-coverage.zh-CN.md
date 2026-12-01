@@ -155,7 +155,9 @@ zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该
 `245d03863f1`（模型默认设置行、侧栏入口开关、generated-ui 修订）后合并树
 重测为 **2,169,496**（+316）；再合入至 `c1a4b414294`（键盘感知移动对话框
 #18706、Responses/Gemini 多模态 #18523/#18522）重测为 **2,169,654**
-（+158）。常量跟随最新合并实测值，派生警告/上限为 2,170,367 / 2,171,367。
+（+158）；加入 Spinner 键与三语言 24 个协议取值键后，合并树重测为
+**2,172,195**（+2,541）。常量跟随最新实测值，派生警告/上限为
+2,172,908 / 2,173,908。
 
 ### B3. 产物时间戳按本地时间显示
 
@@ -166,6 +168,20 @@ helper 按查看者本地时间渲染（与消息时间戳同一固定格式）�
 为值的悬停 `title` 供精确核对。无法解析的值回退为原始串。`Field` 原语新增
 可选 `title` prop；`metadataField` 新增仅 `nextRunAt` 使用的 `timestamp`
 标志。
+
+### B4. 协议取值本地化与 Spinner 稳定英文名
+
+验证轮发现两处一致性缺口：详情面板把中文标签与原始 daemon 标识混排
+（`类型 link`、`存储 external_url`、`状态 available`、`来源 tool`），且
+Spinner 的英文无障碍名已从原有的 `Loading` 变成共享 `common.loading` 值
+`Loading...`，而 provider 外回退仍返回 `Loading`。封闭协议集合
+（kind、storage、source、status）现在通过
+`artifact.value.<group>.<value>` 目录键本地化，未知协议值原样透传。
+英文值为原始协议 token，因此渲染英文与之前逐字节一致。Spinner 改读专用
+`spinner.label` 键（英文值 `Loading`），provider 内外都恢复原名，并有测试
+钉住两种挂载方式同名。parity 守卫对刻意跨语言一致的协议 token 与缩写
+（HTML、Markdown、PDF、Word、Excel、PowerPoint、CSV）显式断言不变性，
+而不是要求必须不同译。
 
 ### C. 受影响文件
 

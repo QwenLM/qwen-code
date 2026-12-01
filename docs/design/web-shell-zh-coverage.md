@@ -176,9 +176,10 @@ commented. Merging main through `245d03863f1` (model-defaults settings rows,
 sidebar-entry toggles, generated-ui revisions) re-measured the merged tree
 at **2,169,496** (+316); merging again through `c1a4b414294`
 (keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
-#18523/#18522) re-measured at **2,169,654** (+158). The constant follows
-the latest merged measurement; the derived warning/ceiling are
-2,170,367 / 2,171,367.
+#18523/#18522) re-measured at **2,169,654** (+158). After the spinner key
+and the 24 localized protocol-value keys across three locales, the merged
+tree measures **2,172,195** (+2,541). The constant follows the latest
+measurement; the derived warning/ceiling are 2,172,908 / 2,173,908.
 
 ### B3. Local-time display for artifact timestamps
 
@@ -191,6 +192,24 @@ the raw ISO string stays available as the value's hover `title` for precise
 cross-checking. An unparseable value falls back to the raw string. The
 `Field` primitive gains an optional `title` prop; `metadataField` gains a
 `timestamp` flag used only by `nextRunAt`.
+
+### B4. Localized protocol values and the spinner's stable English name
+
+The verification round found two consistency gaps. The detail panel mixed
+Chinese labels with raw daemon identifiers (`类型 link`,
+`存储 external_url`, `状态 available`, `来源 tool`), and the spinner's
+English accessible name had moved from the pre-existing `Loading` to the
+shared `common.loading` value `Loading...`, while the no-provider fallback
+still returned `Loading`. Closed protocol sets (`kind`, `storage`, `source`,
+`status`) now resolve through `artifact.value.<group>.<value>` catalog keys;
+unknown protocol values pass through verbatim. The English values are the
+original protocol tokens, so rendered English is byte-identical to before.
+The spinner reads a dedicated `spinner.label` key whose English value is
+`Loading`, restoring the pre-existing name both inside and outside the
+provider; a test pins the two mounts to the same value. The parity guard
+asserts invariance explicitly for protocol tokens and acronyms that
+deliberately stay identical across locales (HTML, Markdown, PDF, Word,
+Excel, PowerPoint, CSV) rather than requiring a different translation.
 
 ### C. Files affected
 

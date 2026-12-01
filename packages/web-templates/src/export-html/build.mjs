@@ -92,7 +92,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
 // margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
 // The Web Shell zh coverage sweep (docs/design/web-shell-zh-coverage.md) adds
-// forty-three keys across EN, ZH-CN, and ZH-TW plus the untranslated Chinese
+// forty-one keys across EN, ZH-CN, and ZH-TW plus the untranslated Chinese
 // value fixes in zh-CN and zh-TW and their t() wiring; none of its component
 // code reaches the document entry beyond the inlined catalog. This tree
 // measures 2,169,180 injected JS bytes (+4,034 over the 2,165,146 baseline),
@@ -105,8 +105,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
 // #18523/#18522, and their catalog keys) re-measures at 2,169,654 bytes
 // (+158); the constant follows again, warning/ceiling 2,170,367 /
-// 2,171,367.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_654;
+// 2,171,367. The sweep's spinner.label key and 24 localized protocol-value
+// keys across three locales add 2,541 bytes; the merged tree now measures
+// 2,172,195 bytes, so the constant follows once more and the derived
+// warning/ceiling become 2,172,908 / 2,173,908.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_195;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

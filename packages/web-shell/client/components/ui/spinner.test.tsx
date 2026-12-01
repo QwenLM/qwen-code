@@ -47,7 +47,7 @@ describe('Spinner i18n', () => {
     );
     expect(
       view.querySelector('[data-slot="spinner"]')?.getAttribute('aria-label'),
-    ).toBe('Loading...');
+    ).toBe('Loading');
   });
 
   it('keeps English outside the provider (StandaloneAuth)', () => {
@@ -55,5 +55,21 @@ describe('Spinner i18n', () => {
     expect(
       view.querySelector('[data-slot="spinner"]')?.getAttribute('aria-label'),
     ).toBe('Loading');
+  });
+
+  it('uses the same English name inside and outside the provider', () => {
+    const inside = render(
+      <I18nProvider language="en">
+        <Spinner />
+      </I18nProvider>,
+    );
+    const insideLabel = inside
+      .querySelector('[data-slot="spinner"]')
+      ?.getAttribute('aria-label');
+    const outside = render(<Spinner />);
+    const outsideLabel = outside
+      .querySelector('[data-slot="spinner"]')
+      ?.getAttribute('aria-label');
+    expect(insideLabel).toBe(outsideLabel);
   });
 });
