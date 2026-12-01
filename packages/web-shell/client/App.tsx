@@ -16393,22 +16393,30 @@ export function App({
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
       : getComposerWorkspaceCwd();
+  const settingsTargetWorkspaceCwd =
+    settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
+  const settingsTargetWorkspace = ordinaryWorkspaces.find(
+    (entry) => entry.cwd === settingsTargetWorkspaceCwd,
+  );
   const secondarySettingsWorkspaceCwd =
-    settingsWorkspaceCwd &&
-    settingsWorkspaceCwd !== uiLanguageWorkspaceCwd &&
-    ordinaryWorkspaces.some(
-      (entry) => entry.cwd === settingsWorkspaceCwd && entry.trusted,
-    )
-      ? settingsWorkspaceCwd
+    settingsTargetWorkspace?.trusted &&
+    (!settingsTargetWorkspace.primary ||
+      settingsTargetWorkspace.cwd !== uiLanguageWorkspaceCwd)
+      ? settingsTargetWorkspace.cwd
       : undefined;
-  const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
+  const settingsWorkspaceWritable =
+    !sessionIsStandalone &&
+    (settingsTargetWorkspaceCwd === undefined ||
+      settingsTargetWorkspaceCwd ===
+        (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd) ||
+      secondarySettingsWorkspaceCwd !== undefined);
   const modelPreferencesWorkspaceCwd =
     modelPreferencesSupported &&
     ordinaryWorkspaces.some(
       (entry) =>
-        entry.cwd === preferenceWorkspace && entry.trusted && !entry.ssh,
+        entry.cwd === settingsTargetWorkspaceCwd && entry.trusted && !entry.ssh,
     )
-      ? preferenceWorkspace
+      ? settingsTargetWorkspaceCwd
       : undefined;
   const secondarySettingsReloadRef = useRef<
     (() => Promise<unknown>) | undefined
@@ -16739,6 +16747,37 @@ export function App({
         ? writeVisionSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
+  };
+  const currentWorkspaceSettingsState = (
+    scoped: ReturnType<typeof useSettings>,
+  ): ReturnType<typeof useSettings> => {
+    if (
+      mainVoiceTarget?.route !== 'workspace-qualified' ||
+      mainVoiceTarget.cwd !== secondarySettingsWorkspaceCwd
+    ) {
+      return scoped;
+    }
+    // Voice and Vision use capability-aware descriptors for the current session.
+    const isAuxModelSetting = ({ key }: { key: string }) =>
+      key === 'voiceModel' || isVisionBridgeSetting(key);
+    return {
+      ...scoped,
+      reload: async () => {
+        const [status] = await Promise.all([
+          scoped.reload(),
+          reloadQualifiedWorkspaceSettings(),
+        ]);
+        return status;
+      },
+      settings: [
+        ...scoped.settings.filter((setting) => !isAuxModelSetting(setting)),
+        ...targetedWorkspaceSettings.filter(isAuxModelSetting),
+      ],
+      setValue: (scope, key, value) =>
+        isVisionBridgeSetting(key)
+          ? writeVisionSetting(scope, key, value)
+          : scoped.setValue(scope, key, value),
+    };
   };
   const themeSetting = workspaceSettings.find(
     (setting) => setting.key === THEME_SETTING_KEY,
@@ -27979,13 +28018,13 @@ export function App({
                               handleSettingsLanguageChange(
                                 nextLanguage,
                                 scope,
-                                secondarySettingsWorkspaceCwd,
+                                settingsTargetWorkspaceCwd,
                               )
                             }
                             onOutputLanguageChange={
                               handleSettingsOutputLanguageChange
                             }
-                            workspaceSettingsWritable={!sessionIsStandalone}
+                            workspaceSettingsWritable={settingsWorkspaceWritable}
                             onThemeChange={handleThemeChange}
                             chatWidthMode={chatWidthMode}
                             onChatWidthModeChange={handleChatWidthModeChange}
@@ -28006,10 +28045,7 @@ export function App({
                               !sessionIsStandalone &&
                               ordinaryWorkspaces.length > 1 ? (
                                 <Select
-                                  value={
-                                    secondarySettingsWorkspaceCwd ??
-                                    uiLanguageWorkspaceCwd
-                                  }
+                                  value={settingsTargetWorkspaceCwd}
                                   onValueChange={(cwd) =>
                                     setSettingsWorkspaceCwd(cwd)
                                   }
@@ -28039,10 +28075,7 @@ export function App({
                             workspaceDirectoriesSection={
                               workspaceDirectoriesSupported ? (
                                 <WorkspaceDirectoriesSection
-                                  workspaceCwd={
-                                    secondarySettingsWorkspaceCwd ??
-                                    uiLanguageWorkspaceCwd
-                                  }
+                                  workspaceCwd={settingsTargetWorkspaceCwd}
                                 />
                               ) : undefined
                             }
@@ -28131,7 +28164,9 @@ export function App({
                             key={secondarySettingsWorkspaceCwd}
                             workspaceCwd={secondarySettingsWorkspaceCwd}
                             reloadRef={secondarySettingsReloadRef}
-                            render={renderSettingsPanel}
+                            render={(scoped) =>
+                              renderSettingsPanel(currentWorkspaceSettingsState(scoped))
+                            }
                           />
                         ) : (
                           renderSettingsPanel(targetedWorkspaceSettingsState)

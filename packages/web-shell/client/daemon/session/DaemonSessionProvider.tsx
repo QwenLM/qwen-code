@@ -863,11 +863,9 @@ const DaemonSessionOwnerGuardContext = createContext<
   DaemonSessionOwnerGuard | undefined
 >(undefined);
 
-type GeneratedUiLifecycle = Required<
-  Pick<
-    McpAppGeneratedUiOwner,
-    'subscribeInvalidation' | 'invalidate' | 'refreshSetting'
-  >
+type GeneratedUiLifecycle = Pick<
+  McpAppGeneratedUiOwner,
+  'subscribeInvalidation' | 'invalidate'
 > & {
   registerScope(scope: GeneratedUiScope): () => void;
   captureSessionDeletion(
@@ -896,6 +894,43 @@ function findGeneratedUiScope(
       scope.token === token &&
       scope.workspaceCwd === workspaceCwd,
   );
+}
+
+async function observeParkedGeneratedUiPolicy(
+  client: DaemonClient,
+  workspaceCwd: string,
+  primaryWorkspaceCwd: string | undefined,
+  signal: AbortSignal,
+  revoke: () => void,
+) {
+  const target =
+    workspaceCwd === primaryWorkspaceCwd
+      ? client
+      : client.workspaceByCwd(workspaceCwd);
+  if (typeof target.generatedUiSetting !== 'function') return;
+  let failures = 0;
+  while (!signal.aborted) {
+    try {
+      const status = await target.generatedUiSetting(signal);
+      const setting = status.settings.find(
+        ({ key }) => key === GENERATED_UI_SETTING_KEY,
+      );
+      if (
+        !signal.aborted &&
+        status.v === 1 &&
+        setting?.values.effective === false
+      ) {
+        revoke();
+        return;
+      }
+      failures = 0;
+    } catch (error) {
+      // Older daemons do not serve this read-only route.
+      if (error instanceof DaemonHttpError && error.status === 404) return;
+      failures++;
+    }
+    await delay(getReconnectDelayMs(failures, 1_000, 10_000), signal);
+  }
 }
 
 let nextGeneratedUiScopeId = 0;
@@ -1552,7 +1587,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const ownGeneratedUiLifecycle = useMemo<GeneratedUiLifecycle>(() => {
     const listeners = new Set<(event: McpAppGeneratedUiInvalidation) => void>();
     const scopes = new Set<GeneratedUiScope>();
-    const settingReads = new WeakMap<GeneratedUiScope, object>();
     const invalidate = (event: McpAppGeneratedUiInvalidation) => {
       for (const listener of listeners) listener(event);
     };
@@ -1568,47 +1602,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         scopes.add(scope);
         return () => {
           scopes.delete(scope);
-          settingReads.delete(scope);
         };
-      },
-      async refreshSetting({
-        client,
-        baseUrl,
-        token,
-        primaryWorkspaceCwd,
-        workspaceCwd,
-      }) {
-        await Promise.allSettled(
-          [...scopes].map(async (scope) => {
-            const cwd = scope.workspaceCwd;
-            if (
-              !cwd ||
-              scope.baseUrl !== baseUrl ||
-              scope.token !== token ||
-              (workspaceCwd !== undefined && workspaceCwd !== cwd)
-            )
-              return;
-
-            const read = {};
-            settingReads.set(scope, read);
-            const target =
-              cwd === primaryWorkspaceCwd ? client : client.workspaceByCwd(cwd);
-            const status = await withActionTimeout(
-              target.workspaceSettings(),
-              'Refresh Generated UI setting timed out',
-            );
-            const setting = status.settings.find(
-              ({ key }) => key === GENERATED_UI_SETTING_KEY,
-            );
-            if (
-              settingReads.get(scope) === read &&
-              status.v === 1 &&
-              setting?.values.effective === false
-            ) {
-              invalidate({ scopeId: scope.id, reason: 'policy' });
-            }
-          }),
-        );
       },
       captureSessionDeletion(owner, workspaceCwd) {
         const scopeIds = [...scopes]
@@ -4466,27 +4460,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       item.key === 'tools' ||
                       item.key.startsWith('tools.'))),
               );
-              const generatedUiSettingChange = uiEvents
-                .filter((item) => item.type === 'workspace.settings.changed')
-                .find((item) => item.key === GENERATED_UI_SETTING_KEY);
-              if (
-                generatedUiSettingChange &&
-                activeWorkspaceScoped &&
-                resolvedBaseUrl
-              ) {
-                void generatedUiLifecycle.refreshSetting({
-                  client: activeSession.client,
-                  baseUrl: resolvedBaseUrl,
-                  token: resolvedToken,
-                  primaryWorkspaceCwd:
-                    workspaceCapabilitiesRef.current?.workspaceCwd ??
-                    sessionCapabilitiesRef.current?.workspaceCwd,
-                  workspaceCwd:
-                    generatedUiSettingChange.scope === 'user'
-                      ? undefined
-                      : activeProductSessionContext.cwd,
-                });
-              }
+              const generatedUiSettingChange = uiEvents.some(
+                (item) =>
+                  item.type === 'workspace.settings.changed' &&
+                  item.key === GENERATED_UI_SETTING_KEY,
+              );
               const refreshRecovery =
                 generatedUiPolicyChanged ||
                 (recoveryEventCurrent &&
@@ -6510,16 +6488,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const generatedUiOwnerSource = useMemo<
     McpAppGeneratedUiOwnerSource | undefined
   >(() => {
+    const workspaceCwd = appSession?.workspaceCwd;
     if (
       !appSession ||
       (appSession.restoreStrategy !== undefined &&
         appSession.restoreStrategy.kind !== 'workspace') ||
-      !appSession.workspaceCwd ||
+      !workspaceCwd ||
       !generatedUiClientId ||
       connection.status !== 'connected' ||
       connection.sessionId !== appSession.sessionId ||
-      connection.workspaceCwd !== appSession.workspaceCwd ||
-      generatedUiScope.workspaceCwd !== appSession.workspaceCwd
+      connection.workspaceCwd !== workspaceCwd ||
+      generatedUiScope.workspaceCwd !== workspaceCwd
     )
       return undefined;
     const previousScope = generatedUiSessionScopes.current.get(appSession);
@@ -6530,8 +6509,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       scopeId: generatedUiScope.id,
       sessionId: appSession.sessionId,
       clientId: generatedUiClientId,
-      workspaceCwd: appSession.workspaceCwd,
+      workspaceCwd,
       eventEpoch: generatedUiEventEpoch,
+      observePolicy: (signal, revoke) =>
+        observeParkedGeneratedUiPolicy(
+          appSession.client,
+          workspaceCwd,
+          workspaceCapabilitiesRef.current?.workspaceCwd ??
+            sessionCapabilitiesRef.current?.workspaceCwd,
+          signal,
+          revoke,
+        ),
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
         return {
@@ -6572,7 +6560,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       source: generatedUiOwnerSource,
       subscribeInvalidation: generatedUiLifecycle.subscribeInvalidation,
       invalidate: generatedUiLifecycle.invalidate,
-      refreshSetting: generatedUiLifecycle.refreshSetting,
       captureSessionDeletion: (workspaceCwd) =>
         generatedUiLifecycle.captureSessionDeletion(
           generatedUiScope,

@@ -27,6 +27,14 @@ import {
 
 const resourceUri = 'ui://qwen-code-generated-ui/view-v1.html';
 const frameSelector = 'iframe[title="Interactive view"]';
+const generatedUiSetting = {
+  key: 'experimental.generatedUi',
+  type: 'boolean' as const,
+  label: 'Generated UI',
+  category: 'Experimental',
+  requiresRestart: false,
+  default: true,
+};
 const input = {
   title: 'Retained parameter fixture',
   summary: 'Original summary. Reopening starts from the original values.',
@@ -893,6 +901,18 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
+async function mockParkedGeneratedUiSetting(
+  page: Page,
+  setting: typeof generatedUiSetting & { values: { effective: boolean } },
+) {
+  let reads = 0;
+  await page.route('**/workspace/settings/generated-ui', async (route) => {
+    reads++;
+    await route.fulfill({ json: { v: 1, settings: [setting] } });
+  });
+  return () => reads;
+}
+
 test('a workspace override keeps its card until the draft disables it @smoke', async ({
   page,
 }, testInfo) => {
@@ -900,16 +920,12 @@ test('a workspace override keeps its card until the draft disables it @smoke', a
     page,
     testInfo,
   );
-  const generatedUiSetting = {
-    key: 'experimental.generatedUi',
-    type: 'boolean' as const,
-    label: 'Generated UI',
-    category: 'Experimental',
-    requiresRestart: false,
-    default: true,
+  const setting = {
+    ...generatedUiSetting,
     values: { user: false, workspace: true, effective: true },
   };
-  scenario.settings.settings.push(generatedUiSetting);
+  scenario.settings.settings.push(setting);
+  const parkedSettingReads = await mockParkedGeneratedUiSetting(page, setting);
   await page.route('**/workspace/settings', async (route) => {
     if (route.request().method() !== 'POST') {
       await route.fallback();
@@ -925,12 +941,17 @@ test('a workspace override keeps its card until the draft disables it @smoke', a
       key: 'experimental.generatedUi',
       value: false,
     });
-    generatedUiSetting.values = {
+    setting.values = {
       user: false,
       workspace: false,
       effective: false,
     };
     scenario.state._meta = { generatedUi: { version: 1, enabled: false } };
+    await daemon.sendEvent({
+      v: 1,
+      type: 'settings_changed',
+      data: update,
+    });
     await route.fulfill({ json: { ...update, requiresRestart: false } });
   });
 
@@ -956,6 +977,7 @@ test('a workspace override keeps its card until the draft disables it @smoke', a
     .click();
   await expect(cards).toHaveCount(1);
   await expect(cards).toBeHidden();
+  await expect.poll(parkedSettingReads).toBeGreaterThan(0);
   await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
@@ -973,6 +995,152 @@ test('a workspace override keeps its card until the draft disables it @smoke', a
     .poll(() => probe.workers.filter(({ closed }) => closed).length)
     .toBe(1);
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('an external disable releases a card parked in a detached draft @smoke', async ({
+  page,
+}, testInfo) => {
+  const { cards, probe, daemon, scenario } = await openCards(page, testInfo);
+  const setting = {
+    ...generatedUiSetting,
+    values: { user: true, effective: true },
+  };
+  scenario.settings.settings.push(setting);
+  const parkedSettingReads = await mockParkedGeneratedUiSetting(page, setting);
+  await page.clock.install();
+
+  await page
+    .getByRole('button', { name: 'New session', exact: true })
+    .first()
+    .click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toBeHidden();
+  await expect.poll(probe.liveWorkerNonces).toHaveLength(1);
+  await expect
+    .poll(() =>
+      daemon.requests.some(
+        ({ path, method }) =>
+          method === 'POST' && path === `/session/${scenario.sessionId}/detach`,
+      ),
+    )
+    .toBe(true);
+  await expect.poll(() => daemon.sse.connections()).toHaveLength(0);
+  await expect.poll(parkedSettingReads).toBeGreaterThan(0);
+
+  setting.values = { user: false, effective: false };
+
+  await expect(cards).toHaveCount(0);
+  await expect.poll(probe.liveWorkerNonces).toHaveLength(0);
+  const readsAfterRelease = parkedSettingReads();
+  await page.clock.runFor(3_000);
+  expect(parkedSettingReads()).toBe(readsAfterRelease);
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('a secondary workspace draft reads and writes its own Generated UI setting @smoke', async ({
+  page,
+}, testInfo) => {
+  const primary = '/tmp/generated-ui-primary';
+  const secondary = '/tmp/generated-ui-secondary';
+  const secondaryPath = `/workspaces/${encodeURIComponent(secondary)}/settings`;
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: primary,
+    capabilities: {
+      workspaceCwd: primary,
+      workspaces: [
+        { id: 'primary', cwd: primary, primary: true, trusted: true },
+        { id: 'secondary', cwd: secondary, primary: false, trusted: true },
+      ],
+    },
+  });
+  scenario.capabilities.features.push(
+    'workspace_qualified_rest_core',
+    'multi_workspace_sessions',
+  );
+  scenario.settings.settings.push({
+    ...generatedUiSetting,
+    values: { workspace: false, effective: false },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  let secondaryEnabled = true;
+  const writes: Array<{ path: string; body: unknown }> = [];
+  await page.route('**/settings', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && path === secondaryPath) {
+      await route.fulfill({
+        json: {
+          v: 1,
+          settings: [
+            {
+              ...generatedUiSetting,
+              values: {
+                workspace: secondaryEnabled,
+                effective: secondaryEnabled,
+              },
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON() as { value: boolean };
+      writes.push({ path, body });
+      if (path === secondaryPath) secondaryEnabled = body.value;
+      await route.fulfill({ json: { ...body, requiresRestart: false } });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto('/?language=en');
+  await page
+    .getByRole('button', { name: 'Workspace', exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole('menuitemradio', {
+      name: 'generated-ui-secondary',
+      exact: true,
+    })
+    .click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Settings', exact: true })
+    .first()
+    .click();
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+  await expect(
+    page.getByRole('combobox', { name: 'Workspace', exact: true }),
+  ).toHaveText('generated-ui-secondary');
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('button', { name: /^Experimental/ })
+    .click();
+
+  const toggle = page.getByRole('switch', {
+    name: 'Generated UI',
+    exact: true,
+  });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      {
+        path: secondaryPath,
+        body: {
+          scope: 'workspace',
+          key: generatedUiSetting.key,
+          value: false,
+        },
+      },
+    ]);
+  await expect(toggle).not.toBeChecked();
 });
 
 test('a missing session leaves the previous App parked without host authority @smoke', async ({

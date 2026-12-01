@@ -1075,6 +1075,7 @@ vi.mock('../config/settings.js', () => ({
   },
   SettingScope: { User: 'User', Workspace: 'Workspace' },
   loadSettings: vi.fn(),
+  readSettingsSnapshot: vi.fn(() => ({ merged: {} }) as LoadedSettings),
   reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
 }));
 // Passthrough: the real cache would serve the first mockReturnValue to every
@@ -1309,6 +1310,7 @@ import type {
 import { AgentSideConnection, RequestError } from '@agentclientprotocol/sdk';
 import {
   loadSettings,
+  readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
 } from '../config/settings.js';
@@ -7961,7 +7963,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('publishes with Generated UI off when it is disabled during session creation', async () => {
+  it('publishes with the last valid Generated UI setting during session creation', async () => {
     let generatedUiEnabled = true;
     const applyGeneratedUiSetting = vi.fn(async (enabled: boolean) => {
       generatedUiEnabled = enabled;
@@ -7981,6 +7983,11 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const loaded = (generatedUi: boolean) =>
       makeSessionSettings({ mcpServers: {}, experimental: { generatedUi } });
     vi.mocked(loadSettings).mockReturnValue(loaded(true));
+    vi.mocked(readSettingsSnapshot)
+      .mockReturnValueOnce(loaded(false))
+      .mockImplementationOnce(() => {
+        throw new Error('Invalid workspace settings');
+      });
     const { agent, agentPromise } = await bootAcpAgent();
     let resumeConfigSetup!: () => void;
     const configSetup = new Promise<void>((resolve) => {
@@ -7993,11 +8000,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const pendingSession = agent.newSession({ cwd: '/tmp', mcpServers: [] });
     try {
       await vi.waitFor(() => expect(loadCliConfig).toHaveBeenCalledOnce());
-      vi.mocked(loadSettings).mockReturnValue(loaded(false));
-      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
-        cwd: '/tmp',
-        generatedUiOnly: true,
-      });
       resumeConfigSetup();
       await expect(pendingSession).resolves.toMatchObject({
         _meta: { generatedUi: { version: 1, enabled: false } },
@@ -8021,17 +8023,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           .mockResolvedValueOnce({ changed: false, restartRequired: true }),
       },
     );
-    vi.mocked(loadSettings).mockReturnValue(
-      makeSessionSettings({
-        mcpServers: {},
-        experimental: { generatedUi: false },
-      }),
+    vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+      makeSessionSettings({ experimental: { generatedUi: false } }),
     );
-    const agentPromise = runAcpAgent(
-      mockConfig,
-      makeSessionSettings(),
-      mockArgv,
-    );
+    const agentSettings = makeSessionSettings();
+    vi.mocked(loadSettings).mockReturnValue(agentSettings);
+    const agentPromise = runAcpAgent(mockConfig, agentSettings, mockArgv);
     await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
     const extNotification = vi.fn().mockResolvedValue(undefined);
     const agent = capturedAgentFactory!({
@@ -8064,7 +8061,50 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       );
 
       extNotification.mockClear();
+      vi.mocked(loadSettings).mockClear();
+      vi.mocked(readSettingsSnapshot).mockImplementationOnce(() => {
+        throw new Error('Invalid workspace settings');
+      });
+      await expect(reload()).resolves.toEqual({
+        restartRequired: false,
+        failed: true,
+      });
+      expect(readSettingsSnapshot).toHaveBeenLastCalledWith('/tmp', {
+        environment: process.env,
+        workspaceTrusted: true,
+      });
+      expect(loadSettings).not.toHaveBeenCalled();
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(1);
+      expect(extNotification).not.toHaveBeenCalled();
+
+      vi.mocked(agentSettings.reloadScopeFromDisk).mockImplementationOnce(
+        () => {
+          agentSettings.merged.tools = { workflowsEnabled: true };
+          return true;
+        },
+      );
+      vi.mocked(readSettingsSnapshot).mockImplementationOnce(() => {
+        throw new Error('Invalid workspace settings');
+      });
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+        }),
+      ).resolves.toMatchObject({
+        changedKeys: expect.arrayContaining(['tools']),
+      });
+      expect(innerConfig.applyWorkflowsEnabledSetting).toHaveBeenCalledWith(
+        true,
+      );
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(1);
+
+      vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+        makeSessionSettings({ experimental: { generatedUi: true } }),
+      );
       await expect(reload()).resolves.toEqual({ restartRequired: true });
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenLastCalledWith(
+        true,
+      );
       expect(extNotification).not.toHaveBeenCalled();
     } finally {
       mockConnectionState.resolve();

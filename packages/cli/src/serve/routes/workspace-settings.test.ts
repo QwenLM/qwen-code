@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
@@ -16,12 +24,17 @@ import {
   registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  SETTINGS_VERSION,
+} from '../../config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
 } from '../../config/settingsUtils.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
@@ -29,7 +42,10 @@ import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+  return {
+    ...actual,
+    loadSettings: vi.fn(),
+  };
 });
 
 beforeEach(() => {
@@ -140,6 +156,8 @@ function makeApp(
     captureGenerationAssertion?: () => (() => void) | undefined;
     afterPersist?: () => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
+    boundWorkspace?: string;
+    generatedUiEnvironment?: () => Readonly<NodeJS.ProcessEnv>;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
@@ -204,7 +222,8 @@ function makeApp(
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
 
   registerWorkspaceSettingsRoutes(app, {
-    boundWorkspace: '/workspace',
+    boundWorkspace: overrides.boundWorkspace ?? '/workspace',
+    generatedUiEnvironment: overrides.generatedUiEnvironment,
     mutate: () => (_req, _res, next) => next(),
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
@@ -235,6 +254,10 @@ function makeQualifiedApp(
     ssh?: boolean;
     trusted?: boolean;
     workspaceCwd?: string;
+    generatedUiEnvironment?: Parameters<
+      typeof registerWorkspaceQualifiedSettingsRoutes
+    >[1]['generatedUiEnvironment'];
+    generationGuard?: { assertOpen(): void };
     invokeWorkspaceCommand?: (
       method: string,
       params: Record<string, unknown>,
@@ -266,7 +289,7 @@ function makeQualifiedApp(
           publishWorkspaceEvent,
         },
         workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
+        generationGuard: overrides.generationGuard,
       },
     },
   });
@@ -289,6 +312,7 @@ function makeQualifiedApp(
       typeof registerWorkspaceQualifiedSettingsRoutes
     >[1]['workspaceRegistry'],
     invalidateServeFeaturesCache,
+    generatedUiEnvironment: overrides.generatedUiEnvironment,
   });
 
   return {
@@ -301,6 +325,77 @@ function makeQualifiedApp(
     invalidateServeFeaturesCache,
   };
 }
+
+describe('GET workspace Generated UI setting snapshot', () => {
+  it.each([
+    { route: '/workspace/settings/generated-ui', qualified: false },
+    { route: '/workspaces/primary/settings/generated-ui', qualified: true },
+  ])(
+    'reads only Generated UI without touching files at $route',
+    async ({ route, qualified }) => {
+      const root = mkdtempSync(join(tmpdir(), 'qwen-generated-ui-setting-'));
+      try {
+        const workspaceCwd = join(root, 'workspace');
+        const settingsDir = join(workspaceCwd, '.qwen');
+        const settingsPath = join(settingsDir, 'settings.json');
+        const systemPath = join(root, 'system.json');
+        mkdirSync(settingsDir, { recursive: true });
+        const generatedUiEnvironment = vi.fn(() => ({
+          QWEN_HOME: join(root, 'home'),
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: systemPath,
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(root, 'system-defaults.json'),
+        }));
+        writeFileSync(
+          systemPath,
+          JSON.stringify({
+            $version: SETTINGS_VERSION,
+            experimental: { generatedUi: false },
+          }),
+        );
+        const { app } = qualified
+          ? makeQualifiedApp({ workspaceCwd, generatedUiEnvironment })
+          : makeApp({ boundWorkspace: workspaceCwd, generatedUiEnvironment });
+        vi.mocked(loadSettings).mockClear();
+        writeFileSync(
+          settingsPath,
+          JSON.stringify({
+            $version: SETTINGS_VERSION,
+            experimental: { generatedUi: true, mods: true },
+          }),
+        );
+        const valid = await request(app).get(route);
+        expect(valid.status).toBe(200);
+        expect(valid.headers['cache-control']).toBe('no-store');
+        expect(valid.body).toMatchObject({
+          v: 1,
+          settings: [
+            {
+              key: 'experimental.generatedUi',
+              values: { workspace: true, effective: false },
+            },
+          ],
+        });
+        expect(valid.body.settings).toHaveLength(1);
+        if (qualified) {
+          expect(generatedUiEnvironment).toHaveBeenCalledWith(
+            expect.objectContaining({ workspaceCwd }),
+          );
+        }
+
+        const invalid = '{"experimental":{"generatedUi":false}';
+        writeFileSync(settingsPath, invalid);
+        const invalidResponse = await request(app).get(route);
+        expect(invalidResponse.status).toBe(500);
+        expect(invalidResponse.headers['cache-control']).toBe('no-store');
+        expect(loadSettings).not.toHaveBeenCalled();
+        expect(readFileSync(settingsPath, 'utf8')).toBe(invalid);
+        expect(readdirSync(settingsDir)).toEqual(['settings.json']);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 describe('Mods settings', () => {
   it.each([
@@ -387,6 +482,49 @@ describe('POST /workspace/settings', () => {
     expect(on.body.requiresRestart).toBe(true);
     expect(generatedUiRuntimes).toHaveBeenLastCalledWith(false);
   });
+
+  it.each([
+    {
+      name: 'a rejected push',
+      error: new Error('channel closed'),
+      status: 500,
+    },
+    {
+      name: 'an incomplete session reload',
+      result: { failed: true },
+      status: 500,
+    },
+    {
+      name: 'no live ACP child',
+      error: new SessionNotFoundError('workspace-command'),
+      status: 200,
+    },
+  ])(
+    'handles $name for the primary Generated UI push',
+    async ({ error, result, status }) => {
+      const invokeWorkspaceCommand = error
+        ? vi.fn().mockRejectedValue(error)
+        : vi.fn().mockResolvedValue(result);
+      const { app, persistSetting, broadcastSettingsChanged } = makeApp({
+        generatedUiRuntimes: () => [
+          { bridge: { invokeWorkspaceCommand }, workspaceCwd: '/workspace' },
+        ],
+      });
+
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'user',
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+
+      expect(response.status).toBe(status);
+      if (status === 500) {
+        expect(response.body.code).toBe('runtime_update_error');
+      }
+      expect(persistSetting).toHaveBeenCalledOnce();
+      expect(broadcastSettingsChanged).toHaveBeenCalledOnce();
+    },
+  );
 
   it('updates live sessions when Session Workflow changes', async () => {
     // Seeded as the post-write state: the route reads back the effective value.
@@ -1309,6 +1447,65 @@ describe('POST /workspace/settings', () => {
 });
 
 describe('POST /workspaces/:workspace/settings', () => {
+  it.each([
+    { name: 'applies the setting', closed: false, failed: false, status: 200 },
+    {
+      name: 'reports a push failure',
+      closed: false,
+      failed: true,
+      status: 500,
+    },
+    {
+      name: 'rejects a closed generation',
+      closed: true,
+      failed: false,
+      status: 503,
+    },
+  ])(
+    '$name for Generated UI in the selected workspace',
+    async ({ closed, failed, status }) => {
+      let generationOpen = true;
+      const invokeWorkspaceCommand = vi.fn(async () => {
+        await Promise.resolve();
+        if (closed) generationOpen = false;
+        if (failed) throw new Error('channel closed');
+        return { restartRequired: false };
+      });
+      const { app, persistSetting, publishWorkspaceEvent } = makeQualifiedApp({
+        invokeWorkspaceCommand,
+        generationGuard: {
+          assertOpen() {
+            if (!generationOpen) throw new WorkspaceGenerationClosedError();
+          },
+        },
+      });
+
+      const response = await request(app)
+        .post('/workspaces/secondary/settings')
+        .send({
+          scope: 'workspace',
+          key: 'experimental.generatedUi',
+          value: false,
+        });
+
+      expect(response.status).toBe(status);
+      expect(persistSetting).toHaveBeenCalledOnce();
+      expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: '/selected-workspace', generatedUiOnly: true },
+      );
+      if (closed) {
+        expect(response.body.code).toBe('workspace_runtime_unavailable');
+        expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+      } else {
+        expect(invokeWorkspaceCommand).toHaveBeenCalledBefore(
+          publishWorkspaceEvent,
+        );
+        expect(publishWorkspaceEvent).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   // R8-1, second call site: the qualified route accepts workspace scope only,
   // so without the guard it is the easier of the two paths to write a dead
   // entry through. Fixing the sibling route does not fix this one.

@@ -1,6 +1,5 @@
 import { createContext, useContext } from 'react';
 import type {
-  DaemonClient,
   DaemonSession,
   DaemonMcpAppToolCall,
   DaemonMcpAppToolResult,
@@ -103,6 +102,7 @@ export interface McpAppGeneratedUiOwnerSource {
   workspaceCwd: string;
   eventEpoch?: string;
   captureOwner(): { isCurrent(): boolean };
+  observePolicy?(signal: AbortSignal, revoke: () => void): Promise<void>;
 }
 
 export interface McpAppGeneratedUiInvalidation {
@@ -127,13 +127,6 @@ export interface McpAppGeneratedUiOwner {
     listener: (event: McpAppGeneratedUiInvalidation) => void,
   ): () => void;
   invalidate(event: McpAppGeneratedUiInvalidation): void;
-  refreshSetting?(target: {
-    client: DaemonClient;
-    baseUrl: string;
-    token?: string;
-    primaryWorkspaceCwd?: string;
-    workspaceCwd?: string;
-  }): Promise<void>;
   captureSessionDeletion(
     workspaceCwd: string | undefined,
   ): (sessionIds: readonly string[]) => void;

@@ -51,6 +51,7 @@ export interface GeneratedUiInstance {
   container: HTMLDivElement;
   canCallTool: boolean;
   canMessage: boolean;
+  observePolicy?: McpAppGeneratedUiOwnerSource['observePolicy'];
   token?: object;
   lease?: Lease;
   reloadOnGrant?: boolean;
@@ -405,6 +406,7 @@ export class GeneratedUiInstanceStore {
     entry.timer = undefined;
     entry.parkedAt = undefined;
     entry.token = slot.token;
+    entry.observePolicy = slot.source.observePolicy;
     this.grant(entry, slot);
     if (wasParked || !this.snapshot.includes(entry)) this.changed();
     return entry;

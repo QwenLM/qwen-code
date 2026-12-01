@@ -8,7 +8,12 @@ import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+  SettingScope,
+} from '../../config/settings.js';
+import { isGeneratedUiSettingEnabled } from '../../config/generated-ui-settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
@@ -40,7 +45,10 @@ import {
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrite,
@@ -120,6 +128,7 @@ const LIVE_MANAGED_SETTINGS = new Set<string>(LIVE_WEB_SHELL_SETTINGS);
 // workspace-only by design.
 const VALID_WRITE_SCOPES = new Set(['workspace', 'user']);
 const QUALIFIED_WRITE_SCOPES = new Set(['workspace']);
+const GENERATED_UI_SETTING_KEY = 'experimental.generatedUi';
 const mcpServerMutationQueues = new Map<string, Promise<void>>();
 
 export interface McpServerSettingMutation {
@@ -228,14 +237,21 @@ function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
   workspaceTrusted = true,
+  snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ): SettingsResponse {
-  const loaded = loadSettings(boundWorkspace, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: !workspaceTrusted,
-    workspaceTrusted,
-  });
+  const generatedUiOnly = snapshotEnvironment !== undefined;
+  const loaded = snapshotEnvironment
+    ? readSettingsSnapshot(boundWorkspace, {
+        environment: snapshotEnvironment,
+        workspaceTrusted,
+      })
+    : loadSettings(boundWorkspace, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: !workspaceTrusted,
+        workspaceTrusted,
+      });
   const settings: SettingDescriptor[] = [];
-  for (const key of keys) {
+  for (const key of generatedUiOnly ? [GENERATED_UI_SETTING_KEY] : keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
 
@@ -260,9 +276,11 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
-    const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+    const effective = generatedUiOnly
+      ? isGeneratedUiSettingEnabled(mergedEffective)
+      : LIVE_MANAGED_SETTINGS.has(key)
+        ? (userVal ?? def.default)
+        : (mergedEffective ?? def.default);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
     };
@@ -469,38 +487,61 @@ interface GeneratedUiRuntime {
 /**
  * Applies a written `experimental.generatedUi` to the live sessions of each
  * runtime before observers hear of the change, so their re-read sees the new
- * status. Best-effort: an unreachable runtime is logged. Returns whether a
- * session must be recreated to turn the feature on.
+ * status. Sibling runtimes are best-effort.
  */
 async function reloadLiveGeneratedUi(
   runtimes: readonly GeneratedUiRuntime[],
-): Promise<boolean> {
-  const restart = await Promise.all(
+  targetWorkspace: string,
+  assertGenerationOpen: () => void,
+  res: Response,
+): Promise<{ outcome: SettingsWriteOutcome; restartRequired?: boolean }> {
+  const results = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
         const result = await bridge.invokeWorkspaceCommand<{
           restartRequired?: unknown;
+          failed?: unknown;
         }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           cwd: workspaceCwd,
           generatedUiOnly: true,
         });
-        return result?.restartRequired === true;
-      } catch (err) {
-        if (!(err instanceof SessionNotFoundError)) {
-          writeStderrLine(
-            `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+        if (result?.failed === true) {
+          throw new Error(
+            'The settings reload did not reach all live sessions',
           );
         }
-        return false;
+        return result?.restartRequired === true ? 'restart' : 'ok';
+      } catch (err) {
+        if (err instanceof SessionNotFoundError) return 'ok';
+        writeStderrLine(
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return workspaceCwd === targetWorkspace ? 'target_failed' : 'ok';
       }
     }),
   );
-  return restart.includes(true);
+  try {
+    assertGenerationOpen();
+  } catch (error) {
+    if (sendGenerationClosedError(res, error)) {
+      return { outcome: 'unchanged_failure' };
+    }
+    throw error;
+  }
+  if (results.includes('target_failed')) {
+    res.status(500).json({
+      error: 'Generated UI setting saved but failed to update live sessions',
+      code: 'runtime_update_error',
+    });
+    return { outcome: 'disk_changed_push_failed' };
+  }
+  return { outcome: 'ok', restartRequired: results.includes('restart') };
 }
 
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
+  generatedUiEnvironment?: () => Readonly<NodeJS.ProcessEnv>;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -582,14 +623,13 @@ async function updateLiveSessionWorkflow(
 }
 
 /**
- * Outcome of a settings write that may include a live Session Workflow push,
+ * Outcome of a settings write that may include a live session update,
  * split so the caller can decide whether change notifications must still go
  * out:
  * - 'ok': persist (and the live push, when applicable) succeeded; the caller
  *   sends the 200 and the change notification.
- * - 'unchanged_failure': the request failed before the on-disk value changed
- *   (persist error, or the runtime generation closed around the persist); an
- *   error response was already sent and no change notification may go out.
+ * - 'unchanged_failure': persist failed or the runtime generation closed.
+ *   An error response was already sent and no change notification may go out.
  * - 'disk_changed_push_failed': the on-disk value changed but the live push
  *   failed afterwards (e.g. bridge channel closed, push timeout). An error
  *   response was already sent to the requester, but the file DID change, so
@@ -617,30 +657,37 @@ export function registerWorkspaceSettingsRoutes(
   const allowedKeys = getAllowedKeys(deps.includeLiveVoice === true);
   const readableKeys = getReadableKeys(allowedKeys);
 
-  app.get('/workspace/settings', (_req: Request, res: Response) => {
-    try {
-      const assertGenerationOpen =
-        deps.captureGenerationAssertion?.() ?? (() => {});
-      assertGenerationOpen();
-      const response = buildSettingsResponse(
-        boundWorkspace,
-        readableKeys,
-        deps.isWorkspaceTrusted?.() ?? true,
-      );
-      res.status(200).json(response);
-    } catch (err) {
-      if (sendGenerationClosedError(res, err)) return;
-      writeStderrLine(
-        `qwen serve: GET /workspace/settings error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      res.status(500).json({
-        error: 'Failed to load settings',
-        code: 'internal_error',
-      });
-    }
-  });
+  const readSettings =
+    (generatedUiOnly: boolean) => (_req: Request, res: Response) => {
+      if (generatedUiOnly) res.set('Cache-Control', 'no-store');
+      try {
+        const assertGenerationOpen =
+          deps.captureGenerationAssertion?.() ?? (() => {});
+        assertGenerationOpen();
+        const response = buildSettingsResponse(
+          boundWorkspace,
+          readableKeys,
+          deps.isWorkspaceTrusted?.() ?? true,
+          generatedUiOnly
+            ? (deps.generatedUiEnvironment?.() ?? process.env)
+            : undefined,
+        );
+        res.status(200).json(response);
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        writeStderrLine(
+          `qwen serve: GET /workspace/settings error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        res.status(500).json({
+          error: 'Failed to load settings',
+          code: 'internal_error',
+        });
+      }
+    };
+  app.get('/workspace/settings', readSettings(false));
+  app.get('/workspace/settings/generated-ui', readSettings(true));
 
   app.post(
     '/workspace/settings',
@@ -746,7 +793,8 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
       let publicValue: unknown = value;
-      const persistAndPushSessionWorkflow =
+      let generatedUiRestart = false;
+      const persistAndPushLiveSessionSettings =
         async (): Promise<SettingsWriteOutcome> => {
           try {
             const persist = async () => {
@@ -838,24 +886,27 @@ export function registerWorkspaceSettingsRoutes(
               throw err;
             }
           }
+          if (key === GENERATED_UI_SETTING_KEY && deps.generatedUiRuntimes) {
+            const result = await reloadLiveGeneratedUi(
+              deps.generatedUiRuntimes(settingScope === SettingScope.User),
+              boundWorkspace,
+              assertGenerationOpen,
+              res,
+            );
+            generatedUiRestart = result.restartRequired === true;
+            return result.outcome;
+          }
           return 'ok';
         };
-      // Session Workflow writes serialize the whole persist → readback →
-      // push sequence; other keys keep the plain (persist-only) path.
+      // Session Workflow serializes the persist → readback → push sequence.
       const writeOutcome: SettingsWriteOutcome =
         key === 'experimental.sessionWorkflow'
           ? await withSessionWorkflowWriteLock(
               boundWorkspace,
-              persistAndPushSessionWorkflow,
+              persistAndPushLiveSessionSettings,
             )
-          : await persistAndPushSessionWorkflow();
+          : await persistAndPushLiveSessionSettings();
       if (writeOutcome === 'unchanged_failure') return;
-      const generatedUiRestart =
-        key === 'experimental.generatedUi' && deps.generatedUiRuntimes
-          ? await reloadLiveGeneratedUi(
-              deps.generatedUiRuntimes(settingScope === SettingScope.User),
-            )
-          : false;
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -917,6 +968,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   > & {
     workspaceRegistry: WorkspaceRegistry;
     invalidateServeFeaturesCache: () => void;
+    generatedUiEnvironment?: (
+      runtime: WorkspaceRuntime,
+    ) => Readonly<NodeJS.ProcessEnv>;
     persistSettings?: (
       workspace: string,
       writes: WorkspaceSettingsWrite[],
@@ -927,34 +981,42 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   const allowedKeys = getAllowedKeys(false);
   const readableKeys = getReadableKeys(allowedKeys);
 
-  app.get('/workspaces/:workspace/settings', (req: Request, res: Response) => {
-    const runtime = resolveWorkspaceRuntimeFromParam(
-      deps.workspaceRegistry,
-      req,
-      res,
-    );
-    // Legacy /workspace/settings remains primary-only and pre-trust for
-    // compatibility; plural workspace-qualified settings intentionally follow
-    // the Phase 3 core-route trust gate.
-    if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-    try {
-      const response = buildSettingsResponse(
-        runtime.workspaceCwd,
-        readableKeys,
+  const readSettings =
+    (generatedUiOnly: boolean) => (req: Request, res: Response) => {
+      if (generatedUiOnly) res.set('Cache-Control', 'no-store');
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry,
+        req,
+        res,
       );
-      res.status(200).json(response);
-    } catch (err) {
-      writeStderrLine(
-        `qwen serve: GET /workspaces/:workspace/settings error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      res.status(500).json({
-        error: 'Failed to load settings',
-        code: 'internal_error',
-      });
-    }
-  });
+      // Legacy /workspace/settings remains primary-only and pre-trust for
+      // compatibility; plural workspace-qualified settings intentionally follow
+      // the Phase 3 core-route trust gate.
+      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+      try {
+        const response = buildSettingsResponse(
+          runtime.workspaceCwd,
+          readableKeys,
+          true,
+          generatedUiOnly
+            ? (deps.generatedUiEnvironment?.(runtime) ?? process.env)
+            : undefined,
+        );
+        res.status(200).json(response);
+      } catch (err) {
+        writeStderrLine(
+          `qwen serve: GET /workspaces/:workspace/settings error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        res.status(500).json({
+          error: 'Failed to load settings',
+          code: 'internal_error',
+        });
+      }
+    };
+  app.get('/workspaces/:workspace/settings', readSettings(false));
+  app.get('/workspaces/:workspace/settings/generated-ui', readSettings(true));
 
   app.post(
     '/workspaces/:workspace/settings',
@@ -1055,7 +1117,8 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
       let publicValue: unknown = value;
-      const persistAndPushSessionWorkflow =
+      let generatedUiRestart = false;
+      const persistAndPushLiveSessionSettings =
         async (): Promise<SettingsWriteOutcome> => {
           try {
             const persist = async () => {
@@ -1138,26 +1201,27 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               throw err;
             }
           }
+          if (key === GENERATED_UI_SETTING_KEY) {
+            const result = await reloadLiveGeneratedUi(
+              [runtime],
+              runtime.workspaceCwd,
+              assertGenerationOpen,
+              res,
+            );
+            generatedUiRestart = result.restartRequired === true;
+            return result.outcome;
+          }
           return 'ok';
         };
-      // Session Workflow writes serialize the whole persist → readback →
-      // push sequence; other keys keep the plain (persist-only) path.
+      // Session Workflow serializes the persist → readback → push sequence.
       const writeOutcome: SettingsWriteOutcome =
         key === 'experimental.sessionWorkflow'
           ? await withSessionWorkflowWriteLock(
               runtime.workspaceCwd,
-              persistAndPushSessionWorkflow,
+              persistAndPushLiveSessionSettings,
             )
-          : await persistAndPushSessionWorkflow();
+          : await persistAndPushLiveSessionSettings();
       if (writeOutcome === 'unchanged_failure') return;
-      const generatedUiRestart =
-        key === 'experimental.generatedUi'
-          ? await reloadLiveGeneratedUi(
-              settingScope === SettingScope.User
-                ? deps.workspaceRegistry.listAll()
-                : [runtime],
-            )
-          : false;
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.

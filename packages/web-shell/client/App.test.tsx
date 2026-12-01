@@ -1201,6 +1201,7 @@ const {
       },
       latestSettingsState: null as {
         settings: DaemonSettingDescriptor[];
+        reload: () => Promise<unknown>;
         setValue: (
           scope: 'workspace' | 'user',
           key: string,
@@ -21323,6 +21324,19 @@ describe('App session callbacks', () => {
         (setting) => setting.key === 'voiceModel',
       )?.values.effective,
     ).toBe('secondary-voice');
+
+    qualifiedWorkspaceSettings.mockResolvedValueOnce({
+      v: 1,
+      settings: [voiceSetting('updated-secondary-voice')],
+    });
+    await act(async () => {
+      await testState.latestSettingsState?.reload();
+    });
+    expect(
+      testState.latestSettingsState?.settings.find(
+        (setting) => setting.key === 'voiceModel',
+      )?.values.effective,
+    ).toBe('updated-secondary-voice');
   });
 
   it('drops a Voice status failure after the Voice workspace changes', async () => {
@@ -55220,7 +55234,6 @@ describe('App session callbacks', () => {
         workspaceCwd?: string;
       }>;
 
-    // The default Settings surface reads the session workspace, not primary.
     expect(workspaceSelect().props.value).toBe('/work/secondary');
     expect(directories().props.workspaceCwd).toBe('/work/secondary');
 
@@ -55253,8 +55266,8 @@ describe('App session callbacks', () => {
     await flush();
     expect(workspaceSelect().props.value).toBe('/work/secondary');
     expect(directories().props.workspaceCwd).toBe('/work/secondary');
-    // Selecting the session workspace again unmounts the secondary bridge.
     expect(testState.latestSettingsHookOptions).toEqual({
+      workspaceCwd: '/work/secondary',
       autoLoad: true,
       enabled: true,
     });

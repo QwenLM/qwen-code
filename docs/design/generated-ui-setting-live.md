@@ -65,7 +65,9 @@ skills and commands, and notifies `mcp-changed`, as the MCP reload does.
 
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
 the `modelPreferencesOnly` precedent. A full reload also applies it, so an
-edited settings file reaches running sessions through `/reload`.
+edited settings file reaches running sessions through `/reload`. The live
+reader uses a read-only settings snapshot. If parsing fails, the session keeps
+its last applied value and the settings file stays intact.
 
 ### Daemon
 
@@ -73,16 +75,20 @@ Writing `experimental.generatedUi` through the workspace settings route
 persists it, then sends the `generatedUiOnly` reload to the workspace runtime,
 and for a user-scope write to each sibling workspace runtime as well, then
 broadcasts `settings_changed`. A failed push to a sibling is logged and does
-not fail the write. The route answers `requiresRestart: true` only when a live
-session reported that it needs to be recreated to turn the feature on.
+not fail the write. A failed push to the targeted runtime reports that the
+setting was saved but failed to apply to running sessions. The route answers
+`requiresRestart: true` only when a live session reports that it needs to be
+recreated to turn the feature on.
 
 ### Web Shell
 
 `experimental.generatedUi` joins the keys whose `settings_changed` makes Web
-Shell read the session context again. After that read, the existing path
-releases live and parked cards, history shows the summary fallback, and saved
-view state is kept. The settings page shows its restart notice only when the
-route asks for it.
+Shell read the session context again. While a detached workspace has parked
+cards, Web Shell checks its effective setting through a read-only endpoint
+without holding a session open. Disabling the setting releases the cards,
+history shows the summary, and saved view state is kept. The settings page
+reads and writes the selected workspace and shows its restart notice only
+when the route asks for it.
 
 ## Non-goals
 
@@ -114,3 +120,6 @@ route asks for it.
 - Saved view state survives turning the feature off and on.
 - A user-scope write reaches sibling workspace runtimes; a failed push to one
   does not fail the write.
+- A workspace-scope toggle from a secondary workspace draft leaves the primary
+  workspace setting untouched. A disable from another client releases a parked
+  card in the draft.

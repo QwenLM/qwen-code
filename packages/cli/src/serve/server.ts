@@ -3574,6 +3574,8 @@ export function createServeApp(
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: primaryBoundWorkspace,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      generatedUiEnvironment: () =>
+        getRuntimeEffectiveEnv(workspaceRegistry.primary.env) ?? daemonEnv,
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
@@ -3632,6 +3634,8 @@ export function createServeApp(
     });
     registerWorkspaceQualifiedSettingsRoutes(app, {
       workspaceRegistry,
+      generatedUiEnvironment: (runtime) =>
+        getRuntimeEffectiveEnv(runtime.env) ?? daemonEnv,
       mutate,
       safeBody,
       persistSetting: async (...args) => {

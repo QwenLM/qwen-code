@@ -43,6 +43,7 @@ export function GeneratedUiRuntimeProvider({
   children: ReactNode;
 }) {
   const [store] = useState(() => new GeneratedUiInstanceStore());
+  const [parkedObservers] = useState(() => new Map<string, AbortController>());
   const portalRoot = useWebShellPortalRoot();
   const portalParkingCleanup = useRef<(() => void) | undefined>(undefined);
   const setParking = useCallback(
@@ -73,6 +74,40 @@ export function GeneratedUiRuntimeProvider({
   useLayoutEffect(
     () => subscribeInvalidation?.(store.invalidate),
     [store, subscribeInvalidation],
+  );
+  useLayoutEffect(() => {
+    const parked = new Set<string>();
+    for (const { scopeId, sessionId, parkedAt, observePolicy } of entries) {
+      if (parkedAt === undefined || !observePolicy) continue;
+      if (
+        owner?.source?.scopeId === scopeId &&
+        owner.source.sessionId === sessionId
+      )
+        continue;
+      parked.add(scopeId);
+      if (parkedObservers.has(scopeId)) continue;
+      const observer = new AbortController();
+      parkedObservers.set(scopeId, observer);
+      void observePolicy(observer.signal, () => {
+        if (!observer.signal.aborted) {
+          observer.abort();
+          store.invalidate({ scopeId, reason: 'policy' });
+        }
+      });
+    }
+    for (const [key, observer] of parkedObservers) {
+      if (!parked.has(key)) {
+        observer.abort();
+        parkedObservers.delete(key);
+      }
+    }
+  }, [entries, owner?.source, parkedObservers, store]);
+  useLayoutEffect(
+    () => () => {
+      for (const observer of parkedObservers.values()) observer.abort();
+      parkedObservers.clear();
+    },
+    [parkedObservers],
   );
   useLayoutEffect(() => () => store.clear(), [store]);
   return (

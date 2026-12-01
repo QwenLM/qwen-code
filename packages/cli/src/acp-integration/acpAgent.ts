@@ -279,6 +279,7 @@ import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersSco
 import {
   getOperatorTrustSettings,
   loadSettings,
+  readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
 } from '../config/settings.js';
@@ -7912,10 +7913,22 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
-  private readGeneratedUiSetting(workspace: string): boolean {
-    return isGeneratedUiSettingEnabled(
-      this.loadRequestSettings(workspace).merged.experimental?.generatedUi,
-    );
+  private readGeneratedUiSetting(
+    workspace: string,
+    workspaceTrusted: boolean,
+  ): boolean | undefined {
+    try {
+      const { merged } = readSettingsSnapshot(workspace, {
+        environment: process.env,
+        workspaceTrusted,
+      });
+      return isGeneratedUiSettingEnabled(merged.experimental?.generatedUi);
+    } catch (error) {
+      debugLogger.warn(
+        `Unable to read the live Generated UI setting for ${workspace}: ${error}`,
+      );
+      return undefined;
+    }
   }
 
   /**
@@ -7927,19 +7940,25 @@ class QwenAgent implements Agent {
    */
   private async reloadGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
+    failed?: true;
   }> {
-    const settingByWorkspace = new Map<string, boolean>();
+    const settingByWorkspace = new Map<string, boolean | undefined>();
     let restartRequired = false;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
       sessions.map(async ([id, session]) => {
         const config = session.getConfig();
         const workspace = this.sessionWorkspaceRoot(config);
-        let enabled = settingByWorkspace.get(workspace);
-        if (enabled === undefined) {
-          enabled = this.readGeneratedUiSetting(workspace);
-          settingByWorkspace.set(workspace, enabled);
+        const workspaceTrusted = config.isTrustedFolder();
+        const settingKey = `${workspace}\0${workspaceTrusted}`;
+        if (!settingByWorkspace.has(settingKey)) {
+          settingByWorkspace.set(
+            settingKey,
+            this.readGeneratedUiSetting(workspace, workspaceTrusted),
+          );
         }
+        const enabled = settingByWorkspace.get(settingKey);
+        if (enabled === undefined) return;
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
         if (!result.changed) return;
@@ -7955,14 +7974,16 @@ class QwenAgent implements Agent {
         }
       }),
     );
+    let failed = [...settingByWorkspace.values()].includes(undefined);
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
+        failed = true;
         debugLogger.warn(
           `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
         );
       }
     });
-    return { restartRequired };
+    return { restartRequired, ...(failed ? { failed: true } : {}) };
   }
 
   /**
@@ -18822,15 +18843,21 @@ class QwenAgent implements Agent {
           // again after each async reconcile and leave the final read and
           // publication in the same synchronous turn.
           const workspace = this.sessionWorkspaceRoot(config);
-          let enabled = this.readGeneratedUiSetting(workspace);
-          while (enabled !== generatedUiEnabled) {
+          let enabled = this.readGeneratedUiSetting(
+            workspace,
+            config.isTrustedFolder(),
+          );
+          while (enabled !== undefined && enabled !== generatedUiEnabled) {
             const result = await config.applyGeneratedUiSetting(enabled);
             generatedUiEnabled = enabled;
             if (result.changed) {
               await config.getLlmClient()?.setTools();
               await config.getSkillManager()?.notifyConfigChanged();
             }
-            enabled = this.readGeneratedUiSetting(workspace);
+            enabled = this.readGeneratedUiSetting(
+              workspace,
+              config.isTrustedFolder(),
+            );
           }
         }
         if (providerReloadRevision === this.modelProviderReloadRevision) break;

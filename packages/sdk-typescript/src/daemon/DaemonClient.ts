@@ -6422,6 +6422,16 @@ export class DaemonClient {
     );
   }
 
+  generatedUiSetting(
+    signal?: AbortSignal,
+  ): Promise<DaemonWorkspaceSettingsStatus> {
+    return this.jsonRequest(
+      '/workspace/settings/generated-ui',
+      'GET /workspace/settings/generated-ui',
+      { mode: 'rest', signal },
+    );
+  }
+
   async setWorkspaceSetting(
     scope: 'workspace' | 'user',
     key: string,
@@ -10513,6 +10523,17 @@ export class WorkspaceDaemonClient {
       '/settings',
       'GET /workspaces/:workspace/settings',
       opts?.clientId,
+    );
+  }
+
+  generatedUiSetting(
+    signal?: AbortSignal,
+  ): Promise<DaemonWorkspaceSettingsStatus> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/settings/generated-ui',
+      'GET /workspaces/:workspace/settings/generated-ui',
+      { mode: 'rest', signal },
     );
   }
 
