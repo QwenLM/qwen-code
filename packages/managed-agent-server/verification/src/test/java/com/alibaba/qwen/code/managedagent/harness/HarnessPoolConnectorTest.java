@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -1045,6 +1046,8 @@ class HarnessPoolConnectorTest {
             committed.set(true);
             return 0L;
         });
+        doAnswer(call -> committed.get() ? Set.of(new SessionKey("tenant", "fresh")) : Set.of())
+                .when(placements).findLivePullHeld(any());
         // Mockito's static stub is thread-local, so the whole case runs on a virtual thread, where callers wait.
         virtually(() -> {
             var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
@@ -1061,9 +1064,12 @@ class HarnessPoolConnectorTest {
                 pool.enableWorkPull(true);
                 pool.enableFirstPlacement();
                 pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true);
+                long started = System.nanoTime();
 
                 pool.recoverForWake("tenant", "fresh");
 
+                // The tick sees the claim long before the 2 s wait would end.
+                assertThat(System.nanoTime() - started).isLessThan(TimeUnit.MILLISECONDS.toNanos(1_000));
                 verify(channelLeaf).recoverForWake("tenant", "fresh");
                 verify(leafA, never()).recoverForWake(anyString(), anyString());
                 verify(placements, never()).assign(anyString(), anyString(), anyString(), anyString());

@@ -168,6 +168,7 @@ final class RuntimeExecutionDispatcher {
         // otherwise refuse for its non-file payload.
         if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                 && !isPublicationV3(prepared.getReference())
+                && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (!"deferred".equals(prepared.getReference().get("dispatchMode"))
                         || prepared.getReference().containsKey("runtimeProtocol") || grant != null
                         || !prepared.isCancelRequested() && (payload == null
