@@ -627,6 +627,8 @@ class HostedPublicWorkspaceIT {
     @Test
     @Timeout(300)
     void aPoolWithoutMembersClosesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
+        // The Harness advertises its lifecycle v2 profiles, which the close of an active Session requires.
+        shellLifecycleV2 = true;
         bootPullOnly();
         var placements = spring.getBean(HarnessPlacementStore.class);
         Map<String, String> sessions = new LinkedHashMap<>();
