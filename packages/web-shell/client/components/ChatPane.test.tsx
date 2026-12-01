@@ -22,7 +22,7 @@ import {
   GOAL_PAUSE_REASON_COMMAND,
 } from '@qwen-code/sdk/daemon';
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
 import {
   WebShellCustomizationProvider,
@@ -683,6 +683,7 @@ afterEach(() => {
 function render(
   props: Record<string, unknown> = {},
   customization: WebShellCustomization = EMPTY_CUSTOMIZATION,
+  language: WebShellLanguage = 'en',
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -690,7 +691,7 @@ function render(
   act(() =>
     root!.render(
       <WebShellCustomizationProvider value={customization}>
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <ChatPane {...props} />
         </I18nProvider>
       </WebShellCustomizationProvider>,
@@ -2420,6 +2421,20 @@ describe('ChatPane', () => {
       workspaceCwd: '/w',
       sourceSessionId: 'sess-1',
     });
+  });
+
+  it('passes the localized attachment preview fallback in Chinese when reading fails', async () => {
+    const onError = vi.fn();
+    readAttachment.mockRejectedValueOnce('opaque failure');
+    render({ onError }, EMPTY_CUSTOMIZATION, 'zh-CN');
+
+    await act(async () => {
+      testid('pane-open-attachment')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onError).toHaveBeenCalledWith('opaque failure', '预览附件失败');
   });
 
   it('sends an idle prompt directly so the pane enters loading immediately', () => {
