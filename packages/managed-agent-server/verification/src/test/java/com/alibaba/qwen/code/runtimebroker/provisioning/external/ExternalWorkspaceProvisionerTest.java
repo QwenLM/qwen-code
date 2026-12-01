@@ -599,6 +599,8 @@ class ExternalWorkspaceProvisionerTest {
                 Map.of("identity", "not-a-digest"),
                 Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
                         "cacheDirectory", "relative")),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/\0extensions")),
                 Map.of("managedExtensions", Map.of("enabled", false, "mode", "developer-process-group",
                         "cacheDirectory", "/var/cache/extensions")),
                 Map.of("unexpected", "field"))) {

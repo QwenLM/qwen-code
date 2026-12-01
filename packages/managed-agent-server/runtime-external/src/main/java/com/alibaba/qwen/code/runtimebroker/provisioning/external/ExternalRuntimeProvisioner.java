@@ -19,6 +19,8 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.net.URI;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -562,9 +564,12 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             return false;
         }
         try {
-            return ManagedExtensionExecutionProfile.configuration(request.getScope().getCapabilityDigest(),
-                    cacheDirectory, null).equals(extensions);
-        } catch (IllegalArgumentException invalidConfiguration) {
+            // The saved cache belongs to the Worker. A POSIX root stays absolute on a Windows Broker.
+            boolean absolute = cacheDirectory.startsWith("/") || Path.of(cacheDirectory).isAbsolute();
+            return absolute && cacheDirectory.indexOf('\0') < 0 && extensions.equals(Map.of("enabled", true,
+                    "mode", ManagedExtensionExecutionProfile.mode(request.getScope().getCapabilityDigest()),
+                    "cacheDirectory", cacheDirectory));
+        } catch (InvalidPathException invalidPath) {
             return false;
         }
     }
