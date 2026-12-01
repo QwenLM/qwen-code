@@ -29,6 +29,7 @@ type Connection = {
   id?: string;
   sessionId?: string;
   loadingSessionId?: string;
+  promptPost?: Promise<Response>;
   pending: Map<number, PendingReply>;
 };
 
@@ -97,10 +98,11 @@ export class ManagedAcpClient {
             'Managed Agent does not support loading ACP Sessions.',
           );
         }
-        await this.call(connection, 'session/load', { ...params, sessionId });
+        await this.call(connection, 'session/load', { ...params, sessionId })
+          .result;
       } else {
         const created = object(
-          await this.call(connection, 'session/new', params),
+          await this.call(connection, 'session/new', params).result,
         );
         if (typeof created?.['sessionId'] !== 'string') {
           throw new Error('Managed Agent returned no ACP Session ID.');
@@ -120,25 +122,34 @@ export class ManagedAcpClient {
 
   async prompt(text: string): Promise<string> {
     const { connection, sessionId } = this.activeSession();
-    const reply = object(
-      await this.call(
-        connection,
-        'session/prompt',
-        {
-          sessionId,
-          prompt: [{ type: 'text', text }],
-        },
+    const { result, post } = this.call(
+      connection,
+      'session/prompt',
+      {
         sessionId,
-      ),
+        prompt: [{ type: 'text', text }],
+      },
+      sessionId,
     );
-    if (typeof reply?.['stopReason'] !== 'string') {
-      throw new Error('Managed Agent returned no ACP stop reason.');
+    connection.promptPost = post;
+    try {
+      const reply = object(await result);
+      if (typeof reply?.['stopReason'] !== 'string') {
+        throw new Error('Managed Agent returned no ACP stop reason.');
+      }
+      return reply['stopReason'];
+    } finally {
+      if (connection.promptPost === post) connection.promptPost = undefined;
     }
-    return reply['stopReason'];
   }
 
   async cancel(): Promise<void> {
     const { connection, sessionId } = this.activeSession();
+    const post = connection.promptPost;
+    if (!post) return;
+    // The HTTP acknowledgment guarantees the server has reserved the Prompt.
+    await post;
+    if (connection.promptPost !== post) return;
     await this.exchange(connection, 'POST', sessionId, {
       jsonrpc: '2.0',
       method: 'session/cancel',
@@ -196,17 +207,18 @@ export class ManagedAcpClient {
     const result = new Promise<unknown>((resolve, reject) => {
       connection.pending.set(id, { sessionId, resolve, reject });
     });
-    void this.exchange(connection, 'POST', sessionId, {
+    const post = this.exchange(connection, 'POST', sessionId, {
       jsonrpc: '2.0',
       id,
       method,
       params,
-    }).catch((error: unknown) => {
+    });
+    void post.catch((error: unknown) => {
       const pending = connection.pending.get(id);
       connection.pending.delete(id);
       pending?.reject(errorValue(error));
     });
-    return result;
+    return { result, post };
   }
 
   private async exchange(

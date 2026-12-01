@@ -142,8 +142,9 @@ class ManagedAgentAcpIntegrationTest {
                 eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq(option));
     }
 
-    @Test
-    void cancelsTheBoundTurnWhileWaitingForApproval() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancelsTheBoundTurnWhileWaitingForApproval(boolean replyToApproval) throws Exception {
         stubApproval();
         when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(invocation -> {
             events.add(event(3, TURN, "turn.cancelled", null, Map.of(), true));
@@ -156,9 +157,14 @@ class ManagedAgentAcpIntegrationTest {
                 post(connection, SESSION, PROMPT, 202);
                 next(output);
                 next(output);
-                assertThat(next(output).path("method").asText()).isEqualTo("session/request_permission");
-                post(connection, SESSION,
-                        "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}", 202);
+                var approval = next(output);
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                String cancellation = replyToApproval
+                        ? """
+                          {"jsonrpc":"2.0","id":%s,"result":{"outcome":{"outcome":"cancelled"}}}
+                          """.formatted(approval.path("id"))
+                        : "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}";
+                post(connection, SESSION, cancellation, 202);
                 JsonNode terminal = next(output);
                 assertThat(terminal.path("id").asInt()).isEqualTo(3);
                 assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("cancelled");
@@ -166,6 +172,8 @@ class ManagedAgentAcpIntegrationTest {
         } finally {
             close(connection);
         }
+        verify(actions, never()).respond(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), any(), anyString(), anyString());
     }
 
     @Test

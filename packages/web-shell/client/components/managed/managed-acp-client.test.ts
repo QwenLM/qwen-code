@@ -11,7 +11,7 @@ type Frame = {
   result?: unknown;
 };
 
-function fixture() {
+function fixture(promptAdmission?: Promise<void>) {
   const encoder = new TextEncoder();
   const control = new Map<
     string,
@@ -94,6 +94,7 @@ function fixture() {
       });
     } else if (frame.method === 'session/prompt') {
       expect(sessionId).toBe('s1');
+      if (promptAdmission) await promptAdmission;
       activePrompt = frame;
       emit(events, {
         method: 'session/request_permission',
@@ -103,6 +104,11 @@ function fixture() {
           toolCall: { toolCallId: 'tool-1', title: 'Example tool' },
           options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
         },
+      });
+    } else if (frame.method === 'session/cancel' && activePrompt) {
+      emit(events, {
+        id: activePrompt.id,
+        result: { stopReason: 'cancelled' },
       });
     } else if (!frame.method && frame.id === 'p1') {
       expect(sessionId).toBe('s1');
@@ -188,6 +194,31 @@ describe('Managed ACP conversation transport', () => {
       expect(options.onUpdate).toHaveBeenCalledTimes(1);
     } finally {
       client.close();
+    }
+  });
+
+  it('sends cancel only after the Prompt POST is accepted', async () => {
+    let acceptPrompt!: () => void;
+    const admission = new Promise<void>((resolve) => {
+      acceptPrompt = resolve;
+    });
+    const { client, posted } = fixture(admission);
+    await client.open('/workspaces/ws');
+    const completed = Promise.all([client.prompt('Run once'), client.cancel()]);
+    try {
+      await vi.waitFor(() =>
+        expect(posted.at(-1)?.method).toBe('session/prompt'),
+      );
+      expect(posted.some(({ method }) => method === 'session/cancel')).toBe(
+        false,
+      );
+      acceptPrompt();
+      await expect(completed).resolves.toEqual(['cancelled', undefined]);
+      expect(posted.at(-1)?.method).toBe('session/cancel');
+    } finally {
+      acceptPrompt();
+      client.close();
+      await completed.catch(() => undefined);
     }
   });
 });

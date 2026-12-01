@@ -98,6 +98,11 @@
     }
   },
   "properties": {
+    "qwen.managed-agent.acp.agent-id": {
+      "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
+      "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
+      "type": "string"
+    },
     "qwen.managed-agent.session-resource-gc.enabled": {
       "en": "Enable GC for retired MySQL-only Sessions. Requires tool publication and Session resource externalization, packing, and eviction to be disabled. Sessions with historical external resources, captures, or packs are held. Uses the existing tool-publication deletion grace.",
       "zh": "启用纯 MySQL 已退役 Session 的 GC。要求关闭工具发布以及 Session 资源外置、打包和腾空。带历史外部资源、capture 或 journal pack 的 Session 会被暂缓。沿用工具发布的删除宽限期。"
