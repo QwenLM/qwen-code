@@ -494,14 +494,16 @@ unbounded, so `PR-stage CI budget holds` does not verify this numeric ceiling;
 the routing regression suite and the actual workflow run provide that evidence.
 
 The 45-minute fallback above is specifically the upstream maintainer
-kill-switch path. A foreign-repository copy landing on `ubuntu-latest` with no
-available kill-switch variable still resolves the old self-hosted value, now
-120 instead of 90. That asymmetry predates this change. This PR does not
-silently lower the foreign repository's existing 90 to 45, which would be a
-separate compatibility change capable of cancelling a legitimate 61m31s-style
-render, nor alter fork ownership or trust boundaries. Correcting that mismatch
-is a separate capacity and compatibility decision, not something this
-capture-only increase should disguise.
+kill-switch path, not a general hosted fallback for foreign copies. The capture
+job is gated by `if: github.repository == 'QwenLM/qwen-code'`, so a copied
+workflow running in another repository skips the job rather than selecting
+`ubuntu-latest` with 120. The job-level repository guard, not a runtime
+fork-variable asymmetry, is the compatibility boundary. The timeout expression
+does not itself name the repository, so that guard is load-bearing and remains
+unchanged. If a future change widens the capture job's repository admission,
+the runner and timeout pairing must be reassessed rather than relying on the
+old claim. For upstream, the self-hosted arms have 120, and the maintainer
+kill-switch alone routes to hosted 45.
 
 One existing session-list capture scenario also carries a stale historical contract:
 its base already renders the current touch action sheet and non-inline Pin

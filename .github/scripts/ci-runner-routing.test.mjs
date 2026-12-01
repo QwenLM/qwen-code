@@ -1196,6 +1196,10 @@ describe('credential-free jobs on the disposable pool', () => {
       readFileSync(join(workflowsDir, 'web-shell-visuals.yml'), 'utf8'),
     );
     const runsOn = String(doc.jobs.capture['runs-on']);
+    assert.equal(
+      doc.jobs.capture.if,
+      "${{ github.repository == 'QwenLM/qwen-code' }}",
+    );
     assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
     for (const sameRepo of [true, false]) {
       for (const assoc of ASSOCIATIONS) {

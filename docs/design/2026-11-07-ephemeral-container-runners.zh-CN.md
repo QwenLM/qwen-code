@@ -92,7 +92,7 @@ JIT 提供正常协议下的单任务注册语义；宿主机管理程序负责�
 记录中的 GitHub runner ID、名称和在线状态；注册缺失、离线、异常或查询不可用
 时记录 `WATCHDOG ALERT`，保留容器。正常执行由 GitHub workflow 的 job 超时
 按泳道分别约束：Web-shell Visuals 捕获在自托管 runner 上的上限为 120
-分钟，Managed Host 仍保留其独立的 90 分钟机群上限。
+分钟，Managed Host 仍保留其独立的 90 分钟池上限。
 
 `docker wait` 连接失败也不能证明容器退出；管理程序检查 Docker 状态并重试
 观察。等待客户端不再受容器年龄超时限制，结束观察时主动取消。真正挂死且不能
@@ -375,13 +375,15 @@ Managed Host 的独立上限、runner 选择、凭据和失败判定均不变。
 的时限计为无固定上限，因此 `PR-stage CI budget holds` 并不能验证这里的
 具体数值；路由回归测试和真实 workflow 运行才提供相关证据。
 
-上述 45 分钟回退，特指上游仓库的 maintainer kill-switch 路径。外部仓库
-复制出来的 workflow 若因仓库不同且没有可用 kill-switch 变量而落到
-`ubuntu-latest`，仍会得到原 self-hosted 数值，现在同样由 90 变为 120。
-这种不对称早于本次改动。本次不会悄悄把外部仓库原有的 90 降为 45——那是
-独立的兼容性变化，会取消掉 61m31s 这类本可完成的任务；也不会改变 fork
-的所有权或信任边界。修正这项不对称应另做容量与兼容性决策，而不是借
-这次只提高捕获时限的改动将其掩盖。
+上述 45 分钟回退，特指上游仓库的 maintainer kill-switch 路径，并不是
+外部副本通用的 hosted 回退。捕获 job 以
+`if: github.repository == 'QwenLM/qwen-code'` 为边界，因此其他仓库直接运行
+该 workflow 副本时会跳过该 job，而不是选择 `ubuntu-latest` 并获得 120
+分钟。这个 job 级仓库 guard，而不是一种实际运行中的 fork 变量不对称，才是
+这里需要保留的兼容边界。时限表达式自身没有仓库判断，因此该 guard 承担
+了阻止其他仓库选择宽松上限的作用；本次不改变它。未来若放宽仓库准入，必须
+重新核对 runner 和时限的配对，不能沿用先前的说法。上游两条自托管分支均为
+120 分钟，只有上游 maintainer kill-switch 路径落到 hosted 45 分钟。
 
 另有一个已有会话列表场景沿用了过时的历史契约：当前 base 已渲染触控
 Action Sheet 和非 inline Pin 的布局，不再是旧的 inline/menu 断言。

@@ -392,12 +392,14 @@ job-surviving temp dir requires: [disposable container runners design](../../../
 
 Update 2026-12-01: the visual capture budget rises from 90 to 120 minutes on
 both self-hosted arms. The upstream maintainer kill-switch hosted fallback
-stays 45, and Managed Host keeps its separate ceilings. A foreign repository's
-workflow copy without that kill-switch variable retains its existing asymmetry:
-`ubuntu-latest` can still be paired with the old self-hosted value, now 120,
-rather than 45. No new fork trust or ownership rule is introduced. See the
+stays 45, and Managed Host keeps its separate ceilings. A copied workflow
+running in a foreign repository is skipped by the capture job's job-level
+`github.repository == 'QwenLM/qwen-code'` guard; it does not actually select
+`ubuntu-latest` with 120. The timeout expression has no repository term, so
+that job guard is load-bearing and unchanged. No new fork trust or ownership
+rule is introduced. See the
 [budget update](../../../docs/design/2026-11-07-ephemeral-container-runners.md#capture-budget-update-2026-12-01)
-for the repeated 90-minute cancellations and the scoped compatibility decision.
+for the repeated 90-minute cancellations and the job-level guard rationale.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot
