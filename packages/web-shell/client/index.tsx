@@ -349,6 +349,8 @@ export type {
   WebShellAssistantTurnOutcome,
   WebShellAssistantTurnSettledEvent,
   WebShellAssistantTurnFooterRenderInfo,
+  ArtifactActionsRenderInfo,
+  ArtifactActionsRenderer,
   ArtifactImageRenderer,
   WebShellArtifactCustomization,
   WebShellIconSource,

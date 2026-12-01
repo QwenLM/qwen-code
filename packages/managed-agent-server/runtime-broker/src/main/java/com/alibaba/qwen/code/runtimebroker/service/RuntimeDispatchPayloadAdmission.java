@@ -107,6 +107,7 @@ final class RuntimeDispatchPayloadAdmission {
             }
         } else if ((externalShell
                 || WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest()))
+                && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
                         || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
             executionRepository.settlePrepared(record, Map.of(
