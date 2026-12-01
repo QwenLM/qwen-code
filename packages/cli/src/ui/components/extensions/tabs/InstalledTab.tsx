@@ -33,6 +33,7 @@ import {
   loadSettings,
   SettingScope as CliSettingScope,
 } from '../../../../config/settings.js';
+import { enableMcpServer } from '../../../../config/mcp-server-enable.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import type { ExtensionUpdateState } from '../../../state/extensions.js';
 import type {
@@ -545,15 +546,7 @@ export const InstalledTab = ({
           }
           return;
         }
-        // Enable: clear the extension-scoped flag inside the try below (so a
-        // write failure routes to the error toast instead of crashing as an
-        // unhandled rejection), then fall through to the shared enable path
-        // (which also clears any manual exclusions).
       }
-      // Whether this is the bundled-MCP enable fall-through that still needs the
-      // extension-scoped disable flag cleared.
-      const clearBundledDisable =
-        Boolean(item.parentExtension) && !item.isActive;
       const toolRegistry = config.getToolRegistry();
       mutatingRef.current = true;
       // Enabling rediscovers the server's tools, which can take a while.
@@ -564,14 +557,7 @@ export const InstalledTab = ({
           : t('Enabling MCP "{{name}}"...', { name: item.name }),
       });
       try {
-        if (clearBundledDisable && extensionManager && item.parentExtension) {
-          extensionManager.setMcpServerDisabled(
-            item.parentExtension,
-            item.name,
-            false,
-          );
-        }
-        const settings = loadSettings();
+        const settings = loadSettings(config.getTargetDir());
         const targetScope =
           item.mcp.scope === 'project'
             ? CliSettingScope.Workspace
@@ -588,28 +574,11 @@ export const InstalledTab = ({
           }
           await toolRegistry?.disableMcpServer(item.name);
         } else {
-          // Enable: remove from excluded in both scopes + rediscover.
-          const removedPatterns = new Set<string>();
-          for (const scope of [
-            CliSettingScope.User,
-            CliSettingScope.Workspace,
-          ]) {
-            const excluded =
-              settings.forScope(scope).settings.mcp?.excluded ?? [];
-            const remaining = excluded.filter(
-              (pattern: string) =>
-                !matchesAnyServerPattern(item.name, [pattern]),
-            );
-            if (remaining.length !== excluded.length) {
-              for (const pattern of excluded) {
-                if (!remaining.includes(pattern)) removedPatterns.add(pattern);
-              }
-              settings.setValue(scope, 'mcp.excluded', remaining);
-            }
-          }
-          const runtimeExcluded = config.getExcludedMcpServers() ?? [];
-          config.setExcludedMcpServers(
-            runtimeExcluded.filter((pattern) => !removedPatterns.has(pattern)),
+          enableMcpServer(
+            settings,
+            item.name,
+            [{ config, settings }],
+            item.parentExtension,
           );
           await toolRegistry?.discoverToolsForServer(item.name);
         }

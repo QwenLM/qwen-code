@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
-import { assembleMcpServers } from '../../config/mcpServers.js';
+import {
+  planMcpServerEnable,
+  type McpExclusion,
+} from '../../config/mcp-server-enable.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   getSettingDefinition,
@@ -322,7 +324,8 @@ function registerFor(
           const result = await runManagementOperation(target, async () => {
             let changed = false;
             let next: string[] = [];
-            let blocking: string[] = [];
+            let blocking: McpExclusion[] = [];
+            let remainingExclusions: McpExclusion[] = [];
             await withMcpServerMutationLock(
               target.workspaceCwd,
               settingScope,
@@ -333,84 +336,23 @@ function registerFor(
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
-                  // `mcp.excluded` concatenates across scopes, so a pattern
-                  // in any other scope re-excludes the server on the next
-                  // recompute. Report it instead of writing settings that
-                  // would be undone (#14465).
-                  //
-                  // Only scopes the merge actually applies can block: the
-                  // workspace layer is substituted with an empty object for an
-                  // untrusted folder, so a pattern there excludes nothing at
-                  // runtime and refusing on it would be a permanent refusal no
-                  // route could clear.
-                  const trusted = isTrustedTarget(
-                    deps.workspaceRegistry,
-                    target,
+                  const plan = planMcpServerEnable(
+                    settings,
+                    serverName,
+                    [settingScope],
+                    isTrustedTarget(deps.workspaceRegistry, target),
                   );
-                  const blockingScopes = [
-                    SettingScope.SystemDefaults,
-                    SettingScope.System,
-                    SettingScope.User,
-                    ...(trusted ? [SettingScope.Workspace] : []),
-                  ].filter((candidateScope) => candidateScope !== settingScope);
-                  blocking = blockingScopes.flatMap((candidateScope) =>
-                    (
-                      settings.forScope(candidateScope).settings.mcp
-                        ?.excluded ?? []
-                    ).filter((pattern) =>
-                      matchesAnyServerPattern(serverName, [pattern]),
-                    ),
+                  blocking = plan.blocking;
+                  if (blocking.length) return;
+                  next = plan.updates[0]?.value ?? existing;
+                  remainingExclusions = plan.remaining.filter(
+                    ({ pattern }) => pattern === serverName,
                   );
-                  if (blocking.length > 0) return;
-                }
-                if (action === 'enable') {
-                  // A covering pattern also excludes every sibling it matches,
-                  // so deleting it would silently connect servers nobody
-                  // enabled (`*` would erase the whole policy). Lift a pattern
-                  // only when nothing but this name matches it; otherwise keep
-                  // it and narrow it to the siblings it still has to deny.
-                  // `.mcp.json` and extension servers are denied by the same
-                  // patterns but are absent from every settings scope, so the
-                  // sibling set has to come from the assembled map.
-                  const serverNames = [
-                    ...collectConfiguredMcpServerNames(settings),
-                    ...Object.keys(
-                      assembleMcpServers(
-                        settings.merged.mcpServers,
-                        target.workspaceCwd,
-                      ),
-                    ),
-                  ];
-                  next = [];
-                  for (const pattern of existing) {
-                    if (!matchesAnyServerPattern(serverName, [pattern])) {
-                      next.push(pattern);
-                      continue;
-                    }
-                    // `mcp.excluded` has no negation form and no "exact" form
-                    // other than the bare name, so a pattern's remaining
-                    // coverage is spelled as its sibling names — every server
-                    // it still has to deny.
-                    const siblings = serverNames.filter(
-                      (candidate) =>
-                        candidate !== serverName &&
-                        matchesAnyServerPattern(candidate, [pattern]),
-                    );
-                    // No sibling matches: the pattern covers only the name
-                    // being enabled, so dropping it is exact and an empty
-                    // result is the right write (a bare-name entry is the
-                    // shape the disable route produces).
-                    next.push(...siblings);
-                  }
-                  next = dedupe(next);
                 } else {
                   next = existing.includes(serverName)
                     ? existing
                     : [...existing, serverName];
                 }
-                // The enable branch rewrites list content (a glob becomes the
-                // sibling names it still has to deny), so a narrowing that
-                // keeps the length is still a write.
                 changed =
                   next.length !== existing.length ||
                   next.some((pattern, index) => pattern !== existing[index]);
@@ -427,15 +369,19 @@ function registerFor(
             );
             if (blocking.length > 0) {
               res.status(409).json({
-                error: `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+                error: `MCP server is excluded by ${blocking
+                  .map(({ scope, pattern }) => `${scope} (${pattern})`)
+                  .join(', ')}`,
                 code: 'mcp_excluded_by_pattern',
-                patterns: blocking,
+                patterns: blocking.map(({ pattern }) => pattern),
+                exclusions: blocking,
               });
               return null;
             }
             return {
               changed,
               value: next,
+              remainingExclusions,
               activation: changed
                 ? scheduleMcpConfiguration(
                     affectedRuntimes(deps.workspaceRegistry, target, scope),
@@ -459,6 +405,9 @@ function registerFor(
             ok: true,
             changed: result.changed,
             activation: result.activation,
+            ...(result.remainingExclusions.length
+              ? { remainingExclusions: result.remainingExclusions }
+              : {}),
           });
         } catch (error) {
           deps.sendBridgeError(res, error, {
@@ -508,29 +457,6 @@ function publishConfiguration(
 }
 
 /**
- * Every MCP server name the merged settings know about, across all layers.
- * Used to spell out what a lifted glob pattern still has to exclude.
- */
-function collectConfiguredMcpServerNames(
-  settings: ReturnType<typeof loadSettings>,
-): string[] {
-  const names = new Set<string>();
-  for (const scope of [
-    SettingScope.SystemDefaults,
-    SettingScope.System,
-    SettingScope.User,
-    SettingScope.Workspace,
-  ]) {
-    for (const name of Object.keys(
-      settings.forScope(scope).settings.mcpServers ?? {},
-    )) {
-      names.add(name);
-    }
-  }
-  return [...names].sort();
-}
-
-/**
  * Whether the merge will apply this workspace's own settings. `loadSettings`
  * reads and merges the raw workspace layer regardless, so a guard keyed on the
  * file alone refuses on patterns an untrusted folder never contributes.
@@ -547,10 +473,6 @@ function isTrustedTarget(
     registry.listManaged().find((runtime) => runtime.primary)?.trusted ??
     entry.primary
   );
-}
-
-function dedupe(values: string[]): string[] {
-  return [...new Set(values)];
 }
 
 export function registerWorkspaceMcpConfigRoutes(

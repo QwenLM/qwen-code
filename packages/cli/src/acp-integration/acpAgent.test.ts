@@ -7897,14 +7897,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         serverName: 'docs',
         action: 'enable',
       }),
-    ).resolves.toMatchObject({ ok: true, action: 'enable' });
+    ).rejects.toThrow('Cannot enable');
 
-    expect(actionSettings.setValue).toHaveBeenCalledWith(
-      SettingScope.Workspace,
-      'mcp.excluded',
-      [],
-    );
-    expect(runtimeExcluded).toEqual(['docs*']);
+    expect(actionSettings.setValue).not.toHaveBeenCalled();
+    expect(runtimeExcluded).toEqual(['docs*', 'docs']);
+    expect(
+      mockConfig.getToolRegistry()?.discoverToolsForServer,
+    ).not.toHaveBeenCalled();
+    expect(
+      innerConfig.getToolRegistry()?.discoverToolsForServer,
+    ).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;

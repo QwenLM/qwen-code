@@ -266,6 +266,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LoadedSettings } from '../config/settings.js';
+import { enableMcpServer } from '../config/mcp-server-enable.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
@@ -4442,6 +4443,7 @@ class QwenAgent implements Agent {
       try {
         const registry = config.getToolRegistry();
         if (operation === 'discover') {
+          if (config.isMcpServerDisabled?.(serverName)) continue;
           await registry?.discoverToolsForServer(serverName);
           const llmClient = config.getLlmClient?.();
           if (llmClient?.isInitialized?.()) {
@@ -12097,49 +12099,24 @@ class QwenAgent implements Agent {
 
         if (action === 'enable') {
           const settings = loadSettings(config.getTargetDir());
-          let settingsChanged = false;
-          const removedPatterns = new Set<string>();
-          for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-            const scopeSettings = settings.forScope(scope).settings;
-            const currentExcluded = scopeSettings.mcp?.excluded || [];
-            const filtered = currentExcluded.filter(
-              (pattern: string) =>
-                !matchesAnyServerPattern(serverName, [pattern]),
-            );
-            if (filtered.length !== currentExcluded.length) {
-              for (const pattern of currentExcluded) {
-                if (!filtered.includes(pattern)) removedPatterns.add(pattern);
-              }
-              settings.setValue(scope, 'mcp.excluded', filtered);
-              settingsChanged = true;
-            }
-          }
-          // Only the entries this action removed from a writable scope may
-          // leave a runtime list: it is the merged set across every scope plus
-          // `--disable-mcp-server`, so filtering by name alone would also drop
-          // an operator's System pattern and connect a server whose exclusion
-          // is still on disk.
-          let runtimeChanged = false;
-          for (const liveConfig of this.getLiveMcpConfigs(serverName)) {
-            const currentExcluded = liveConfig.getExcludedMcpServers() || [];
-            const runtimeFiltered = currentExcluded.filter(
-              (pattern: string) => !removedPatterns.has(pattern),
-            );
-            if (runtimeFiltered.length !== currentExcluded.length) {
-              liveConfig.setExcludedMcpServers(runtimeFiltered);
-              runtimeChanged = true;
-            }
-          }
+          const changed = enableMcpServer(
+            settings,
+            serverName,
+            this.getLiveMcpConfigs(serverName).map((liveConfig) => ({
+              config: liveConfig,
+              settings:
+                liveConfig.getTargetDir() === config.getTargetDir()
+                  ? settings
+                  : loadSettings(liveConfig.getTargetDir(), {
+                      skipLoadEnvironment: true,
+                    }),
+            })),
+          );
           await this.reconcileMcpServerAcrossLiveConfigs(
             serverName,
             'discover',
           );
-          return {
-            serverName,
-            action,
-            ok: true,
-            changed: settingsChanged || runtimeChanged,
-          };
+          return { serverName, action, ok: true, changed };
         }
 
         if (action === 'disable') {

@@ -79,10 +79,12 @@ function createFakeSettings(options?: {
   isTrusted?: boolean;
   user?: Settings;
   workspace?: Settings;
+  system?: Settings;
 }): FakeSettings {
   const written: WrittenValue[] = [];
   const user = options?.user ?? {};
   const workspace = options?.workspace ?? {};
+  const system = options?.system ?? {};
   const merged: Record<string, unknown> = {};
   const settings = {
     user: { settings: user },
@@ -93,6 +95,10 @@ function createFakeSettings(options?: {
     isTrusted: options?.isTrusted ?? false,
     setValue: (scope: SettingScope, key: string, value: unknown) => {
       written.push({ scope, key, value });
+      if (key === 'mcp.excluded') {
+        const target = scope === SettingScope.User ? user : workspace;
+        target.mcp = { ...target.mcp, excluded: value as string[] };
+      }
       if (key === 'ui.theme') {
         const ui = (merged['ui'] ?? {}) as Record<string, unknown>;
         ui['theme'] = value;
@@ -130,7 +136,9 @@ function createFakeSettings(options?: {
     forScope: (scope: SettingScope) =>
       scope === SettingScope.User
         ? { settings: user }
-        : { settings: workspace },
+        : scope === SettingScope.Workspace
+          ? { settings: workspace }
+          : { settings: scope === SettingScope.System ? system : {} },
   } as unknown as LoadedSettings;
   return { settings, written };
 }
@@ -1616,7 +1624,8 @@ describe('applyMcpServerAction (real server actions)', () => {
 
     expect(result.changed).toBe(false);
     expect(result.message).not.toContain("Enabled 'docs'");
-    expect(result.message).toContain('cannot');
+    expect(result.message).toContain('Cannot enable');
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
   });
 
   it('disable writes mcp.excluded to the user scope and disables the server', async () => {
@@ -1703,7 +1712,7 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.message).toContain('Enabled');
   });
 
-  it('enable also lifts a glob exclusion covering the server (#14465)', async () => {
+  it('refuses to lift a glob exclusion covering the server (#14465)', async () => {
     const discoverToolsForServer = vi.fn(async () => {});
     const setExcludedMcpServers = vi.fn();
     const config = stubConfig({
@@ -1720,6 +1729,7 @@ describe('applyMcpServerAction (real server actions)', () => {
       setExcludedMcpServers,
     } as Partial<Config>);
     const { settings, written } = createFakeSettings({
+      isTrusted: true,
       user: { mcp: { excluded: ['srv*', 'keep-*'] } } as Settings,
       workspace: { mcp: { excluded: ['srv'] } } as Settings,
     });
@@ -1729,22 +1739,14 @@ describe('applyMcpServerAction (real server actions)', () => {
       serverInfo({ isDisabled: true }),
       'toggle-disable',
     );
-    expect(setExcludedMcpServers).toHaveBeenCalledWith(['other']);
-    expect(written).toContainEqual({
-      scope: SettingScope.User,
-      key: 'mcp.excluded',
-      value: ['keep-*'],
-    });
-    expect(written).toContainEqual({
-      scope: SettingScope.Workspace,
-      key: 'mcp.excluded',
-      value: [],
-    });
-    expect(discoverToolsForServer).toHaveBeenCalledWith('srv');
-    expect(result.message).toContain('Enabled');
+    expect(setExcludedMcpServers).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
+    expect(result.message).toContain('Cannot enable');
+    expect(result.changed).toBe(false);
   });
 
-  it('keeps an operator-scope exclusion out of the enable runtime list', async () => {
+  it('preserves all exclusions when an operator policy blocks enable', async () => {
     const setExcludedMcpServers = vi.fn();
     const config = stubConfig({
       getMcpServers: (() => ({
@@ -1770,9 +1772,7 @@ describe('applyMcpServerAction (real server actions)', () => {
       serverInfo({ isDisabled: true }),
       'toggle-disable',
     );
-    // Dropping `srv*` here would connect the server while the operator's
-    // exclusion is still on disk.
-    expect(setExcludedMcpServers).toHaveBeenCalledWith(['srv*']);
+    expect(setExcludedMcpServers).not.toHaveBeenCalled();
   });
 
   it('clear-auth deletes stored tokens and disconnects', async () => {

@@ -44,6 +44,7 @@ import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadSettings, SettingScope } from '../../../config/settings.js';
+import { enableMcpServer } from '../../../config/mcp-server-enable.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
 
@@ -65,6 +66,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
     MCP_MANAGEMENT_STEPS.SERVER_LIST,
   ]);
   const [isLoading, setIsLoading] = useState(true);
+  const [enableError, setEnableError] = useState<string | null>(null);
 
   // Load MCP server data - extracted to a separate function for reuse
   const fetchServerData = useCallback(async (): Promise<
@@ -467,49 +469,12 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
     try {
       setIsLoading(true);
+      setEnableError(null);
 
       const server = selectedServer;
-      const settings = loadSettings();
+      const settings = loadSettings(config.getTargetDir());
 
-      // Clear the extension-scoped disable flag, if any.
-      const extensionName = server.config.extensionName;
-      if (extensionName) {
-        config
-          .getExtensionManager()
-          ?.setMcpServerDisabled(extensionName, server.name, false);
-      }
-
-      // Remove from user and workspace exclusion lists. Match patterns too:
-      // `--disable-mcp-server` and `mcp.excluded` accept globs, so an
-      // exact-name filter leaves `foo-*` behind and the enable is a no-op
-      // (#14465).
-      const removedPatterns = new Set<string>();
-      for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-        const scopeSettings = settings.forScope(scope).settings;
-        const currentExcluded = scopeSettings.mcp?.excluded || [];
-
-        const newExcluded = currentExcluded.filter(
-          (pattern: string) => !matchesAnyServerPattern(server.name, [pattern]),
-        );
-        if (newExcluded.length !== currentExcluded.length) {
-          for (const pattern of currentExcluded) {
-            if (!newExcluded.includes(pattern)) removedPatterns.add(pattern);
-          }
-          settings.setValue(scope, 'mcp.excluded', newExcluded);
-        }
-      }
-
-      // Update runtime config exclusion list. Only the entries this handler
-      // actually removed from a scope it can write may leave the runtime list:
-      // it is the merged set (every scope) plus `--disable-mcp-server`, so
-      // filtering it by the server name alone would also drop an operator's
-      // `System` pattern and connect a server whose exclusion is still on disk.
-      const removed = removedPatterns;
-      const currentExcluded = config.getExcludedMcpServers() || [];
-      const newExcluded = currentExcluded.filter(
-        (pattern: string) => !removed.has(pattern),
-      );
-      config.setExcludedMcpServers(newExcluded);
+      enableMcpServer(settings, server.name, [{ config, settings }]);
 
       // Rediscover tools for this server
       const toolRegistry = config.getToolRegistry();
@@ -520,6 +485,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
       // Reload server data
       await reloadServers();
     } catch (error) {
+      setEnableError(error instanceof Error ? error.message : String(error));
       debugLogger.error(
         `Error enabling server '${selectedServer.name}':`,
         error,
@@ -958,6 +924,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
       width="100%"
     >
       {renderStepHeader()}
+      {enableError && <Text color={theme.status.error}>{enableError}</Text>}
       {renderStepContent()}
       {renderStepFooter()}
     </Box>

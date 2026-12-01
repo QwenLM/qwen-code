@@ -1570,6 +1570,8 @@ export interface ConfigParameters {
    * settings fully drive admission). See issue #3696 sub-task 3.
    */
   cliAllowedMcpServerNames?: string[];
+  /** Startup `--disable-mcp-server` patterns, retained across settings edits. */
+  cliExcludedMcpServerNames?: string[];
   excludedMcpServers?: string[];
   /**
    * Idle timeout in milliseconds for MCP tool calls. If the MCP server does
@@ -3136,6 +3138,7 @@ export class Config {
   private allowedMcpServers?: string[];
   /** Immutable upper bound from `--allowed-mcp-server-names`; see ConfigParameters. */
   private readonly cliAllowedMcpServerNames?: string[];
+  private readonly cliExcludedMcpServerNames: string[];
   private excludedMcpServers?: string[];
   private pendingMcpServers?: string[];
   private projectHooksPendingApproval?: boolean;
@@ -3637,7 +3640,13 @@ export class Config {
     this.lspClient = params.lspClient;
     this.allowedMcpServers = params.allowedMcpServers;
     this.cliAllowedMcpServerNames = params.cliAllowedMcpServerNames;
+    this.cliExcludedMcpServerNames = [
+      ...(params.cliExcludedMcpServerNames ?? []),
+    ];
     this.excludedMcpServers = params.excludedMcpServers;
+    if (this.cliExcludedMcpServerNames.length) {
+      this.setExcludedMcpServers(params.excludedMcpServers ?? []);
+    }
     this.pendingMcpServers = params.pendingMcpServers;
     this.projectHooksPendingApproval = params.projectHooksPendingApproval;
     this.projectHooksRejected = params.projectHooksRejected ?? false;
@@ -9299,7 +9308,13 @@ export class Config {
   }
 
   setExcludedMcpServers(excluded: string[]): void {
-    this.excludedMcpServers = excluded;
+    this.excludedMcpServers = [
+      ...new Set([...excluded, ...this.cliExcludedMcpServerNames]),
+    ];
+  }
+
+  getCliExcludedMcpServerNames(): string[] {
+    return [...this.cliExcludedMcpServerNames];
   }
 
   getMcpToolIdleTimeoutMs(): number {

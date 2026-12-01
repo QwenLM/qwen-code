@@ -167,13 +167,19 @@ export function registerMcpHotReload(
     // boot, just reached through the gating list's SOURCE instead of the
     // mcpServers map). Only the CLI `--allowed-mcp-server-names` bound
     // (explicit, per-invocation, not ambient state) still applies, mirroring
-    // topTierMcpServers' own treatment; `excluded`/`pending` are irrelevant
-    // once nothing but the never-gated top-tier servers can be present.
+    // topTierMcpServers' own treatment. Explicit CLI exclusions also survive;
+    // ambient exclusions and pending approvals do not apply in these modes.
     const bootAllowed = config.getCliAllowedMcpServerNames();
     const nextGating: McpGating =
       config.getBareMode() || config.isSafeMode()
         ? { allowed: bootAllowed ? [...bootAllowed] : undefined }
         : recomputeMcpGating(settings, next, cwd, bootAllowed, isYolo);
+    const bootExcluded = config.getCliExcludedMcpServerNames?.() ?? [];
+    if (bootExcluded.length) {
+      nextGating.excluded = [
+        ...new Set([...(nextGating.excluded ?? []), ...bootExcluded]),
+      ];
+    }
 
     const prevServers = config.getSettingsMcpServers();
     const prevGating = config.getMcpGating();

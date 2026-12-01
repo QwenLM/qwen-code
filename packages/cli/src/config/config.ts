@@ -2265,9 +2265,8 @@ export async function loadCliConfig(
   // that branch does not run at all, and next to `--allowed-mcp-server-names`
   // the first branch wins and leaves the set undefined. Precedence is
   // allow-then-deny — a server named by both flags ends up disabled.
-  // Boot-time only: the settings-watcher and ACP reload paths rebuild the
-  // exclude set from settings alone, so a later settings.json edit drops these
-  // entries. Durable fix tracked in #14009.
+  // Config also retains the flag separately so settings edits cannot remove
+  // it, including when the same literal occurs in a writable settings scope.
   if (argv.disableMcpServer) {
     excludedMcpServers = new Set([
       ...(excludedMcpServers ?? []),
@@ -2814,6 +2813,7 @@ export async function loadCliConfig(
     cliAllowedMcpServerNames: argv.allowedMcpServerNames
       ? argv.allowedMcpServerNames.filter(Boolean)
       : undefined,
+    cliExcludedMcpServerNames: argv.disableMcpServer?.filter(Boolean),
     excludedMcpServers: excludedMcpServers
       ? Array.from(excludedMcpServers)
       : undefined,

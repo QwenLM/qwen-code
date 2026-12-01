@@ -421,6 +421,8 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
+Enabling an individual server removes its exact-name exclusion from writable user and trusted workspace settings. A matching wildcard remains a policy for other servers, including servers added later: the enable action reports the blocking pattern and its scope without changing it. Edit that policy explicitly if you intend to change its coverage. System and system-default exclusions remain in force, and `--disable-mcp-server` exclusions persist for the session, including after settings reloads.
+
 Example:
 
 ```json

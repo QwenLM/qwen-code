@@ -413,6 +413,7 @@ async function makeHarness(opts?: {
     scratch,
     primaryCwd,
     secondaryCwd,
+    primaryId: primary.workspaceId,
     secondaryId: secondary.workspaceId,
     conversationsId: conversations?.workspaceId,
     primaryBridge: primary.bridge,
@@ -1986,7 +1987,7 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
-  it('lifts a wildcard exclusion from the scope being enabled', async () => {
+  it('preserves a wildcard policy even with no known sibling', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
       await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
@@ -2003,21 +2004,19 @@ describe('workspace-qualified core REST', () => {
         .set('Host', host())
         .send({ scope: 'workspace' });
 
-      expect(response.status).toBe(200);
-      expect(response.body).toMatchObject({ changed: true });
-      expect(h.persistSetting).toHaveBeenCalledWith(
-        h.secondaryCwd,
-        expect.any(String),
-        'mcp.excluded',
-        ['keep-*'],
-        expect.any(Function),
-      );
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
 
-  it('keeps a covering pattern from enabling its siblings', async () => {
+  it('preserves a wildcard policy that also covers configured siblings', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
       await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
@@ -2041,22 +2040,19 @@ describe('workspace-qualified core REST', () => {
         .set('Host', host())
         .send({ scope: 'workspace' });
 
-      expect(response.status).toBe(200);
-      // Deleting the pattern outright would erase the deny for every sibling it
-      // covers, so it is narrowed to exactly those names instead.
-      expect(h.persistSetting).toHaveBeenCalledWith(
-        h.secondaryCwd,
-        expect.any(String),
-        'mcp.excluded',
-        ['docs-admin', 'docs-upstream'],
-        expect.any(Function),
-      );
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
 
-  it('persists a narrowing that keeps the exclusion list the same length', async () => {
+  it('preserves future sibling coverage instead of enumerating known names', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
       await fsp.mkdir(path.join(h.secondaryCwd, '.qwen'), { recursive: true });
@@ -2079,18 +2075,13 @@ describe('workspace-qualified core REST', () => {
         .set('Host', host())
         .send({ scope: 'workspace' });
 
-      // `['docs*']` narrows to `['docs-upstream']`: same length, different
-      // content. Comparing lengths alone treats this as unchanged and leaves
-      // `docs*` on disk, so the click reports success and denies nothing.
-      expect(response.status).toBe(200);
-      expect(response.body).toMatchObject({ changed: true });
-      expect(h.persistSetting).toHaveBeenCalledWith(
-        h.secondaryCwd,
-        expect.any(String),
-        'mcp.excluded',
-        ['docs-upstream'],
-        expect.any(Function),
-      );
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+      expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
@@ -2127,6 +2118,70 @@ describe('workspace-qualified core REST', () => {
         expect.any(Function),
       );
     } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('clears same-name user and workspace exclusions with two scoped calls', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const userDir = path.join(h.scratch, 'user-home');
+    const userFile = path.join(userDir, 'settings.json');
+    const workspaceFile = path.join(h.primaryCwd, '.qwen', 'settings.json');
+    const previousHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = userDir;
+    try {
+      await fsp.mkdir(userDir, { recursive: true });
+      await fsp.mkdir(path.dirname(workspaceFile), { recursive: true });
+      for (const file of [userFile, workspaceFile]) {
+        await fsp.writeFile(
+          file,
+          JSON.stringify({ mcp: { excluded: ['docs'] } }),
+        );
+      }
+      h.persistSetting.mockImplementationOnce(
+        async (_cwd, scope, key, value) => {
+          expect(scope).toBe(SettingScope.User);
+          expect(key).toBe('mcp.excluded');
+          await fsp.writeFile(
+            userFile,
+            JSON.stringify({ mcp: { excluded: value } }),
+          );
+        },
+      );
+      const userResponse = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+      expect(userResponse.status).toBe(200);
+      expect(userResponse.body).toMatchObject({
+        changed: true,
+        remainingExclusions: [{ scope: 'Workspace', pattern: 'docs' }],
+      });
+      expect(
+        JSON.parse(await fsp.readFile(workspaceFile, 'utf8')),
+      ).toMatchObject({
+        mcp: { excluded: ['docs'] },
+      });
+
+      const workspaceResponse = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.primaryId)}/config/mcp/docs/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+      expect(workspaceResponse.status).toBe(200);
+      expect(workspaceResponse.body).toMatchObject({ changed: true });
+      expect(workspaceResponse.body.remainingExclusions).toBeUndefined();
+      for (const file of [userFile, workspaceFile]) {
+        expect(JSON.parse(await fsp.readFile(file, 'utf8'))).toMatchObject({
+          mcp: { excluded: [] },
+        });
+      }
+    } finally {
+      if (previousHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousHome;
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
