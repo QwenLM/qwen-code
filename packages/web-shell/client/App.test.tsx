@@ -2755,10 +2755,14 @@ vi.doMock('./components/StreamingStatus', async () => {
       startedAt,
       hasActivePrompt,
       trailing,
+      onCancel,
+      cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
       trailing?: import('react').ReactNode;
+      onCancel?: () => void;
+      cancelArmed?: boolean;
     }) =>
       React.createElement(
         'div',
@@ -2766,7 +2770,14 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-has-cancel': String(typeof onCancel === 'function'),
+          'data-cancel-armed': String(cancelArmed === true),
         },
+        React.createElement('button', {
+          'data-testid': 'streaming-cancel-click',
+          onClick: onCancel,
+          disabled: !onCancel,
+        }),
         testState.renderStreamingTrailing ? trailing : null,
       ),
   };
@@ -19103,9 +19114,35 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     rerender();
     await flush();
 
+    // The status line carries the same cancel affordance as the composer.
+    const status = () =>
+      document.querySelector('[data-testid="streaming-status"]');
+    expect(status()?.getAttribute('data-has-cancel')).toBe('true');
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('false');
+
     pressEscape(); // arm the two-press cancel
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     pressEscape(); // confirm it
     expect(mockSessionActions.cancel).toHaveBeenCalled();
+  });
+
+  it('cancels the turn when the status-line stop is clicked', async () => {
+    testState.streamingState = 'responding';
+    renderApp();
+    await flush();
+
+    const button = document.querySelector(
+      '[data-testid="streaming-cancel-click"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.hasAttribute('disabled')).toBe(false);
+    editorFocus.mockClear();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalled();
+    // The status line unmounts on settle; focus returns to the editor.
+    expect(editorFocus).toHaveBeenCalled();
   });
 });
 

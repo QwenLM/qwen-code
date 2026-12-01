@@ -30098,6 +30098,18 @@ export function App({
                                 activeTurnStartedAt
                               }
                               hasActivePrompt={sessionHasActivePrompt}
+                              onCancel={() => {
+                                handleCancel();
+                                // The status line unmounts when the turn
+                                // settles; hand focus back to the editor so
+                                // keyboard users do not drop to <body>. Skip
+                                // coarse pointers: focusing would pop the soft
+                                // keyboard the user just dismissed by tapping.
+                                if (!isCoarsePointerDevice()) {
+                                  editorRef.current?.focus();
+                                }
+                              }}
+                              cancelArmed={cancelArmed}
                               backgroundLabel={
                                 connection.backgroundTurn?.label ??
                                 connection.backgroundTurn?.kind

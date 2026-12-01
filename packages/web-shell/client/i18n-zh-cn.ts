@@ -4099,8 +4099,20 @@ export const ZH: Messages = {
   'trajectory.overview.lane.subagents': '子代理请求',
   'status.contextUsed': (v) => `上下文已用 ${v?.pct ?? '0.0'}%`,
   'status.disconnected': '断开连接',
-  'stream.cancel': 'esc 取消',
+  'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    let text = '';
+    if (hours > 0) text += `${hours}小时`;
+    if (minutes > 0) text += `${minutes}分`;
+    if (seconds > 0 || text === '') text += `${seconds}秒`;
+    return text;
+  },
+  'stream.tokensEstimate':
+    '估算的输出 token，按流式字符折算，含工具参数与子代理用量。',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': '问答热度',
   'waitingGame.usageTitle': 'Token 消耗',

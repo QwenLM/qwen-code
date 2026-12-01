@@ -81,6 +81,7 @@ let latestMonitorDetailsOnOpen:
 let sendPromptAdmit: (() => void) | undefined;
 const clearFollowup = vi.fn();
 const insertText = vi.fn();
+const editorFocus = vi.fn();
 const transcriptDispatch = vi.fn();
 const appendLocalUserMessage = vi.fn();
 const sendPrompt = vi.fn(async () => ({}) as any);
@@ -355,15 +356,28 @@ vi.mock('./TranscriptViewport', () => ({
   }),
 }));
 vi.mock('./StreamingStatus', () => ({
-  StreamingStatus: (props: any) => (
-    <div
-      data-testid="pane-streaming"
-      data-started-at={
-        props.startedAt === undefined ? 'none' : String(props.startedAt)
-      }
-      data-has-active-prompt={String(props.hasActivePrompt === true)}
-    />
-  ),
+  StreamingStatus: (props: any) => {
+    if (streamingStateValue === 'idle' && !sessionHasActivePromptValue) {
+      return null;
+    }
+    return (
+      <div
+        data-testid="pane-streaming"
+        data-started-at={
+          props.startedAt === undefined ? 'none' : String(props.startedAt)
+        }
+        data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-has-cancel={String(typeof props.onCancel === 'function')}
+      >
+        <button
+          type="button"
+          data-testid="pane-streaming-cancel"
+          onClick={props.onCancel}
+          disabled={!props.onCancel}
+        />
+      </div>
+    );
+  },
 }));
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   const actual =
@@ -422,12 +436,22 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      focus: () => {
+        editorFocus();
+        // Mirror EditorHandle.focus on the mock editor's focusable surface.
+        (
+          document.querySelector(
+            '[data-testid="pane-editor-focus-target"]',
+          ) as HTMLElement | null
+        )?.focus();
+      },
     }));
     if (renderRealChatEditor) {
       return <RealChatEditor {...props} visibleToolbarActions={[]} />;
     }
     return (
       <div data-web-shell-composer>
+        <div data-testid="pane-editor-focus-target" tabIndex={0} />
         <button
           data-testid="pane-submit"
           onClick={() => props.onSubmit('hello there')}
@@ -627,6 +651,7 @@ beforeEach(() => {
   });
   clearFollowup.mockClear();
   insertText.mockClear();
+  editorFocus.mockClear();
   submitPermission.mockClear();
   respondToPermission.mockClear();
   cancel.mockClear();
@@ -1960,6 +1985,7 @@ describe('ChatPane', () => {
 
   it('hides the pane composer while an approval is pending', () => {
     pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    sessionHasActivePromptValue = true;
     render();
     expect(testid('pane-approval')).not.toBeNull();
     expect(latestToolApprovalProps?.showBrowserNotifications).toBe(true);
@@ -3549,12 +3575,10 @@ describe('ChatPane', () => {
     );
   });
 
-  it('passes no explicit start time while idle', () => {
+  it('does not render the status line while idle', () => {
     streamingStateValue = 'idle';
     render();
-    expect(testid('pane-streaming')?.getAttribute('data-started-at')).toBe(
-      'none',
-    );
+    expect(testid('pane-streaming')).toBeNull();
   });
 
   it('uses this local send clock while the server user echo has not arrived', () => {
@@ -4308,6 +4332,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // The stop/cancel affordance stays available during the silent gap:
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('true');
   });
 
   it('keeps the pane idle without a daemon active prompt', () => {
@@ -4315,8 +4340,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     sessionHasActivePromptValue = false;
     render({ onError: vi.fn() });
 
-    const status = testid('pane-streaming');
-    expect(status!.getAttribute('data-has-active-prompt')).toBe('false');
+    expect(testid('pane-streaming')).toBeNull();
     expect(testid('pane-running')!.textContent).toBe('false');
   });
 });
@@ -4841,6 +4865,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
 
   it('keeps composer status chrome mounted and approval-hidden while hiding the editor in readOnly mode', () => {
     connectionState.runtimeStopped = true;
+    sessionHasActivePromptValue = true;
     render({ readOnly: true });
     expect(testid('chat-surface')).not.toBeNull();
     expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
@@ -5056,6 +5081,176 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
 
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('routes the status-line stop through the controller and preserves the cancel cause', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    const cancelErr = new Error('status-line cancel boom');
+    cancel.mockRejectedValueOnce(cancelErr);
+    render({ onError });
+
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(cancelErr, 'Failed to cancel request');
+  });
+
+  it('does not report a late status-line cancel rejection after unmount', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    let rejectLateCancel!: (reason: unknown) => void;
+    cancel.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectLateCancel = reject;
+      }),
+    );
+    render({ onError });
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    act(() => root!.unmount());
+    root = null;
+    await act(async () => {
+      rejectLateCancel(new Error('late status-line boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('does not report a late status-line cancel rejection after the session owner changes', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    let rejectLateCancel!: (reason: unknown) => void;
+    cancel.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectLateCancel = reject;
+      }),
+    );
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);
+    render({ onError });
+    await act(async () => {
+      latestOnSubmit?.('start T1');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    const errA = new Error('late status-line boom A');
+    await act(async () => {
+      // Reject while the old owner is current so the cause enters the queue,
+      // then advance the owner before settlement suppresses its report.
+      rejectLateCancel(errA);
+      ownerVersion += 1;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The owner guard suppresses the late failure without draining this
+    // attempt's queued cause: the next stop must not inherit errA.
+    expect(onError).not.toHaveBeenCalled();
+    const errB = new Error('late status-line boom B');
+    cancel.mockRejectedValueOnce(errB);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errB, 'Failed to cancel request');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports each failed status-line stop with its own cause (FIFO pairing)', async () => {
+    // Two sequential failing status-line stops must each surface their own
+    // transport cause through the shared cancel FIFO, never the previous
+    // attempt's. Suppression only occurs on unmount / session-owner change,
+    // which reset the queue, so no cause is left stranded for a later stop.
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);
+    render({ onError });
+    await act(async () => {
+      latestOnSubmit?.('first turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errA = new Error('cancel A boom');
+    cancel.mockRejectedValueOnce(errA);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errA, 'Failed to cancel request');
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T2' } as any);
+    await act(async () => {
+      latestOnSubmit?.('second turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errB = new Error('cancel B boom');
+    cancel.mockRejectedValueOnce(errB);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errB, 'Failed to cancel request');
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns focus to the pane editor when the status-line stop is activated', async () => {
+    streamingStateValue = 'responding';
+    render({ onError: vi.fn() });
+    const editor = testid('pane-editor-focus-target');
+    expect(editor).not.toBeNull();
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(editorFocus).toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+    // The turn settles: the mock follows the real visibility guard and
+    // unmounts, so focus must have landed in the editor before that happens.
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = false;
+    rerender({ onError: vi.fn() });
+    expect(testid('pane-streaming')).toBeNull();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it('does not offer the status-line stop in a read-only pane', () => {
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = true;
+    render({ onError: vi.fn(), readOnly: true });
+
+    const status = testid('pane-streaming');
+    expect(status).not.toBeNull();
+    expect(status!.getAttribute('data-has-active-prompt')).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('false');
+    expect(testid('pane-streaming-cancel')!.hasAttribute('disabled')).toBe(
+      true,
+    );
   });
 
   it('preserves FIFO error causes when two concurrent Stop attempts reject in the same tick', async () => {
