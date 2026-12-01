@@ -18,7 +18,7 @@ Use the existing private `/session/:id/lifecycle` route. V2 requests carry `prot
 
 1. Admission checks actor/read/owner, idempotency, idle foreground journal and exact profile support, then commits the lifecycle fence and closing/deleting state. New ordinary work and warm are refused.
 
-   A queued automation input may be drained during close. If the resident Harness has already committed the automation Turn's main model attempt, v2 admission returns `409 turn_active` until `turn.settled`. Both decisions use the journal read under the admission lock. The FG11d real-MySQL case holds the model request and asserts that the refusal leaves no close operation.
+   A queued automation input alone does not block close or delete. Once the resident Harness commits the automation Turn's main model attempt, v2 admission returns `409 turn_active` until `turn.settled`. Abandoning an attempt during recovery does not settle the Turn. Both decisions use the journal read under the admission lock. The FG11d real-MySQL case holds the model request and asserts that the refusal leaves no close operation.
 
 2. In `LIFECYCLE_ONLY`, reconcile previously started business effects and Hooks using original identities. Close runs SessionEnd; delete runs SessionEnd then SessionDelete, with L3's stable occurrence IDs. Unknown business effects are not replayed.
 3. Java independently validates and saves the effects receipt, entering `DRAINING`. The existing receipt column is reused; it proves Hook effects only.

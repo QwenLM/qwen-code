@@ -18,7 +18,7 @@ D3（2026-11-20）：普通 `files/1` 也统一到 v2 关闭，与 Shell/MCP 一
 
 1. 准入检查 actor/read/owner、幂等键、空闲前台 journal 和精确 profile 能力，提交围栏与 closing/deleting，拒绝新普通工作和 warm。
 
-   还在排队的自动化输入可以在关闭时清理。驻留 Harness 已提交自动化 Turn 的主模型尝试时，v2 准入返回 `409 turn_active`，直到写入 `turn.settled`。两种判断都在准入锁内读取 journal。FG11d 的真实 MySQL 用例挂起模型请求，并断言拒绝后没有留下关闭操作。
+   仅有排队中的自动化输入时，允许关闭或删除 Session。驻留 Harness 提交自动化 Turn 的主模型尝试后，v2 准入返回 `409 turn_active`，直到写入 `turn.settled`。恢复时放弃一次模型尝试不会结算该 Turn。两种判断都在准入锁内读取 journal。FG11d 的真实 MySQL 用例挂起模型请求，并断言拒绝后没有留下关闭操作。
 
 2. `LIFECYCLE_ONLY` 中按原身份核对已启动业务效果与旧 Hook。close 执行 SessionEnd；delete 再执行 SessionDelete，沿用 L3 的稳定 occurrence ID。未知业务效果不重放。
 3. Java 独立验证并保存 effects receipt，进入 `DRAINING`。复用现有 receipt 列；它只证明 Hook effects。

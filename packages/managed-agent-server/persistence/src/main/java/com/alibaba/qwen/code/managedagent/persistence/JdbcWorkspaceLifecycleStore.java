@@ -251,7 +251,7 @@ public class JdbcWorkspaceLifecycleStore
                         } else if (!queuedAutomations.isEmpty() && "model.attempt".equals(event.path("kind").asText())
                                 && "started".equals(event.path("payload").path("state").asText())
                                 && "managed-hosted-model-route".equals(event.path("payload").path("routeRef").path("kind").asText())) {
-                            // Resident wake turns share the Session activation. Their main
+                            // Resident automation turns share the Session activation. Their main
                             // attempt is committed under the journal fence before calling the model.
                             String attempt = event.path("payload").path("attemptId").asText();
                             int suffix = attempt.lastIndexOf(":main:");
