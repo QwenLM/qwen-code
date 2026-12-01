@@ -13,10 +13,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import {
-  isScheduledTaskCancellation,
-  isScheduledTaskDrop,
-} from '../../utils/scheduledTaskManualRun';
+import { isTaggedAbortError } from '../../utils/scheduledTaskManualRun';
 import {
   autofixPrWatchesKey,
   useAutofixPrWatches,
@@ -253,8 +250,7 @@ export function AutofixPrWatchesDialog({
         // Nothing tagged ever reached the daemon, so a dropped, replaced or
         // refused row action is reported rather than looking like it worked.
         // Only an untagged abort (a cleared session) stays silent.
-        const tagged =
-          isScheduledTaskCancellation(err) || isScheduledTaskDrop(err);
+        const tagged = isTaggedAbortError(err);
         if (
           !tagged &&
           err instanceof DOMException &&

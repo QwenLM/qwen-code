@@ -59397,6 +59397,24 @@ describe('App PR watches from another context', () => {
     // abort-aware sink surfaces it. Reverting the sink makes this go silent.
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
     expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+
+    // A resume carries its own copy, so a refused resume must not read as a
+    // failed start. Reverting the fallback read to the constant would mislabel
+    // exactly this case.
+    toasts.length = 0;
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr resume 103',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+        failureFallback: 'Could not resume the watch',
+      });
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toContain('Could not resume the watch');
+    expect(toasts.map(([, m]) => m)).not.toContain(
+      'Could not start /autofix-pr',
+    );
   });
 
   it('wires the PR watches page to the abort-aware error sink so a dropped row action is reported', async () => {
@@ -59439,6 +59457,11 @@ describe('App PR watches from another context', () => {
     // The generic sink discards every AbortError, which would leave a stop that
     // never reached the daemon looking like it worked.
     expect(toasts.map(([, m]) => m)).toContain('Could not stop the watch');
+    // At the 2-argument sink the tag selects the localized copy, so the toast is
+    // exactly the fallback and never leaks the producer's internal text.
+    expect(
+      toasts.every(([, m]) => !m.includes('superseded by another run')),
+    ).toBe(true);
   });
 
   it('stays silent when a waiting in-session autofix start is superseded by a later bound run', async () => {

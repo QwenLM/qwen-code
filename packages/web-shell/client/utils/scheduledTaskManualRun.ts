@@ -55,6 +55,15 @@ export function isScheduledTaskDrop(error: unknown): boolean {
   );
 }
 
+/**
+ * A tagged abort (a cancellation or a deliberate drop) always meant the action
+ * never reached the daemon, so actions whose user expects an outcome report it.
+ * Shared by every stop/restart sink so they cannot drift on what stays silent.
+ */
+export function isTaggedAbortError(error: unknown): boolean {
+  return isScheduledTaskCancellation(error) || isScheduledTaskDrop(error);
+}
+
 export interface ScheduledTaskManualRunErrorHandlers {
   reload: () => void | Promise<void>;
   onError: (err: unknown, fallback: string) => void;

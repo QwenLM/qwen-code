@@ -1840,9 +1840,11 @@ describe('runPrepare (real git)', () => {
       );
       // Not merely "no cleanup in the message": the classic retry must go all the
       // way to the gh calls and re-record the worktree watch — runPrepare is void,
-      // so success means no throw plus these side effects.
+      // so success means no throw plus these side effects. gh is shared with the
+      // first call, so assert a DELTA: it counts only what the retry itself did.
+      const ghCallsBeforeRetry = mocks.gh.mock.calls.length;
       runPrepare({ pr: 7, repo: 'o/r' });
-      expect(mocks.gh).toHaveBeenCalled();
+      expect(mocks.gh.mock.calls.length).toBeGreaterThan(ghCallsBeforeRetry);
       expect(existsSync(statePath())).toBe(true);
       const classic = readState(statePath())!;
       expect(classic.inPlace).toBeUndefined();

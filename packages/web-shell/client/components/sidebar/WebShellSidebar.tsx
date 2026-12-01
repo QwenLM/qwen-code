@@ -6153,23 +6153,17 @@ export function WebShellSidebar({
             return [];
           }
           // Everything below dispatches into this session, so it can only work
-          // Actionable items need a dispatch that can actually run. An in-place
-          // watch belongs to the session that prepared it, so that session may
-          // act regardless of which workspace's cwd the index happened to keep;
-          // any other watch needs the session's own checkout, because the daemon
-          // confines a session's commands to its own directory. A sibling
-          // checkout can *see* a watch but cannot act on it — the status item
-          // above covers that, and the PR watches page owns the rest.
+          // Actionable items are offered only on the session that prepared the
+          // watch. That is the identity the CLI checks: an in-place prepare
+          // refuses any other checkout, and a worktree prepare puts the worktree
+          // under the session's own directory, so a different session cannot
+          // resume either mode. The index's representative cwd is whichever
+          // workspace listed the clone first, so comparing against it would make
+          // the item's availability depend on enumeration order instead. A
+          // sibling can *see* a watch but not act on it — the read-only status
+          // item above covers that, and the PR watches page owns the rest.
           if (archived) return [];
-          if (entry) {
-            const ownsInPlaceWatch =
-              entry.watch.inPlace === true &&
-              entry.watch.session === session.sessionId;
-            const watchCwd = nonEmptyCwd(entry.workspaceCwd);
-            const sameCheckout =
-              watchCwd !== undefined && watchCwd === sessionTargetCwd;
-            if (!ownsInPlaceWatch && !sameCheckout) return [];
-          }
+          if (entry && entry.watch.session !== session.sessionId) return [];
           if (
             !entry &&
             !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
