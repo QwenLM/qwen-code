@@ -208,7 +208,7 @@ describe('subscription voice', () => {
     expect(result).toBe('transcribed text');
     expect(request).toHaveBeenCalledTimes(1);
     const [kind, init] = request.mock.calls[0] as [string, RequestInit];
-    expect(kind).toBe('chat');
+    expect(kind).toBe('voice');
     expect(JSON.parse(init.body as string)).toMatchObject({
       model: subscriptionModel.id,
       stream: false,

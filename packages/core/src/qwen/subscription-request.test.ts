@@ -27,7 +27,7 @@ beforeEach(() => {
   session.getAccessToken.mockResolvedValue('account-token');
 });
 
-it.each(['chat', 'image'] as const)(
+it.each(['chat', 'image', 'voice'] as const)(
   'sends %s only to the fixed gateway with the account token',
   async (kind) => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'));
@@ -98,6 +98,61 @@ it('does not retry an ambiguous image network failure', async () => {
     fetchSubscriptionInference('image', {}, fetchFn),
   ).rejects.toThrow('connection lost');
   expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('reports no voice only for a voice HTTP 400 with an empty JSON object', async () => {
+  const fetchFn = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(new Response(' { } ', { status: 400 }));
+  await expect(
+    fetchSubscriptionInference('voice', {}, fetchFn),
+  ).rejects.toMatchObject({
+    code: 'no_voice_detected',
+    status: 400,
+    message: 'No voice detected. Please start speaking',
+  });
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['chat', 400, '{}'],
+  ['image', 400, '{}'],
+  ['voice', 500, '{}'],
+  ['voice', 400, ''],
+  ['voice', 400, 'null'],
+  ['voice', 400, '[]'],
+  ['voice', 400, '{"unknown":true}'],
+] as const)(
+  'preserves errors for %s HTTP %s with body %s',
+  async (kind, status, body) => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(body, { status }));
+    await expect(
+      fetchSubscriptionInference(kind, {}, fetchFn),
+    ).rejects.toMatchObject({
+      code: 'request_failed',
+      status,
+      message: `Qwen request failed (HTTP ${status}).`,
+    });
+  },
+);
+
+it('preserves a descriptive voice HTTP 400 error', async () => {
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json(
+      {
+        error: { code: 'invalid_model', message: 'Model is not available' },
+      },
+      { status: 400 },
+    ),
+  );
+  await expect(
+    fetchSubscriptionInference('voice', {}, fetchFn),
+  ).rejects.toMatchObject({
+    code: 'invalid_model',
+    message: 'Model is not available',
+  });
 });
 
 it('does not replay a request under a different account', async () => {

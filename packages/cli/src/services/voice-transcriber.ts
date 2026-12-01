@@ -839,7 +839,7 @@ async function transcribeViaQwenAsr(
   try {
     options.onEgress?.();
     response = voiceConfig.subscription
-      ? await fetchSubscriptionInference('chat', request, fetchFn)
+      ? await fetchSubscriptionInference('voice', request, fetchFn)
       : await fetchFn(
           `${trimTrailingSlashes(voiceConfig.baseUrl)}/chat/completions`,
           request,

@@ -19,7 +19,7 @@ export const SUBSCRIPTION_IMAGE_URL = new URL(
 ).href;
 
 export async function fetchSubscriptionInference(
-  kind: 'chat' | 'image',
+  kind: 'chat' | 'image' | 'voice',
   init: RequestInit,
   fetchFn: typeof fetch = fetch,
 ): Promise<Response> {
@@ -63,9 +63,26 @@ export async function fetchSubscriptionInference(
     response = await send(await getToken(token));
   }
   if (!response.ok) {
+    const body: unknown = await response.json().catch(() => undefined);
+    if (
+      kind === 'voice' &&
+      response.status === 400 &&
+      body !== null &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      Object.keys(body).length === 0
+    ) {
+      const error = new SubscriptionOAuthError(
+        'no_voice_detected',
+        400,
+        'No voice detected. Please start speaking',
+      );
+      error.message = subscriptionErrorMessage(error);
+      throw error;
+    }
     const error = subscriptionHttpError(
       response.status,
-      await response.json().catch(() => undefined),
+      body,
       response.headers.get('retry-after'),
     );
     error.message = subscriptionErrorMessage(error);
