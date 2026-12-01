@@ -1655,6 +1655,15 @@ interface CoreToolSchedulerOptions {
     status: ToolExecutionStatus,
     durationMs: number,
   ) => void;
+  /**
+   * Register execution and finalization for an owner that requires settlement.
+   * After a synthetic timeout, also wait for the actual tool invocation.
+   */
+  trackToolSettlement?: (work: Promise<unknown>) => void;
+  onToolTimeoutPending?: (
+    request: ToolCallRequestInfo,
+    timeoutMs: number,
+  ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
   config: Config;
   outputUpdateHandler?: OutputUpdateHandler;
@@ -6255,7 +6264,7 @@ export class CoreToolScheduler {
       this.toolSpans.set(callId, toolSpan);
     }
     try {
-      await withFixedPolicyHookStop(
+      const execution = withFixedPolicyHookStop(
         (reason) => {
           if (
             signal.aborted ||
@@ -6281,6 +6290,8 @@ export class CoreToolScheduler {
             ),
           ),
       );
+      this.schedulerOptions.trackToolSettlement?.(execution);
+      await execution;
     } catch (error) {
       // _executeToolCallBody records the span outcome only AFTER its main
       // try/catch is entered: ERROR or CANCELLED, while success remains
@@ -6742,8 +6753,10 @@ export class CoreToolScheduler {
       return;
     }
 
+    let awaitingTimedOutInvocation = false;
     const liveOutputCallback = scheduledCall.tool.canUpdateOutput
       ? (outputChunk: ToolResultDisplay) => {
+          if (awaitingTimedOutInvocation) return;
           if (isShellProgressData(outputChunk)) {
             // Liveness heartbeat, not display content: forward to the
             // outputUpdateHandler (stream-json progress events) but keep it
@@ -7061,9 +7074,28 @@ export class CoreToolScheduler {
           });
         } finally {
           if (timeoutTimer) clearTimeout(timeoutTimer);
-          // Tear down the parent-abort forwarding listener now that the tool
-          // has settled (no-op if a user abort already removed it via `once`).
+          // The timeout race has settled. Remove the abort forwarding listener
+          // if a user abort hasn't already removed it via `once`.
           removeParentAbortForward?.();
+        }
+        if (
+          schedulerTimeoutResultSelected &&
+          this.schedulerOptions.trackToolSettlement
+        ) {
+          awaitingTimedOutInvocation = true;
+          if (schedulerTimeoutWon) {
+            try {
+              this.schedulerOptions.onToolTimeoutPending?.(
+                scheduledCall.request,
+                toolExecutionTimeoutMs,
+              );
+            } catch (error) {
+              debugLogger.warn('Tool timeout observer failed:', error);
+            }
+          }
+          // The owner cannot run failure hooks or reuse the workspace until
+          // the timed-out invocation stops.
+          await Promise.allSettled([promise]);
         }
       } else {
         toolResult = await promise;
@@ -8533,7 +8565,13 @@ export class CoreToolScheduler {
     }
   }
 
-  private async checkAndNotifyCompletion(): Promise<void> {
+  private checkAndNotifyCompletion(): Promise<void> {
+    const completion = this.finalizeCompletedToolCalls();
+    this.schedulerOptions.trackToolSettlement?.(completion);
+    return completion;
+  }
+
+  private async finalizeCompletedToolCalls(): Promise<void> {
     const allCallsAreTerminal = this.toolCalls.every(
       (call) =>
         call.status === 'success' ||

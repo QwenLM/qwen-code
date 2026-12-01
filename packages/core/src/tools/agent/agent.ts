@@ -108,6 +108,7 @@ import {
 } from '../../agents/runtime/agent-events.js';
 import type {
   AgentToolCallEvent,
+  AgentToolOutputUpdateEvent,
   AgentToolResultEvent,
   AgentFinishEvent,
   AgentErrorEvent,
@@ -858,6 +859,39 @@ function endBackgroundFixFollowUp(
   return () => {
     endBackgroundFix(fix, registry, agentId);
     return fix.followUp();
+  };
+}
+
+function trackPendingToolTimeouts(
+  registry: ReturnType<Config['getBackgroundTaskRegistry']>,
+  agentId: string,
+  emitter: AgentEventEmitter,
+): () => void {
+  const pendingCalls = new Set<string>();
+  const onOutputUpdate = (event: AgentToolOutputUpdateEvent) => {
+    if (!event.pendingTimeout) return;
+    if (pendingCalls.has(event.callId)) return;
+    pendingCalls.add(event.callId);
+    registry.appendActivity(agentId, {
+      name: event.pendingTimeout.toolName,
+      description: event.pendingTimeout.message,
+      at: event.timestamp,
+      pendingToolCallId: event.callId,
+    });
+  };
+  const onResult = ({ callId }: AgentToolResultEvent) => {
+    if (pendingCalls.delete(callId)) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
+  };
+  emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+  emitter.on(AgentEventType.TOOL_RESULT, onResult);
+  return () => {
+    emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+    emitter.off(AgentEventType.TOOL_RESULT, onResult);
+    for (const callId of pendingCalls) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
   };
 }
 
@@ -3764,6 +3798,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           {
             customIgnoreFiles:
               this.config.getFileFilteringOptions().customIgnoreFiles,
+            inheritAgentToolSettlement: true,
           },
         );
         installSessionWorkflowRevisionWriteThrough(
@@ -4262,6 +4297,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
         bgEmitter.on(AgentEventType.TOOL_CALL, onToolCall);
         bgEmitter.on(AgentEventType.USAGE_METADATA, onUsageMetadata);
+        const cleanupTimeoutTracking = trackPendingToolTimeouts(
+          registry,
+          hookOpts.agentId,
+          bgEmitter,
+        );
 
         // Bridge permission prompts to the parent session's Background tasks
         // UI when bubbling is enabled. No-op subscription otherwise (the
@@ -4345,6 +4385,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           residentRegistered = false;
           bgEmitter.off(AgentEventType.TOOL_CALL, onToolCall);
           bgEmitter.off(AgentEventType.USAGE_METADATA, onUsageMetadata);
+          cleanupTimeoutTracking();
           cleanupApprovalBridge?.();
           cleanupOwnedMonitorNotifications();
           cleanupJsonl?.();
@@ -5043,6 +5084,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       };
       runtimeEventEmitter.on(AgentEventType.TOOL_CALL, onFgToolCall);
       runtimeEventEmitter.on(AgentEventType.USAGE_METADATA, onFgUsageMetadata);
+      const cleanupTimeoutTracking = trackPendingToolTimeouts(
+        registry,
+        hookOpts.agentId,
+        runtimeEventEmitter,
+      );
 
       // Nested foreground launches under a backgrounded ancestor (a fork or
       // any background agent that spawns sub-agents) have no inline UI:
@@ -5312,6 +5358,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           AgentEventType.USAGE_METADATA,
           onFgUsageMetadata,
         );
+        cleanupTimeoutTracking();
         cleanupNestedApprovalBridge?.();
         cleanupInlineApprovalTracking?.();
         this.onInlineApprovalAnswered = undefined;

@@ -559,6 +559,7 @@ export function getAgentMetaTerminalSummary(
         (activity): activity is BackgroundActivity =>
           activity !== null &&
           typeof activity === 'object' &&
+          activity.pendingToolCallId === undefined &&
           typeof activity.name === 'string' &&
           typeof activity.description === 'string' &&
           Number.isFinite(activity.at),
