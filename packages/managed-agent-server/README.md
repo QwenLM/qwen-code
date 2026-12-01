@@ -774,13 +774,14 @@ them onto claims and the holder channel; package preparation stays
 unavailable.
 
 With work pull enabled, two Micrometer gauges report the demand waiting for a
-claim, so a deployment can scale on it: `managed.harness.claim.demand` counts Sessions with
-recorded demand and no live claim reservation, and
+claim, so a deployment can scale on it: `managed.harness.claim.demand` counts
+active Sessions with recorded demand and no live claim reservation, and
 `managed.harness.claim.oldest_age` is the age of the oldest such demand in
 database time, 0 when there is none. One database-wide query serves both and is
-cached for 5 seconds, so every Java instance reports the same values. They
-need Micrometer, which the actuator brings. The default web exposure
-(`health,info`) does not publish them; expose them through a management
+cached for 5 seconds, so every Java instance reports the same values; aggregate
+them across instances with `max`, not `sum` (`sum` multiplies the signal by the
+replica count). They need Micrometer, which the actuator brings. The default web
+exposure (`health,info`) does not publish them; expose them through a management
 endpoint that is not public. See the
 [English design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md)
 and [Chinese design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md).

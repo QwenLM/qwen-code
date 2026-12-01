@@ -175,7 +175,7 @@ P1 §7 的停顿规则会释放停顿 holder 的 writer lease，之后接替者�
 - `managed.harness.claim.demand`：已记录 demand 且没有有效预留的 Session 数。
 - `managed.harness.claim.oldest_age`：最老的这类 demand 至今的毫秒数（数据库时间），没有时为 0。
 
-两者来自对 demand 索引的同一次查询，每个实例缓存 5 秒，注册在 Spring 的 `MeterRegistry` 上。Micrometer core 已经经 actuator starter 进入 classpath；按模块规则，直接使用的库要在 server POM 中声明，并与 actuator 一样保持 optional。仅当开启 work pull 且 Micrometer 存在时才注册这两个 gauge。最老需求的时长是 time gauge，各 registry 按自己的基本时间单位上报，例如 Prometheus 用秒。actuator 的 web 暴露默认仍为 `health,info`，部署通过自己的管理端点暴露这两个 gauge。
+两者来自对 demand 索引的同一次查询，每个实例缓存 5 秒，注册在 Spring 的 `MeterRegistry` 上。由于数值是全库视角、每个 Java 实例上报相同的结果，跨实例请使用 `max` 聚合而不要使用 `sum`（`sum` 会将信号按副本数倍增）。Micrometer core 已经经 actuator starter 进入 classpath；按模块规则，直接使用的库要在 server POM 中声明，并与 actuator 一样保持 optional。仅当开启 work pull 且 Micrometer 存在时才注册这两个 gauge。最老需求的时长是 time gauge，各 registry 按自己的基本时间单位上报，例如 Prometheus 用秒。actuator 的 web 暴露默认仍为 `health,info`，部署通过自己的管理端点暴露这两个 gauge。
 
 ### 部署
 
