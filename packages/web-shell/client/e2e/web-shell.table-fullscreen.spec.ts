@@ -106,6 +106,22 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo);
+    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await expect(
+      page.locator('[data-overflow-tooltip-content]'),
+    ).toBeInViewport();
+
+    const sort = page.getByRole('button', { name: /^Sort by Description/ });
+    await expect(sort).toHaveAttribute('data-sort-direction', 'none');
+    const box = (await sort.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(sort).toHaveAttribute('data-sort-direction', 'asc');
+  });
+
   test('fills the viewport, scrolls both axes, and restores inline focus and position', async ({
     page,
   }, testInfo) => {

@@ -4335,13 +4335,14 @@ describe('EnhancedMarkdownTable', () => {
       ).toBeNull();
     });
 
-    it('shows rich tooltip content for overflowing headers, cells, and row details', () => {
+    it('shows rich tooltips for the hovered column and sorted row', () => {
       vi.useFakeTimers();
       const longText =
         'This operational rule has more than sixty characters and contains inline code so rich formatting renders.';
       const container = renderTableContent([
         <thead key="head">
           <tr>
+            <th>Team</th>
             <th>
               VeryLongHeaderWith<code>CodeTag</code>
             </th>
@@ -4349,15 +4350,25 @@ describe('EnhancedMarkdownTable', () => {
         </thead>,
         <tbody key="body">
           <tr>
+            <td>Zulu</td>
             <td>
               <code>rule_expr</code> {longText}
             </td>
           </tr>
+          <tr>
+            <td>Alpha</td>
+            <td>Short note</td>
+          </tr>
         </tbody>,
       ]);
+      click(button(container, 'Sort by Team'));
+      expect(
+        container.querySelector('[data-row-index="0"][data-column-index="0"]')
+          ?.textContent,
+      ).toBe('Alpha');
 
       const headerText = container.querySelector<HTMLElement>(
-        '[data-overflow-tooltip="header"]',
+        '[data-overflow-tooltip="header"][data-column-index="1"]',
       )!;
       setHorizontalOverflow(headerText, true);
       hoverTarget(headerText);
@@ -4368,23 +4379,23 @@ describe('EnhancedMarkdownTable', () => {
       expect(headerTooltip?.querySelector('code')?.textContent).toBe('CodeTag');
 
       const cellText = container.querySelector<HTMLElement>(
-        '[data-overflow-tooltip="cell"]',
+        '[data-row-index="1"][data-column-index="1"] [data-overflow-tooltip="cell"]',
       )!;
       setVerticalOverflow(cellText, true);
       hoverTarget(cellText, 0);
       const cellTooltip = container.querySelector(
         '[data-overflow-tooltip-content]',
       );
+      expect(cellTooltip?.textContent).toBe(`rule_expr ${longText}`);
       expect(cellTooltip?.querySelector('code')?.textContent).toBe('rule_expr');
-      expect(cellTooltip?.textContent).toContain(longText);
 
-      click(button(container, 'View details for row 1'));
+      click(button(container, 'View details for row 2'));
       expect(
         container.querySelector('[data-overflow-tooltip-content]'),
       ).toBeNull();
 
       const detailLabel = container.querySelector<HTMLElement>(
-        '[data-overflow-tooltip="detail-label"]',
+        '[data-overflow-tooltip="detail-label"][data-column-index="1"]',
       )!;
       setHorizontalOverflow(detailLabel, true);
       hoverTarget(detailLabel);
@@ -4393,7 +4404,7 @@ describe('EnhancedMarkdownTable', () => {
       ).toBe('VeryLongHeaderWithCodeTag');
 
       const detailValue = container.querySelector<HTMLElement>(
-        '[data-overflow-tooltip="detail-value"]',
+        '[data-overflow-tooltip="detail-value"][data-column-index="1"]',
       )!;
       setVerticalOverflow(detailValue, true);
       hoverTarget(detailValue, 0);

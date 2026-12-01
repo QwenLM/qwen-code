@@ -219,6 +219,7 @@ const AUTO_SCROLL_MAX_STEP = 24;
 const OVERFLOW_TOOLTIP_OPEN_DELAY_MS = 300;
 const OVERFLOW_TOOLTIP_CLOSE_DELAY_MS = 150;
 const OVERFLOW_TOOLTIP_TOLERANCE_PX = 1;
+const OVERFLOW_TOOLTIP_COLLISION_PADDING_PX = 12;
 
 function autoScrollStep(distanceIntoEdge: number): number {
   const ratio = Math.min(
@@ -1508,6 +1509,7 @@ interface ActiveOverflowTooltip {
   content: ReactNode;
   text: string;
   anchorStyle: CSSProperties;
+  collisionPaddingTop: number;
 }
 
 interface TableOverflowTooltipHandle {
@@ -1632,7 +1634,8 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
 
           const shellRect = shell.getBoundingClientRect();
           const targetRect = targetElement.getBoundingClientRect();
-          const scrollerRect = scrollerRef.current?.getBoundingClientRect();
+          const scroller = scrollerRef.current;
+          const scrollerRect = scroller?.getBoundingClientRect();
           const clampToScroller =
             scrollerRect && scrollerRect.width > 0 && scrollerRect.height > 0;
           const left = clampToScroller
@@ -1648,6 +1651,16 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
             ? Math.min(targetRect.bottom, scrollerRect.bottom)
             : targetRect.bottom;
 
+          let collisionPaddingTop = OVERFLOW_TOOLTIP_COLLISION_PADDING_PX;
+          if (targetElement.dataset.overflowTooltip !== 'header') {
+            // The header cells stay sticky while the thead scrolls away.
+            const headerBottom =
+              scroller?.querySelector('thead th')?.getBoundingClientRect()
+                .bottom ?? 0;
+            const viewportTop = window.visualViewport?.offsetTop ?? 0;
+            collisionPaddingTop += Math.max(0, headerBottom - viewportTop);
+          }
+
           clearCloseTimer();
           pointerInTooltipRef.current = false;
           pointerDownInTooltipRef.current = false;
@@ -1655,6 +1668,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
             target: targetElement,
             content: resolved.content,
             text: resolved.text,
+            collisionPaddingTop,
             anchorStyle: {
               position: 'absolute',
               left: left - shellRect.left - shell.clientLeft,
@@ -1824,7 +1838,12 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
               ref={tooltipContentRef}
               side="top"
               sideOffset={6}
-              collisionPadding={12}
+              collisionPadding={{
+                top: active.collisionPaddingTop,
+                right: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+                bottom: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+                left: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+              }}
               aria-label={active.text}
               className={`${styles.overflowTooltipContent} z-[calc(var(--web-shell-tooltip-z-index,1000)+1)] block max-w-none p-0 select-none`}
               onPointerEnter={() => {
