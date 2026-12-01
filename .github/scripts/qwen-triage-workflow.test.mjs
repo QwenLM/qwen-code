@@ -3396,7 +3396,7 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       rowMinutes('webkit deps + binary') +
       rowMinutes('chromium deps + binary');
     const worstCase = workflowText.match(
-      /^ {4}#   worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/m,
+      /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/m,
     );
     assert.ok(worstCase, 'the workflow must publish a complete worst-case row');
     assert.equal(
