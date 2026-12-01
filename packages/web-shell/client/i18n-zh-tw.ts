@@ -1149,6 +1149,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.advancedMode': '切換至高階模式',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
+  'composerMobile.collapseComposer': '收起輸入框',
+  'composerMobile.expandComposer': '展開輸入框',
+  'composerMobile.expandComposerWithDraft': '展開輸入框（有未傳送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -2142,7 +2145,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) => `在本會話中自動修復 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,
@@ -2945,7 +2948,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'slash.category.system': '系統',
   'language.changed': (v) => `UI 語言已切換為 ${v?.language ?? ''}`,
   'language.current': (v) => `當前 UI 語言：${v?.language ?? ''}`,
-  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
+  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
   'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
@@ -2953,13 +2956,30 @@ export const ZH_TW: Record<string, MessageValue> = {
     'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
-    '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
+    '用法：/language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
   'localCommand.noSession':
     '當前還沒有會話。請先傳送第一條訊息，再使用這個命令。',
   'localCommand.diffNoWorkspace': '當前還沒有可用於檢視變更的工作區。',
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
+  'prCommand.usage': '用法：/pr <編號 | url>',
+  'prCommand.noneBound': '本會話尚未綁定 PR。',
+  'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
+  'prCommand.invalidRef': '無效的 PR 引用。用法：/pr <編號 | url>',
+  'prCommand.resolveFailed': (v) =>
+    `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) 不可用或逾時。請改用完整 PR URL 直接綁定。',
+  'prCommand.bound': (v) =>
+    `已將 PR #${v?.number ?? ''} 綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} 已綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `綁定 PR #${v?.number ?? ''} 失敗。`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
+  'prCommand.readFailed': '無法讀取本會話的 PR 綁定。',
+  'prCommand.attachmentsUnsupported': '使用 /pr 前請先移除附件。',
   'local.agents': '管理智慧體',
   'local.bug': '提交錯誤報告',
   'local.compress': '將上下文壓縮為摘要',
@@ -6241,7 +6261,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時它們都用各自的 loop，headless、ACP 會話、兩個 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話和 Ink TUI 執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless 和 Ink TUI 也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless、Ink TUI 和子代理也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台賬',
   'settings.description.experimental.modelAvailabilityTracking':
     '在會話內跨請求記住模型健康狀態（實驗性）。當某個 fallback 模型在容量錯誤（429/503/529）上耗盡重試後，模型 fallback 鏈在本輪剩餘請求中跳過它，並在下一輪重新探測一次；顯式重試也會重新探測被跳過的模型。primary 模型仍每個請求都會被嘗試。永久配額耗盡仍快速失敗，不視為瞬時容量跳過。關閉時 fallback 鏈行為與之前完全一致。',

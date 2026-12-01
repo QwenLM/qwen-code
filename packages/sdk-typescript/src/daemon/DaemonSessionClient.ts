@@ -52,6 +52,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
   DaemonSessionRecapResult,
@@ -1180,7 +1181,7 @@ export class DaemonSessionClient {
   setConfigOption(
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult>;
   setConfigOption(
     configId: 'workflow_mode',
@@ -1189,7 +1190,7 @@ export class DaemonSessionClient {
   async setConfigOption(
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult> {
     if (configId === 'workflow_mode') {
       if ((value !== 'on' && value !== 'off') || opts !== undefined) {
@@ -1211,6 +1212,7 @@ export class DaemonSessionClient {
       {
         clientId: this.clientId,
         persist: opts?.persist,
+        ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
       },
     );
   }

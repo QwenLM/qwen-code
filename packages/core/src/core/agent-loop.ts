@@ -294,12 +294,14 @@ export interface AgentLoopOptions {
   deferRecording?: boolean;
   /** Waits for Runtime execution to settle and rejects if its outcome is unknown. */
   getPendingToolSettlement?: () => Promise<void> | undefined;
+  /** Let an active tool batch finish normally even past the cancellation cap. */
+  waitForCancelledToolBatch?: boolean;
   /**
    * Run the loop on the event-bus implementation instead of the procedural
    * one. Opt-in; the two are behaviorally equivalent, except that a run
    * whose signal aborted ends as `cancelled` once it has not settled within
-   * a cap, except when the host still has pending tool settlement.
-   * After the cap the host hears nothing further. See
+   * a cap, except when the host requires tool settlement.
+   * After a run ends at the cap the host hears nothing further. See
    * docs/design/2026-11-11-event-bus-agent-loop.md.
    */
   useEventBus?: boolean;

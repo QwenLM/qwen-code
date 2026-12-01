@@ -49,7 +49,9 @@ final class RuntimeToolAcknowledgements {
         boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
                 && (isPublicationV3(execution.getReference())
                         || externalShellNoStartAnswer(execution.getResult()));
-        if (external && !externalShell && (!execution.isSettled() || execution.getResult() == null
+        if (external && !externalShell
+                && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
+                && (!execution.isSettled() || execution.getResult() == null
                 || execution.getResult().containsKey("capture")
                 || !execution.getReference().keySet().equals(
                         Set.of("sessionId", "promptId", "callId", "argsDigest", "dispatchMode"))
