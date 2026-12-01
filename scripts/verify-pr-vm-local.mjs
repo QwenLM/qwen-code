@@ -43,6 +43,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entry-point.js';
+import { validateSocketPathLength } from './verify-pr-vm-collector.mjs';
 import {
   GIT_HARDENING,
   GIT_SAFE_ENV_OVERRIDES,
@@ -1198,8 +1199,36 @@ export async function runLocalMicrovmRound({
       elapsedMs: Date.now() - startedAt,
     };
   }
-  const defaultJailBase =
-    platform === 'darwin' ? join(tmpdir(), 'qc-vm') : '/tmp/qc-vm-jail';
+  // On macOS, honor redirected/sandboxed TMPDIR when its canonicalized 4-port
+  // socket path fits within macOS's 103-byte sun_path budget; otherwise fall
+  // back to the shorter /tmp/qc-vm so long /var/folders/... paths never fail.
+  let defaultJailBase = '/tmp/qc-vm-jail';
+  if (platform === 'darwin') {
+    const rawTmp =
+      typeof env.TMPDIR === 'string' && env.TMPDIR.trim() !== ''
+        ? env.TMPDIR.trim()
+        : tmpdir();
+    const absTmp = resolve(rawTmp);
+    let realTmp = absTmp;
+    try {
+      realTmp = realpathSync(absTmp);
+    } catch {
+      realTmp = canonicalizePreservingLeaf(absTmp);
+    }
+    const rawCandidate = join(realTmp, 'qc-vm');
+    let tmpCandidate = rawCandidate;
+    try {
+      tmpCandidate = realpathSync(rawCandidate);
+    } catch {
+      // Keep rawCandidate when <TMPDIR>/qc-vm does not exist yet.
+    }
+    const sampleSock = join(tmpCandidate, runId, 's', 'mp.sock');
+    defaultJailBase = validateSocketPathLength(sampleSock, 'darwin').ok
+      ? tmpCandidate
+      : existsSync('/tmp')
+        ? '/tmp/qc-vm'
+        : tmpCandidate;
+  }
   const resolvedJailBase = resolve(
     jailBaseDir ?? env.QWEN_VERIFY_JAIL_BASE_DIR ?? defaultJailBase,
   );

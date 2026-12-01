@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -1932,4 +1932,281 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
     },
     30_000,
   );
+  describe('macOS TMPDIR sun_path budget and symlink resolution', () => {
+    const SAMPLE_RUN_ID = 'p186499-000000';
+
+    function createDarwinTmpdirFixture() {
+      const root = makeTempDir('vlocal-macjail-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+      const assetsDir = join(root, 'assets');
+      const binDir = join(root, 'bin');
+      mkdirSync(assetsDir, { mode: 0o700 });
+      mkdirSync(binDir, { mode: 0o700 });
+      writeFileSync(join(assetsDir, 'golden-Image'), 'k', { mode: 0o444 });
+      writeFileSync(join(assetsDir, 'golden-rootfs.ext4'), 'r', {
+        mode: 0o444,
+      });
+      writeFileSync(join(assetsDir, 'golden-initramfs.cpio.gz'), 'i', {
+        mode: 0o444,
+      });
+      const vfBin = join(binDir, 'vfkit');
+      writeFileSync(vfBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const ctxPath = join(root, 'ctx.json');
+      const ctxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
+      writeFileSync(ctxPath, ctxText, { mode: 0o600 });
+      const ctxSha = sha256Text(ctxText);
+
+      const stubDarwinProbe = () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        kvmAvailable: false,
+        vfkitAvailable: true,
+        seatbeltEnforcing: true,
+        providerConfigured: false,
+        vfkit: {
+          available: true,
+          vfkitBin: vfBin,
+          vfkitVersion: 'vfkit version: v0.6.4',
+          hasVirtualizationEntitlement: true,
+          seatbeltBinaryOk: true,
+          seatbeltEnforcing: true,
+          reasons: [],
+        },
+      });
+
+      async function runWithTmpdir(
+        tmpDir,
+        { pr = 186499, outName = 'out' } = {},
+      ) {
+        let capturedPlan = null;
+        const res = await runLocalMicrovmRound({
+          pr,
+          repo: 'QwenLM/qwen-code',
+          prClone: repoDir,
+          model: 'qwen3-coder-plus',
+          upstreamUrl: 'https://api.example.test/v1',
+          outDir: join(root, outName),
+          skipPrepare: true,
+          contextPath: ctxPath,
+          contextSha256: ctxSha,
+          skipGuard: true,
+          enableDepGateway: true,
+          env: {
+            REVIEW_OPENAI_API_KEY: 'dummy',
+            PATH: binDir,
+            TMPDIR: tmpDir,
+          },
+          homeDir: root,
+          platform: 'darwin',
+          arch: 'arm64',
+          standardBinDirs: [binDir],
+          assetSearchDirs: [assetsDir],
+          probeCapabilities: stubDarwinProbe,
+          runRound: async ({ plan }) => {
+            capturedPlan = plan;
+            return {
+              ok: true,
+              outputStatus: 'complete',
+              teardownStatus: 'destroyed',
+              checkExitCode: 0,
+              sourceRootfsUnchanged: true,
+              errors: [],
+            };
+          },
+        });
+        if (capturedPlan?.socketDir) {
+          const runDir = dirname(capturedPlan.socketDir);
+          cleanups.push(() => rmSync(runDir, { recursive: true, force: true }));
+        }
+        return { res, plan: capturedPlan };
+      }
+
+      return { root, runWithTmpdir };
+    }
+
+    const fallbackScenarios = [
+      {
+        name: 'overlong TMPDIR (simulating /var/folders/...)',
+        pr: 186499,
+        setup(root) {
+          const longTmp = join(
+            root,
+            'deep-var-folders-segment-0123456789abcdefghijklmnopqrstuvwxyz-T',
+          );
+          mkdirSync(longTmp, { recursive: true, mode: 0o700 });
+          return { tmpDir: longTmp };
+        },
+      },
+      {
+        name: 'R2-1: 7-digit PR (15-byte runId) at exact 77-byte qc-vm boundary (103 B)',
+        pr: 1000000,
+        setup(root) {
+          const baseLen = Buffer.byteLength(join(root, 'qc-vm'));
+          const padNeeded = 77 - baseLen - 1;
+          expect(padNeeded).toBeGreaterThan(0);
+          const boundaryTmp = join(root, 'x'.repeat(padNeeded));
+          mkdirSync(boundaryTmp, { recursive: true, mode: 0o700 });
+          expect(
+            Buffer.byteLength(join(realpathSync(boundaryTmp), 'qc-vm')),
+          ).toBe(77);
+          return { tmpDir: boundaryTmp };
+        },
+      },
+      {
+        name: 'R4-1: symlink-leaf TMPDIR whose short spelling fits (< 103 B) while target reaches 103 B',
+        pr: 186499,
+        setup(root) {
+          const pad = 72 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const target = join(root, 't'.repeat(pad));
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const linkTmp = join(root, 'sl');
+          symlinkSync(target, linkTmp);
+          expect(
+            Buffer.byteLength(
+              join(linkTmp, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(
+                realpathSync(linkTmp),
+                'qc-vm',
+                SAMPLE_RUN_ID,
+                's',
+                'mp.sock',
+              ),
+            ),
+          ).toBe(103);
+          return { tmpDir: linkTmp };
+        },
+      },
+      {
+        name: 'non-existent TMPDIR leaf under symlinked ancestor reaching 103 B via canonicalizePreservingLeaf',
+        pr: 186499,
+        setup(root) {
+          const pad = 69 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const ancTarget = join(root, 'a'.repeat(pad));
+          mkdirSync(ancTarget, { recursive: true, mode: 0o700 });
+          const ancLink = join(root, 'al');
+          symlinkSync(ancTarget, ancLink);
+          const nxTmp = join(ancLink, 'nx');
+          expect(existsSync(nxTmp)).toBe(false);
+          expect(
+            Buffer.byteLength(
+              join(nxTmp, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(ancTarget, 'nx', 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBe(103);
+          return { tmpDir: nxTmp, assertUncreated: nxTmp };
+        },
+      },
+      {
+        name: 'R5-1: symlinked <TMPDIR>/qc-vm leaf whose resolved target reaches 103 B',
+        pr: 186499,
+        setup(root) {
+          const pad = 78 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const target = join(root, 'q'.repeat(pad));
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const tmpDir = join(root, 'qs');
+          mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+          symlinkSync(target, join(tmpDir, 'qc-vm'));
+          expect(
+            Buffer.byteLength(
+              join(tmpDir, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(
+                realpathSync(join(tmpDir, 'qc-vm')),
+                SAMPLE_RUN_ID,
+                's',
+                'mp.sock',
+              ),
+            ),
+          ).toBe(103);
+          return { tmpDir };
+        },
+      },
+    ];
+
+    it.skipIf(process.platform === 'win32').each(fallbackScenarios)(
+      'falls back to /tmp/qc-vm for $name',
+      async ({ pr, setup }) => {
+        const { root, runWithTmpdir } = createDarwinTmpdirFixture();
+        const { tmpDir, assertUncreated } = setup(root);
+        const { res, plan } = await runWithTmpdir(tmpDir, { pr });
+        expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+        expect(plan).not.toBeNull();
+        expect(plan.socketDir).toMatch(
+          new RegExp(`^/(?:private/)?tmp/qc-vm/p${pr}-[0-9a-f]{6}/s$`),
+        );
+        for (const sock of plan.ownershipTemplate.socketPaths) {
+          expect(Buffer.byteLength(sock)).toBeLessThan(103);
+        }
+        if (assertUncreated) {
+          expect(existsSync(assertUncreated)).toBe(false);
+        }
+      },
+    );
+
+    const honorScenarios = [
+      {
+        name: 'short redirected TMPDIR',
+        setup() {
+          const shortTmp = makeTempDir('sb-');
+          return { tmpDir: shortTmp, expectedPrefix: join(shortTmp, 'qc-vm') };
+        },
+      },
+      {
+        name: 'symlink-leaf TMPDIR pointing to a short target',
+        setup(root) {
+          const target = join(root, 'st');
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const linkTmp = join(root, 'ss');
+          symlinkSync(target, linkTmp);
+          return {
+            tmpDir: linkTmp,
+            expectedPrefix: join(realpathSync(target), 'qc-vm'),
+          };
+        },
+      },
+      {
+        name: 'non-existent TMPDIR leaf under a short ancestor',
+        setup(root) {
+          const target = join(root, 'st');
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const nxTmp = join(target, 'nx');
+          expect(existsSync(nxTmp)).toBe(false);
+          return {
+            tmpDir: nxTmp,
+            expectedPrefix: join(realpathSync(target), 'nx', 'qc-vm'),
+          };
+        },
+      },
+    ];
+
+    it.skipIf(process.platform === 'win32').each(honorScenarios)(
+      'honors $name without over-falling back',
+      async ({ setup }) => {
+        const { root, runWithTmpdir } = createDarwinTmpdirFixture();
+        const { tmpDir, expectedPrefix } = setup(root);
+        const { res, plan } = await runWithTmpdir(tmpDir);
+        expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+        expect(plan).not.toBeNull();
+        expect(plan.socketDir.startsWith(expectedPrefix)).toBe(true);
+        for (const sock of plan.ownershipTemplate.socketPaths) {
+          expect(Buffer.byteLength(sock)).toBeLessThan(103);
+        }
+      },
+    );
+  });
 });

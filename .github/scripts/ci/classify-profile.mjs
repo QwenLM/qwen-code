@@ -5,6 +5,7 @@ export const CI_PROFILES = {
   DOCS_ONLY: 'docs_only',
   GITHUB_CI_ONLY: 'github_ci_only',
   JAVA_ONLY: 'java_only',
+  HARNESS_ONLY: 'harness_only',
   FULL: 'full',
 };
 
@@ -28,6 +29,20 @@ function isJavaOnlyFile(file) {
     JAVA_ONLY_ROOTS.some((root) => normalized.startsWith(root)) &&
     !JAVA_FILES_READ_BY_TYPESCRIPT.some((root) => normalized.startsWith(root))
   );
+}
+
+// packages/qwen and the Harness packages it builds on are leaves of the
+// workspace graph: nothing else imports them, so a change confined to them
+// runs harness-ci.yml instead of the full TypeScript lanes. Harness sync PRs
+// also move the lockfile and .pnpmfile.mjs, which stay lite only beside a
+// Harness change; on their own they keep the full profile.
+const HARNESS_ONLY_ROOTS = ['packages/harness/', 'packages/qwen/'];
+const HARNESS_DEPENDENCY_FILES = new Set(['pnpm-lock.yaml', '.pnpmfile.mjs']);
+const HARNESS_DEPENDENCY = 'harness_dependency';
+
+function isHarnessOnlyFile(file) {
+  const normalized = file.replace(/\\/g, '/');
+  return HARNESS_ONLY_ROOTS.some((root) => normalized.startsWith(root));
 }
 
 // Membership skips application tests while keeping full-effort automatic
@@ -88,6 +103,7 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/triage/references/pr-workflow.md',
   '.qwen/skills/verify-pr/SKILL.md',
   '.qwen/skills/verify-pr/references/android.md',
+  '.qwen/skills/verify-pr/references/database.md',
   '.qwen/skills/verify-pr/references/ios-browser.md',
   '.qwen/skills/verify-pr/references/web-shell.md',
   'AGENTS.md',
@@ -132,6 +148,8 @@ function classifyPath(file) {
     return CI_PROFILES.FULL;
   }
   if (GITHUB_CI_ONLY_FILES.has(file)) return CI_PROFILES.GITHUB_CI_ONLY;
+  if (isHarnessOnlyFile(file)) return CI_PROFILES.HARNESS_ONLY;
+  if (HARNESS_DEPENDENCY_FILES.has(file)) return HARNESS_DEPENDENCY;
   if (isDocsOnlyFile(file)) return CI_PROFILES.DOCS_ONLY;
   if (isTestFreeMarkdown(file)) return CI_PROFILES.GITHUB_CI_ONLY;
   if (isJavaOnlyFile(file)) return CI_PROFILES.JAVA_ONLY;
@@ -162,6 +180,13 @@ export function classifyChangedFiles(files) {
     return CI_PROFILES.DOCS_ONLY;
   }
   if (profiles.includes(CI_PROFILES.FULL)) return CI_PROFILES.FULL;
+  if (profiles.includes(CI_PROFILES.HARNESS_ONLY)) {
+    // Neither lite lane covers the other's tree.
+    return profiles.includes(CI_PROFILES.JAVA_ONLY)
+      ? CI_PROFILES.FULL
+      : CI_PROFILES.HARNESS_ONLY;
+  }
+  if (profiles.includes(HARNESS_DEPENDENCY)) return CI_PROFILES.FULL;
   // Java plus docs or helper files: the java_only lanes cover both.
   if (profiles.includes(CI_PROFILES.JAVA_ONLY)) return CI_PROFILES.JAVA_ONLY;
   // Any mix of docs, test-free Markdown and helper files still needs no

@@ -6595,7 +6595,26 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
       .match(/^\s*mvn .*-Pmysql-integration.*$/m)[0];
     expect(command).toContain('clean verify checkstyle:check');
     expect(command).not.toMatch(
-      /-D(?:skipTests|skipITs|test|it\.test)(?:=|\s)/,
+      /-D(?:skipTests|skipITs|test|it\.test|failsafe\.excludes(?:File)?)(?:=|\s)/,
+    );
+    expect(command).toContain('-Dqwen.ci.deduplicate-broker-tests=true');
+    const brokerProfile = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    ).match(
+      /<profile>\s*<id>ci-deduplicate-broker-tests<\/id>[\s\S]*?<\/profile>/,
+    )?.[0];
+    expect(brokerProfile).toContain(
+      '<name>qwen.ci.deduplicate-broker-tests</name>',
+    );
+    expect(brokerProfile).toContain(
+      '<exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>',
+    );
+    expect(brokerProfile).toContain(
+      '<include>**/HttpRuntimeTransportTest.java</include>',
+    );
+    expect(brokerProfile).toContain(
+      '<include>**/ExternalWorkspaceBootContractTest.java</include>',
     );
     const cleanup = mysql.steps.at(-1);
     expect(start.shell).toBe('bash');
@@ -6766,6 +6785,9 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
             'MAVEN<-Dmysql.url=jdbc:mysql://127.0.0.1:43219/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false>',
           );
           expect(result.stdout).toContain('MAVEN<-Dmysql.integration.forks=2>');
+          expect(result.stdout).toContain(
+            'MAVEN<-Dqwen.ci.deduplicate-broker-tests=true>',
+          );
           expect(result.stdout).toContain(
             'MAVEN<-Dqwen.o4.mysql.url=jdbc:mysql://127.0.0.1:43219/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false>',
           );

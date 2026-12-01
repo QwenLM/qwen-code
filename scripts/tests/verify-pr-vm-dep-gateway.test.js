@@ -1301,4 +1301,128 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
     },
     20_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'falls back across all verified DNS addresses via Happy Eyeballs when the first address family is unreachable',
+    async () => {
+      // Bind IPv4-only upstream listener so IPv6 ::1 refuses while 127.0.0.1 succeeds
+      const ipv4Only = http.createServer((req, res) => {
+        if (req.url === '/yaml') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"name":"yaml","ok":true}');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const port = await listenServer(ipv4Only);
+      const tok = 'tok-dualstack-1234567890abcdef';
+      let lookupCalls = 0;
+      const gw = createDependencyGateway({
+        token: tok,
+        nonce: 'nonce-dualstack',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts: new Set([port]),
+        mirrors: {
+          npm: {
+            baseUrl: `http://dualstack.mirror.test:${port}`,
+            allowedHosts: ['dualstack.mirror.test'],
+          },
+        },
+        resolveHost: async () => {
+          lookupCalls += 1;
+          return [
+            { address: '::1', family: 6 },
+            { address: '127.0.0.1', family: 4 },
+          ];
+        },
+      });
+      try {
+        const gwPort = await listenServer(gw);
+        const res = await fetch(`http://127.0.0.1:${gwPort}/t/${tok}/npm/yaml`);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ name: 'yaml', ok: true });
+        expect(lookupCalls).toBe(1);
+        expect(gw.getStats().acceptedRequests).toBe(1);
+        expect(gw.getStats().upstreamErrors).toBe(0);
+      } finally {
+        gw.close();
+        ipv4Only.close();
+      }
+
+      // R1-2: npm-only mirror map pointing at registry.npmmirror.com (WITHOUT npmmirror route)
+      // automatically allows 302 redirect to companion cdn.npmmirror.com, while unknown origins do not
+      const cdnServer = http.createServer((req, res) => {
+        if (req.url === '/yaml-1.0.0.tgz') {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' });
+          res.end('tarball-bytes');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const cdnPort = await listenServer(cdnServer);
+      const redirServer = http.createServer((req, res) => {
+        res.writeHead(302, {
+          location: `http://cdn.npmmirror.com:${cdnPort}/yaml-1.0.0.tgz`,
+        });
+        res.end();
+      });
+      const redirPort = await listenServer(redirServer);
+      const allowedPorts = new Set([redirPort, cdnPort]);
+      const resolveLocal = async () => [{ address: '127.0.0.1', family: 4 }];
+      const tokBuiltin = 'tok-builtin-cdn-1234567890abcdef';
+      const gwBuiltin = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-builtin-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://registry.npmmirror.com:${redirPort}`,
+            allowedHosts: ['registry.npmmirror.com'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      const gwCustom = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-custom-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://private.corp.example:${redirPort}`,
+            allowedHosts: ['private.corp.example'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      try {
+        const pBuiltin = await listenServer(gwBuiltin);
+        const pCustom = await listenServer(gwCustom);
+        const okRes = await fetch(
+          `http://127.0.0.1:${pBuiltin}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(okRes.status).toBe(200);
+        expect(await okRes.text()).toBe('tarball-bytes');
+        expect(gwBuiltin.getStats().rejectedHost).toBe(0);
+
+        const blockedRes = await fetch(
+          `http://127.0.0.1:${pCustom}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(blockedRes.status).toBe(403);
+        expect(gwCustom.getStats().rejectedHost).toBe(1);
+      } finally {
+        gwBuiltin.close();
+        gwCustom.close();
+        redirServer.close();
+        cdnServer.close();
+      }
+    },
+    15_000,
+  );
 });

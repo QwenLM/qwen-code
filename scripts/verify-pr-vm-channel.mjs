@@ -41,6 +41,7 @@ import {
   mkdtempSync,
   openSync,
   read,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -223,6 +224,7 @@ function runHardenedGit(
   {
     cwd = undefined,
     env = process.env,
+    input = undefined,
     maxBuffer = 16 * 1024 * 1024,
     payloadLimit = maxBuffer,
     encoding = 'utf8',
@@ -234,7 +236,10 @@ function runHardenedGit(
       ...env,
       GIT_TERMINAL_PROMPT: '0',
       GIT_CONFIG_NOSYSTEM: '1',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_NO_REPLACE_OBJECTS: '1',
     },
+    ...(input !== undefined ? { input } : {}),
     encoding,
     maxBuffer,
   });
@@ -329,6 +334,196 @@ export function createRoundInputBundle({
       join(scratchBare, 'objects', 'info', 'alternates'),
       `${join(commonDir, 'objects')}\n`,
     );
+    const hostShallowOids = new Set();
+    const hostShallowPath = join(commonDir, 'shallow');
+    let hostShallowStat = null;
+    try {
+      hostShallowStat = lstatSync(hostShallowPath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (hostShallowStat) {
+      if (
+        !hostShallowStat.isFile() ||
+        hostShallowStat.isSymbolicLink() ||
+        hostShallowStat.size > 4 * 1024 * 1024
+      ) {
+        throw new Error(
+          `refusing non-regular, symlinked, or oversized shallow file at ${hostShallowPath}`,
+        );
+      }
+      for (const line of readFileSync(hostShallowPath, 'utf8').split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (HEX40.test(trimmed)) hostShallowOids.add(trimmed);
+      }
+    }
+
+    const scratchShallowPath = join(scratchBare, 'shallow');
+    const writeScratchShallow = (oids) => {
+      if (oids.size === 0) {
+        rmSync(scratchShallowPath, { force: true });
+      } else {
+        writeFileSync(scratchShallowPath, `${[...oids].sort().join('\n')}\n`, {
+          mode: 0o600,
+        });
+      }
+    };
+
+    const parseHex40Lines = (text) =>
+      String(text ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => HEX40.test(line));
+
+    const parseSortedHex40 = (text) =>
+      [...new Set(parseHex40Lines(text))].sort().join('\n');
+
+    let hostForward = null;
+    let hostReverse = null;
+    try {
+      hostForward = parseSortedHex40(
+        runHardenedGit(['rev-list', `${baseRefOid}..${headRefOid}`], {
+          cwd: absRepo,
+        }),
+      );
+      hostReverse = parseSortedHex40(
+        runHardenedGit(['rev-list', `${headRefOid}..${baseRefOid}`], {
+          cwd: absRepo,
+        }),
+      );
+    } catch {
+      hostForward = null;
+      hostReverse = null;
+    }
+
+    const forwardSet = new Set(parseHex40Lines(hostForward));
+    let hostMergeBasesSorted = null;
+    const truncationPreservesRanges = (candidateCutoffs) => {
+      if (
+        hostForward === null ||
+        hostReverse === null ||
+        hostMergeBasesSorted === null ||
+        candidateCutoffs.length === 0
+      ) {
+        return false;
+      }
+      for (const oid of candidateCutoffs) {
+        if (forwardSet.has(oid)) return false;
+      }
+      writeScratchShallow(new Set([...hostShallowOids, ...candidateCutoffs]));
+      try {
+        const bareForward = parseSortedHex40(
+          runHardenedGit([
+            '--git-dir',
+            scratchBare,
+            'rev-list',
+            `${baseRefOid}..${headRefOid}`,
+          ]),
+        );
+        const bareReverse = parseSortedHex40(
+          runHardenedGit([
+            '--git-dir',
+            scratchBare,
+            'rev-list',
+            `${headRefOid}..${baseRefOid}`,
+          ]),
+        );
+        const bareMergeBases = parseSortedHex40(
+          runHardenedGit([
+            '--git-dir',
+            scratchBare,
+            'merge-base',
+            '--all',
+            baseRefOid,
+            headRefOid,
+          ]),
+        );
+        return (
+          bareForward === hostForward &&
+          bareReverse === hostReverse &&
+          bareMergeBases === hostMergeBasesSorted
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    let appliedExtraTruncation = false;
+    if (hostForward !== null && hostReverse !== null) {
+      let mergeBases = [];
+      try {
+        mergeBases = parseHex40Lines(
+          runHardenedGit(['merge-base', '--all', baseRefOid, headRefOid], {
+            cwd: absRepo,
+          }),
+        );
+        hostMergeBasesSorted = [...new Set(mergeBases)].sort().join('\n');
+      } catch {
+        mergeBases = [];
+        hostMergeBasesSorted = null;
+      }
+
+      if (truncationPreservesRanges(mergeBases)) {
+        appliedExtraTruncation = true;
+      } else if (mergeBases.length > 0) {
+        // Merge-shaped histories (e.g. "Update branch" where head merges base
+        // tip) reach pre-base ancestors via another parent; truncate at the
+        // common ancestor(s) of all symmetric range boundary commits instead,
+        // and fall back to hostShallowOids if the exact range is not preserved.
+        const boundaryOids = new Set();
+        for (const rangeSpec of [
+          `${baseRefOid}..${headRefOid}`,
+          `${headRefOid}..${baseRefOid}`,
+        ]) {
+          try {
+            const out = runHardenedGit(['rev-list', '--boundary', rangeSpec], {
+              cwd: absRepo,
+            });
+            for (const line of out.split(/\r?\n/)) {
+              if (line.startsWith('-')) {
+                const oid = line.slice(1).trim();
+                if (HEX40.test(oid)) boundaryOids.add(oid);
+              }
+            }
+          } catch {
+            // Fall through to hostShallowOids fallback below.
+          }
+        }
+        const boundaryList = [...boundaryOids];
+        let boundaryCutoffs = [];
+        if (boundaryList.length === 1) {
+          boundaryCutoffs = boundaryList;
+        } else if (boundaryList.length === 2) {
+          try {
+            boundaryCutoffs = parseHex40Lines(
+              runHardenedGit(
+                ['merge-base', '--all', boundaryList[0], boundaryList[1]],
+                { cwd: absRepo },
+              ),
+            );
+          } catch {
+            boundaryCutoffs = [];
+          }
+        } else if (boundaryList.length > 2) {
+          try {
+            boundaryCutoffs = parseHex40Lines(
+              runHardenedGit(['merge-base', '--octopus', ...boundaryList], {
+                cwd: absRepo,
+              }),
+            );
+          } catch {
+            boundaryCutoffs = [];
+          }
+        }
+        if (truncationPreservesRanges(boundaryCutoffs)) {
+          appliedExtraTruncation = true;
+        }
+      }
+    }
+
+    if (!appliedExtraTruncation) {
+      writeScratchShallow(hostShallowOids);
+    }
     mkdirSync(join(scratchBare, 'refs', 'verify'), { recursive: true });
     writeFileSync(
       join(scratchBare, 'refs', 'verify', 'base'),
@@ -1625,6 +1820,46 @@ export function materializeTwoOidWorktrees({
   for (const { label, absDir, oid } of dirs) {
     runHardenedGit(['init', '--quiet'], { cwd: absDir });
     runHardenedGit(['bundle', 'unbundle', absBundle], { cwd: absDir });
+    const allObjs = runHardenedGit(
+      [
+        'cat-file',
+        '--batch-all-objects',
+        '--batch-check=%(objecttype) %(objectname)',
+      ],
+      { cwd: absDir },
+    );
+    const commitOids = new Set();
+    for (const line of allObjs.split(/\r?\n/)) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length === 2 && parts[0] === 'commit' && HEX40.test(parts[1])) {
+        commitOids.add(parts[1]);
+      }
+    }
+    if (commitOids.size > 0) {
+      const parentLines = runHardenedGit(
+        ['log', '--no-walk=unsorted', '--stdin', '--format=%H %P'],
+        {
+          cwd: absDir,
+          input: `${[...commitOids].sort().join('\n')}\n`,
+        },
+      );
+      const shallowRoots = [];
+      for (const line of parentLines.split(/\r?\n/)) {
+        const parts = line.trim().split(/\s+/).filter(Boolean);
+        if (parts.length < 2) continue;
+        const [commitOid, ...parents] = parts;
+        if (parents.some((p) => !commitOids.has(p))) {
+          shallowRoots.push(commitOid);
+        }
+      }
+      if (shallowRoots.length > 0) {
+        writeFileSync(
+          join(absDir, '.git', 'shallow'),
+          `${[...new Set(shallowRoots)].sort().join('\n')}\n`,
+          { mode: 0o644 },
+        );
+      }
+    }
     runHardenedGit(['checkout', '--quiet', '--detach', '--force', oid], {
       cwd: absDir,
     });
