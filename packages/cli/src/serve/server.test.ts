@@ -988,6 +988,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
       f !== 'workspace_generation' &&
+      f !== 'workspace_generation_options' &&
       f !== 'session_btw' &&
       f !== 'session_btw_stream' &&
       f !== 'auth_device_flow' &&
@@ -1049,6 +1050,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_mod_rows',
   'session_generation',
   'workspace_generation',
+  'workspace_generation_options',
   'session_btw',
   'session_btw_stream',
   'session_shell_command',
@@ -4049,16 +4051,19 @@ describe('createServeApp', () => {
           );
           continue;
         }
-        if (feature === 'workspace_generation') {
-          expect(predicate({ workspaceGenerationAvailable: true })).toBe(true);
-          expect(predicate({ workspaceGenerationAvailable: false })).toBe(
-            false,
-          );
+        if (
+          feature === 'workspace_generation' ||
+          feature === 'workspace_generation_options'
+        ) {
+          const key =
+            feature === 'workspace_generation'
+              ? 'workspaceGenerationAvailable'
+              : 'workspaceGenerationOptionsAvailable';
+          expect(predicate({ [key]: true })).toBe(true);
+          expect(predicate({ [key]: false })).toBe(false);
           expect(predicate({})).toBe(false);
           expect(
-            getAdvertisedServeFeatures(undefined, {
-              workspaceGenerationAvailable: true,
-            }),
+            getAdvertisedServeFeatures(undefined, { [key]: true }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
@@ -6350,6 +6355,7 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(supported.body.features).toContain('workspace_generation');
+      expect(supported.body.features).toContain('workspace_generation_options');
 
       delete supportedBridge.generateWorkspaceContent;
       const unsupported = await request(
@@ -6358,6 +6364,38 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(unsupported.body.features).not.toContain('workspace_generation');
+      expect(unsupported.body.features).not.toContain(
+        'workspace_generation_options',
+      );
+    });
+
+    it('advertises workspace generation options for a secondary-only bridge', async () => {
+      const primaryBridge = fakeBridge();
+      const secondaryBridge = fakeBridge();
+      secondaryBridge.generateWorkspaceContent = async function* () {};
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge: primaryBridge,
+        }),
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'secondary-id',
+          workspaceCwd: '/work/secondary',
+          primary: false,
+          bridge: secondaryBridge,
+        }),
+      ]);
+      const app = createServeApp(baseOpts, undefined, {
+        bridge: primaryBridge,
+        workspaceRegistry: registry,
+      });
+      const response = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(response.body.features).toContain('workspace_generation_options');
+      expect(response.body.features).not.toContain('workspace_generation');
     });
 
     it('returns the v1 envelope', async () => {
@@ -6390,6 +6428,7 @@ describe('createServeApp', () => {
             sessionGenerationAvailable: true,
             sessionBtwStreamAvailable: true,
             workspaceGenerationAvailable: true,
+            workspaceGenerationOptionsAvailable: true,
             workspaceRuntimeAvailable: true,
             acpHttpEnabled: true,
             // Mirror the server.ts probe so the expectation matches on both
@@ -7041,6 +7080,9 @@ describe('createServeApp', () => {
           'workspace_voice_transcription',
         );
         expect(applying.body.features).not.toContain('workspace_generation');
+        expect(applying.body.features).not.toContain(
+          'workspace_generation_options',
+        );
       } finally {
         await fsp.rm(tempHome, { recursive: true, force: true });
         restoreEnv('QWEN_HOME', previousQwenHome);

@@ -1328,6 +1328,16 @@ export function createServeApp(
           entry.state === 'active' ? entry.current?.runtime : undefined;
         return runtime?.bridge.generateWorkspaceContent !== undefined;
       },
+      workspaceGenerationOptionsAvailable: () =>
+        workspaceRegistry
+          .listEntries()
+          .some(
+            ({ state, current }) =>
+              state === 'active' &&
+              current !== undefined &&
+              !current.guard.closed &&
+              current.runtime.bridge.generateWorkspaceContent !== undefined,
+          ),
       // Registry injection supplies the primary workspace service through the
       // runtime, so it has the same reload surface as legacy deps.workspace.
       reloadAvailable:
@@ -3366,7 +3376,7 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
   mountWorkspaceGenerationRoutes(app, {
-    bridge: primaryBridge,
+    workspaceRegistry,
     mutate,
     parseClientId: parseClientIdHeader,
     safeBody,

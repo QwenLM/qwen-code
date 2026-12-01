@@ -595,6 +595,7 @@ import {
   executeGeneration,
   GENERATION_MAX_PROMPT_BYTES,
   GENERATION_TIMEOUT_MS,
+  parseWorkspaceGenerationOptions,
   type GenerationEvent,
 } from './generation.js';
 import {
@@ -12745,6 +12746,7 @@ class QwenAgent implements Agent {
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {
         const requestId = params['requestId'];
         const prompt = params['prompt'];
+        const options = parseWorkspaceGenerationOptions(params);
         if (typeof requestId !== 'string' || requestId.length === 0) {
           throw RequestError.invalidParams(
             undefined,
@@ -12755,7 +12757,8 @@ class QwenAgent implements Agent {
           typeof prompt !== 'string' ||
           !prompt.trim() ||
           Buffer.byteLength(prompt, 'utf8') > GENERATION_MAX_PROMPT_BYTES ||
-          params['purpose'] !== 'text'
+          params['purpose'] !== 'text' ||
+          !options
         ) {
           throw RequestError.invalidParams(
             undefined,
@@ -12787,6 +12790,7 @@ class QwenAgent implements Agent {
             prompt.trim(),
             signal,
             emit,
+            options,
           );
           return { requestId, ...result };
         } finally {

@@ -436,6 +436,7 @@ export type {
   DaemonAgentMutationResult,
   DaemonGeneratedAgentContent,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonApprovalMode,
   DaemonApprovalModeResult,
   DaemonGithubSetupGitignoreResult,
