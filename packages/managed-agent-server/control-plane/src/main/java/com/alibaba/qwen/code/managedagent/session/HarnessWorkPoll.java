@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
@@ -23,8 +24,10 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,7 +47,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @ConditionalOnProperty(prefix = "qwen.managed-agent.harness.pool", name = "enabled", havingValue = "true")
 public class HarnessWorkPoll {
     public static final long MAX_WAIT_MILLIS = 20_000;
-    private static final long RECHECK_MILLIS = 500;
+    // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
+    // what no tick reads, such as a writer lease that lapses under recorded demand.
+    private static final long RECHECK_MILLIS = 5_000;
+    private static final long TICK_MILLIS = 50;
     private static final int MAX_SLOTS = 100;
     private static final int ATTEMPT_THREADS = 4;
     private static final int MAX_REQUESTS = 32;
@@ -70,7 +76,10 @@ public class HarnessWorkPoll {
     private final boolean ingestEnabled;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProcessKey, Waiter> inFlight = new ConcurrentHashMap<>();
+    // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
+    private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    private DemandMark demand;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
@@ -131,6 +140,7 @@ public class HarnessWorkPoll {
         this.ingestEnabled = ingestEnabled;
         this.credentials = new WriterCredentialPolicy(settings);
         harness.onClaimDemand(this::wake);
+        poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
@@ -181,6 +191,7 @@ public class HarnessWorkPoll {
             throw new ManagedAgentException(409, "harness_request_not_open",
                     "The Harness request no longer accepts this reply.");
         }
+        harness.requestAnswered(reply.tenantId(), requestId);
     }
 
     private void authenticate(String token, Poll poll) {
@@ -230,6 +241,40 @@ public class HarnessWorkPoll {
         }
     }
 
+    /**
+     * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
+     * item, and one reads the unreserved claim demand, whose change wakes every waiter, since any may claim it.
+     * Demand that stays unclaimable leaves the mark unchanged, so it wakes no one again.
+     */
+    private void tick() {
+        if (waiters.isEmpty()) {
+            return;
+        }
+        try {
+            Set<String> boots = new HashSet<>();
+            waiters.values().forEach(waiter -> {
+                if (waiter.poll().features().contains(HOLDER_CHANNEL)) {
+                    boots.add(waiter.key().bootId());
+                }
+            });
+            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots);
+            boolean demanded = false;
+            if (pullEnabled) {
+                DemandMark mark = placements.unreservedDemand();
+                demanded = !Objects.equals(mark, demand);
+                demand = mark;
+            }
+            for (Waiter waiter : waiters.values()) {
+                if (demanded || pending.contains(waiter.key().bootId())) {
+                    poller.execute(() -> check(waiter));
+                }
+            }
+        } catch (RuntimeException failure) {
+            // Each waiter still checks on its own, and logs what fails there.
+            LOG.debug("work poll tick failed failure={}", failure.getMessage(), failure);
+        }
+    }
+
     private void attempt(Waiter waiter) {
         if (!check(waiter)) {
             poller.schedule(() -> attempt(waiter), RECHECK_MILLIS, TimeUnit.MILLISECONDS);
@@ -245,7 +290,12 @@ public class HarnessWorkPoll {
         // Worker threads keep unrelated offer attempts moving during a blocked store call. This separate
         // ownership map still serializes attempts for a process when supersession replaces its waiter.
         if (inFlight.putIfAbsent(waiter.key(), waiter) != null) {
-            return false;
+            missed.add(waiter.key());
+            // The check in flight may have ended in between without seeing this flag; then this one runs itself.
+            if (inFlight.putIfAbsent(waiter.key(), waiter) != null) {
+                return false;
+            }
+            missed.remove(waiter.key());
         }
         try {
             if (waiter.reply().isDone() || waiters.get(waiter.key()) != waiter) {
@@ -282,6 +332,13 @@ public class HarnessWorkPoll {
             return false;
         } finally {
             inFlight.remove(waiter.key(), waiter);
+            if (missed.remove(waiter.key())) {
+                // What woke the skipped check may have come after this one read the store.
+                Waiter current = waiters.get(waiter.key());
+                if (current != null) {
+                    poller.execute(() -> check(current));
+                }
+            }
         }
     }
 

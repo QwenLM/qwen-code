@@ -892,6 +892,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -1022,6 +1023,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_worktree_restore_v1' &&
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
+      f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web',
@@ -1113,6 +1115,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -3139,6 +3142,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
           size: data.byteLength,
         }),
       );
+    },
+    async hasSessionAttachments() {
+      return sessionAttachments.size > 0;
     },
     async removeSessionAttachment(_sessionId, attachmentId) {
       return sessionAttachments.delete(attachmentId);
@@ -29610,6 +29616,7 @@ describe('createServeApp', () => {
       { value: 'invalid' },
       { value: 'on', persist: true },
       { value: 'off', persist: false },
+      { value: 'on', persistIfUnset: true },
     ])('rejects invalid Workflow mode request %j', async (input) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -29621,50 +29628,60 @@ describe('createServeApp', () => {
       expect(bridge.setConfigOptionCalls).toHaveLength(0);
     });
 
-    it('routes reasoning effort to the session owner and returns its current options', async () => {
-      const configOptions = [
-        {
-          id: 'reasoning_effort',
-          name: 'Reasoning effort',
-          type: 'select' as const,
-          currentValue: 'medium',
-          options: [{ value: 'medium', name: 'Medium' }],
-        },
-      ];
-      const bridge = fakeBridge({
-        setConfigOptionImpl: async () => ({
-          configOptions,
-          _meta: { 'qwenCode/reasoningSelectionPersisted': true },
-        }),
-      });
-      const app = createServeApp(baseOpts, undefined, { bridge });
-
-      const res = await request(app)
-        .post('/session/session-A/config-option')
-        .set('Host', `127.0.0.1:${baseOpts.port}`)
-        .send({
-          sessionId: 'spoofed-B',
-          configId: 'reasoning_effort',
-          value: 'medium',
-          persist: true,
+    it.each([
+      [{ persist: true }, 'qwenCode/persistReasoningSelection'],
+      [{ persistIfUnset: true }, 'qwenCode/seedReasoningDefault'],
+    ] as const)(
+      'routes reasoning with %j to the owner',
+      async (options, metadataKey) => {
+        const configOptions = [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select' as const,
+            currentValue: 'medium',
+            options: [{ value: 'medium', name: 'Medium' }],
+          },
+        ];
+        const bridge = fakeBridge({
+          setConfigOptionImpl: async () => ({
+            configOptions,
+            _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+          }),
         });
+        const app = createServeApp(baseOpts, undefined, { bridge });
 
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ configOptions, persisted: true });
-      expect(bridge.setConfigOptionCalls).toEqual([
-        {
-          sessionId: 'session-A',
-          req: {
-            sessionId: 'session-A',
+        const res = await request(app)
+          .post('/session/session-A/config-option')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            sessionId: 'spoofed-B',
             configId: 'reasoning_effort',
             value: 'medium',
-            _meta: { 'qwenCode/persistReasoningSelection': true },
-          },
-        },
-      ]);
-    });
+            ...options,
+          });
 
-    it('rejects a non-boolean persist option', async () => {
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ configOptions, persisted: true });
+        expect(bridge.setConfigOptionCalls).toEqual([
+          {
+            sessionId: 'session-A',
+            req: {
+              sessionId: 'session-A',
+              configId: 'reasoning_effort',
+              value: 'medium',
+              _meta: { [metadataKey]: true },
+            },
+          },
+        ]);
+      },
+    );
+
+    it.each([
+      { persist: 'yes' },
+      { persistIfUnset: 'yes' },
+      { persist: true, persistIfUnset: true },
+    ])('rejects invalid reasoning persistence options %j', async (options) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
 
@@ -29674,7 +29691,7 @@ describe('createServeApp', () => {
         .send({
           configId: 'reasoning_effort',
           value: 'medium',
-          persist: 'yes',
+          ...options,
         });
 
       expect(res.status).toBe(400);

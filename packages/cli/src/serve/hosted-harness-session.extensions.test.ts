@@ -46,6 +46,7 @@ import { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookCatalog } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import type { ManagedExtensionPreparedPackage } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 
 describe('Hosted Harness tool approvals', () => {
   useToolApprovals();
@@ -316,7 +317,7 @@ describe('Hosted Harness tool approvals', () => {
         };
       },
     );
-    let degradedComponents: ReadonlyArray<'mcp' | 'hooks'> | undefined;
+    let degradedComponents: ManagedExtensionPreparedPackage['degradedComponents'];
     vi.spyOn(
       HostedWorkspaceBroker.prototype,
       'extensionControl',

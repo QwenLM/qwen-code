@@ -7296,10 +7296,22 @@ export class Config {
     return this.modelsConfig.getCurrentRegistryBaseUrl();
   }
 
-  getModelPreferenceKey(): string | undefined {
-    return this.workspaceModelPreferences
-      ? undefined
-      : this.modelPreferenceDefaults?.key;
+  getModelPreferenceKey({
+    includeInactive = false,
+  }: { includeInactive?: boolean } = {}): string | undefined {
+    if (!includeInactive) {
+      return this.workspaceModelPreferences
+        ? undefined
+        : this.modelPreferenceDefaults?.key;
+    }
+    if (this.modelPreferenceDefaults) return this.modelPreferenceDefaults.key;
+    const config = this.getContentGeneratorConfig();
+    return config
+      ? this.resolveModelPreferenceKey(
+          config,
+          this.getContentGeneratorConfigSources(),
+        )
+      : undefined;
   }
 
   usesWorkspaceModelPreferences(): boolean {
@@ -7372,12 +7384,23 @@ export class Config {
     config: ContentGeneratorConfig,
     sources: ContentGeneratorConfigSources,
   ): ModelPreferenceDefaults | undefined {
-    if (
-      this.modelPreferences === undefined ||
-      !config.authType ||
-      !config.model
-    )
-      return undefined;
+    if (this.modelPreferences === undefined) return undefined;
+    const key = this.resolveModelPreferenceKey(config, sources);
+    if (!key) return undefined;
+    return {
+      key,
+      reasoning: config.reasoning,
+      contextWindowSize: config.contextWindowSize,
+      reasoningSource: sources['reasoning'],
+      contextWindowSource: sources['contextWindowSize'],
+    };
+  }
+
+  private resolveModelPreferenceKey(
+    config: ContentGeneratorConfig,
+    sources: ContentGeneratorConfigSources,
+  ): string | undefined {
+    if (!config.authType || !config.model) return undefined;
     const registryEndpoint = this.getCurrentModelRegistryBaseUrl();
     const endpointSource = sources['baseUrl']?.kind;
     const endpoint =
@@ -7386,13 +7409,7 @@ export class Config {
       endpointSource === 'settings'
         ? config.baseUrl
         : (registryEndpoint ?? config.baseUrl);
-    return {
-      key: getModelPreferenceKey(config.authType, config.model, endpoint),
-      reasoning: config.reasoning,
-      contextWindowSize: config.contextWindowSize,
-      reasoningSource: sources['reasoning'],
-      contextWindowSource: sources['contextWindowSize'],
-    };
+    return getModelPreferenceKey(config.authType, config.model, endpoint);
   }
 
   private applyModelPreferences(
