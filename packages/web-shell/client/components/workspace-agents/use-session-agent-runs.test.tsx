@@ -174,7 +174,9 @@ describe('useSessionAgentRuns', () => {
     let state: ((state: AgentStreamState) => void) | undefined;
     const unsubscribe = vi.fn();
     const api: SessionAgentsApi = {
-      listRuns: vi.fn().mockResolvedValue({ frames: snapshot }),
+      listRuns: vi
+        .fn()
+        .mockResolvedValue({ frames: snapshot, authoritative: true }),
       mention: vi.fn(),
       cancelRun: vi.fn(),
       retryRun: vi.fn().mockResolvedValue({}),
@@ -355,6 +357,34 @@ describe('useSessionAgentRuns', () => {
     expect(stream.unsubscribe).toHaveBeenCalled();
     expect(latest.runs).toEqual([]);
   });
+
+  it.each([false, undefined])(
+    'keeps a live run through an uninitialized daemon snapshot (authority %s)',
+    async (authoritative) => {
+      const queued = frame('recovering', {
+        status: 'queued',
+        executionMode: 'managed-host',
+      });
+      const stream = fakeApi([queued]);
+      mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
+      stream.setState('open');
+      await act(async () => {});
+      expect(latest.runs).toEqual([queued]);
+
+      vi.mocked(stream.api.listRuns).mockResolvedValue({
+        frames: [],
+        authoritative,
+      });
+      stream.setState('closed');
+      stream.setState('open');
+      await act(async () => {});
+      expect(latest.runs).toEqual([queued]);
+
+      const recovered = { ...queued, status: 'running' as const };
+      stream.emit(recovered);
+      expect(latest.runs).toEqual([recovered]);
+    },
+  );
 
   it('removes a queued run cancelled during a quick disconnect and keeps concurrent stream frames', async () => {
     const stream = fakeApi([]);

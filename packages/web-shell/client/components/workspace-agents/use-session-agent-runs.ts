@@ -230,9 +230,11 @@ export function useSessionAgentRuns({
       if (availability && availability.getSnapshot() !== 'available') return;
       const requested = ++revision;
       api.listRuns(sessionId).then(
-        ({ frames }) => {
+        ({ frames, authoritative }) => {
           if (disposed || !frames || requested < appliedSnapshot) return;
           appliedSnapshot = requested;
+          // Older daemons return an empty list before their orchestrator exists.
+          if (!(authoritative ?? frames.length > 0)) return;
           const arrived = ++revision;
           update((current) =>
             reconcileRunSnapshot(

@@ -6,7 +6,7 @@ A conversation can delegate work to a managed Host while a local `/send` is acti
 
 ## Identity and lifecycle
 
-Use the session agent snapshot and event stream already consumed by the live cards. The daemon marks managed Host frames with `executionMode: "managed-host"` at run creation, including recovery. Count each queued, running or approval-waiting run by `runId` in its source session. Host assignment, release and native session discovery can all happen after enqueue. A terminal run leaves the indicator even while its final record is pending.
+Use the session agent snapshot and event stream already consumed by the live cards. The daemon marks managed Host frames with `executionMode: "managed-host"` at run creation, including recovery. Count each queued, running or approval-waiting run by `runId` in its source session. Host assignment, release and native session discovery can all happen after enqueue. A terminal run leaves the indicator even while its final record is pending. On reconnect, a snapshot from a recovered orchestrator can retire missing runs. An empty response from an uninitialized or older daemon preserves the last known run cards.
 
 ## Interaction and verification
 
