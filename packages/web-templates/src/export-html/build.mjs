@@ -92,10 +92,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
 // The Arabic catalog is inlined into this same document entry, and #18756's
 // artifact-card actions land in the same bundle. A clean build of that merged
-// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted), so the
-// constant below follows that figure instead of either side's pre-merge
-// number. House margins stay 713 / 1,713 (2,220,682 / 2,221,682).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_219_969;
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted). Adding the
+// direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
+// interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
+// JS bytes (CSS unchanged at 1,925,140); none of the new command module
+// reaches the document entry and the forbidden-input guard passes. House
+// margins stay 713 / 1,713 (2,222,768 / 2,223,768).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_222_055;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

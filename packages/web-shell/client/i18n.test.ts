@@ -1252,10 +1252,13 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
 ] as const;
 
 describe('touch follow-up catalog parity', () => {
-  it('carries the six touch follow-up keys in every shipped catalog', () => {
+  it('carries the touch follow-up and mobile collapse keys in every shipped catalog', () => {
     for (const key of TOUCH_FOLLOWUP_KEYS) {
       const en = getTranslator('en')(key);
       expect(en).not.toBe(key);
@@ -1403,6 +1406,44 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'sidebar.prWatchesActive',
   'sidebar.prWatchesNeedsHuman',
 ] as const;
+
+const PR_COMMAND_MESSAGE_KEYS = [
+  'prCommand.usage',
+  'prCommand.noneBound',
+  'prCommand.boundList',
+  'prCommand.invalidRef',
+  'prCommand.resolveFailed',
+  'prCommand.ghUnavailable',
+  'prCommand.bound',
+  'prCommand.alreadyBound',
+  'prCommand.bindFailed',
+  'prCommand.bindFailedWithMessage',
+  'prCommand.readFailed',
+  'prCommand.attachmentsUnsupported',
+] as const;
+
+describe('direct /pr command catalog parity', () => {
+  it('carries every prCommand key in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    const vars = {
+      list: '#42 (open)',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      message: 'locked',
+    };
+    for (const key of PR_COMMAND_MESSAGE_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
 
 describe('autofix-pr entry points catalog parity', () => {
   it('carries every autofix-pr entry point key in every shipped catalog without simplified-only glyphs in zh-TW', () => {
