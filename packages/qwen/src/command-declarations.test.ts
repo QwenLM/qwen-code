@@ -47,7 +47,7 @@ describe('createCommandDeclarations', () => {
         expect.stringContaining(`\`qwen ${name}\` is not supported`),
       );
       expect(stderr).toHaveBeenCalledWith(
-        expect.stringContaining('npm i -g @qwen-code/qwen-code@latest'),
+        expect.stringContaining('npm i -g @qwen-code/qwen-code@0'),
       );
     },
   );

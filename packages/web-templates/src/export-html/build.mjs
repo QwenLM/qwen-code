@@ -96,14 +96,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
 // interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
 // JS bytes (CSS unchanged at 1,925,140); none of the new command module
-// reaches the document entry and the forbidden-input guard passes.
-// Merging the streaming-status slice onto that tree measures 2,222,748 JS
-// bytes, with CSS unchanged. Its earlier isolated A/B measured 2,166,492 on
-// base 69ecc3ab314 and 2,167,154 at 6a7a9af81f7 (+662); the catalog and
-// artifact-card growth already in main is not attributed to this slice.
-// Re-track to the fresh combined-tree measurement and keep the house margins
-// of 713 / 1,713 bytes (2,223,461 / 2,224,461).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_222_748;
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+// The final merged tree on origin/main (7998dc088ed) with this streaming-status
+// slice measures 2,179,533 JS bytes (component CSS 1,930,296 bytes). Re-track
+// to this actual merged build instead of retaining the larger historical value;
+// the established 713 / 1,713 margins become 2,180,246 / 2,181,246.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_533;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -539,6 +542,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),
