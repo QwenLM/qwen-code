@@ -411,6 +411,9 @@ export function createBoundChannelDeliveryHandler(
           deliveryId,
           source: info.source,
           ...(target ? { channelName: target.channelName } : {}),
+          ...(target && 'targets' in info
+            ? { taskId: info.taskId, firedAt: info.firedAt }
+            : {}),
           code,
           ...(diagnosticText ? { diagnostic: diagnosticText } : {}),
         });

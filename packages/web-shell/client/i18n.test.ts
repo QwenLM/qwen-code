@@ -317,8 +317,11 @@ describe('web-shell i18n catalog', () => {
       }
 
       const t = getTranslator(language);
+      const en = getTranslator('en');
       for (const key of SCHEDULED_TASK_DELIVERY_KEYS) {
-        expect(t(key)).not.toBe(key);
+        const value = t(key);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key));
       }
       expect(
         t('scheduledTasks.delivery.removeChannel', { channel: 'release-bot' }),

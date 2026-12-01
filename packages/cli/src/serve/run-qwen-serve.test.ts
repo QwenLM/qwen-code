@@ -490,6 +490,24 @@ describe('createBoundChannelDeliveryHandler', () => {
     expect(result).toMatchObject({
       results: ids.map((deliveryId) => ({ deliveryId })),
     });
+    expect(warn).toHaveBeenCalledWith(
+      'channel delivery failed',
+      expect.objectContaining({
+        sessionId: scheduledBatch.sessionId,
+        deliveryId: ids[0],
+        source: 'scheduled',
+        channelName: 'dingtalk',
+        taskId: 'task-1',
+        firedAt: 100,
+        code: 'channel_delivery_timeout',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith('channel delivery failed', {
+      sessionId: scheduledBatch.sessionId,
+      deliveryId: scheduledBatch.deliveryId,
+      source: 'scheduled',
+      code: 'channel_delivery_invalid',
+    });
     expect(JSON.stringify({ result, logs: warn.mock.calls })).not.toMatch(
       /user-1|group-1/u,
     );
