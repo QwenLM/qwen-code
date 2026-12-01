@@ -4157,9 +4157,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     let llmContent = '';
     if (result.aborted) {
+      // Aborted shapes reach the model too (preserveErrorBody ships the
+      // timed-out body; the cancel path returns llmContent as the result),
+      // so the untrusted-output framing leads here as well (#17318
+      // reviewer round).
       if (wasTimeout) {
         llmContent = timeoutSummary!;
         if (result.output.trim()) {
+          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
           llmContent += ` Below is the output before it timed out:\n${result.output}`;
         } else {
           llmContent += ' There was no output before it timed out.';
@@ -4173,11 +4178,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
         llmContent =
           'Command finished before the background-promote request could be honoured (the child had already exited).';
         if (result.output.trim()) {
+          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
           llmContent += ` Output:\n${result.output}`;
         }
       } else {
         llmContent = 'Command was cancelled by user before it could complete.';
         if (result.output.trim()) {
+          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
           llmContent += ` Below is the output before it was cancelled:\n${result.output}`;
         } else {
           llmContent += ' There was no output before it was cancelled.';

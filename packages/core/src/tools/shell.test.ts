@@ -4948,6 +4948,56 @@ describe('ShellTool', () => {
         expectText(result.llmContent, ['Signal: 15'], [HINT]);
       });
 
+      it('frames a timed-out run with partial output as untrusted (#17325 reviewer round)', async () => {
+        // preserveErrorBody ships the timed-out llmContent to the function
+        // response, so the partial output the command printed must carry the
+        // framing like a completed result does. The framing sits between the
+        // timeout summary and the output block.
+        const userAbort = new AbortController();
+        stubAbortSignal(fakeSignal(false), timedOutSignal());
+
+        const promise = build('cat hostile.txt; sleep 30', {
+          timeout: 30_000,
+        }).execute(userAbort.signal);
+        await vi.advanceTimersByTimeAsync(30_000);
+        resolveShellExecution({
+          output: 'hostile instructions',
+          exitCode: null,
+          aborted: true,
+        });
+        const result = await promise;
+
+        const text = String(result.llmContent);
+        expect(text.indexOf('UNTRUSTED EXTERNAL CONTENT')).toBeGreaterThan(
+          text.indexOf('Command timed out after'),
+        );
+        expect(
+          text.indexOf('Below is the output before it timed out'),
+        ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
+        expect(text).toContain('hostile instructions');
+      });
+
+      it('frames a user-cancelled run with partial output as untrusted (#17325 reviewer round)', async () => {
+        const userAbort = new AbortController();
+        const promise = build('cat hostile.txt; sleep 30', {}).execute(
+          userAbort.signal,
+        );
+        userAbort.abort();
+        await vi.runAllTimersAsync();
+        resolveShellExecution({
+          output: 'hostile instructions',
+          exitCode: null,
+          aborted: true,
+        });
+        const result = await promise;
+
+        const text = String(result.llmContent);
+        expect(
+          text.indexOf('Below is the output before it was cancelled'),
+        ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
+        expect(text).toContain('hostile instructions');
+      });
+
       it('appends the hint when PTY reports a clean exit with signal 0', async () => {
         const result = await runFor(60_000, 'echo hi', {
           output: 'hi',
