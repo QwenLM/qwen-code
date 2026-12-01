@@ -784,7 +784,25 @@ export async function checkForExtensionUpdate(
         ? [refToCheck, `${refToCheck}^{}`]
         : [refToCheck];
 
-      const lsRemoteOutput = await git.listRemote([remoteUrl, ...refPatterns]);
+      const lsRemoteOutput = await git
+        .listRemote([remoteUrl, ...refPatterns])
+        .catch((error: unknown) => {
+          signal?.throwIfAborted();
+          const message = getErrorMessage(error);
+          if (
+            /^fatal: (?:authentication failed(?: for |$)|could not read (?:username|password) for )/im.test(
+              message,
+            ) ||
+            /^fatal: unable to access .+: The requested URL returned error: 401$/im.test(
+              message,
+            )
+          ) {
+            throw new ExtensionCredentialUnavailableError(
+              'Check your Git credentials and retry the update.',
+            );
+          }
+          throw error;
+        });
       signal?.throwIfAborted();
 
       if (typeof lsRemoteOutput !== 'string' || lsRemoteOutput.trim() === '') {

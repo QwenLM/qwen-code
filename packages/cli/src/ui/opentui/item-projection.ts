@@ -32,6 +32,8 @@ import type {
   SessionMetrics,
   SkillLevel,
 } from '@qwen-code/qwen-code-core';
+import { t } from '../../i18n/index.js';
+import type { ExtensionUpdateStatus } from '../state/extensions.js';
 import type { HistoryItem, HistoryItemWithoutId } from '../types.js';
 import { isCollapsibleTool } from '../utils/tool-group-summary.js';
 import { ToolCallStatus } from '../types.js';
@@ -63,7 +65,7 @@ export interface ItemProjectionContext {
   /** Merged settings (model pricing, …) — ink reads these via useSettings. */
   settings?: LoadedSettings;
   /** Live extension update states (ExtensionsList's context data). */
-  extensionsUpdateState?: Map<string, unknown>;
+  extensionsUpdateState?: Map<string, ExtensionUpdateStatus>;
 }
 
 function fmtTokensShort(n: number): string {
@@ -823,7 +825,7 @@ export function projectMcpStatus(item: Record<string, unknown>): string {
 /** Parity of views/ExtensionsList (reads config.getExtensions()). */
 export function projectExtensionsList(
   config: Config | null | undefined,
-  extensionsUpdateState: Map<string, unknown> | undefined,
+  extensionsUpdateState: Map<string, ExtensionUpdateStatus> | undefined,
 ): string {
   const extensions = config?.getExtensions?.() ?? [];
   if (extensions.length === 0) return 'No extensions installed.';
@@ -835,9 +837,11 @@ export function projectExtensionsList(
       // English in ink, so the default locale resolution is fine here.
       'en',
     );
+    const update = extensionsUpdateState?.get(extension.name);
     const stateText =
-      (extensionsUpdateState?.get(extension.name) as string | undefined) ??
-      'unknown state';
+      update?.reason === 'git_credentials_required'
+        ? t('Check your Git credentials and retry the update.')
+        : (update?.status ?? 'unknown state');
     lines.push(
       ` ${displayName} (v${extension.version}) - ${
         extension.isActive ? 'active' : 'disabled'

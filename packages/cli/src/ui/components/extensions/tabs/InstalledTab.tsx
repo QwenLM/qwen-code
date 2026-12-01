@@ -818,6 +818,14 @@ export const InstalledTab = ({
             <Text color={isSelected ? theme.text.accent : statusColor}>
               ({statusLabel})
             </Text>
+            {item.kind === 'plugin' &&
+              extensionsUpdateState.get(item.name) ===
+                'git_credentials_required' && (
+                <Text color={theme.status.error}>
+                  {' '}
+                  ({t('update needs Git credentials')})
+                </Text>
+              )}
           </Box>
         );
       })}

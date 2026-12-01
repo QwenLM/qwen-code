@@ -1987,6 +1987,10 @@ export default {
   'up to date': 'aktuell',
   'update available': 'Update verfügbar',
   'checking...': 'wird geprüft...',
+  'update needs Git credentials':
+    'Git-Zugangsdaten für die Aktualisierung erforderlich',
+  'Check your Git credentials and retry the update.':
+    'Prüfen Sie Ihre Git-Zugangsdaten und versuchen Sie die Aktualisierung erneut.',
   'not updatable': 'nicht aktualisierbar',
   'Ask a quick side question without affecting the main conversation':
     'Eine kurze Nebenfrage stellen, ohne die Hauptunterhaltung zu beeinflussen',

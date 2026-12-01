@@ -1649,6 +1649,9 @@ export default {
   'up to date': '最新',
   'update available': '更新あり',
   'checking...': '確認中...',
+  'update needs Git credentials': '更新には Git の認証情報が必要',
+  'Check your Git credentials and retry the update.':
+    'Git の認証情報を確認して、更新を再試行してください。',
   'not updatable': '更新不可',
   'LLM output language set to {{lang}}':
     'LLM 出力言語を {{lang}} に設定しました',

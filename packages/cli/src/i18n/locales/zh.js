@@ -781,6 +781,9 @@ export default {
   'up to date': '已是最新',
   'update available': '有可用更新',
   'checking...': '检查中...',
+  'update needs Git credentials': '更新需要 Git 凭据',
+  'Check your Git credentials and retry the update.':
+    '请检查 Git 凭据，然后重试更新。',
   'not updatable': '不可更新',
   error: '错误',
 

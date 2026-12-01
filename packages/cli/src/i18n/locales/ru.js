@@ -1988,6 +1988,9 @@ export default {
   'up to date': 'актуально',
   'update available': 'доступно обновление',
   'checking...': 'проверка...',
+  'update needs Git credentials': 'для обновления нужны учётные данные Git',
+  'Check your Git credentials and retry the update.':
+    'Проверьте учётные данные Git и повторите обновление.',
   'not updatable': 'обновление недоступно',
   'Ask a quick side question without affecting the main conversation':
     'Задать быстрый побочный вопрос, не затрагивая основной разговор',
