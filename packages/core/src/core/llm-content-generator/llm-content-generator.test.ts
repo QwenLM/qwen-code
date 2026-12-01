@@ -1022,6 +1022,97 @@ describe('LlmContentGenerator', () => {
     ]);
   });
 
+  it('leaves a role-less Content entry as a turn instead of nesting its parts (R3-1)', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    // `_isContent` in @google/genai keys on `parts` being an array; `role` is
+    // optional there. Treating this as a bare Part would fold it into `parts:
+    // [{ parts: [...] }]`, a shape the SDK then sends as a nested part. The
+    // cast is the route a JS caller (or an untyped payload) takes, since the
+    // TypeScript `Content` type does require `role`.
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [{ parts: [{ text: 'a' }] }] as unknown as Part[],
+      },
+      'prompt-id',
+    );
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { parts: [{ text: 'a' }] },
+    ]);
+  });
+
+  it('lifts a string beside a Content-bearing list into its own user turn (R3-2)', async () => {
+    const fnPart = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [fnPart, 'summarize the clip'],
+      },
+      'prompt-id',
+    );
+    // The functionResponse promotes its video, which makes the list
+    // Content-bearing; the plain string then has to become a turn of its own
+    // (a string beside Contents is what `tContents` rejects).
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
+      },
+      { role: 'user', parts: [{ text: 'summarize the clip' }] },
+    ]);
+  });
+
+  it('wraps a bare functionCall Part as a model turn (R2-3)', async () => {
+    const call: Part = {
+      functionCall: { id: 'call-1', name: 'Read', args: {} },
+    };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [call] },
+      'prompt-id',
+    );
+    // A functionCall is the model asking for a tool, so its wrapper has to be
+    // a model turn; a user turn would replay the call as the caller's words.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { role: 'model', parts: [call] },
+    ]);
+  });
+
   const filePart = (
     mimeType: string,
     fileUri: string,

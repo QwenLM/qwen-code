@@ -1071,13 +1071,16 @@ export class LlmContentGenerator implements ContentGenerator {
       // string beside a bare Part is precisely what created the mix that used
       // to reach the SDK (R1-1). So lift every bare entry only once a Content
       // is on the list, and never otherwise.
+      // Mirrors the SDK's own `_isContent` (parts present and an array): role
+      // is optional there, so an entry shaped `{ parts: [...] }` is a Content
+      // to `tContents` and must not be folded in as a nested part here (R3-1).
       const isContentEntry = (
         entry: Content | Part | string,
       ): entry is Content =>
         typeof entry === 'object' &&
         entry !== null &&
-        'role' in entry &&
-        'parts' in entry;
+        'parts' in entry &&
+        Array.isArray(entry.parts);
       if (!normalized.some(isContentEntry)) {
         // No turn of our own to preserve: hand the SDK the same single user
         // turn it folds this bare run into, so the shape callers (and tests at
