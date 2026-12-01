@@ -139,8 +139,11 @@ for (const theme of THEMES) {
       await row
         .getByRole('button', { name: 'More actions', exact: true })
         .tap();
-      const menu = page.getByRole('menu');
-      const pin = menu.getByRole('menuitem', { name: 'Pin', exact: true });
+      const actionSheet = page.locator('[data-web-shell-session-action-sheet]');
+      const pin = actionSheet.getByRole('button', {
+        name: 'Pin',
+        exact: true,
+      });
       if (IS_BASE_CAPTURE) await expect(pin).toHaveCount(0);
       else await expect(pin).toBeVisible();
       await captureScreenshot(page, `iphone-session-list-menu-${theme}`);
@@ -148,12 +151,12 @@ for (const theme of THEMES) {
         await pin.tap();
         await expect.poll(() => organizationWrites.length).toBe(1);
         expect(organizationWrites[0]).toEqual({ isPinned: true });
-        await expect(menu).toHaveCount(0);
+        await expect(actionSheet).toHaveCount(0);
         await row
           .getByRole('button', { name: 'More actions', exact: true })
           .tap();
         await expect(
-          menu.getByRole('menuitem', { name: 'Unpin', exact: true }),
+          actionSheet.getByRole('button', { name: 'Unpin', exact: true }),
         ).toBeVisible();
       }
     } finally {
