@@ -372,6 +372,162 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
   });
 
+  it('waits for a Session claim load before running its channel requests without blocking other Sessions', async () => {
+    const otherSessionId = '33333333-3333-4333-8333-333333333333';
+    const samePollAttach = {
+      requestId: 'attach-same-poll',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/load`,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Qwen-Harness-Boot-Id': BOOT_ID,
+      },
+      body: Buffer.from('{"driveManagedRuntimeRecovery":true}').toString(
+        'base64',
+      ),
+    };
+    const nextPollAttach = {
+      ...samePollAttach,
+      requestId: 'attach-next-poll',
+    };
+    const otherRequest = {
+      requestId: 'other-session-call',
+      tenantId: 'tenant-a',
+      sessionId: otherSessionId,
+      placementEpoch: 1,
+      method: 'POST',
+      path: `/session/${otherSessionId}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{"decision":"allow"}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim], requests: [samePollAttach] } }
+        : poll === 2
+          ? {
+              status: 200,
+              body: {
+                claims: [claim],
+                requests: [nextPollAttach, otherRequest],
+              },
+            }
+          : undefined,
+    );
+
+    let finishClaimLoad: (() => void) | undefined;
+    const opening = new Set<string>();
+    const loadEvents: string[] = [];
+    const otherCalls: string[] = [];
+    const app = express();
+    app.use(express.json());
+    app.post('/session/:id/load', async (req, res) => {
+      const id = req.params.id;
+      if (opening.has(id)) {
+        loadEvents.push('overlap');
+        res.status(409).json({ code: 'hosted_session_already_attached' });
+        return;
+      }
+      if (req.body?.passiveManagedRuntimeRecovery === true) {
+        opening.add(id);
+        loadEvents.push('claim-start');
+        await new Promise<void>((resolve) => {
+          finishClaimLoad = resolve;
+        });
+        opening.delete(id);
+        loadEvents.push('claim-end');
+        res.status(200).json({ attached: true });
+        return;
+      }
+      loadEvents.push('channel-load');
+      res.status(200).json({ attached: true });
+    });
+    app.post('/session/:id/decision', (req, res) => {
+      otherCalls.push(req.params.id);
+      res.status(202).json({ accepted: true });
+    });
+    const url = await listen(app);
+    start(java.url, () => url);
+
+    await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
+    // An unrelated Session's request runs while the claim load is still open.
+    await vi.waitFor(() => expect(otherCalls).toEqual([otherSessionId]));
+    expect(java.replies.map((reply) => reply.target)).toEqual([
+      'other-session-call:reply',
+    ]);
+    expect(loadEvents).toEqual(['claim-start']);
+
+    finishClaimLoad!();
+
+    await vi.waitFor(() => expect(java.replies).toHaveLength(3));
+    expect(loadEvents).toEqual([
+      'claim-start',
+      'claim-end',
+      'channel-load',
+      'channel-load',
+    ]);
+    const attachReplies = java.replies.filter(
+      (reply) => reply.target !== 'other-session-call:reply',
+    );
+    expect(
+      attachReplies.map((reply) => (reply.body as { status: number }).status),
+    ).toEqual([200, 200]);
+  });
+
+  it('does not hold a channel request behind a slow claims:abandon report', async () => {
+    const channelLoad = {
+      requestId: 'attach-while-draining',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/load`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{"driveManagedRuntimeRecovery":true}').toString(
+        'base64',
+      ),
+    };
+    const replies: Array<{ target: string; status: number }> = [];
+    let abandonArrived = false;
+    const javaApp = express();
+    javaApp.use(express.json());
+    javaApp.post(
+      /^\/internal\/managed-harness-work\/v1\/claims:abandon$/,
+      (_req, _res) => {
+        // Hold the abandon response open to prove channel requests do not wait on it.
+        abandonArrived = true;
+      },
+    );
+    javaApp.post(
+      '/internal/managed-harness-work/v1/requests/:target',
+      (req, res) => {
+        replies.push({
+          target: req.params.target,
+          status: (req.body as { status: number }).status,
+        });
+        res.status(204).end();
+      },
+    );
+    let pollCount = 0;
+    javaApp.post('/internal/managed-harness-work/v1/poll', (_req, res) => {
+      pollCount += 1;
+      if (pollCount === 1)
+        res.status(200).json({ claims: [claim], requests: [channelLoad] });
+    });
+    const javaUrl = new URL(await listen(javaApp));
+    const self = await harness(409, 'hosted_harness_quiescing');
+    start(javaUrl, self.selfUrl);
+
+    await vi.waitFor(() => {
+      expect(abandonArrived).toBe(true);
+      expect(replies).toEqual([
+        { target: 'attach-while-draining:reply', status: 409 },
+      ]);
+    });
+  });
+
   it('keeps polling without a free slot while it holds a claimed Session, leaving re-offers unloaded', async () => {
     const other = {
       ...claim,

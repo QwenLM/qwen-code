@@ -166,7 +166,7 @@ P5.0（#18822，以及 #18828 的持久化 Runtime 测试环境）用两个 Java
 
 ### P5.4：修复
 
-两处改动，都不触及停顿规则、Runtime 属主或 writer fencing。
+三处改动，都不触及停顿规则、Runtime 属主或 writer fencing。
 
 **Turn 在一次 drive 内等待认领。** 纯 Pull 模式下，提交前的 attach 可能因 gate 的认领等待（`HarnessClaimWait`）而失败。此时 `HarnessCoordinator` 在同一次 drive 内再次调用 gate，而不是让本次尝试失败，直到有 poller 认领该 Session，或超过认领截止时间（§5）。
 
@@ -177,12 +177,14 @@ P5.0（#18822，以及 #18828 的持久化 Runtime 测试环境）用两个 Java
 - 固定的短间隔重试不可行。每次重试都要记录失败、释放并重新认领 Turn、再次准备 Runtime，而连续 20 次失败的等待抖动上限会在大约 40 到 50 秒时结束 Turn，早于截止时间。
 - Turn 在 gate 中等待时，被认领的 Session 会在空闲挂起之前收到它的 Turn，因此不再加"不挂起仍有 Turn 在等待的 Session"这条规则。重跑时检查没有被认领的 Session 在收到 Turn 之前被挂起（§16）。
 
+**channel 请求等待同一 Session 在途的认领加载。** 预留一提交，认领就被视为活跃。在 P3.3 的 50 毫秒 holder-wait tick 下，等待中的调用方常在认领者自己的认领加载尚未完成打开（`openings.inFlight`）时，就经 channel 送达 attach（`/load`）。此时 Harness 监听器回答 409 `hosted_session_already_attached` 并触发重试；一旦重试退避达到或超过空闲挂起超时，认领者会在两次尝试之间因空闲挂起该 Session，使后续重试反复陷入同一冲突。现在 `hosted-harness-work-poll.ts` 会先启动同一次 poll 回复中的新认领加载，再派发该回复里的 channel 请求；每条 channel 请求在调用本地监听器之前，都会先等待同一 Session 在途的本地认领加载结束。其他 Session 的请求和只做放置的认领（`load === null`）不等待，且 channel 请求不等待排空 Harness 向远端上报 `claims:abandon`。
+
 **被拒绝的认领立即放弃。** 认领的预留与已获取的 writer 是两种不同的权限：预留在认领者获取 writer 并消费它之前把其他 poller 挡在外面，而只有 writer lease 才能 fence 写入。目前 Harness 的 poll 客户端通过 Harness 自己的 load 路由加载每个认领。排空期间，这个路由在读取生命周期授权和获取 writer 之前就回答 409 `hosted_harness_quiescing`。客户端只记录这次拒绝，任由预留过期。P5.4 之后，客户端通过新的内部路由 `POST /internal/managed-harness-work/v1/claims:abandon` 上报拒绝，带上 tenant、Session、placement epoch、instance 和 boot。随后 Java 在一个事务中：
 
 1. 仅当该 Session 的 placement 仍指向这个 instance、boot 和 epoch、状态为 `ACTIVE`、且预留仍然有效时，把 `harness_claim_reserved_until` 设为数据库当前时间。
 2. 如果设置成功，像释放一样让该 epoch 待投递和已投递的 holder 请求过期。
 
-每次认领都会推进 epoch，而 writer 获取在同一行锁下清除预留（`consumeClaim`），所以这些条件恰好确定那份仍未消费的认领。该更新先锁 `ma_session` 行，与 takeover 和释放的加锁顺序一致。它不改动 demand 及其时间戳、epoch、属主和 pull-held 标记。NULL 表示已消费，而认领截止时间和候选顺序都读取 demand 时间戳。
+每次认领都会推进 epoch，而 writer 获取在同一行锁下清除预留（`consumeClaim`），所以这些条件恰好确定那份仍未消费的认领。该更新先锁 `ma_session` 行，与 takeover 和释放的加锁顺序一致。它不改动 demand 及其时间戳、epoch、属主和 pull-held 标记。NULL 表示已消费，而认领截止时间和候选顺序都读取 demand 时间戳。`JdbcHarnessRequestStore.enqueue` 也在同一 `ma_session` 行锁下检查 `harness_claim_reserved_until`，一旦预留已过期或被放弃就以 `harness_placement_released` 拒绝，防止此前已选中该 holder 的调用方在 `abandonClaim` 之后入队请求。
 
 预留只是现在就过期。接替者通过 takeover 现有的预留过期路径认领，每个 Java 实例的 work-poll tick 看到未预留的 demand 增加后唤醒自己的 poller。被路由到已放弃 holder 的 channel 的调用方会发现自己的请求已过期；channel 把它报告为从未执行，调用方经 gate 重试。
 
@@ -266,6 +268,8 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | 排空中的 Harness 自己的加载拒绝了它的认领               | 它上报这次拒绝；Java 立即让该预留过期，接替者以新 epoch 认领                               |
 | 拒绝的上报在 writer 获取或另一次认领之后到达            | 它指向已消费或更旧的认领，不改变任何状态                                                   |
 | 认领的加载抛异常或超时，或上报丢失                      | 不放弃任何认领；预留在 30 秒后过期                                                         |
+| 调用方在认领预留过期或被放弃后尝试入队请求              | 入队在 Session 行锁下以 `harness_placement_released` 拒绝，不会写入请求项                  |
+| channel 请求在认领者自己的认领加载进行中到达            | poll 客户端先等该 Session 的本地认领加载结束，再把请求发往本地监听器                       |
 | 等待认领的 Turn 被取消                                  | 其 drive 在下一轮结束；下一次 drive 在准入前取消它                                         |
 
 ## 15. 受影响的文件
@@ -287,6 +291,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - `control-plane/.../session/ClientFilesRelayService.java`：派生的注册 token。
 - `persistence/.../ManagedSideQueryStore.java`：派生的 claim token。
 - `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与认领，gauge 查询，以及放弃认领（P5.4）。
+- `persistence/.../JdbcHarnessRequestStore.java`：预留过期或被放弃后拒绝入队（P5.4）。
 - `control-plane/.../session/` 下新增一个 gauge binder。
 
 ### 部署
@@ -295,11 +300,11 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ### Harness
 
-- `packages/cli/src/serve/hosted-harness-work-poll.ts`：上报被自身加载拒绝的认领（P5.4）。
+- `packages/cli/src/serve/hosted-harness-work-poll.ts`：在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，以及上报被自身加载拒绝的认领（P5.4）。
 
 ### 测试
 
-- Java、H2 和 MySQL 8.4：`HarnessPoolConnectorTest`、`HarnessWorkPollTest`、`HarnessPlacementStoreTest`、`HarnessPlacementMySqlIT`、`HarnessCoordinator` 测试、`SessionLifecycleCoordinator` 测试、side-query 和 client-files 测试，以及 `HolderRequestCredentials` 测试。
+- Java、H2 和 MySQL 8.4：`HarnessPoolConnectorTest`、`HarnessWorkPollTest`、`HarnessPlacementStoreTest`、`HarnessPlacementMySqlIT`、`HarnessRequestStoreTest`、`HarnessRequestStoreMySqlIT`、`HarnessCoordinator` 测试、`SessionLifecycleCoordinator` 测试、side-query 和 client-files 测试，以及 `HolderRequestCredentials` 测试。
 - Harness：`hosted-harness-work-poll.test.ts`。
 - 真实进程：`HostedPublicWorkspaceIT` 中的纯 Pull 测试环境。
 - Chart：`deploy/kubernetes/chart.test.mjs`。
@@ -314,12 +319,12 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - 生命周期候选与认领；没有活跃 holder 时 close 不联系任何 Harness。
   - 四个字段的凭据剥离与恢复往返一致；派生 token 能通过已存储 key 的校验。
   - side-query target 经 channel 路由 submit、status 和 cancel；gauge 的取值。
-  - P5.4：等待认领的 Turn 在一次 drive 内等到认领或截止时间，Turn 状态改变时结束，且只有它这样等待。放弃只匹配那份确切的有效预留，保留 demand 时间戳，让该 epoch 的请求过期，并且在 writer 获取或接替者认领之后不改变任何状态。poll 客户端只在加载被 409 `hosted_harness_quiescing` 拒绝时上报。
+  - P5.4：等待认领的 Turn 在一次 drive 内等到认领或截止时间，Turn 状态改变时结束，且只有它这样等待。放弃只匹配那份确切的有效预留，保留 demand 时间戳，让该 epoch 的请求过期，并且在 writer 获取或接替者认领之后不改变任何状态。`JdbcHarnessRequestStore.enqueue` 在预留过期或被放弃后拒绝入队，同时继续放行有效预留和已消费认领。poll 客户端只在加载被 409 `hosted_harness_quiescing` 拒绝时上报，并在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，不阻塞其他 Session。
 - **MySQL 8.4。**
   - 生命周期认领与生命周期协调器自己的 selection 及另一个 poller 竞争：只有一个 placement epoch 获取 writer。
   - 操作的 claim 过期后认领被拒绝。
   - 先租户后 Session 的加锁顺序下，同一租户并发 Turn 认领不产生死锁。
-  - P5.4：放弃与认领者的 writer 获取竞争时没有死锁，并且最终只有一个 writer，位于该认领的 epoch。
+  - P5.4：放弃与认领者的 writer 获取竞争时没有死锁，并且最终只有一个 writer，位于该认领的 epoch；入队与放弃竞争时，要么在过期前落库并被过期，要么直接以 `harness_placement_released` 拒绝。
 - **真实进程。** 两个 Java 实例、两个 Harness 进程、零成员、MySQL 8.4、关闭 RocketMQ，走正常的配置路径。
   - 新 Session 和已持有的 Session：首个 Turn、下一个 Turn、取消、审批和排队消息。Java 到 Harness 的直接 Session 调用为零，Harness 私有事件流为零，公共 SSE 从同一游标续传，每次恰好一个终态事件。
   - 启动后立即读取 Session 选项，并创建带初始模型选择的 Session。

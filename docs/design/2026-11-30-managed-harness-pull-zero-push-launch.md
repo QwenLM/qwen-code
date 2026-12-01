@@ -166,7 +166,7 @@ P5.0 (#18822, with the durable-Runtime fixture of #18828) runs two Java instance
 
 ### P5.4: the fix
 
-Two changes. Neither touches the stall rule, Runtime ownership or writer fencing.
+Three changes. None touches the stall rule, Runtime ownership or writer fencing.
 
 **A Turn waits for its claim in one drive.** In pull-only mode, the attach before submission can fail with the gate's claim wait (`HarnessClaimWait`). `HarnessCoordinator` then calls the gate again in the same drive, instead of failing the attempt, until a poller claims the Session or the claim deadline (§5) passes.
 
@@ -177,12 +177,14 @@ Two changes. Neither touches the stall rule, Runtime ownership or writer fencing
 - A fixed short retry would not do. Each retry records a failure, releases and reclaims the Turn, and prepares the Runtime again, and the wait-churn cap of 20 consecutive failures would end the Turn after about 40 to 50 s, before the deadline.
 - With the Turn waiting in the gate, a claimed Session receives its Turn before idle suspension, so a rule against suspending a Session whose Turn waits is left out. The rerun checks that no claimed Session is suspended before its Turn (§16).
 
+**Channel requests wait for their Session's in-flight claim load.** A claim counts as live as soon as its reservation commits. With P3.3's 50 ms holder-wait tick, a waiting caller often delivers its channel attach (`/load`) while the claimer's own claim load is still opening the Session (`openings.inFlight`). The Harness's listener then answers 409 `hosted_session_already_attached`, forcing a retry; once retry backoff reaches or exceeds the idle suspension timeout, the claimer suspends the Session between attempts and every later retry repeats the same collision. In `hosted-harness-work-poll.ts`, fresh claim loads from a poll reply now start before that reply's channel requests, and each channel request for a Session awaits any in-flight local claim load of the same Session before calling the local listener. Requests for other Sessions and placement-only claims (`load === null`) do not wait, and a channel request does not wait on a draining Harness's remote `claims:abandon` report.
+
 **A refused claim is abandoned at once.** A claim's reservation and an acquired writer are separate authorities: the reservation keeps other pollers out until the claimer's writer acquisition consumes it, and only the writer lease fences writes. Today a Harness's poll client loads each claim through the Harness's own load route. While draining, that route answers 409 `hosted_harness_quiescing` before it reads the lifecycle authority or acquires a writer. The client only logs the refusal and leaves the reservation to lapse. With P5.4 it reports the refusal through a new internal route, `POST /internal/managed-harness-work/v1/claims:abandon`, naming the tenant, Session, placement epoch, instance and boot. Java then, in one transaction:
 
 1. Sets `harness_claim_reserved_until` to the database time, only while the Session's placement still names that instance, boot and epoch, is `ACTIVE`, and has a live reservation.
 2. If it did, expires that epoch's pending and delivered holder requests, as a release does.
 
-Every claim advances the epoch, and writer acquisition clears the reservation (`consumeClaim`) under the same row lock. The conditions therefore identify exactly the claim still unconsumed. The update takes the `ma_session` row first, in the order takeover and release use. It leaves the demand and its timestamp, the epoch, the owner and the pull-held marker as they are. NULL would mean consumed, and the claim deadline and the candidate order read the demand timestamp.
+Every claim advances the epoch, and writer acquisition clears the reservation (`consumeClaim`) under the same row lock. The conditions therefore identify exactly the claim still unconsumed. The update takes the `ma_session` row first, in the order takeover and release use. It leaves the demand and its timestamp, the epoch, the owner and the pull-held marker as they are. NULL would mean consumed, and the claim deadline and the candidate order read the demand timestamp. `JdbcHarnessRequestStore.enqueue` checks `harness_claim_reserved_until` under the same `ma_session` row lock and refuses with `harness_placement_released` once a reservation has lapsed or been abandoned, so no caller that selected the holder earlier can queue a request behind `abandonClaim`.
 
 The reservation simply lapses now. A successor claims through takeover's existing lapsed-reservation path, and each Java instance's work-poll tick sees the unreserved demand rise and wakes its pollers. A caller routed to the abandoned holder's channel finds its request expired. The channel reports that as never run, and the caller retries through the gate.
 
@@ -249,24 +251,26 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ## 14. Failure and race semantics
 
-| Window                                                                | Required outcome                                                                                                |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| No poller reaches a Java instance                                     | That instance stays unready; the others serve                                                                   |
-| A poller's contract differs from the instance's                       | It receives no claims; Java logs the mismatch once per boot                                                     |
-| No eligible poller for a Turn                                         | The Turn waits; at the deadline it fails with `hosted_harness_capacity_unavailable`; the demand stays           |
-| A poller frees a slot before the deadline                             | It claims; the waiting caller's claim wait or next attempt reaches it through the channel                       |
-| A lifecycle operation's claim lapses between candidate read and claim | The claim is refused with `workspace_lifecycle_claim_fenced` and skipped                                        |
-| A lifecycle claim's reservation lapses before the lifecycle load      | Another poller claims at a new epoch; the late load is fenced at writer acquisition                             |
-| Close with no live holder                                             | No Harness is contacted; the live-writer check decides                                                          |
-| A side query's holder releases the Session mid-query                  | The query writes its result through its claim; status probes fail at enqueue and are logged                     |
-| No poller claims the Session of a side query                          | The query ends as `side_query_dispatch_interrupted`                                                             |
-| A stored request body is read from `ma_harness_request`               | It carries no token: writer, store, claim and client-files tokens are restored only at delivery                 |
-| An `ACTIVE` placement that is not pull-held, with no member owner     | Its Session records demand; a poller claims it once the writer lease allows                                     |
-| All Harness processes restart together                                | Leases lapse, demand persists, new pollers claim; each running Turn settles once through the lapsed-lease paths |
-| A draining Harness's own load refuses its claim                       | It reports the refusal; Java lapses that reservation at once, and a successor claims at a new epoch             |
-| The refusal report arrives after writer acquisition or another claim  | It names a consumed or older claim and changes nothing                                                          |
-| The claim's load throws or times out, or the report is lost           | Nothing is abandoned; the reservation lapses after 30 s                                                         |
-| A Turn waiting for a claim is cancelled                               | Its drive ends at the next pass; the next drive cancels it before admission                                     |
+| Window                                                                 | Required outcome                                                                                                |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| No poller reaches a Java instance                                      | That instance stays unready; the others serve                                                                   |
+| A poller's contract differs from the instance's                        | It receives no claims; Java logs the mismatch once per boot                                                     |
+| No eligible poller for a Turn                                          | The Turn waits; at the deadline it fails with `hosted_harness_capacity_unavailable`; the demand stays           |
+| A poller frees a slot before the deadline                              | It claims; the waiting caller's claim wait or next attempt reaches it through the channel                       |
+| A lifecycle operation's claim lapses between candidate read and claim  | The claim is refused with `workspace_lifecycle_claim_fenced` and skipped                                        |
+| A lifecycle claim's reservation lapses before the lifecycle load       | Another poller claims at a new epoch; the late load is fenced at writer acquisition                             |
+| Close with no live holder                                              | No Harness is contacted; the live-writer check decides                                                          |
+| A side query's holder releases the Session mid-query                   | The query writes its result through its claim; status probes fail at enqueue and are logged                     |
+| No poller claims the Session of a side query                           | The query ends as `side_query_dispatch_interrupted`                                                             |
+| A stored request body is read from `ma_harness_request`                | It carries no token: writer, store, claim and client-files tokens are restored only at delivery                 |
+| An `ACTIVE` placement that is not pull-held, with no member owner      | Its Session records demand; a poller claims it once the writer lease allows                                     |
+| All Harness processes restart together                                 | Leases lapse, demand persists, new pollers claim; each running Turn settles once through the lapsed-lease paths |
+| A draining Harness's own load refuses its claim                        | It reports the refusal; Java lapses that reservation at once, and a successor claims at a new epoch             |
+| The refusal report arrives after writer acquisition or another claim   | It names a consumed or older claim and changes nothing                                                          |
+| The claim's load throws or times out, or the report is lost            | Nothing is abandoned; the reservation lapses after 30 s                                                         |
+| A caller enqueues a request after a claim reservation lapsed/abandoned | Enqueue refuses under the Session row lock with `harness_placement_released`; no item is queued                 |
+| A channel request arrives while the claimer's own claim load runs      | The poll client waits for that Session's local claim load to settle before posting the request locally          |
+| A Turn waiting for a claim is cancelled                                | Its drive ends at the next pass; the next drive cancels it before admission                                     |
 
 ## 15. Affected files
 
@@ -287,6 +291,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 - `control-plane/.../session/ClientFilesRelayService.java`: the derived registration token.
 - `persistence/.../ManagedSideQueryStore.java`: the derived claim token.
 - `persistence/.../JdbcHarnessPlacementStore.java` and `contracts/.../repository/HarnessPlacementStore.java`: lifecycle candidates and claims, the gauge query, and abandoning a claim (P5.4).
+- `persistence/.../JdbcHarnessRequestStore.java`: refusing enqueue once a claim reservation has lapsed or been abandoned (P5.4).
 - A new gauge binder in `control-plane/.../session/`.
 
 ### Deployment
@@ -295,11 +300,11 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Harness
 
-- `packages/cli/src/serve/hosted-harness-work-poll.ts`: reporting a claim its own load refused (P5.4).
+- `packages/cli/src/serve/hosted-harness-work-poll.ts`: awaiting an in-flight local claim load before running channel requests for the same Session, and reporting a claim its own load refused (P5.4).
 
 ### Tests
 
-- Java, H2 and MySQL 8.4: `HarnessPoolConnectorTest`, `HarnessWorkPollTest`, `HarnessPlacementStoreTest`, `HarnessPlacementMySqlIT`, `HarnessCoordinator` tests, `SessionLifecycleCoordinator` tests, side-query and client-files tests, and `HolderRequestCredentials` tests.
+- Java, H2 and MySQL 8.4: `HarnessPoolConnectorTest`, `HarnessWorkPollTest`, `HarnessPlacementStoreTest`, `HarnessPlacementMySqlIT`, `HarnessRequestStoreTest`, `HarnessRequestStoreMySqlIT`, `HarnessCoordinator` tests, `SessionLifecycleCoordinator` tests, side-query and client-files tests, and `HolderRequestCredentials` tests.
 - Harness: `hosted-harness-work-poll.test.ts`.
 - Real process: a pull-only fixture in `HostedPublicWorkspaceIT`.
 - Chart: `deploy/kubernetes/chart.test.mjs`.
@@ -314,12 +319,12 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
   - Lifecycle candidates and claims; a close without a live holder contacts no Harness.
   - Credential stripping and restoration round-trip for all four fields; derived tokens verify against the stored keys.
   - The side-query target routes submit, status and cancel through the channel; the gauges' values.
-  - P5.4: a Turn waiting for a claim stays in one drive until the claim or the deadline, ends when the Turn changes state, and is the only caller that waits this way. An abandon matches only the exact live reservation, keeps the demand timestamp, expires that epoch's requests, and changes nothing after writer acquisition or a successor's claim. The poll client reports only a load refused with 409 `hosted_harness_quiescing`.
+  - P5.4: a Turn waiting for a claim stays in one drive until the claim or the deadline, ends when the Turn changes state, and is the only caller that waits this way. An abandon matches only the exact live reservation, keeps the demand timestamp, expires that epoch's requests, and changes nothing after writer acquisition or a successor's claim. `JdbcHarnessRequestStore.enqueue` refuses once a reservation has lapsed or been abandoned, while still admitting live reservations and consumed claims. The poll client reports only a load refused with 409 `hosted_harness_quiescing`, and waits for an in-flight local claim load of the same Session before running its channel requests without blocking other Sessions.
 - **MySQL 8.4.**
   - A lifecycle claim racing the lifecycle coordinator's own selection and another poller: one placement epoch acquires a writer.
   - A claim refused after the operation's claim lapses.
   - No deadlock under the tenant-first lock order with concurrent Turn claims for the same tenant.
-  - P5.4: an abandon racing the claimer's writer acquisition completes without deadlock and leaves one writer at the claim's epoch.
+  - P5.4: an abandon racing the claimer's writer acquisition completes without deadlock and leaves one writer at the claim's epoch; an enqueue racing an abandon either lands before expiry or is refused with `harness_placement_released`.
 - **Real process.** Two Java instances, two Harness processes, zero members, MySQL 8.4 and RocketMQ disabled, through the normal configuration path.
   - New and held Sessions: first Turn, next Turn, cancellation, approval and a queued message. Zero direct Java-to-Harness Session calls, zero private Harness event streams, public SSE replay from the same cursor, and exactly one terminal event each.
   - Session options and creation with an initial model selection right after startup.

@@ -754,6 +754,10 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(1, requestedAt));
         assertThat(placements.findClaimCandidates(10)).containsExactly(claimed);
         assertThat(requests.find(TENANT, "routed")).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(claimed, "after-abandon",
+                new Exchange("POST", "/session/" + SESSION + "/load", Map.of(), null), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "after-abandon")).isNull();
 
         var successor = tx.execute(status -> placements.claim(TENANT, SESSION, claimed, "pod-c", "boot-c", true));
         assertThat(successor.placement().epoch()).isEqualTo(claimed.epoch() + 1);
