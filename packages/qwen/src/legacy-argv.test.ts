@@ -129,20 +129,17 @@ describe('translateLegacyArgv', () => {
   });
 
   it('renames the tool filters one rule per flag', () => {
-    expect(translated('--exclude-tools', 'Bash,Read', '-p', 'go')).toEqual([
-      '--disallowed-tools=Bash',
-      '--disallowed-tools=Read',
-      '-p',
-      'go',
-    ]);
+    expect(translated('--exclude-tools', 'WebFetch,Agent', '-p', 'go')).toEqual(
+      ['--disallowed-tools=WebFetch', '--disallowed-tools=Agent', '-p', 'go'],
+    );
     expect(translated('--core-tools', 'Read', '-p', 'go')).toEqual([
       '--tools=Read',
       '-p',
       'go',
     ]);
-    expect(translated('--exclude-tools', 'Bash(git push), Read')).toEqual([
+    expect(translated('--exclude-tools', 'Bash(git push), Agent')).toEqual([
       '--disallowed-tools=Bash(git push)',
-      '--disallowed-tools=Read',
+      '--disallowed-tools=Agent',
     ]);
     expect(translated('--core-tools', '', '-p', 'go')).toEqual([
       '--tools=',
@@ -153,16 +150,63 @@ describe('translateLegacyArgv', () => {
 
   it('takes every value up to the next flag, like 0.28 arrays', () => {
     expect(
-      translated('--exclude-tools', 'Bash', 'Read,Glob', '-p', 'go'),
+      translated('--exclude-tools', 'Agent', 'WebFetch,Glob', '-p', 'go'),
     ).toEqual([
-      '--disallowed-tools=Bash',
-      '--disallowed-tools=Read',
+      '--disallowed-tools=Agent',
+      '--disallowed-tools=WebFetch',
       '--disallowed-tools=Glob',
       '-p',
       'go',
     ]);
     expect(
       rejected('--exclude-tools', 'Read', 'run_shell_command', '-p', 'go'),
+    ).toMatch(/`run_shell_command`.*`Bash`/);
+  });
+
+  it('expands the 0.28 Edit, Read and Bash categories in --exclude-tools', () => {
+    expect(translated('--exclude-tools', 'Edit,Read', 'Bash')).toEqual([
+      '--disallowed-tools=Edit',
+      '--disallowed-tools=Write',
+      '--disallowed-tools=NotebookEdit',
+      '--disallowed-tools=Read',
+      '--disallowed-tools=Grep',
+      '--disallowed-tools=Glob',
+      '--disallowed-tools=Bash',
+      '--disallowed-tools=Monitor',
+    ]);
+    expect(translated('--exclude-tools', 'Edit(src/**)')).toEqual([
+      '--disallowed-tools=Edit(src/**)',
+    ]);
+    expect(translated('--core-tools', 'Edit')).toEqual(['--tools=Edit']);
+    expect(translated('--disallowed-tools', 'Edit')).toEqual([
+      '--disallowed-tools',
+      'Edit',
+    ]);
+  });
+
+  it('splits the comma lists 0.28 accepted into one flag per value', () => {
+    expect(
+      translated('--allowed-tools', 'Read,Bash(git add a,b)', '-p', 'go'),
+    ).toEqual([
+      '--allowed-tools=Read',
+      '--allowed-tools=Bash(git add a,b)',
+      '-p',
+      'go',
+    ]);
+    expect(translated('--allowed-mcp-server-names=github, jira')).toEqual([
+      '--allowed-mcp-server-names=github',
+      '--allowed-mcp-server-names=jira',
+    ]);
+    expect(translated('--add-dir', '/a,/b', 'fix it')).toEqual([
+      '--add-dir=/a',
+      '--add-dir=/b',
+      'fix it',
+    ]);
+    expect(translated('--allowed-mcp-server-names', '')).toEqual([
+      '--allowed-mcp-server-names=',
+    ]);
+    expect(
+      rejected('--allowed-tools', 'Read,run_shell_command', '-p', 'go'),
     ).toMatch(/`run_shell_command`.*`Bash`/);
   });
 
@@ -180,6 +224,9 @@ describe('translateLegacyArgv', () => {
     ['--exclude-tools', 'exec', /`exec`.*`CodeMode`/],
     ['--core-tools', 'LoopWakeup', /`LoopWakeup`.*`ScheduleWakeup`/],
     ['--exclude-tools', 'omni_ocr_image', /`omni_ocr_image`.*not supported/],
+    ['--exclude-tools', 'ShellTool', /`ShellTool`.*`Bash`/],
+    ['--allowed-tools', 'ReadFileTool', /`ReadFileTool`.*`Read`/],
+    ['--tools', 'GrepTool', /`GrepTool`.*`Grep`/],
   ])('rejects the 0.28 tool name in %s %s', (flag, value, pattern) => {
     expect(rejected(flag, value, '-p', 'go')).toMatch(pattern);
     expect(rejected(`${flag}=${value}`, '-p', 'go')).toMatch(pattern);

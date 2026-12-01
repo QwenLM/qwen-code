@@ -114,6 +114,14 @@ const AUTH_TYPES = [
 // types still describe what such a provider does.
 const IGNORED_AUTH_TYPES = new Set(['openai', 'openai-responses']);
 
+// A 0.28 deny rule naming one of these covered the whole category; this CLI
+// matches a bare name exactly.
+const EXCLUDE_CATEGORIES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['Edit', ['Edit', 'Write', 'NotebookEdit']],
+  ['Read', ['Read', 'Grep', 'Glob']],
+  ['Bash', ['Bash', 'Monitor']],
+]);
+
 function isExplicitHeadless(argv: readonly string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -315,11 +323,41 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         // value stays one flag so `--core-tools ""` still means no tools.
         const rules = values.flatMap(splitToolRules);
         for (const rule of rules.length > 0 ? rules : ['']) {
-          out.push(`${target}=${rule}`);
+          const expanded =
+            flag === '--exclude-tools'
+              ? EXCLUDE_CATEGORIES.get(rule)
+              : undefined;
+          for (const name of expanded ?? [rule]) {
+            out.push(`${target}=${name}`);
+          }
         }
         continue;
       }
       case '--allowed-tools':
+      case '--allowed-mcp-server-names':
+      case '--add-dir': {
+        const value = takeValue();
+        if (value === undefined) {
+          out.push(arg);
+          continue;
+        }
+        if (flag === '--allowed-tools') {
+          const rejected = rejectLegacyToolNames(flag, [value]);
+          if (rejected) return rejected;
+        }
+        // 0.28 split these on commas; this CLI takes one value per flag.
+        const parts =
+          flag === '--allowed-tools'
+            ? splitToolRules(value)
+            : value
+                .split(',')
+                .map((part) => part.trim())
+                .filter(Boolean);
+        for (const part of parts.length > 0 ? parts : [value]) {
+          out.push(`${flag}=${part}`);
+        }
+        continue;
+      }
       case '--disallowed-tools':
       case '--tools': {
         const start = i;
