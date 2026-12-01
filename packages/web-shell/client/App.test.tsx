@@ -20733,6 +20733,91 @@ describe('App read-only local commands mid-turn', () => {
     }
   });
 
+  it('forwards the session managed worktree path and sessionId from App state to workspaceGitHubResolvePullRequest', async () => {
+    const worktreePath = '/tmp/project/.qwen/worktrees/feat-pr';
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.capabilities = {
+      features: [
+        'workspace_github_pr_resolve',
+        'workspace_qualified_rest_core',
+        'session_worktree_handoff_v1',
+      ],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    const resolvePr = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/project',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'open',
+    });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'open',
+        },
+      ],
+    });
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'feat-pr' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    // Initial mount populates App's sessionWorktree; the in-command status
+    // response omits `worktree` so this pins App's `worktreePath:
+    // sessionWorktree?.path` forwarding rather than executeDirectPrCommand's
+    // status fallback.
+    mockWorkspace.client.sessionStatus
+      .mockResolvedValueOnce({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        worktree: { slug: 'feat-pr', path: worktreePath, branch: 'feat-pr' },
+        prs: [],
+      })
+      .mockResolvedValue({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        prs: [],
+      });
+
+    renderApp({});
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    expect(resolvePr).toHaveBeenCalledWith('16865', worktreePath, 'session-1');
+  });
+
   it('runs /about immediately while streaming and skips the echo', async () => {
     const { rerender } = renderApp({});
     await flush();

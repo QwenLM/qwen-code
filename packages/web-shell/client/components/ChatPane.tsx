@@ -108,7 +108,7 @@ import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
   canRunDirectPrCommand,
-  executeDirectPrCommand,
+  dispatchDirectPrCommand,
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
@@ -1218,52 +1218,36 @@ export function ChatPane({
         const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
         if (!targetSessionId || !targetWorkspaceCwd) return false;
         const owner = sessionOwnerGuard.capture();
-        const localCommandId = `local-command:echo:${randomUUID()}`;
-        beginLocalCommand(store, localCommandId);
-        if (
-          streamingStateRef.current === 'idle' &&
-          !sessionHasActivePromptRef.current
-        ) {
-          store.appendLocalUserMessage(text, undefined, {
-            source: 'local_command',
-            localCommandId,
-          });
-        }
-        let settled = false;
-        const settleLocalCommand = () => {
-          if (settled) return;
-          settled = true;
-          finishLocalCommand(store, localCommandId);
-        };
-        void executeDirectPrCommand({
+        void dispatchDirectPrCommand({
+          inputText: text,
           rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
           sessionId: targetSessionId,
           clientId: connectionRef.current.clientId,
           workspaceCwd: targetWorkspaceCwd,
           client: workspace.client,
           capabilities: workspace.capabilities,
           t,
-        })
-          .then((result) => {
-            if (result.boundPrs) {
-              sessionCatalogController.invalidateWorkspace(
-                catalogOwnerCwd ?? targetWorkspaceCwd,
-              );
-            }
-            if (!owner.isCurrent()) return;
-            settleLocalCommand();
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
             store.dispatch([
               {
                 type: 'status',
                 promptId: localCommandId,
-                text: result.message,
+                text: message,
                 clearActiveText: false,
               },
             ]);
-          })
-          .finally(() => {
-            settleLocalCommand();
-          });
+          },
+        });
         return true;
       }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {

@@ -10,12 +10,16 @@ import {
   type DaemonCapabilities,
   type DaemonClient,
   type DaemonSessionPrInfo,
+  type DaemonTranscriptStore,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
+import { hasPendingLocalCommands } from './message-deletion';
 import {
+  BARE_PR_NUMBER_PATTERN,
   canRunDirectPrCommand,
   canonicalPrUrl,
   canonicalSessionPrUrl,
+  dispatchDirectPrCommand,
   executeDirectPrCommand,
   isBuiltinPrCommand,
   parsePrCommandInput,
@@ -190,71 +194,71 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
   });
 });
 
-describe('executeDirectPrCommand', () => {
-  function createHarness(opts?: {
-    prs?: DaemonSessionPrInfo[];
-    worktreePath?: string;
-    statusError?: Error;
-    features?: string[];
-  }) {
-    const sessionStatus = opts?.statusError
-      ? vi.fn().mockRejectedValue(opts.statusError)
-      : vi.fn().mockResolvedValue({
-          sessionId: 'sess-1',
-          prs: opts?.prs ?? [],
-          ...(opts?.worktreePath
-            ? { worktree: { path: opts.worktreePath } }
-            : {}),
-        });
-    const workspaceGitHubResolvePullRequest = vi.fn();
-    const workspaceGitHubPullRequests = vi.fn();
-    const updateSessionMetadata = vi.fn(
-      async (
-        sessionId: string,
-        body: { pr?: { number: number; url: string; state?: string } },
-      ) => ({
-        sessionId,
-        prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
-      }),
-    );
-    const workspaceByCwd = vi.fn(() => ({
-      workspaceGitHubResolvePullRequest,
-      workspaceGitHubPullRequests,
-      updateSessionMetadata,
-    }));
-    const legacyUpdateSessionMetadata = vi.fn(
-      async (
-        sessionId: string,
-        body: { pr?: { number: number; url: string; state?: string } },
-      ) => ({
-        sessionId,
-        prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
-      }),
-    );
-    const client = {
-      sessionStatus,
-      workspaceByCwd,
-      updateSessionMetadata: legacyUpdateSessionMetadata,
-    } as unknown as DaemonClient;
-    const capabilities = makeCapabilities(
-      opts?.features ?? [
-        'workspace_qualified_rest_core',
-        'workspace_github_pr_resolve',
-        'workspace_github_prs',
-      ],
-    );
-    return {
-      client,
-      capabilities,
-      sessionStatus,
-      workspaceByCwd,
-      workspaceGitHubResolvePullRequest,
-      workspaceGitHubPullRequests,
-      updateSessionMetadata,
-      legacyUpdateSessionMetadata,
-    };
-  }
+function createHarness(opts?: {
+  prs?: DaemonSessionPrInfo[];
+  worktreePath?: string;
+  statusError?: Error;
+  features?: string[];
+}) {
+  const sessionStatus = opts?.statusError
+    ? vi.fn().mockRejectedValue(opts.statusError)
+    : vi.fn().mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: opts?.prs ?? [],
+        ...(opts?.worktreePath
+          ? { worktree: { path: opts.worktreePath } }
+          : {}),
+      });
+  const workspaceGitHubResolvePullRequest = vi.fn();
+  const workspaceGitHubPullRequests = vi.fn();
+  const updateSessionMetadata = vi.fn(
+    async (
+      sessionId: string,
+      body: { pr?: { number: number; url: string; state?: string } },
+    ) => ({
+      sessionId,
+      prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
+    }),
+  );
+  const workspaceByCwd = vi.fn(() => ({
+    workspaceGitHubResolvePullRequest,
+    workspaceGitHubPullRequests,
+    updateSessionMetadata,
+  }));
+  const legacyUpdateSessionMetadata = vi.fn(
+    async (
+      sessionId: string,
+      body: { pr?: { number: number; url: string; state?: string } },
+    ) => ({
+      sessionId,
+      prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
+    }),
+  );
+  const client = {
+    sessionStatus,
+    workspaceByCwd,
+    updateSessionMetadata: legacyUpdateSessionMetadata,
+  } as unknown as DaemonClient;
+  const capabilities = makeCapabilities(
+    opts?.features ?? [
+      'workspace_qualified_rest_core',
+      'workspace_github_pr_resolve',
+      'workspace_github_prs',
+    ],
+  );
+  return {
+    client,
+    capabilities,
+    sessionStatus,
+    workspaceByCwd,
+    workspaceGitHubResolvePullRequest,
+    workspaceGitHubPullRequests,
+    updateSessionMetadata,
+    legacyUpdateSessionMetadata,
+  };
+}
 
+describe('executeDirectPrCommand', () => {
   it('lists bound PRs on bare /pr without calling resolve or metadata write', async () => {
     const h = createHarness({
       prs: [
@@ -756,5 +760,156 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe('Failed to bind PR #42: sidecar locked');
+  });
+});
+
+describe('BARE_PR_NUMBER_PATTERN and dispatchDirectPrCommand', () => {
+  it('exports BARE_PR_NUMBER_PATTERN with the shared 1-9 digit non-zero rule', () => {
+    expect(BARE_PR_NUMBER_PATTERN.test('1')).toBe(true);
+    expect(BARE_PR_NUMBER_PATTERN.test('999999999')).toBe(true);
+    expect(BARE_PR_NUMBER_PATTERN.test('0')).toBe(false);
+    expect(BARE_PR_NUMBER_PATTERN.test('042')).toBe(false);
+    expect(BARE_PR_NUMBER_PATTERN.test('1000000000')).toBe(false);
+    expect(BARE_PR_NUMBER_PATTERN.test('#42')).toBe(false);
+  });
+
+  it('settles explicitly before dispatchStatus even when dispatchStatus does not call finishLocalCommand', async () => {
+    const h = createHarness();
+    let resolvePr!: (value: unknown) => void;
+    h.workspaceGitHubResolvePullRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePr = resolve;
+        }),
+    );
+    h.updateSessionMetadata.mockResolvedValueOnce({
+      sessionId: 'sess-1',
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+        },
+      ],
+    });
+    const appendLocalUserMessage = vi.fn();
+    const store = {
+      appendLocalUserMessage,
+    } as unknown as DaemonTranscriptStore;
+    const onBoundPrs = vi.fn();
+    let pendingInsideDispatch: boolean | undefined;
+    const dispatchStatus = vi.fn(() => {
+      pendingInsideDispatch = hasPendingLocalCommands(store);
+    });
+
+    const pending = dispatchDirectPrCommand({
+      inputText: '/pr 42',
+      rawArgs: ' 42',
+      echoInput: true,
+      store,
+      isOwnerCurrent: () => true,
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+      onBoundPrs,
+      dispatchStatus,
+    });
+
+    expect(hasPendingLocalCommands(store)).toBe(true);
+    expect(appendLocalUserMessage).toHaveBeenCalledWith(
+      '/pr 42',
+      undefined,
+      expect.objectContaining({
+        source: 'local_command',
+        localCommandId: expect.stringMatching(/^local-command:echo:/),
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(resolvePr).toBeDefined();
+    });
+    resolvePr({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    await pending;
+
+    expect(onBoundPrs).toHaveBeenCalledTimes(1);
+    expect(dispatchStatus).toHaveBeenCalledWith(
+      'Bound PR #42 to this session: https://github.com/o/r/pull/42',
+      expect.stringMatching(/^local-command:echo:/),
+    );
+    expect(pendingInsideDispatch).toBe(false);
+    expect(hasPendingLocalCommands(store)).toBe(false);
+  });
+
+  it('skips echo when echoInput is false and settles without dispatching when ownership changes mid-flight', async () => {
+    const h = createHarness();
+    let resolvePr!: (value: unknown) => void;
+    h.workspaceGitHubResolvePullRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePr = resolve;
+        }),
+    );
+    h.updateSessionMetadata.mockResolvedValueOnce({
+      sessionId: 'sess-1',
+      prs: [
+        {
+          number: 99,
+          url: 'https://github.com/o/r/pull/99',
+          state: 'merged',
+        },
+      ],
+    });
+    const appendLocalUserMessage = vi.fn();
+    const store = {
+      appendLocalUserMessage,
+    } as unknown as DaemonTranscriptStore;
+    const onBoundPrs = vi.fn();
+    const dispatchStatus = vi.fn();
+    let ownerCurrent = true;
+
+    const pending = dispatchDirectPrCommand({
+      inputText: '/pr 99',
+      rawArgs: ' 99',
+      echoInput: false,
+      store,
+      isOwnerCurrent: () => ownerCurrent,
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+      onBoundPrs,
+      dispatchStatus,
+    });
+
+    expect(appendLocalUserMessage).not.toHaveBeenCalled();
+    expect(hasPendingLocalCommands(store)).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(resolvePr).toBeDefined();
+    });
+    ownerCurrent = false;
+    resolvePr({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 99,
+      url: 'https://github.com/o/r/pull/99',
+      state: 'merged',
+    });
+    await pending;
+
+    expect(onBoundPrs).toHaveBeenCalledTimes(1);
+    expect(dispatchStatus).not.toHaveBeenCalled();
+    expect(hasPendingLocalCommands(store)).toBe(false);
   });
 });

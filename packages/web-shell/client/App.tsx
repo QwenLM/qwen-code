@@ -433,7 +433,7 @@ import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
 import {
   canRunDirectPrCommand,
-  executeDirectPrCommand,
+  dispatchDirectPrCommand,
 } from './utils/pr-command';
 import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
 import { PluginManagerPage } from './components/plugins/PluginManagerPage';
@@ -22628,24 +22628,13 @@ export function App({
             const targetWorkspaceCwd =
               connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
             if (!targetSessionId || !targetWorkspaceCwd) return false;
-            const rawArgs = text.slice(match[0].length);
             const owner = sessionOwnerGuard.capture();
-            const localCommandId = `local-command:echo:${randomUUID()}`;
-            beginLocalCommand(store, localCommandId);
-            if (!sessionActive) {
-              store.appendLocalUserMessage(text, undefined, {
-                source: 'local_command',
-                localCommandId,
-              });
-            }
-            let settled = false;
-            const settleLocalCommand = () => {
-              if (settled) return;
-              settled = true;
-              finishLocalCommand(store, localCommandId);
-            };
-            void executeDirectPrCommand({
-              rawArgs,
+            void dispatchDirectPrCommand({
+              inputText: text,
+              rawArgs: text.slice(match[0].length),
+              echoInput: !sessionActive,
+              store,
+              isOwnerCurrent: () => owner.isCurrent(),
               sessionId: targetSessionId,
               clientId: connectionRef.current.clientId,
               workspaceCwd: targetWorkspaceCwd,
@@ -22653,24 +22642,15 @@ export function App({
               client: workspace.client,
               capabilities: workspace.capabilities,
               t,
-            })
-              .then((result) => {
-                if (result.boundPrs) {
-                  sessionCatalogController.invalidateWorkspace(
-                    targetWorkspaceCwd,
-                  );
-                }
-                if (!owner.isCurrent()) return;
-                settled = true;
-                dispatchReadOnlyStatus(
-                  result.message,
-                  undefined,
-                  localCommandId,
+              onBoundPrs: () => {
+                sessionCatalogController.invalidateWorkspace(
+                  targetWorkspaceCwd,
                 );
-              })
-              .finally(() => {
-                settleLocalCommand();
-              });
+              },
+              dispatchStatus: (message, localCommandId) => {
+                dispatchReadOnlyStatus(message, undefined, localCommandId);
+              },
+            });
             return true;
           }
           if (cmd === 'prs') {

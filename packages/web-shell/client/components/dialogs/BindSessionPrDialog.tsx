@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonGitHubPullRequestList } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { canonicalPrUrl } from '../../utils/pr-command';
+import { BARE_PR_NUMBER_PATTERN, canonicalPrUrl } from '../../utils/pr-command';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { DialogShell } from './DialogShell';
@@ -27,8 +27,6 @@ interface BindSessionPrDialogProps {
   onSubmit: (pr: BindSessionPrPayload) => void;
   onClose: () => void;
 }
-
-const BARE_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 
 // The daemon answers a missing/unauthenticated gh with this code; surface the
 // install guidance instead of "paste the URL" (a URL bind would persist a
@@ -87,7 +85,7 @@ export function BindSessionPrDialog({
       return;
     }
 
-    if (!BARE_NUMBER_PATTERN.test(input)) {
+    if (!BARE_PR_NUMBER_PATTERN.test(input)) {
       setLocalError(t('sessionsOverview.bindPrInvalid'));
       return;
     }

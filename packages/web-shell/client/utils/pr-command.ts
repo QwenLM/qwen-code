@@ -8,10 +8,13 @@ import type {
   DaemonCapabilities,
   DaemonClient,
   DaemonSessionPrInfo,
+  DaemonTranscriptStore,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonCommandInfo } from '../daemon/session/types';
+import { beginLocalCommand, finishLocalCommand } from './message-deletion';
+import { randomUUID } from './random-uuid';
 
-const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
+export const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const PR_URL_PATH =
   /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
@@ -366,4 +369,59 @@ export async function executeDirectPrCommand(
         : t('prCommand.bindFailed', { number: binding.number }),
     };
   }
+}
+
+export interface DispatchDirectPrCommandParams extends DirectPrCommandParams {
+  inputText: string;
+  echoInput: boolean;
+  store: DaemonTranscriptStore;
+  isOwnerCurrent: () => boolean;
+  onBoundPrs?: () => void;
+  dispatchStatus: (message: string, localCommandId: string) => void;
+}
+
+/**
+ * Shared local-command lifecycle wrapper for App and ChatPane: marks the
+ * command pending, optionally echoes the user input when idle, settles
+ * explicitly before dispatching the inline status block, and guarantees
+ * settlement in `.finally` even on owner switch or unexpected rejection.
+ */
+export function dispatchDirectPrCommand(
+  params: DispatchDirectPrCommandParams,
+): Promise<void> {
+  const {
+    inputText,
+    echoInput,
+    store,
+    isOwnerCurrent,
+    onBoundPrs,
+    dispatchStatus,
+    ...executeParams
+  } = params;
+  const localCommandId = `local-command:echo:${randomUUID()}`;
+  beginLocalCommand(store, localCommandId);
+  if (echoInput) {
+    store.appendLocalUserMessage(inputText, undefined, {
+      source: 'local_command',
+      localCommandId,
+    });
+  }
+  let settled = false;
+  const settleLocalCommand = () => {
+    if (settled) return;
+    settled = true;
+    finishLocalCommand(store, localCommandId);
+  };
+  return executeDirectPrCommand(executeParams)
+    .then((result) => {
+      if (result.boundPrs) {
+        onBoundPrs?.();
+      }
+      if (!isOwnerCurrent()) return;
+      settleLocalCommand();
+      dispatchStatus(result.message, localCommandId);
+    })
+    .finally(() => {
+      settleLocalCommand();
+    });
 }

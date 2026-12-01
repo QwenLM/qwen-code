@@ -1593,6 +1593,8 @@ describe('workspace GitHub PR routes — caching', () => {
         // worktree, while a foreign sessionId is rejected with 400 before gh.
         const gitEnv = {
           ...process.env,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
           GIT_AUTHOR_NAME: 'Test',
           GIT_AUTHOR_EMAIL: 'test@example.com',
           GIT_COMMITTER_NAME: 'Test',
@@ -1609,11 +1611,15 @@ describe('workspace GitHub PR routes — caching', () => {
           env: gitEnv,
           stdio: 'ignore',
         });
-        execFileSync('git', ['commit', '-m', 'init'], {
-          cwd: wsDir,
-          env: gitEnv,
-          stdio: 'ignore',
-        });
+        execFileSync(
+          'git',
+          ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init'],
+          {
+            cwd: wsDir,
+            env: gitEnv,
+            stdio: 'ignore',
+          },
+        );
         const wtDir = path.join(wsDir, '.qwen', 'worktrees', 'wt-unit');
         fs.mkdirSync(path.dirname(wtDir), { recursive: true });
         execFileSync('git', ['worktree', 'add', '-b', 'wt-unit', wtDir], {
