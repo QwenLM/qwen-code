@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
-import { getWorkflowJob } from './workflow-helpers.js';
+import { getWorkflowJob, isAlive } from './workflow-helpers.js';
 import {
   count as countTestSurface,
   measure as measureTestSurface,
@@ -20020,14 +20020,6 @@ exit 1
         REPO: 'octo/repo',
         PR: '77',
       };
-      const processIsAlive = (pid) => {
-        try {
-          process.kill(Number(pid), 0);
-          return true;
-        } catch {
-          return false;
-        }
-      };
       try {
         // Mismatch arm: the recorded start time is NOT the victim's (the
         // pid was reused) — every kill must be suppressed.
@@ -20044,7 +20036,7 @@ exit 1
           },
         );
         expect(mismatch.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(true);
+        expect(isAlive(Number(victimPid))).toBe(true);
         expect(readFileSync(lifecycleProbeOut, 'utf8')).toContain(
           'STUB_GH_RAN',
         );
@@ -20064,7 +20056,7 @@ exit 1
           },
         );
         expect(match.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(false);
+        expect(isAlive(Number(victimPid))).toBe(false);
       } finally {
         try {
           process.kill(Number(victimPid), 'SIGKILL');
