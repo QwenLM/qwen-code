@@ -104,6 +104,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_export: ['sessionOps'],
   standalone_sessions_v1: [],
   standalone_session_options_v1: [],
+  standalone_session_transcript_v1: [],
   session_transcript: [],
   session_transcript_pagination: [],
   session_turn_navigation: [],
