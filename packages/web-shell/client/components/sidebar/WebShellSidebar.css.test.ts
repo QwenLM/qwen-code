@@ -126,7 +126,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionMetaSlotReserved:has\(\.sessionActions\)\s*\{[^}]*display:\s*contents;/,
     );
     expect(touchMedia).toMatch(
-      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow\s+\.sessionMetaSlotReserved\s+\.sessionActions\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*2px 0 2px auto;[^}]*width:\s*var\(--session-actions-width, 26px\)/,
+      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow\s+\.sessionMetaSlotReserved\s+\.sessionActions\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*2px;[^}]*inset-inline-end:\s*0;[^}]*inset-inline-start:\s*auto;[^}]*width:\s*var\(--session-actions-width, 26px\)/,
     );
   });
 
@@ -139,7 +139,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
     expect(touchMedia).toMatch(
       new RegExp(
-        `${wrappedNarrowRow}\\s*\\.sessionMetaSlotReserved\\s*\\.sessionActions\\s*\\{\\s*inset:\\s*2px 0 auto auto;[^}]*max-height:\\s*calc\\(100% - 4px\\);`,
+        `${wrappedNarrowRow}\\s*\\.sessionMetaSlotReserved\\s*\\.sessionActions\\s*\\{\\s*inset-block-start:\\s*2px;\\s*inset-inline-end:\\s*0;\\s*inset-block-end:\\s*auto;\\s*inset-inline-start:\\s*auto;[^}]*max-height:\\s*calc\\(100% - 4px\\);`,
       ),
     );
     expect(touchMedia).toMatch(
@@ -251,6 +251,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     // Long-press scale feedback honors prefers-reduced-motion.
     expect(sidebarCss).toMatch(
       /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
+    );
+  });
+
+  it('stops the popover status dot pulse under prefers-reduced-motion', () => {
+    const reduceMedia = mediaText(/prefers-reduced-motion: reduce/);
+    expect(reduceMedia).toMatch(
+      /\.sessionDetailsStatusDot\s+\.sessionStatusDot\s*\{[^}]*animation:\s*none;/,
     );
   });
 });

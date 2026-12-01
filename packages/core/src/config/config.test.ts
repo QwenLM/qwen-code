@@ -6104,6 +6104,17 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('initialize', () => {
+    it('loads extensions once during startup', async () => {
+      const config = makeConfig({ overrideExtensions: undefined });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockResolvedValue(undefined);
+
+      await config.initialize(SKIP_LLM_INIT);
+
+      expect(refreshExtensions).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['the default', { usageStatisticsEnabled: true }, true],
       [

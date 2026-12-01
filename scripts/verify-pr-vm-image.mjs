@@ -87,17 +87,47 @@ const ROOTFS_TOOL_SEARCH_DIRS = [
   '/sbin',
   '/bin',
   '/opt/python/bin',
+  '/opt/java/openjdk/bin',
+  '/opt/maven/bin',
 ];
+export const PROFILE_DEFAULT_SIZE_MIB = Object.freeze({
+  standard: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  minimal: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  java: 4096,
+  browser: 4096,
+  full: 5120,
+});
 const PROFILE_REQUIRED_TOOLS = {
   standard: {
     allOf: ['node', 'git', 'python3', 'qwen', 'ip'],
     anyOfGroups: [['poweroff', 'busybox']],
+  },
+  java: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip', 'java', 'javac', 'mvn'],
+    anyOfGroups: [['poweroff', 'busybox']],
+  },
+  browser: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip'],
+    anyOfGroups: [
+      ['poweroff', 'busybox'],
+      ['chromium', 'chromium-browser', 'google-chrome'],
+    ],
+  },
+  full: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip', 'java', 'javac', 'mvn'],
+    anyOfGroups: [
+      ['poweroff', 'busybox'],
+      ['chromium', 'chromium-browser', 'google-chrome'],
+    ],
   },
   minimal: {
     allOf: ['python3'],
     anyOfGroups: [['poweroff', 'busybox']],
   },
 };
+export const GOLDEN_PROFILE_NAMES = Object.freeze(
+  Object.keys(PROFILE_REQUIRED_TOOLS),
+);
 const D8_SCRUB_PATHS = [
   '/etc/machine-id',
   '/var/lib/dbus/machine-id',
@@ -105,14 +135,34 @@ const D8_SCRUB_PATHS = [
   '/var/lib/urandom/random-seed',
   '/.dockerenv',
   '/run/.containerenv',
+  '/opt/maven/conf/settings.xml',
+  '/usr/share/maven/conf/settings.xml',
   '/root/.qwen',
   '/root/.ssh',
   '/root/.npmrc',
   '/root/.gitconfig',
+  '/root/.m2',
+  '/root/.mavenrc',
+  '/root/.java',
+  '/root/.keystore',
+  '/root/.pki/nssdb',
+  '/root/.config/chromium',
+  '/root/.config/google-chrome',
+  '/root/.cache/chromium',
+  '/root/.cache/google-chrome',
   '/home/node/.qwen',
   '/home/node/.ssh',
   '/home/node/.npmrc',
   '/home/node/.gitconfig',
+  '/home/node/.m2',
+  '/home/node/.mavenrc',
+  '/home/node/.java',
+  '/home/node/.keystore',
+  '/home/node/.pki/nssdb',
+  '/home/node/.config/chromium',
+  '/home/node/.config/google-chrome',
+  '/home/node/.cache/chromium',
+  '/home/node/.cache/google-chrome',
 ];
 
 const DEFAULT_GUEST_VSOCK_SRC = fileURLToPath(
@@ -1314,78 +1364,146 @@ function resolveInsideRootfs(extractTree, guestPath, maxDepth = 16) {
   }
 }
 
-function walkNoSymlinkPath(realTree, guestPath) {
+function inspectNoSymlinkPath(realTree, guestPath) {
   const segments = guestPath.split('/').filter(Boolean);
-  if (segments.length === 0) return null;
+  if (segments.length === 0) return { status: 'missing' };
   let cursor = realTree;
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
-    if (seg === '.' || seg === '..') return null;
+    if (seg === '.' || seg === '..') return { status: 'missing' };
     cursor = join(cursor, seg);
     let st;
     try {
       st = lstatSync(cursor);
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ENOENT') return { status: 'missing' };
       throw error;
     }
     if (i < segments.length - 1) {
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return null;
+      if (st.isSymbolicLink()) {
+        return {
+          status: 'blocked-symlink',
+          blockedAt: `/${segments.slice(0, i + 1).join('/')}`,
+        };
+      }
+      if (!st.isDirectory()) {
+        return {
+          status: 'blocked-non-dir',
+          blockedAt: `/${segments.slice(0, i + 1).join('/')}`,
+        };
       }
     } else {
-      return { hostPath: cursor, st };
+      return { status: 'found', hostPath: cursor, st };
     }
   }
-  return null;
+  return { status: 'missing' };
+}
+
+function walkNoSymlinkPath(realTree, guestPath) {
+  const res = inspectNoSymlinkPath(realTree, guestPath);
+  return res.status === 'found' ? res : null;
+}
+
+function assertNoD8LinkAliases(hostPath, guestPath) {
+  const st = lstatSync(hostPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`D8 sanitization refused symlink ${guestPath}`);
+  }
+  if (st.isFile() && st.nlink > 1) {
+    throw new Error(`D8 sanitization refused hardlink alias ${guestPath}`);
+  }
+  if (!st.isDirectory()) return;
+  for (const entry of readdirSync(hostPath, { withFileTypes: true })) {
+    assertNoD8LinkAliases(
+      join(hostPath, entry.name),
+      `${guestPath}/${entry.name}`,
+    );
+  }
+}
+
+const D8_SCRUB_TAR_PREFIXES = D8_SCRUB_PATHS.map((p) => p.replace(/^\/+/, ''));
+
+function isD8ScrubTarPath(normPath) {
+  if (normPath.startsWith('etc/ssh/ssh_host_')) return true;
+  for (const prefix of D8_SCRUB_TAR_PREFIXES) {
+    if (normPath === prefix || normPath.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Scrubs persistent identity, container markers, and credential/cache residue
  * from an unpacked rootfs tree per D8 without ever following symlinks outside
- * `extractTree`. Ensures standard mountpoints and BusyBox poweroff/reboot links.
+ * `extractTree`. Fails closed if any D8 path is obscured behind a symlinked
+ * ancestor directory, is itself a symlink, or carries a hardlink alias.
  */
 export function sanitizeGoldenRootfsTree(extractTree) {
   const realTree = realpathSync(extractTree);
   const sanitizedPaths = [];
 
   for (const guestPath of D8_SCRUB_PATHS) {
-    const found = walkNoSymlinkPath(realTree, guestPath);
-    if (!found) continue;
-    if (found.st.isDirectory() && !found.st.isSymbolicLink()) {
-      rmSync(found.hostPath, { recursive: true, force: true });
+    const res = inspectNoSymlinkPath(realTree, guestPath);
+    if (res.status === 'blocked-symlink') {
+      throw new Error(
+        `D8 sanitization refused symlink ancestor ${res.blockedAt} while scrubbing ${guestPath}`,
+      );
+    }
+    if (res.status !== 'found') continue;
+    assertNoD8LinkAliases(res.hostPath, guestPath);
+    if (res.st.isDirectory()) {
+      rmSync(res.hostPath, { recursive: true, force: true });
     } else {
-      unlinkSync(found.hostPath);
+      unlinkSync(res.hostPath);
     }
     sanitizedPaths.push(guestPath);
   }
 
-  const etcSsh = walkNoSymlinkPath(realTree, '/etc/ssh');
-  if (etcSsh && etcSsh.st.isDirectory() && !etcSsh.st.isSymbolicLink()) {
+  const etcSsh = inspectNoSymlinkPath(realTree, '/etc/ssh');
+  if (etcSsh.status === 'blocked-symlink') {
+    throw new Error(
+      `D8 sanitization refused symlink ancestor ${etcSsh.blockedAt} while scrubbing /etc/ssh`,
+    );
+  }
+  if (etcSsh.status === 'found' && etcSsh.st.isSymbolicLink()) {
+    throw new Error('D8 sanitization refused symlink directory /etc/ssh');
+  }
+  if (etcSsh.status === 'found' && etcSsh.st.isDirectory()) {
     for (const entry of readdirSync(etcSsh.hostPath, { withFileTypes: true })) {
       if (!entry.name.startsWith('ssh_host_')) continue;
       const full = join(etcSsh.hostPath, entry.name);
+      const guestEntry = `/etc/ssh/${entry.name}`;
+      assertNoD8LinkAliases(full, guestEntry);
       const st = lstatSync(full);
-      if (st.isDirectory() && !st.isSymbolicLink()) {
+      if (st.isDirectory()) {
         rmSync(full, { recursive: true, force: true });
       } else {
         unlinkSync(full);
       }
-      sanitizedPaths.push(`/etc/ssh/${entry.name}`);
+      sanitizedPaths.push(guestEntry);
     }
   }
 
   for (const tmpGuest of ['/tmp', '/var/tmp']) {
-    const found = walkNoSymlinkPath(realTree, tmpGuest);
-    if (!found || found.st.isSymbolicLink() || !found.st.isDirectory()) {
+    const res = inspectNoSymlinkPath(realTree, tmpGuest);
+    if (res.status === 'blocked-symlink') {
+      throw new Error(
+        `D8 sanitization refused symlink ancestor ${res.blockedAt} while scrubbing ${tmpGuest}`,
+      );
+    }
+    if (res.status === 'found' && res.st.isSymbolicLink()) {
+      throw new Error(`D8 sanitization refused symlink directory ${tmpGuest}`);
+    }
+    if (res.status !== 'found' || !res.st.isDirectory()) {
       continue;
     }
     let cleared = false;
-    for (const entry of readdirSync(found.hostPath)) {
-      rmSync(join(found.hostPath, entry), { recursive: true, force: true });
+    for (const entry of readdirSync(res.hostPath)) {
+      rmSync(join(res.hostPath, entry), { recursive: true, force: true });
       cleared = true;
     }
-    chmodSync(found.hostPath, 0o1777);
+    chmodSync(res.hostPath, 0o1777);
     if (cleared) sanitizedPaths.push(`${tmpGuest}/*`);
   }
 
@@ -1476,7 +1594,10 @@ export function verifyGoldenRootfsTools(
   const spec =
     requiredTools !== null
       ? { allOf: requiredTools, anyOfGroups: [] }
-      : PROFILE_REQUIRED_TOOLS[profile];
+      : typeof profile === 'string' &&
+          Object.hasOwn(PROFILE_REQUIRED_TOOLS, profile)
+        ? PROFILE_REQUIRED_TOOLS[profile]
+        : null;
   if (!spec) {
     throw new Error(
       `unknown golden rootfs profile ${JSON.stringify(profile)} (expected ${Object.keys(PROFILE_REQUIRED_TOOLS).join(' | ')})`,
@@ -1614,24 +1735,22 @@ function normalizeTarMemberPath(rawPath, label) {
   if (typeof rawPath !== 'string' || rawPath.length === 0) {
     throw new Error(`tar archive contains empty ${label}`);
   }
-  if (/[\0\r\n\\]/.test(rawPath)) {
+  if (/[\0\r\n]/.test(rawPath)) {
     throw new Error(
       `tar archive contains invalid characters in ${label}: ${JSON.stringify(rawPath)}`,
     );
   }
-  if (rawPath.startsWith('/')) {
+  if (rawPath.startsWith('/') || rawPath.startsWith('\\')) {
     throw new Error(
       `tar archive contains absolute ${label}: ${JSON.stringify(rawPath)}`,
     );
   }
-  const parts = rawPath.split('/').filter((seg) => seg !== '' && seg !== '.');
-  for (const seg of parts) {
-    if (seg === '..') {
-      throw new Error(
-        `tar archive contains path traversal in ${label}: ${JSON.stringify(rawPath)}`,
-      );
-    }
+  if (/(?:^|[/\\])\.\.(?:$|[/\\])/.test(rawPath)) {
+    throw new Error(
+      `tar archive contains path traversal in ${label}: ${JSON.stringify(rawPath)}`,
+    );
   }
+  const parts = rawPath.split('/').filter((seg) => seg !== '' && seg !== '.');
   return parts;
 }
 
@@ -1843,7 +1962,24 @@ export function validateRootfsTarArchive(tarPath) {
               );
             }
           }
+          const normLinkTarget = linkParts.join('/');
+          if (isD8ScrubTarPath(normPath) || isD8ScrubTarPath(normLinkTarget)) {
+            throw new Error(
+              `tar archive contains hardlink aliasing D8 scrub path (${normPath} -> ${normLinkTarget})`,
+            );
+          }
         } else if (typeflag === '2') {
+          if (
+            typeof linkname !== 'string' ||
+            linkname.length === 0 ||
+            /[\0\r\n]/.test(linkname) ||
+            linkname.startsWith('\\') ||
+            /(?:^|\\)\.\.(?:$|\\)/.test(linkname)
+          ) {
+            throw new Error(
+              `tar archive contains invalid symlink target for ${name}: ${JSON.stringify(linkname)}`,
+            );
+          }
           symlinkPaths.add(normPath);
         }
         entryCount += 1;
@@ -2012,7 +2148,7 @@ export function buildGoldenExt4Image({
   guestInitPath = DEFAULT_GUEST_INIT_SRC,
   guestWorkloadPath = DEFAULT_GUEST_WORKLOAD_SRC,
   extraFiles = [],
-  imageSizeMib = DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  imageSizeMib = null,
   tarBin = null,
   dockerBin = null,
   mkfsExt4Bin = null,
@@ -2022,9 +2158,22 @@ export function buildGoldenExt4Image({
     throw new Error('buildGoldenExt4Image requires non-empty approvedRoots');
   }
   if (
-    !Number.isSafeInteger(imageSizeMib) ||
-    imageSizeMib < MIN_IMAGE_SIZE_MIB ||
-    imageSizeMib > MAX_IMAGE_SIZE_MIB
+    requiredTools === null &&
+    (typeof profile !== 'string' ||
+      !Object.hasOwn(PROFILE_REQUIRED_TOOLS, profile))
+  ) {
+    throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
+  }
+  const resolvedImageSizeMib =
+    imageSizeMib ??
+    (typeof profile === 'string' &&
+    Object.hasOwn(PROFILE_DEFAULT_SIZE_MIB, profile)
+      ? PROFILE_DEFAULT_SIZE_MIB[profile]
+      : DEFAULT_GOLDEN_IMAGE_SIZE_MIB);
+  if (
+    !Number.isSafeInteger(resolvedImageSizeMib) ||
+    resolvedImageSizeMib < MIN_IMAGE_SIZE_MIB ||
+    resolvedImageSizeMib > MAX_IMAGE_SIZE_MIB
   ) {
     throw new Error(
       `imageSizeMib must be an integer in ${MIN_IMAGE_SIZE_MIB}..${MAX_IMAGE_SIZE_MIB}`,
@@ -2048,9 +2197,6 @@ export function buildGoldenExt4Image({
     throw new Error(
       `invalid dockerImage reference: ${JSON.stringify(dockerImage)}`,
     );
-  }
-  if (requiredTools === null && !PROFILE_REQUIRED_TOOLS[profile]) {
-    throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
   }
 
   const normalizedRoots = normalizeApprovedRoots(approvedRoots);
@@ -2298,7 +2444,7 @@ export function buildGoldenExt4Image({
       0o600,
     );
     closeSync(tmpFd);
-    truncateSync(tmpOut, imageSizeMib * 1024 * 1024);
+    truncateSync(tmpOut, resolvedImageSizeMib * 1024 * 1024);
 
     const mkfsArgs =
       basename(resolvedMkfs) === 'mke2fs'
@@ -2517,7 +2663,7 @@ function parseBuildGoldenCliArgs(argv) {
     profile: 'standard',
     includeWorkload: true,
     workloadPath: null,
-    imageSizeMib: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+    imageSizeMib: null,
     tarBin: null,
     dockerBin: null,
     mkfsExt4Bin: null,
@@ -2617,7 +2763,7 @@ function main(argv) {
     process.stdout.write(
       'Usage:\n' +
         '  node scripts/verify-pr-vm-image.mjs derive --base <golden.ext4> --out <derived.ext4> --approved-root <dir> [--expected-base-sha256 <hex>] [--vault-dir <dir>] [--workload <script>] [--include-standard-workload] [--size-mib <n>] [--debugfs-bin <path>] [--resize2fs-bin <path>] [--tune2fs-bin <path>] [--bundle-host-python]\n' +
-        '  node scripts/verify-pr-vm-image.mjs build-golden (--from-tar <rootfs.tar> | --from-docker-image <ref>) --out <golden.ext4> --approved-root <dir> [--manifest-out <manifest.json>] [--expected-source-sha256 <hex>] [--vault-dir <dir>] [--profile standard|minimal] [--no-workload] [--workload <script>] [--size-mib <n>] [--tar-bin <path>] [--docker-bin <path>] [--mkfs-ext4-bin <path>]\n',
+        '  node scripts/verify-pr-vm-image.mjs build-golden (--from-tar <rootfs.tar> | --from-docker-image <ref>) --out <golden.ext4> --approved-root <dir> [--manifest-out <manifest.json>] [--expected-source-sha256 <hex>] [--vault-dir <dir>] [--profile standard|java|browser|full|minimal] [--no-workload] [--workload <script>] [--size-mib <n>] [--tar-bin <path>] [--docker-bin <path>] [--mkfs-ext4-bin <path>]\n',
     );
     return 0;
   }

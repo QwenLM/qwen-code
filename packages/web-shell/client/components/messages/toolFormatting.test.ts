@@ -9,6 +9,7 @@ import {
   getSubagentDetailsUnavailableReason,
   getToolDescription,
   getToolResultSummary,
+  isMachineToolDescription,
   getToolSummaryDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
@@ -26,6 +27,104 @@ function tool(overrides: Partial<ACPToolCall>): ACPToolCall {
 }
 
 describe('toolFormatting', () => {
+  it('treats a producer-prefixed shell title as machine text', () => {
+    const shell = tool({
+      toolName: 'run_shell_command',
+      title: 'Shell: ls [in /workspace/مجلد]',
+      args: { command: 'ls', directory: '/workspace/مجلد' },
+    });
+    expect(
+      isMachineToolDescription(shell, 'Shell: ls [in /workspace/مجلد]'),
+    ).toBe(true);
+    expect(isMachineToolDescription(shell, 'ls [in /workspace/مجلد]')).toBe(
+      true,
+    );
+  });
+
+  it('treats a producer-prefixed grep title as machine text', () => {
+    const grep = tool({
+      toolName: 'grep_search',
+      title: "Grep: 'نمط' in مجلد",
+      args: { pattern: 'نمط', path: 'مجلد' },
+    });
+    expect(isMachineToolDescription(grep, "Grep: 'نمط' in مجلد")).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'grep_search',
+          title: "Grep: 'نمط' in the notes",
+          args: {
+            pattern: 'نمط',
+            description: "'نمط' in the notes",
+          },
+        }),
+        "Grep: 'نمط' in the notes",
+      ),
+    ).toBe(false);
+  });
+
+  it('matches a cwd-relative path title when the workspace is known', () => {
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'WriteFile: مجلد/ملف.ts',
+          args: { file_path: '/workspace/مجلد/ملف.ts' },
+        }),
+        'WriteFile: مجلد/ملف.ts',
+        '/workspace',
+      ),
+    ).toBe(true);
+  });
+
+  it('isolates an out-of-workspace path the producer rendered in full', () => {
+    const cwd = '/workspace';
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Writing to /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Writing to /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'read_file',
+          title: 'ReadFile: /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'ReadFile: /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'edit',
+          title: 'Edit: Create /tmp/ملف.ts',
+          args: { file_path: '/tmp/ملف.ts' },
+        }),
+        'Edit: Create /tmp/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Explain /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Explain /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(false);
+  });
+
   it('matches CLI-style user shell command display names', () => {
     expect(formatToolDisplayName('shell')).toBe('Shell Command');
     expect(formatToolDisplayName('run_shell_command')).toBe('Shell');
