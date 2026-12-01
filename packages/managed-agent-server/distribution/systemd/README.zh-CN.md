@@ -121,6 +121,7 @@ macOS 原生 LOCAL 必须显式选择 `developer-process-group` 且清空 cgroup
 该模式的回执仅证明已登记进程组，不证明已脱离进程组的后代被回收，不属于生产进程树监管配置。
 持久 owner journal 或停止证明缺失、不确定时，恢复继续保留 hold。
 
-不存在其他模式：仅在 worker 上提供包内容、不执行任何进程的 content-only 扩展执行尚未接线
-（#17424）。只提供文件能力的 external-workspace 部署仅需
-`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` 即可管理扩展包；缓存目录仅在扩展执行时需要。
+外部 Workspace 启用托管扩展执行时，预检要求使用 `developer-process-group`，其他取值
+（包括 `content-only`，见 #17424）均无法通过预检。对于仅提供文件能力的外部 Workspace，
+设置 `QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` 并保持扩展执行关闭即可管理扩展包。
+仅执行扩展时需要缓存目录。
