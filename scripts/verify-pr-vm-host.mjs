@@ -713,10 +713,13 @@ function probeMacVfkit({
   const pathVfkit = vfkitBin ?? findInPath('vfkit', envPath);
   // Keep explicit --vfkit-bin verbatim (fail-closed on symlinks); only
   // auto-resolve standard Homebrew wrapper links discovered via PATH.
-  const resolvedVfkit =
-    vfkitBin ??
-    resolveTrustedHomebrewCellarBinary(pathVfkit, 'vfkit', homebrewPrefixes) ??
-    pathVfkit;
+  const homebrewResolution = vfkitBin
+    ? { path: null, errorCode: null }
+    : resolveTrustedHomebrewCellarBinary(pathVfkit, 'vfkit', homebrewPrefixes);
+  if (homebrewResolution.errorCode) {
+    reasons.push(`vfkit-homebrew:${homebrewResolution.errorCode}`);
+  }
+  const resolvedVfkit = vfkitBin ?? homebrewResolution.path ?? pathVfkit;
   let vfkitVersion = null;
   let hasVirtualizationEntitlement = false;
 
@@ -812,13 +815,13 @@ function resolveTrustedHomebrewCellarBinary(
   binaryName,
   homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 ) {
-  if (!candidate) return null;
+  if (!candidate) return { path: null, errorCode: null };
   for (const prefix of homebrewPrefixes) {
     if (!prefix) continue;
     if (candidate !== join(prefix, 'bin', binaryName)) continue;
     try {
       const st = lstatSync(candidate);
-      if (!st.isSymbolicLink()) return null;
+      if (!st.isSymbolicLink()) return { path: null, errorCode: null };
       const real = realpathSync(candidate);
       const cellarRoot = realpathSync(join(prefix, 'Cellar', binaryName));
       if (
@@ -826,13 +829,14 @@ function resolveTrustedHomebrewCellarBinary(
         basename(real) === binaryName &&
         isRegularExecutable(real).ok
       ) {
-        return real;
+        return { path: real, errorCode: null };
       }
-    } catch {
-      return null;
+      return { path: null, errorCode: null };
+    } catch (error) {
+      return { path: null, errorCode: error?.code ?? 'UNAVAILABLE' };
     }
   }
-  return null;
+  return { path: null, errorCode: null };
 }
 
 function findLocalBinary(
@@ -868,7 +872,7 @@ function findLocalBinary(
         candidate,
         binaryName,
         homebrewPrefixes,
-      );
+      ).path;
       if (cellarReal) {
         return cellarReal;
       }

@@ -1904,6 +1904,10 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         expect(pBad.vfkit.reasons, label).toContain(
           'vfkit-binary:symlink-refused',
         );
+        expect(
+          pBad.vfkit.reasons.some((r) => r.startsWith('vfkit-homebrew:')),
+          label,
+        ).toBe(false);
       }
 
       // Wrong basename INSIDE the same prefix's Cellar/vfkit (pins basename check directly)
@@ -2013,6 +2017,7 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         codesignBin: join(root, 'no-cs'),
       });
       expect(pNoCellar.vfkit.reasons).toContain('vfkit-binary:symlink-refused');
+      expect(pNoCellar.vfkit.reasons).toContain('vfkit-homebrew:ENOENT');
 
       // (e) R2-3b: Empty PATH (e.g. GUI/launchd shell) still resolves the Homebrew
       // wrapper symlink via standardBinDirs (fallbackDirs arm of findLocalBinary).
@@ -2026,6 +2031,32 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         homebrewPrefixes: [fakeBrew],
       });
       expect(dEmptyPath.vfkitBin).toBe(cellarRealVfkit);
+
+      // (f) Dangling Homebrew wrapper symlink (e.g. uninstalled formula) preserves
+      // the underlying ENOENT cause as vfkit-homebrew:ENOENT while staying fail-closed.
+      const danglingBrew = join(root, 'brew-dangling');
+      const danglingBin = join(danglingBrew, 'bin');
+      mkdirSync(danglingBin, { recursive: true, mode: 0o700 });
+      mkdirSync(join(danglingBrew, 'Cellar', 'vfkit'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const danglingSym = join(danglingBin, 'vfkit');
+      symlinkSync(
+        join(danglingBrew, 'Cellar', 'vfkit', '0.6.4', 'bin', 'vfkit'),
+        danglingSym,
+      );
+      const pDangling = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: danglingBin,
+        homebrewPrefixes: [danglingBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pDangling.vfkit.available).toBe(false);
+      expect(pDangling.vfkit.reasons).toContain('vfkit-homebrew:ENOENT');
+      expect(pDangling.vfkit.reasons).toContain('vfkit-binary:symlink-refused');
 
       // Profile-aware rootfs discovery, manifest profile parsing, and profileSatisfies matrix
       expect(Object.keys(PROFILE_ROOTFS_FILENAMES)).toEqual(
