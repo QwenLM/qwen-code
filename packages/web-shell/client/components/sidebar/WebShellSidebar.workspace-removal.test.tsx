@@ -1198,7 +1198,10 @@ describe('WebShellSidebar delayed session group menu', () => {
   }
 
   it('opens at the saved anchor after the parent item unmounts', async () => {
-    const { resolveGroups } = await prepareDelayedGroupMenu();
+    const { resolveGroups, trigger } = await prepareDelayedGroupMenu();
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, 100, 80, 32),
+    );
 
     await act(async () => {
       resolveGroups({ groups: [], colorOptions: ['red'] });
@@ -1211,6 +1214,26 @@ describe('WebShellSidebar delayed session group menu', () => {
     expect(menu).not.toBeNull();
     expect(menu?.style.top).toBe('100px');
     expect(menu?.textContent).toContain('Red');
+  });
+
+  it('re-measures a connected More trigger after a slow catalog resolves', async () => {
+    const { resolveGroups, trigger } = await prepareDelayedGroupMenu();
+    const triggerRect = vi
+      .spyOn(trigger, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(100, 100, 80, 32));
+    // Simulate the surviving row moving while the directory is in flight.
+    triggerRect.mockReturnValue(new DOMRect(100, 220, 80, 32));
+
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+
+    const menu = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-group-menu]',
+    );
+    expect(menu).not.toBeNull();
+    expect(menu?.style.top).toBe('220px');
   });
 
   it('ignores an older catalog response after a newer picker opens', async () => {

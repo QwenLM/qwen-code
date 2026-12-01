@@ -25,7 +25,7 @@ Both sidebar paths call this helper before named-group and scheduled-task partit
 
 ### Stable asynchronous menu opening
 
-Read the dropdown item rectangle and capture the current More trigger before awaiting the group catalog. The saved rectangle preserves the original position after the parent menu closes. After the await, use the More trigger for connectivity validation so a detached dropdown item no longer cancels the picker; removing the underlying session row still cancels it. Retain the original anchor as a fallback when no More trigger was captured.
+Read the dropdown item rectangle and capture the current More trigger before awaiting the group catalog. After the response, use the More trigger for connectivity validation so a detached dropdown item no longer cancels the picker; removing the underlying session row still cancels it. When the More trigger survives, re-measure its live rectangle so scrolling or resizing during the request does not leave the picker at stale coordinates. Retain the captured rectangle and original anchor as fallbacks when no live More trigger is available.
 
 Track the catalog request as an opening state for the collapsed-sidebar close guard. Clear this state on success, failure, and every early return. The existing permission recheck, error handling, focus behavior, and outside dismissal remain unchanged.
 

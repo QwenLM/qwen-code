@@ -845,7 +845,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet.textContent).not.toContain('Preparing voice chat');
   });
 
-  it('uses the translated No workspace label (never raw i18n key) for standalone sessions in Action Sheet', async () => {
+  it('keeps selection-mode standalone Action Sheet open with a translated workspace label', async () => {
     setTouchMedia(true);
     const standaloneCap = {
       ...fullCapabilities,
@@ -881,19 +881,42 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       ).find((el) => el.textContent?.includes('Quick no-workspace note'));
       expect(standaloneRow).toBeDefined();
     });
-    const moreButton = standaloneRow!.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions"]',
-    )!;
+    const selectSessions = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectSessions).not.toBeNull();
+    act(() => {
+      click(selectSessions!);
+    });
+    expect(selectSessions?.getAttribute('aria-pressed')).toBe('true');
+    await flushSidebar();
+    let moreButton: HTMLButtonElement | null | undefined;
+    await vi.waitFor(() => {
+      standaloneRow = Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((el) => el.textContent?.includes('Quick no-workspace note'));
+      expect(standaloneRow).toBeDefined();
+      moreButton = standaloneRow?.querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      );
+      expect(moreButton).not.toBeNull();
+    });
     act(() => {
       click(moreButton);
     });
 
     const sheet = portalRoot.querySelector(
       '[data-web-shell-session-action-sheet]',
-    )!;
-    expect(sheet.textContent).toContain('No workspace');
-    expect(sheet.textContent).not.toContain('sidebar.standaloneWorkspaceLabel');
-    expect(sheet.textContent).not.toContain('/private/standalone/standalone-1');
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet?.getAttribute('data-state')).toBe('open');
+    expect(sheet?.textContent).toContain('No workspace');
+    expect(sheet?.textContent).not.toContain(
+      'sidebar.standaloneWorkspaceLabel',
+    );
+    expect(sheet?.textContent).not.toContain(
+      '/private/standalone/standalone-1',
+    );
   });
 
   it('swallows the long-press release click on a portaled sheet button and restores focus on Escape', async () => {

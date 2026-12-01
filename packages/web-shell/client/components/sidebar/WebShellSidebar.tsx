@@ -2491,6 +2491,10 @@ export function WebShellSidebar({
     },
     [actionSheetTarget, invalidateGroupCatalogRequests],
   );
+  const closeActionSheetRef = useRef(closeActionSheet);
+  useLayoutEffect(() => {
+    closeActionSheetRef.current = closeActionSheet;
+  }, [closeActionSheet]);
   const focusGroupMenuSelection = useCallback(() => {
     const items = Array.from(
       groupMenuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -4654,9 +4658,9 @@ export function WebShellSidebar({
 
   useEffect(() => {
     if (selectionMode) {
-      closeActionSheet();
+      closeActionSheetRef.current();
     }
-  }, [closeActionSheet, selectionMode]);
+  }, [selectionMode]);
 
   useEffect(() => {
     if (
@@ -5573,7 +5577,7 @@ export function WebShellSidebar({
       const returnFocus = groupMenuTriggerRef.current;
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
       // Selection unmounts this dropdown item; preserve its geometry up front.
-      const rect = anchorEl.getBoundingClientRect();
+      const savedRect = anchorEl.getBoundingClientRect();
       const requestId = invalidateGroupCatalogRequests();
       groupMenuOpeningRef.current = true;
       let groupCount = 0;
@@ -5599,6 +5603,12 @@ export function WebShellSidebar({
       // The More trigger keeps the session row alive after the parent menu closes.
       if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)
         return;
+      const liveAnchor = returnFocus?.isConnected
+        ? returnFocus
+        : anchorEl.isConnected
+          ? anchorEl
+          : undefined;
+      const rect = liveAnchor?.getBoundingClientRect() ?? savedRect;
       const viewportWidth =
         typeof window === 'undefined'
           ? rect.right + GROUP_MENU_WIDTH

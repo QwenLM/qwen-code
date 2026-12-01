@@ -2496,7 +2496,7 @@ describe('WorkspaceSection pinned group members (issue #10391)', () => {
     const toggle = red?.querySelector<HTMLButtonElement>(
       'button[aria-expanded="true"]',
     );
-    expect(toggle).toBeDefined();
+    expect(toggle).not.toBeNull();
     await act(async () => {
       toggle!.click();
       await Promise.resolve();

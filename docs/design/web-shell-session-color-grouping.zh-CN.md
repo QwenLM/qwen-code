@@ -25,7 +25,7 @@
 
 ### 稳定的异步菜单打开
 
-在等待分组目录之前读取下拉菜单项的 rect，并捕获当前 More trigger。保存的 rect 在父菜单关闭后仍保持原定位。await 返回后用 More trigger 做连接性校验，临时下拉项卸载不再取消选择器；底层会话行被移除时仍会取消。没有捕获到 More trigger 时保留原 anchor 回退。
+在等待分组目录之前读取下拉菜单项的 rect，并捕获当前 More trigger。await 返回后用 More trigger 做连接性校验，临时下拉项卸载不再取消选择器；底层会话行被移除时仍会取消。More trigger 仍存活时重新读取其实时 rect，避免请求期间滚动或调整尺寸使选择器停留在旧坐标。没有存活的 More trigger 时，保留捕获的 rect 和原 anchor 回退。
 
 用 opening 状态把目录请求纳入 collapsed-sidebar 关闭守卫，并在成功、失败及所有提前返回路径清理。现有权限复检、错误处理、焦点行为和外部点击关闭保持不变。
 
