@@ -5,6 +5,7 @@
  */
 
 import express from 'express';
+import { EventEmitter, once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import type { Server } from 'node:http';
 import path from 'node:path';
@@ -20,6 +21,7 @@ vi.mock('@qwen-code/qwen-code-core/extension/managed-package.js', () => ({
 }));
 
 let server: Server;
+let stopPreparation: () => Promise<void>;
 let base: string;
 let selected: ExtensionsController;
 let originalSource: string;
@@ -53,7 +55,7 @@ beforeEach(async () => {
   });
   const app = express();
   app.use(express.json());
-  registerManagedPackagePreparation(
+  stopPreparation = registerManagedPackagePreparation(
     app,
     '/workspace/extensions',
     () => selected,
@@ -68,6 +70,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await stopPreparation();
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await Promise.all(
@@ -120,4 +123,25 @@ it('discards a preparation whose Workspace controller changed before completion'
       code: 'ENOENT',
     });
   });
+});
+
+it('drains in-flight preparations and deletes prepared archives on shutdown', async () => {
+  expect((await publish()).status).toBe(201);
+  const preparedDirectory = directories.at(-1)!;
+  const events = new EventEmitter();
+  const preparing = once(events, 'preparing');
+  prepare.mockImplementationOnce(async (_source, options) => {
+    directories.push(options.destination);
+    events.emit('preparing');
+    await once(options.signal, 'abort');
+    return { packageDigest: 'b'.repeat(64), manifest: {} };
+  });
+  const pending = publish();
+  await preparing;
+  await stopPreparation();
+  expect((await pending).status).toBe(503);
+  expect((await publish()).status).toBe(503);
+  for (const directory of [preparedDirectory, directories.at(-1)!]) {
+    await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
 });

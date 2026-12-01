@@ -9,6 +9,7 @@ import { createReadStream } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import type { Application, Request, Response, RequestHandler } from 'express';
 import {
   prepareManagedExtensionPackage,
@@ -16,6 +17,8 @@ import {
 } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
 import type { ExtensionsController } from './workspace-extensions-controller.js';
+import { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
 
 export function registerManagedPackagePreparation(
   app: Application,
@@ -26,26 +29,48 @@ export function registerManagedPackagePreparation(
     trust: boolean,
   ) => ExtensionsController | null,
   mutate: (options: { strict: boolean }) => RequestHandler,
-): void {
+): () => Promise<void> {
+  const shutdown = new AbortController();
+  const activity = new ConversationRuntimeActivityGate();
+  function whileOpen(
+    handle: (req: Request, res: Response) => Promise<unknown>,
+  ): RequestHandler {
+    return async (req, res) => {
+      if (shutdown.signal.aborted) {
+        res.status(503).json({ code: 'managed_package_preparation_draining' });
+        return;
+      }
+      await activity.run(() => handle(req, res));
+    };
+  }
   let preparing = 0;
   const prepared = new Map<
     string,
     { directory: string; expiresAt: number; owner: ExtensionsController }
   >();
-  const sweep = setInterval(() => {
+  const removeExpired = async (now: number) => {
     for (const [id, entry] of prepared) {
-      if (entry.expiresAt <= Date.now()) {
+      if (entry.expiresAt <= now) {
+        await fs.rm(entry.directory, { recursive: true, force: true });
         prepared.delete(id);
-        void fs.rm(entry.directory, { recursive: true, force: true });
       }
     }
+  };
+  const sweep = setInterval(() => {
+    void activity
+      .run(() => removeExpired(Date.now()))
+      .catch((error: unknown) => {
+        writeStderrLine(
+          `Failed to clean up prepared extension packages: ${String(error)}`,
+        );
+      });
   }, 60_000);
   sweep.unref();
 
   app.post(
     `${base}/managed-packages/prepare`,
     mutate({ strict: true }),
-    async (req, res) => {
+    whileOpen(async (req, res) => {
       const controller = resolve(req, res, true);
       if (
         !controller ||
@@ -108,8 +133,9 @@ export function registerManagedPackagePreparation(
             arch: 'arm64' | 'x64' | 'any';
           },
           destination: directory,
-          signal: abort.signal,
+          signal: AbortSignal.any([abort.signal, shutdown.signal]),
         });
+        shutdown.signal.throwIfAborted();
         if (resolve(req, res, true) !== controller) {
           if (!res.headersSent)
             res.status(409).json({ code: 'managed_package_target_changed' });
@@ -129,6 +155,12 @@ export function registerManagedPackagePreparation(
           archiveUrl: `${req.originalUrl.split('?')[0].replace(/\/managed-packages\/prepare$/, '')}/managed-packages/${id}/archive`,
         });
       } catch (error) {
+        if (shutdown.signal.aborted) {
+          res
+            .status(503)
+            .json({ code: 'managed_package_preparation_draining' });
+          return;
+        }
         if (!res.headersSent)
           res.status(400).json({
             code: 'managed_package_preparation_failed',
@@ -143,12 +175,12 @@ export function registerManagedPackagePreparation(
         if (directory) await fs.rm(directory, { recursive: true, force: true });
       }
       return;
-    },
+    }),
   );
 
   app.get(
     `${base}/managed-packages/:preparationId/archive`,
-    async (req, res) => {
+    whileOpen(async (req, res) => {
       const owner = resolve(req, res, true);
       if (!owner) return;
       const entry = prepared.get(String(req.params['preparationId']));
@@ -166,11 +198,20 @@ export function registerManagedPackagePreparation(
       res
         .type('application/octet-stream')
         .setHeader('Content-Length', stat.size);
-      const stream = createReadStream(archive, { flags: 'r' });
-      stream.on('error', () => res.destroy());
-      res.once('close', () => stream.destroy());
-      stream.pipe(res);
-      return;
-    },
+      try {
+        await pipeline(createReadStream(archive), res, {
+          signal: shutdown.signal,
+        });
+      } catch {
+        res.destroy();
+      }
+    }),
   );
+
+  return async () => {
+    shutdown.abort();
+    clearInterval(sweep);
+    await activity.sealAndWait();
+    await removeExpired(Infinity);
+  };
 }

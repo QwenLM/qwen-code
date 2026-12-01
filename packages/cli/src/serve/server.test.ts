@@ -60,10 +60,7 @@ import {
   type ChannelWorkerControlState,
 } from './channel-worker-manager.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
-import {
-  getServeAppLifecycle,
-  type ServeAppLifecycle,
-} from './serve-app-lifecycle.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { ChannelControlWorkspaceLimitError } from './channel-control-capacity.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import { tagListener } from './local-control/index.js';
@@ -499,18 +496,12 @@ const nonTrustedEmbedOpts: ServeOptions = {
   hostname: '0.0.0.0',
 };
 
-// Direct app tests bypass runQwenServe's reconciler cleanup.
-const createdApps = new Set<ReturnType<typeof createServeAppImpl>>();
-const createdAppLifecycles = new Map<
-  ReturnType<typeof createServeAppImpl>,
-  { lifecycle: ServeAppLifecycle; server: ReturnType<typeof createServer> }
->();
+// Supertest owns its temporary sockets. Each direct app still owns its runtime.
+const createdApps = new Map<express.Application, Server | undefined>();
 
 function request(target: Parameters<typeof supertest>[0]) {
-  const bound = createdAppLifecycles.get(
-    target as ReturnType<typeof createServeAppImpl>,
-  );
-  return supertest(bound?.server ?? target);
+  const server = createdApps.get(target as express.Application);
+  return supertest(server ?? target);
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
@@ -526,44 +517,42 @@ function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
         }
       : deps,
   );
-  createdApps.add(app);
+  let server: Server | undefined;
   if (deps?.liveConversationWorkspace) {
     const lifecycle = getServeAppLifecycle(app);
-    const server = createServer(app);
+    server = createServer(app);
     lifecycle.bindServer(server);
     server.listen(0);
     server.unref();
-    createdAppLifecycles.set(app, { lifecycle, server });
   }
+  createdApps.set(app, server);
   return app;
 }
 
 async function stopCreatedApps() {
-  for (const app of createdApps) {
-    (
-      app.locals as { stopExtensionGenerationReconciler?: () => void }
-    ).stopExtensionGenerationReconciler?.();
-    const bound = createdAppLifecycles.get(app);
-    if (bound) {
-      await bound.lifecycle.close().catch(() => undefined);
+  const errors: unknown[] = [];
+  for (const app of createdApps.keys()) {
+    try {
+      await getServeAppLifecycle(app).close();
+    } catch (error) {
+      errors.push(error);
     }
   }
-  createdAppLifecycles.clear();
   createdApps.clear();
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to close direct serve test apps');
+  }
 }
 
 afterEach(stopCreatedApps);
 
-it('stops extension generation reconcilers for direct app tests', async () => {
-  const stopExtensionGenerationReconciler = vi.fn();
-  createdApps.add({
-    locals: { stopExtensionGenerationReconciler },
-  } as ReturnType<typeof createServeAppImpl>);
+it('drains direct app fixtures even without a bound listener', async () => {
+  const bridge = fakeBridge();
+  createServeApp(baseOpts, undefined, { bridge });
 
   await stopCreatedApps();
 
-  expect(stopExtensionGenerationReconciler).toHaveBeenCalledOnce();
-  expect(createdApps.size).toBe(0);
+  expect(bridge.shutdownCalls).toBe(1);
 });
 
 it('disposes app-owned resources during direct lifecycle shutdown', async () => {
@@ -6563,6 +6552,7 @@ describe('createServeApp', () => {
         publishWorkspaceEvent: primaryPublish,
       } as unknown as AcpSessionBridge;
       const secondaryBridge = {
+        ...fakeBridge(),
         invokeWorkspaceCommand: secondaryInvoke,
         publishWorkspaceEvent: secondaryPublish,
       } as unknown as AcpSessionBridge;
@@ -10073,7 +10063,7 @@ describe('createServeApp', () => {
           Array.from({ length: 10 }, () => install()),
         );
         const rejected = await install();
-        const legacyRequests = Promise.all([
+        const [checkUpdatesResponse, refresh] = await Promise.all([
           request(app)
             .post('/workspace/extensions/check-updates')
             .set('Host', `127.0.0.1:${tokenOpts.port}`)
@@ -10087,10 +10077,6 @@ describe('createServeApp', () => {
             .set('X-Qwen-Client-Id', 'client-1')
             .send({}),
         ]);
-        const releaseTimer = setTimeout(() => releaseInstall?.(), 100);
-        const [checkUpdatesResponse, refresh] = await legacyRequests;
-        clearTimeout(releaseTimer);
-
         releaseInstall?.();
 
         expect(accepted.every((res) => res.status === 202)).toBe(true);
