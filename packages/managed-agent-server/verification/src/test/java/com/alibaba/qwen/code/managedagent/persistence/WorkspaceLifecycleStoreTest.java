@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -795,20 +796,19 @@ class WorkspaceLifecycleStoreTest {
         assertThat(admission).isNotNull();
     }
 
-    @Test
-    void channelInputDoesNotBlockClose() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"channel", "automation"})
+    void queuedWakeInputDoesNotBlockClose(String source) throws Exception {
         var fixture = fixture();
         fixture.jdbc.update("UPDATE ma_session SET tool_profile = ?", WorkspaceToolProfiles.SHELL);
         var journal = new ExtensionRecordJournal(com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc),
                 "tenant", "workspace", fixture.session);
         fixture.transactions.executeWithoutResult(ignored -> journal.open());
-        var accepted = fixture.promptCommit("channel-turn", false, "channel");
+        var accepted = fixture.promptCommit("queued-turn", false, source);
         fixture.transactions.executeWithoutResult(ignored -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc)
                 .commit("tenant", fixture.session, "extension-writer-token-0123456789", accepted));
-        // channel stays a fire-and-forget source: its unsettled input must
-        // not block the lifecycle.
         var admission = fixture.transactions.execute(ignored -> fixture.store.beginWorkspaceLifecycle(
-                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-channel", "digest", true, 2));
+                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-queued", "digest", true, 2));
         assertThat(admission).isNotNull();
     }
 
