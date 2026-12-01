@@ -243,6 +243,46 @@
     </build>
     <profiles>
         <profile>
+            <id>ci-deduplicate-broker-tests</id>
+            <activation>
+                <property>
+                    <name>qwen.ci.deduplicate-broker-tests</name>
+                    <value>true</value>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>default-test</id>
+                                <configuration>
+                                    <excludes>
+                                        <exclude>**/*$*</exclude>
+                                        <exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>
+                                    </excludes>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>broker-native-producer-tests</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <includes>
+                                        <include>**/HttpRuntimeTransportTest.java</include>
+                                        <include>**/ExternalWorkspaceBootContractTest.java</include>
+                                    </includes>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
             <id>fault-gates</id>
             <build>
                 <plugins>
