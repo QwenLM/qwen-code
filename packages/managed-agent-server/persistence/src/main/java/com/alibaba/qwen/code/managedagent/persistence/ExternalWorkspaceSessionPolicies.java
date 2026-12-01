@@ -67,8 +67,10 @@ final class ExternalWorkspaceSessionPolicies {
         AgentSessionPolicies.AgentPin effective = resolvedPin;
         String requested = command.requestedToolProfile();
         boolean builtIn = "qwen-code".equals(command.agentId()) && resolvedPin.digest() == null;
-        if (external && (requested == null && builtIn || WorkspaceToolProfiles.SHELL.equals(requested))) {
-            if (builtIn && WorkspaceToolProfiles.isPublicShell(resolvedPin.toolProfile())
+        if (external && (requested == null && WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
+                || WorkspaceToolProfiles.SHELL.equals(requested))) {
+            if ((builtIn || requested == null)
+                    && WorkspaceToolProfiles.isPublicShell(resolvedPin.toolProfile())
                     && externalProfileAllowedOrRefuse(workspaces, binding, resolvedPin.toolProfile())) {
                 return selectApprovalMode(resolvedPin, command.requestedApprovalMode(), command.approvalSelectionSupported());
             }
@@ -127,7 +129,7 @@ final class ExternalWorkspaceSessionPolicies {
     static boolean admitsExtensionTurn(JdbcManagedWorkspaceRegistry workspaces, AgentSessionQueries sessions,
             String actorId, SessionRecord session) {
         return WorkspaceToolProfiles.isPublicShell(session.toolProfile())
-                && "qwen-code".equals(session.agentId()) && session.agentDefinitionDigest() == null
+                && WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
                 && externalProfileAllowedOrRefuse(workspaces, session.workspace(), session.toolProfile())
                 && sessions.findChildLineage(session.tenantId(), session.sessionId()) == null
                 && workspaces.accessOf(session.tenantId(), actorId, session.workspace().getWorkspaceId()).canCreate();

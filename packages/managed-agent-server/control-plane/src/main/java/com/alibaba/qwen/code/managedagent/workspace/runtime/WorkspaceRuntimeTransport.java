@@ -720,6 +720,14 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         }
         Context context = context(lease, session, false);
         if (external(context)) {
+            if (session.getScope().getLifecycleAuthority() != null) {
+                return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
+                    Context refreshed = context(lease, session, false);
+                    if (!isHeld(refreshed)) {
+                        ownership.claim(refreshed.binding(), refreshed.session(), refreshed.runtime(), bindings);
+                    }
+                });
+            }
             ownership.requireExternalExecution(context.binding());
             return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
                 context(lease, session, true);

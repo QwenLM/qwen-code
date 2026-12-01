@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -41,9 +40,6 @@ final class WorkspaceAttachmentAuthorizer {
             boolean actionResponse, RuntimeLifecycleAuthority authority,
             boolean legacyClose, boolean committedStop) {
         boolean external = store.externalSession(session);
-        if (external && WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !"qwen-code".equals(session.agentId())) {
-            throw unavailable();
-        }
         authorizeAttachment(session, cancellation, actionResponse, authority, legacyClose, committedStop, external);
     }
 

@@ -306,6 +306,36 @@ class WorkspaceRuntimeTransportTest {
     }
 
     @Test
+    void externalLifecycleReclaimPropagatesAuthorityAndSkipsClaimWhenAlreadyHeld() throws Exception {
+        var authority = new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("close-op", 3);
+        var verified = new java.util.concurrent.atomic.AtomicInteger();
+        var fixture = externalFixture(runtime -> {
+            verified.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var scopeWithAuthority = fixture.session().getScope().withLifecycleAuthority(authority);
+        var lifecycleSession = new RuntimeSession(fixture.session().getHarnessSessionId(),
+                fixture.session().getRuntimeSessionId(), fixture.session().getTurnKind(), scopeWithAuthority);
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+
+        fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
+
+        assertThat(verified.get()).isEqualTo(1);
+        verify(fixture.resolver(), never()).resolve(any(), any());
+        verify(fixture.ownership(), never()).requireExternalExecution(any());
+        verify(fixture.ownership(), never()).claim(any(), any(), any(), any());
+        verify(fixture.ownership(), never()).assertHeld(any(), any(), any(), any());
+
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
+        fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
+
+        assertThat(verified.get()).isEqualTo(2);
+        verify(fixture.ownership()).claim(any(),
+                org.mockito.ArgumentMatchers.argThat(record -> authority.equals(record.getSession().getScope().getLifecycleAuthority())),
+                same(fixture.runtime()), same(fixture.bindings()));
+    }
+
+    @Test
     void externalPreparePermanentlyRefusesInvalidAndNonCanonicalPaths() throws Exception {
         var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
         for (String path : java.util.List.of("../etc", "src/../lib", "src//lib", "src/./lib", ".")) {

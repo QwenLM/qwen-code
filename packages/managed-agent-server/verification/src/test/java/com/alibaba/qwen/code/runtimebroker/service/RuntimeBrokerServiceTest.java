@@ -270,6 +270,43 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void acquireRecoveryAndCachedAcquirePropagateLifecycleAuthorityToReclaimMount() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var authority = new RuntimeLifecycleAuthority("close-op", 2);
+            var repository = (RuntimeBindingRepository) Proxy.newProxyInstance(
+                    RuntimeBindingRepository.class.getClassLoader(), new Class<?>[] {RuntimeBindingRepository.class},
+                    (proxy, method, args) -> {
+                        if ("requireHarnessRecovery".equals(method.getName())) {
+                            if (authority.equals(args[args.length - 1])) {
+                                return true;
+                            }
+                            throw new RuntimeBrokerException(409, "runtime_admission_closed", "Claim required", false);
+                        }
+                        if ("requireHarnessAdmission".equals(method.getName())
+                                && authority.equals(args[args.length - 1])) {
+                            return null;
+                        }
+                        try { return method.invoke(fixture.bindingRepository, args); }
+                        catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+                    });
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    repository, fixture.sessionRepository, fixture.executionRepository, "reclaim-authority-test",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+                RuntimeSessionRecord original = join(broker.acquire("harness-a", "runtime-a", "bootstrap"));
+                fixture.transport.lastSession = null;
+
+                assertUnchanged(original, join(broker.acquireRecovery("harness-a", "runtime-a",
+                        original.getBindingId(), original.getRuntimeGeneration(), authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+
+                fixture.transport.lastSession = null;
+                assertUnchanged(original, join(broker.acquire("harness-a", "runtime-a", "bootstrap", authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+            }
+        }
+    }
+
+    @Test
     void hookRecoveryDoesNotWaitForAnOrdinaryAcquireOfTheSameRuntimeId() throws Exception {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeSessionRecord original = join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));
@@ -8479,6 +8516,8 @@ class RuntimeBrokerServiceTest {
         public CompletionStage<Void> reclaimMount(RuntimeLease lease,
                 RuntimeSession session) {
             reclaimMountCalls.incrementAndGet();
+            lastLease = lease;
+            lastSession = session;
             return CompletableFuture.completedFuture(null);
         }
 

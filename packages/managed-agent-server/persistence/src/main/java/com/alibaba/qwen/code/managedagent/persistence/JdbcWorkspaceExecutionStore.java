@@ -195,8 +195,7 @@ public class JdbcWorkspaceExecutionStore
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority) {
         if (!externalSession(session)
-                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !"qwen-code".equals(session.agentId())) {
+                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())) {
             throw unavailable();
         }
         if (authority == null && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
@@ -243,12 +242,13 @@ public class JdbcWorkspaceExecutionStore
             claim(context, session);
             return;
         }
+        boolean lifecycleRecovery = session.getSession().getScope().getLifecycleAuthority() != null;
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), true,
+                session.getSession().getHarnessSessionId(), !lifecycleRecovery,
                 (connection, owner, current) -> {
-                JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
-                return null;
-            });
+                    JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
+                    return null;
+                });
     }
 
     public boolean isHeld(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
