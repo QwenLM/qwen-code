@@ -7994,6 +7994,7 @@ class QwenAgent implements Agent {
           if (this.sessions.get(id) !== session) return true;
           enabled = readSetting(settledSettingByWorkspace);
         }
+        if (session.isDisposed()) return true;
         if (enabled === undefined) return false;
         const wasDisabled =
           !enabled &&
@@ -8017,12 +8018,14 @@ class QwenAgent implements Agent {
             });
         }
         const result = await applying;
-        restartRequired ||= result.restartRequired;
         await refreshAfter;
+        if (session.isDisposed()) return true;
+        restartRequired ||= result.restartRequired;
         if (result.changed) this.pendingGeneratedUiRefresh.add(session);
         if (!this.pendingGeneratedUiRefresh.has(session))
           return result.failed !== true;
         if (settingsRefresh) await settingsRefresh;
+        if (session.isDisposed()) return true;
         try {
           await config.getLlmClient?.()?.setTools?.();
           await session.refreshSkillsFromSettings({ reloadSettings: false });
@@ -15506,6 +15509,7 @@ class QwenAgent implements Agent {
         );
         await Promise.all(
           this.getActiveSessions().map(async (session) => {
+            if (session.isDisposed()) return;
             const sessionManager = session
               .getConfig()
               .getToolRegistry()

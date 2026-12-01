@@ -9982,6 +9982,7 @@ export class Config {
 
   private async refreshMcpServers(): Promise<void> {
     if (
+      this.shutdownRequested ||
       this.shellExecutionSandbox ||
       this.sessionExecutionEngine === 'managed'
     ) {
@@ -10014,6 +10015,7 @@ export class Config {
         // The pooled manager would otherwise reuse the startup pass, which
         // already captured the old server map outside this reconcile guard.
         if (this.mcpDiscoveryPromise) await this.mcpDiscoveryPromise;
+        if (this.shutdownRequested) return;
         this.debugLogger.debug(
           '[mcp-hot-reload] running incremental reconcile (pass 1)',
         );
@@ -10023,7 +10025,7 @@ export class Config {
         // The pool path returns an in-flight promise, so re-run after any
         // coalesced change to ensure the latest effective config is applied.
         let pass = 1;
-        while (this.mcpReconcilePending) {
+        while (this.mcpReconcilePending && !this.shutdownRequested) {
           this.mcpReconcilePending = false;
           pass += 1;
           this.debugLogger.debug(

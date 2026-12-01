@@ -4637,6 +4637,32 @@ describe('Server Config (config.ts)', () => {
       expect(passes).toHaveBeenCalledTimes(2);
     });
 
+    it('does not start an MCP reconcile when startup discovery settles after shutdown', async () => {
+      const { config, passes } = await initializedWithA();
+      const startup = deferred();
+      config['mcpDiscoveryPromise'] = startup.promise;
+      const reload = config.reinitializeMcpServers({ b: srvB });
+
+      await config.shutdown(QUIET_SHUTDOWN);
+      startup.resolve();
+      await reload;
+      expect(passes).not.toHaveBeenCalled();
+    });
+
+    it('does not drain an MCP reconcile queued before shutdown', async () => {
+      const { config, passes } = await initializedWithA();
+      const pass = deferred();
+      passes.mockImplementationOnce(() => pass.promise);
+      const reload = config.reinitializeMcpServers({ b: srvB });
+      const coalesced = config.reinitializeMcpServers({ a: srvA, b: srvB });
+      await vi.waitFor(() => expect(passes).toHaveBeenCalledOnce());
+
+      await config.shutdown(QUIET_SHUTDOWN);
+      pass.resolve();
+      await Promise.all([reload, coalesced]);
+      expect(passes).toHaveBeenCalledOnce();
+    });
+
     it('rethrows a failed reconcile and resets the in-progress guard so the next call still runs', async () => {
       const { config, passes } = await initializedWithA();
 

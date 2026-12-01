@@ -2540,6 +2540,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         beginClose: ReturnType<typeof vi.fn>;
         beginCloseIfAvailable: ReturnType<typeof vi.fn>;
         isClosing: ReturnType<typeof vi.fn>;
+        isDisposed: ReturnType<typeof vi.fn>;
         releaseAutomaticWorkAfterCwdRestore: ReturnType<typeof vi.fn>;
         waitForActiveTurnsToSettle: ReturnType<typeof vi.fn>;
         cancelMcpAppCalls: ReturnType<typeof vi.fn>;
@@ -6492,6 +6493,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           beginClose: vi.fn().mockReturnValue(vi.fn()),
           beginCloseIfAvailable: vi.fn().mockReturnValue(vi.fn()),
           isClosing: vi.fn().mockReturnValue(false),
+          isDisposed: vi.fn().mockReturnValue(false),
           releaseAutomaticWorkAfterCwdRestore: vi.fn(),
           waitForCloseGateToRelease: vi.fn().mockResolvedValue(undefined),
           waitForActiveTurnsToSettle: vi.fn().mockResolvedValue(undefined),
@@ -8213,9 +8215,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
-  it.each([false, true])(
-    'waits for tool policy before enabling Generated UI in a full reload (newer OFF: %s)',
-    async (newerOff) => {
+  it.each([
+    { newerOff: false, state: 'live', expectedCalls: [[true]] },
+    { newerOff: true, state: 'live', expectedCalls: [[false], [false]] },
+    { newerOff: false, state: 'restoring', expectedCalls: [[true]] },
+    { newerOff: false, state: 'disposed', expectedCalls: [] },
+  ])(
+    'waits for tool policy before enabling Generated UI in a full reload (newer OFF: $newerOff, session: $state)',
+    async ({ newerOff, state, expectedCalls }) => {
       const tool = 'mcp__generated-ui__generated_ui_show';
       let disabled = new Set([tool]);
       let finishImageRefresh!: () => void;
@@ -8277,6 +8284,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         await vi.waitFor(() => expect(config.setImageModel).toHaveBeenCalled());
         expect(config.applyGeneratedUiSetting).not.toHaveBeenCalled();
         expect(config.setDisabledTools).not.toHaveBeenCalled();
+        lastSessionMock!.isClosing.mockReturnValue(state !== 'live');
+        lastSessionMock!.isDisposed.mockReturnValue(state === 'disposed');
         if (newerOff) {
           vi.mocked(readSettingsSnapshot).mockReturnValueOnce(disabledSettings);
           targetedOff = agent.extMethod(
@@ -8300,8 +8309,22 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
         await targetedOff;
         expect(config.applyGeneratedUiSetting.mock.calls).toEqual(
-          newerOff ? [[false], [false]] : [[true]],
+          expectedCalls,
         );
+        if (state === 'disposed') {
+          for (const reloadedSettings of [enabledSettings, disabledSettings]) {
+            vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+              reloadedSettings,
+            );
+            await expect(
+              agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+                cwd: '/tmp',
+                generatedUiOnly: true,
+              }),
+            ).resolves.toEqual({ restartRequired: false });
+          }
+          expect(config.applyGeneratedUiSetting).not.toHaveBeenCalled();
+        }
       } finally {
         finishImageRefresh();
         await Promise.allSettled([fullReload, targetedOff]);
@@ -28292,6 +28315,67 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it.each([false, true])(
+    'registers workspace SDK MCP only for live owners (gated session disposed: %s)',
+    async (disposed) => {
+      const result = {
+        name: 'channel-loop',
+        transport: 'sdk',
+        replaced: false,
+        shadowedSettings: false,
+        toolCount: 1,
+        originatorClientId: 'daemon-channel',
+      };
+      const workspaceAdd = vi.fn().mockResolvedValue(result);
+      const gatedAdd = vi.fn().mockResolvedValue(result);
+      const healthyAdd = vi.fn().mockResolvedValue(result);
+      Object.assign(mockConfig, {
+        getToolRegistry: vi.fn().mockReturnValue({
+          getMcpClientManager: () => ({ addRuntimeMcpServer: workspaceAdd }),
+        }),
+      });
+      const gatedConfig = await setupSessionMocks('gated-mcp-session');
+      const healthyConfig = await setupSessionMocks('healthy-mcp-session');
+      Object.assign(gatedConfig, {
+        getToolRegistry: vi.fn().mockReturnValue({
+          getMcpClientManager: () => ({ addRuntimeMcpServer: gatedAdd }),
+        }),
+      });
+      Object.assign(healthyConfig, {
+        getToolRegistry: vi.fn().mockReturnValue({
+          getMcpClientManager: () => ({ addRuntimeMcpServer: healthyAdd }),
+        }),
+      });
+      vi.mocked(loadCliConfig)
+        .mockResolvedValueOnce(gatedConfig as unknown as Config)
+        .mockResolvedValueOnce(healthyConfig as unknown as Config);
+
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const gatedSession = lastSessionMock!;
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        gatedSession.isClosing.mockReturnValue(true);
+        gatedSession.isDisposed.mockReturnValue(disposed);
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd, {
+            name: 'channel-loop',
+            config: { type: 'sdk', __clientMcpOverWs: true },
+            originatorClientId: 'daemon-channel',
+          }),
+        ).resolves.toEqual(result);
+        const args = ['channel-loop', { type: 'sdk' }, 'daemon-channel'];
+        expect(workspaceAdd).toHaveBeenCalledExactlyOnceWith(...args);
+        expect(healthyAdd).toHaveBeenCalledExactlyOnceWith(...args);
+        if (disposed) expect(gatedAdd).not.toHaveBeenCalled();
+        else expect(gatedAdd).toHaveBeenCalledExactlyOnceWith(...args);
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('first ACP session fires SessionStart only from the real session initialize path', async () => {
     const innerConfig = await setupSessionMocks(
       'session-no-direct-session-start',
@@ -39032,6 +39116,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getId: vi.fn().mockReturnValue('s-reload'),
           shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           reloadReasoningSelection,
           getSessionReasoningSelection,
@@ -39122,6 +39207,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getId: vi.fn().mockReturnValue('s-plan-reload'),
           shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -39229,6 +39315,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-workflow-reload'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust: vi.fn(),
@@ -39345,6 +39432,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-workflow-stale-reload'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust: vi.fn(),
@@ -39454,6 +39542,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-workflow-swapped-settings'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust: vi.fn(),
@@ -39555,6 +39644,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-approval-swapped-settings'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -39671,6 +39761,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-runtime-mode'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -39788,6 +39879,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-reload-retry'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn(() => idle),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -39910,6 +40002,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-mode-removal'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40026,6 +40119,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-mode-invalid'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40120,6 +40214,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-invalid-roundtrip'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40216,6 +40311,7 @@ describe('sessionLanguage multi-session propagation', () => {
         getDefaultReasoningConfig: vi.fn(),
         getId: vi.fn().mockReturnValue(id),
         getConfig: vi.fn().mockReturnValue(cfg),
+        isDisposed: () => false,
         isIdle: vi.fn(() => !busySessionIds.has(id)),
         clearActiveTodoPlanRevision,
         clearTodoStopGuardTrust,
@@ -40352,6 +40448,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-mode-alias'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40438,6 +40535,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-mode-case'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40521,6 +40619,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-safe-mode'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40611,6 +40710,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getDefaultReasoningConfig: vi.fn(),
           getId: vi.fn().mockReturnValue('s-bare-mode'),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
           clearTodoStopGuardTrust,
@@ -40714,6 +40814,7 @@ describe('sessionLanguage multi-session propagation', () => {
           getId: vi.fn().mockReturnValue('s-wf-reload'),
           shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
           getConfig: vi.fn().mockReturnValue(cfg),
+          isDisposed: () => false,
           isIdle,
           sendAvailableCommandsUpdate,
           clearActiveTodoPlanRevision: vi.fn(),
