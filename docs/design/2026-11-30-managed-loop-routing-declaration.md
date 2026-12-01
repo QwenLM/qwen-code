@@ -80,6 +80,13 @@ the subset form keeps it without the false red.
 
 ## What this does not cover
 
+- **The subset still has a false red of its own — in the other direction.**
+  Measured: rewording a NON-creator constant's doc to ADD `/loop` or `cron`
+  ("Reads files. Not a cron tool provider.") makes the guard demand it be
+  declared, so the suite reddens with routing unchanged. Dropping keywords from
+  a DECLARED creator is the direction the subset fixes; adding them to a
+  non-creator is the direction it keeps. Any guard that reads prose has this
+  edge, and it is disclosed rather than claimed away.
 - **A creator whose doc lacks the keywords is still invisible.** The subset
   guard reads the Javadoc, so a new loop-bearing constant documented without
   `/loop` or `cron` is not classified and stays green. That is the residual the
@@ -96,9 +103,10 @@ the subset form keeps it without the false red.
   **four** shapes, each with a committed fixture: the declaration is gone; a
   profile is declared twice (which `Map.of` would reject at class
   initialisation); fewer entries parse than profiles are named — a hyphenated
-  or parenthesised key, for instance; and fewer key literals parse than entries
-  — an entry keyed by a profile STRING, which names no constant and so is
-  invisible to both the mention count and the Java reflection enumeration. The
+  or parenthesised key, for instance; and the key-literal count EXCEEDS the
+  parsed-entry count — an entry keyed by a profile STRING adds two literals and
+  no parsed pair, and it names no constant, so it is invisible to both the
+  mention count and the Java reflection enumeration. The
   two count checks are **not** redundant: the third catches an unreadable key
   on a named constant, the fourth catches an entry that names no constant at
   all. Both were added after adversarial passes measured the reader silently
@@ -121,9 +129,9 @@ the subset form keeps it without the false red.
 
 ## Files affected
 
-| File                                                                       | Change                                                            |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | declare `PROFILE_KEYS`; `forProfile` looks up instead of chaining |
-| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | exhaustive reflection-driven routing test                         |
-| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | read the declaration; delete the prose classifier and its witness |
-| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | this design                                                       |
+| File                                                                       | Change                                                                                         |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | declare `PROFILE_KEYS`; `forProfile` looks up instead of chaining                              |
+| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | exhaustive reflection-driven routing test                                                      |
+| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | read the declaration; the prose classifier becomes a one-way subset, its capture fixtures kept |
+| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | this design                                                                                    |

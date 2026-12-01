@@ -3,7 +3,7 @@
 - 状态：已合入 — [#17594](https://github.com/QwenLM/qwen-code/pull/17594)，squash `4612552f46`，2026-11-20T03:51:54Z（由 yiliang114 与 qqqys 批准）
 - 日期：2026-11-17
 - 合入 head 的验证：已折入十四轮评审与三轮独立验证。core 35/35、scripts 元 185/185、cli i18n 22/22、`ManagedLoopSkillTest` 19/19、core 邻近面 88 文件 / 4187 测试，且整栈重建后两条打包臂均绿——skill session `78f20402-0a2f-441d-9615-21b66959ad1a`，fire session `8d2a1796-8e93-4765-97c6-21ef29f1a4c1`、occurrenceKey `schedule:2026-11-19T19:28:00Z`（scheduled/fired/completed）。四项必需检查全部通过。下文记录承载每一条变异见证、每一次字节级还原与每一条 CI 归因。
-- 后续：[#17673](https://github.com/QwenLM/qwen-code/issues/17673)——六条开放加固项，含终结拼写 evasion 家族的「执行判定」接缝；[#17885](https://github.com/QwenLM/qwen-code/issues/17885)——windows-latest Java 车道的 argv 上限，属 main 自有、在此已归因。
+- 后续：[#17673](https://github.com/QwenLM/qwen-code/issues/17673)——此处开了六条加固项；**第 1 项（执行判定接缝）已在 #18010 关闭，第 4 项（形态无关的 Java 路由断言）已由路由声明关闭**，故余四条；[#17885](https://github.com/QwenLM/qwen-code/issues/17885)——windows-latest Java 车道的 argv 上限，属 main 自有、在此已归因。
 - 关联：[Managed loop skill 资产](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17272）、[skill E2E CI 接线](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17433、#17470）、[定时触发 E2E](2026-11-17-managed-loop-fire-e2e.zh-CN.md)（#17506）
 - English version: [2026-11-17-managed-loop-deferred-pins.md](2026-11-17-managed-loop-deferred-pins.md)
 
@@ -18,8 +18,11 @@ Java 测试对每个已声明 profile 把它绑到行为，core parity 读声明
 `key = "…";` 目标、或「删掉某个分支」见证的段落，描述的都是该轮当时的状态**，
 无论是否点名 helper；Javadoc 散文 oracle 只以单向子集（有文档即须已声明）保留，相等式已消失。
 
-**#17673 第 4 项已由该改动关闭**，故下方延后清单不再把它列为开放；第 5 项
-（Parsing 语法被抄三份）仍开放。
+**#17673 第 4 项已由该改动关闭**，第 1 项更早已在 #18010 关闭。下文凡说某项
+「仍」「留在」「跟踪于」#17673 的句子，陈述的是该轮状态而非今天：第 1、4 项已关闭，
+第 5 项（Parsing 语法被抄三份）仍开放。下文描述的文档捕获夹具**仍是已提交的**——
+它们现在住在单向子集用例里，针对 `documentedLoopProfiles` 而非已删除的
+`loopBearingProfiles`。
 
 ## 问题陈述
 
@@ -302,7 +305,7 @@ core 邻近面在本 head 整面跑而非抽样：`src/managed-runtime` 加 `src
 第 14 轮因上文归因的那条 CI 红（main #17830 的俄语覆盖缺口，已由上游 #17858 修好并在此合入）把自己的 Approve 降级为 Comment。它未发内联发现，给了四条延后项，并披露其边界既跑不了两个改动套件（没有已构建的 `packages/core/dist`）也重放不了记录里的变异见证。四条都先实测再处置：三条是本 PR 所交付内容的缺陷或覆盖缺口，在此修复；第四条实测为已被覆盖，并关闭其唯一残留。随后对第一条修复排查同族兄弟，又查出七种全盲的写入形态，同样在此修复。
 
 - **rest 解构写入逃过写入库存（rounds 7/8 遗留）。** 在按字节抽取出的扫描器上实测并带负向控制：成员写入使 file-wide 重赋值库存 0 → 1，但 `[...blockProperties] = […]`、`({ ...blockProperties } = …)` 与嵌套 `[[...blockProperties]] = […]` 都使它停在 **0**。赋值模式里的 rest 元素是写**进**既有绑定、而非声明新绑定，故属对决策输入的原地写入。`assignmentTarget` 现把 `SpreadElement`（数组 rest）与 `SpreadAssignment`（对象 rest）当模式叶子走，被执行控制用例携带两种形态。
-- **`loopBearingProfiles` 的文档捕获吞掉了夹在中间的注释。** 实测三种形态：loop Javadoc 后接 creator-less Javadoc，会把 creator-less 常量判为 loop-bearing；loop Javadoc 后接非 Javadoc 块注释，同样误判；loop Javadoc 与其声明之间隔一行注释，则把 loop-bearing 常量整个漏掉——相对被路由集合是假红。惰性 `[\s\S]*?` 的 body 能越过自身的 `*/`。现 body 改 tempered（`(?:[^*]|\*(?!\/))*`）使其不能越过自身终止符，间隙容许行注释（Java 允许文档与声明之间有行注释）。三种形态都成为已提交的合成夹具，且真实 Java 文件仍分类为恰好被路由集合（`FILES_V4`、`INTERNAL_TEAM_LEAD_V2`、`SHELL_V3`、`SHELL_V4`），独立于套件复测过。
+- **`loopBearingProfiles` 的文档捕获吞掉了夹在中间的注释。** 实测三种形态：loop Javadoc 后接 creator-less Javadoc，会把 creator-less 常量判为 loop-bearing；loop Javadoc 后接非 Javadoc 块注释，同样误判；loop Javadoc 与其声明之间隔一行注释，则把 loop-bearing 常量整个漏掉——相对被路由集合是假红。惰性 `[\s\S]*?` 的 body 能越过自身的 `*/`。现 body 改 tempered（`(?:[^*]|\*(?!\/))*`）使其不能越过自身终止符，间隙容许行注释（Java 允许文档与声明之间有行注释）。三种形态都成为已提交的合成夹具（分类器收窄后保留在单向子集用例里），且真实 Java 文件仍分类为恰好被路由集合（`FILES_V4`、`INTERNAL_TEAM_LEAD_V2`、`SHELL_V3`、`SHELL_V4`），独立于套件复测过。
 - **Managed Nd 格的 timezone 子句无钉。** `(pass the user's IANA ``timezone`` for local midnight)` 只出现在生成器的替换串与重生 sidecar 里；既有断言读 UTC 那半句并禁止 `midnight local`，故删掉该子句时全套件仍绿，却丢掉了唯一区分 UTC 午夜与用户本地午夜的模型可见文案。Nd 格测试现按 profile 断言它。
 - **bundled 源 Nd 行没有直接内容钉——实测为已被传递性覆盖。** `sub()` 是 fail-closed：源句缺失即抛 `Managed loop substitution source not found in bundled SKILL.md: …`。经真实生成器在内存中实测，把源行还原为 `every N days`、以及丢掉其日域语义，两者都抛，故 parity 构建会红。残留是**协同**改动源行与 `sub()` 的源串，两者会一致而滑过；现也直接断言源行语义，关闭该残留。
 - **对 rest 修复排查同族兄弟时自查发现：另有七种写入形态全盲。** 在按字节抽取出的扫描器上实测，`for (blockProperties of …)`、`for (blockProperties in …)`、`for (blockProperties.shouldBlock of …)`、`(blockProperties) = …` 与 `(blockProperties as any) = …` 都使 file-wide 重赋值库存停在 **0**，而 nullish 与逻辑或成员写入本已被抓。for-of / for-in 的初始化器是循环写入的赋值目标、不带任何赋值运算符；带括号或带类型转换的目标则是直接解析器不认识的包装后面的同一目标。`assignmentTarget` 现解包目标，并新增分支记录 for-of / for-in 初始化器。包装集合本身也是实测而非假设：第一版只带 `ParenthesizedExpression` 与 `AsExpression`，理由是「TypeScript 允许出现在赋值左侧的包装就这两种」——逐形态解析后发现 `blockProperties! = …`（NonNullExpression）与 `(blockProperties satisfies any) = …`（括号包 SatisfiesExpression）同样零解析错误，而 `<any>blockProperties = …` 是解析错误、不可能出现。四种全部入集合、也全部成为夹具。这是写入形态枚举的**有界**补全、不是又一次拼写追逐：AST 里赋值目标的形态集合是有限的。负向控制重要且已实测：`for (const blockProperties of [])` 声明的是新绑定、必须不被记录，实测确实如此；嵌套 `((blockProperties)) = …` 与 for-of 解构模式都被抓。控制用例携带全部七种形态，写入值用 schema 形状对象，以隔离写入库存而不同时构造内联 allow——第一次尝试用了 `{ shouldBlock: false }`，结果打红的是 allow 库存，两个维度由此分开。

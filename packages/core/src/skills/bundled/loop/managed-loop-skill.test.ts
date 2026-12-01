@@ -539,9 +539,14 @@ describe('managed loop skill parity', () => {
       ),
       'utf8',
     );
-    const undocumented = documentedLoopProfiles(profilesSource).filter(
-      (profile) => !routed.has(profile),
-    );
+    const documented = documentedLoopProfiles(profilesSource);
+    // Non-vacuity floor: a classifier that matched nothing would make the
+    // subset assertion below trivially true. A floor, NOT an equality — an
+    // equality here would redden on a docs-only reword that drops the keywords
+    // from a declared creator, which is the false red the one-way form exists
+    // to avoid. Measured both ways.
+    expect(documented.length).toBeGreaterThan(0);
+    const undocumented = documented.filter((profile) => !routed.has(profile));
     expect(undocumented).toEqual([]);
   });
 
@@ -549,32 +554,89 @@ describe('managed loop skill parity', () => {
     const declared = new Set(['SHELL_V4', 'FILES_V3']);
     const constant = (doc: string | null, name: string) =>
       `${doc === null ? '' : `/** ${doc} */\n`}public static final String ${name} = "x/1";`;
-    const source = [
-      constant('Fixed-interval /loop: plus the cron trio.', 'SHELL_V4'),
-      constant('#15076: adds todo_write, no creator.', 'FILES_V3'),
-    ].join('\n');
+    // Composed from parts, never patched with String.replace: a drifted target
+    // would silently return the untouched source and the assertion would
+    // compare the same string twice.
+    const build = (parts: string[]) => parts.join('\n');
+    const creatorDoc = 'Fixed-interval /loop: plus the cron trio.';
+    const rewordedDoc = 'Scheduled automation support.';
+    const plainDoc = '#15076: adds todo_write, no creator.';
+    const declaredCreator = constant(creatorDoc, 'SHELL_V4');
+    const declaredPlain = constant(plainDoc, 'FILES_V3');
+    const undeclaredCreator = constant(
+      'Self-paced /loop revision.',
+      'SHELL_V5',
+    );
     const undeclared = (src: string) =>
       documentedLoopProfiles(src).filter((p) => !declared.has(p));
-    expect(undeclared(source)).toEqual([]);
-    // The shape the equality oracle used to catch and the declaration alone
-    // cannot: a newly documented creator nobody declared.
+    const baseline = build([declaredCreator, declaredPlain]);
+    expect(undeclared(baseline)).toEqual([]);
+    // The shape the declaration alone cannot see: a newly documented creator
+    // nobody declared. Every fixture below carries it, so the expected result
+    // is NON-EMPTY — a classifier that matched nothing would fail these rather
+    // than turn the guard into expect([]).toEqual([]).
+    const withUndeclared = build([
+      declaredCreator,
+      declaredPlain,
+      undeclaredCreator,
+    ]);
+    expect(undeclared(withUndeclared)).toEqual(['SHELL_V5']);
+    // The direction that made the equality form untenable: rewording a
+    // DECLARED creator's doc to drop the keywords must not add a finding.
     expect(
       undeclared(
-        `${source}\n${constant('Self-paced /loop revision.', 'SHELL_V5')}`,
+        build([
+          constant(rewordedDoc, 'SHELL_V4'),
+          declaredPlain,
+          undeclaredCreator,
+        ]),
       ),
     ).toEqual(['SHELL_V5']);
-    // The direction that made the equality form untenable: a docs-only reword
-    // that drops the keywords must NOT redden a subset check.
+    // The residual direction, measured: rewording a NON-creator's doc to ADD
+    // the keywords does redden, because the guard reads prose. Disclosed in the
+    // design record rather than claimed away.
     expect(
       undeclared(
-        source.replace(
-          'Fixed-interval /loop: plus the cron trio.',
-          'Scheduled automation support.',
-        ),
+        build([
+          declaredCreator,
+          constant('Reads files. Not a cron tool provider.', 'MCP'),
+          undeclaredCreator,
+        ]),
       ),
-    ).toEqual([]);
+    ).toEqual(['MCP', 'SHELL_V5']);
     // A constant with no doc at all is not classified either way.
     expect(undeclared(constant(null, 'MCP'))).toEqual([]);
+    // The doc capture is tempered so it cannot run past its own `*/`, and the
+    // gap admits the line comments Java allows between a doc and its
+    // declaration. Each shape below is a distinct capture failure the earlier
+    // rounds measured; they are kept because the classifier is kept.
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/** Self-paced /loop revision. */',
+          '/** #15076: adds todo_write, no creator. */',
+          'public static final String MCP = "x/1";',
+        ]),
+      ),
+    ).toEqual([]);
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/** Fixed-interval /loop: plus cron. */',
+          '/* not a doc */',
+          'public static final String MCP = "x/1";',
+        ]),
+      ),
+    ).toEqual([]);
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/** Fixed-interval /loop: plus cron. */',
+          '// rollout note',
+          'public static final String SHELL_V5 = "x/1";',
+        ]),
+      ),
+    ).toEqual(['SHELL_V5']);
   });
 
   it('the declaration reader is comment-blind and fails closed, witnessed synthetically', () => {

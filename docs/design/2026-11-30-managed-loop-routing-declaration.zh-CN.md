@@ -64,6 +64,11 @@ creator 忘了进 `PROFILE_KEYS`」时判红。整个删掉分类器恰好让渡
 
 ## 不覆盖什么
 
+- **子集自身仍有一个误红——在另一个方向。** 实测：把**非** creator 常量的文档改写成
+  **加上** `/loop` 或 `cron`（「Reads files. Not a cron tool provider.」），守卫就会要求
+  它被声明，于是路由毫无变化却判红。「从已声明 creator 去掉关键词」是子集修好的方向；
+  「给非 creator 加上关键词」是它保留的方向。任何读散文的守卫都有这条边，如实披露而不
+  声称消除。
 - **文档缺关键词的 creator 仍不可见。** 子集守卫读 Javadoc，故一个新增的 loop-bearing
   常量若文档里没有 `/loop` 或 `cron`，就不会被分类，保持全绿。这是旧相等式同样存在的
   残留。而「忘了声明」那一形状——按仓库风格写了文档、却没进 `PROFILE_KEYS`——**已被
@@ -73,9 +78,9 @@ creator 忘了进 `PROFILE_KEYS`」时判红。整个删掉分类器恰好让渡
   （`Map.ofEntries(entry(...))`、静态块）仍会打断读者。该面是一个文件里的一处声明，
   不是无界的重写家族。读者对**四种**形状 fail-closed 并给出点名消息，各有已提交夹具：
   声明消失；同一 profile 声明两次（`Map.of` 在类初始化时就会拒绝）；已解析条目少于
-  被点名的 profile 数（例如带连字符或括号的 key）；以及 key 字面量少于条目数——
-  用 profile **字符串**而非键常量写的条目，它不点名任何常量，故点名计数与 Java 反射
-  穷举都看不见。两个计数检查**不冗余**：第三条抓「点名了常量但 key 读不出」，第四条
+  被点名的 profile 数（例如带连字符或括号的 key）；以及 key 字面量数**超过**已解析
+  条目数——用 profile **字符串**而非键常量写的条目会多出两个字面量却不产生已解析对，
+  且它不点名任何常量，故点名计数与 Java 反射穷举都看不见。两个计数检查**不冗余**：第三条抓「点名了常量但 key 读不出」，第四条
   抓「根本不点名常量」。两条都是对抗审计实测到读者静默返回更小映射之后补上的。
 - 不改任何 workspace 收到哪份 body。等价性是证明的、不是声称的：Java 测试穷举每个已声明
   常量，与路由链在 base 上产生的映射逐一比对。
@@ -89,9 +94,9 @@ creator 忘了进 `PROFILE_KEYS`」时判红。整个删掉分类器恰好让渡
 
 ## 涉及文件
 
-| 文件                                                                       | 改动                                     |
-| -------------------------------------------------------------------------- | ---------------------------------------- |
-| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | 声明 `PROFILE_KEYS`；`forProfile` 改查表 |
-| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | 反射驱动的穷举路由测试                   |
-| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | 读声明；散文分类器改为单向子集           |
-| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | 本设计                                   |
+| 文件                                                                       | 改动                                           |
+| -------------------------------------------------------------------------- | ---------------------------------------------- |
+| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | 声明 `PROFILE_KEYS`；`forProfile` 改查表       |
+| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | 反射驱动的穷举路由测试                         |
+| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | 读声明；散文分类器改为单向子集，其捕获夹具保留 |
+| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | 本设计                                         |
