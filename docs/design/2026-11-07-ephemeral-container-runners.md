@@ -531,6 +531,9 @@ contracts keep their screenshots, and Pin writes remain after-only. Fetch,
 comparison and copy failures emit warnings, and staging continues best-effort
 rather than discarding the available after-preview.
 
+The staging helper executes from the head checkout rather than from the older
+base checkout, so a historical base does not need to contain that helper.
+
 The base is an independent shallow checkout rather than a linked worktree that
 shares the head object store. Before the comparison, the staging step imports
 the PR head object locally, so a missing object is not misread as no production

@@ -403,7 +403,8 @@ for the repeated 90-minute cancellations and the job-level guard rationale.
 
 The base is independently shallow-cloned, so its staging step imports the PR
 head object locally before comparing the production tree; a missing head object
-is not mistaken for a production no-delta. Except for the capture recipe, its
+is not mistaken for a production no-delta. Its staging helper executes from the
+head checkout, not from the older base checkout. Except for the capture recipe, its
 meta-test and accompanying docs, every other repository input must match the
 base, including aliased runtime dependencies in other packages. A compatible
 backport copies only the corrected spec when that is the sole e2e change;

@@ -1379,6 +1379,23 @@ describe('credential-free jobs on the disposable pool', () => {
     );
     assert.ok(staging?.run, 'the base-scenario staging step must remain');
     assert.equal(staging['continue-on-error'], true);
+    assert.ok(
+      staging.run.includes(
+        '"$GITHUB_WORKSPACE/.github/scripts/stage-web-shell-visuals.sh"',
+      ),
+      'staging must execute the head helper, not a file in the older base',
+    );
+    const capture = steps.find(
+      (step) => step.name === 'Capture before (base) screenshots',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS,
+      '${{ steps.stage_visuals.outputs.baseTouchActions }}',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT,
+      '${{ steps.stage_visuals.outputs.baseCurrentLayout }}',
+    );
     const fixture =
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
     const runStaging = ({
@@ -1404,6 +1421,7 @@ describe('credential-free jobs on the disposable pool', () => {
           ...process.env,
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_CONFIG_NOSYSTEM: '1',
+          GITHUB_WORKSPACE: head,
           GITHUB_OUTPUT: outputPath,
         };
         delete env.GIT_CONFIG_PARAMETERS;
@@ -1539,6 +1557,14 @@ describe('credential-free jobs on the disposable pool', () => {
         if (runtimeDeltaPath) {
           write(runtimeDeltaPath, 'changed runtime input\n');
         }
+        const helperRelative = '.github/scripts/stage-web-shell-visuals.sh';
+        const helperSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-visuals.sh',
+        );
+        write(helperRelative, readFileSync(helperSource, 'utf8'));
         commit('head');
         const headCommit = run('git', ['rev-parse', 'HEAD'], head);
         run('git', ['branch', 'review-base', baseCommit], head);
@@ -1556,6 +1582,16 @@ describe('credential-free jobs on the disposable pool', () => {
             base,
           ],
           head,
+        );
+        assert.equal(
+          existsSync(join(head, helperRelative)),
+          true,
+          `${label}: the staged head contains the real helper`,
+        );
+        assert.equal(
+          existsSync(join(base, helperRelative)),
+          false,
+          `${label}: the independent base must not accidentally supply a stale helper`,
         );
         const hasHeadObject = () =>
           spawnSync('git', ['-C', base, 'cat-file', '-e', headCommit], {

@@ -403,6 +403,9 @@ before 捕获分别读取 staging 上报的布局与菜单能力签名。具有�
 写入仍只在 after 侧执行。fetch、比较或复制失败会输出 warning，staging 继续
 按 best-effort 运行，不会丢弃已生成的 after 预览。
 
+staging helper 从 head 检出执行，而不是从旧 base 检出执行，因此历史
+base 无需包含该 helper。
+
 base 是独立的浅检出，不与 head 共享对象库。因此比较前会在 base 本地获取
 PR head 的对象，不能把对象缺失误认为没有产品差异。回归夹具同样使用完整的
 head 仓库和从其创建的独立浅克隆 base，而不是依赖共享对象的 worktree。
