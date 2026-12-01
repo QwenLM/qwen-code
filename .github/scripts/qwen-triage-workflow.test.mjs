@@ -3353,31 +3353,77 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
     const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
     const workflowText = readFileSync(workflowPath, 'utf8');
-    const nextBudgetRow =
-      'agent budget|install \\+ build|flakiness gate|resolver/tools, checkout,|deepen history|java toolchain \\+ Maven repo|webkit deps \\+ binary|chromium deps \\+ binary|worst case';
-    const rowMinutes = (name) => {
-      const label = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const rowText = workflowText.match(
-        new RegExp(
-          `^ {4}#   ${label}[\\s\\S]*?(?=^ {4}# {3}(?:${nextBudgetRow})|(?![\\s\\S]))`,
-          'm',
-        ),
-      )?.[0];
-      assert.ok(rowText, `missing budget row: ${name}`);
-      // resolver/tools has a declared row total AND an explanatory "~5m"
-      // tail. Read only its declared total so deleting that figure cannot
-      // silently substitute the prose estimate for the next row.
-      const match =
-        name === 'resolver/tools, checkout,'
-          ? rowText.match(/# {3}pin, upload, cleanup\s+~(\d+(?:\.\d+)?)m\b/)
-          : rowText.match(/[≤~]\s*(\d+(?:\.\d+)?)m\b/);
-      assert.ok(match, `missing budget figure for row: ${name}`);
-      return Number(match[1]);
-    };
+    const budgetBlockMatch = workflowText.match(
+      /(^ {4}# {3}agent budget[\s\S]*?)\n {4}# {3}-+\n( {4}# {3}worst case[^\n]*)/m,
+    );
+    assert.ok(
+      budgetBlockMatch,
+      'verify job must document a complete budget table above the worst-case row',
+    );
+    const budgetEntries = new Map();
+    let pendingLabel = null;
+    for (const line of budgetBlockMatch[1].split('\n')) {
+      if (/^ {4}# {4,}\S/.test(line)) {
+        assert.equal(
+          pendingLabel,
+          null,
+          `budget row label "${pendingLabel}" is missing its figure before continuation line: ${line}`,
+        );
+        continue;
+      }
+      const leftMatch = line.match(/^ {4}# {3}(\S.*)$/);
+      assert.ok(
+        leftMatch,
+        `unexpected line inside verify budget table: ${line}`,
+      );
+      const content = leftMatch[1];
+      const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
+      if (!splitMatch) {
+        assert.doesNotMatch(
+          content,
+          /(?:^|\s)(?:≤\s*)?~?\d+(?:\.\d+)?m\b/,
+          `budget row must align its minute column with at least two spaces: ${line}`,
+        );
+        pendingLabel = pendingLabel ? `${pendingLabel} ${content}` : content;
+        continue;
+      }
+      const label = pendingLabel
+        ? `${pendingLabel} ${splitMatch[1]}`
+        : splitMatch[1];
+      pendingLabel = null;
+      assert.ok(
+        !budgetEntries.has(label),
+        `duplicate verify budget row: ${label}`,
+      );
+      const figureMatch = splitMatch[2].match(/^(?:≤\s*)?~?(\d+(?:\.\d+)?)m\b/);
+      assert.ok(
+        figureMatch,
+        `missing declared minute figure at start of budget column for row: ${label}`,
+      );
+      budgetEntries.set(label, Number(figureMatch[1]));
+    }
+    assert.equal(
+      pendingLabel,
+      null,
+      `unterminated budget row label at end of table: ${pendingLabel}`,
+    );
+    assert.equal(
+      budgetEntries.get('agent budget'),
+      agentMinutes,
+      'the documented agent budget row must match AGENT_BUDGET_M',
+    );
     const installMinutes = verifyJob.steps.find((s) => s.id === 'prepare')[
       'timeout-minutes'
     ];
     assert.equal(installMinutes, 30);
+    assert.ok(
+      budgetEntries.has('install + build'),
+      'budget table must include the install + build row',
+    );
+    assert.ok(
+      installMinutes >= budgetEntries.get('install + build'),
+      'prepare cap must cover the documented install + build baseline',
+    );
     const resolverInstall = verifyJob.steps.find(
       (step) => step.name === 'Install PR resolver tools',
     );
@@ -3386,17 +3432,30 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       10,
       'the PR resolver network installs must have a bounded step deadline',
     );
-    assert.equal(rowMinutes('resolver/tools, checkout,'), 26);
-    const FIXED_OVERHEAD_M =
-      installMinutes +
-      rowMinutes('flakiness gate') +
-      rowMinutes('resolver/tools, checkout,') +
-      rowMinutes('deepen history') +
-      rowMinutes('java toolchain + Maven repo') +
-      rowMinutes('webkit deps + binary') +
-      rowMinutes('chromium deps + binary');
-    const worstCase = workflowText.match(
-      /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/m,
+    for (const requiredRow of [
+      'flakiness gate',
+      'resolver/tools, checkout, pin, upload, cleanup',
+      'deepen history',
+      'java toolchain + Maven repo + sibling modules',
+      'webkit deps + binary',
+      'chromium deps + binary',
+    ]) {
+      assert.ok(
+        budgetEntries.has(requiredRow),
+        `missing required verify budget row: ${requiredRow}`,
+      );
+    }
+    assert.equal(
+      budgetEntries.get('resolver/tools, checkout, pin, upload, cleanup'),
+      26,
+    );
+    let FIXED_OVERHEAD_M = installMinutes;
+    for (const [label, minutes] of budgetEntries) {
+      if (label === 'agent budget' || label === 'install + build') continue;
+      FIXED_OVERHEAD_M += minutes;
+    }
+    const worstCase = budgetBlockMatch[2].match(
+      /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/,
     );
     assert.ok(worstCase, 'the workflow must publish a complete worst-case row');
     assert.equal(
@@ -3413,6 +3472,10 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       Number(worstCase[2]) - Number(worstCase[1]),
       Number(worstCase[3]),
       'the published headroom must be the cap minus the worst case',
+    );
+    assert.ok(
+      verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
+      `the job limit (${verifyJob['timeout-minutes']}m) must stay strictly above the published worst case (${agentMinutes + FIXED_OVERHEAD_M}m)`,
     );
   });
 });

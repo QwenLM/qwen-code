@@ -85,8 +85,10 @@ are unpacked to `/opt/verify-java/{jdk,maven}`, mode `a+rX`, owned by root.
 `/opt/verify-java/ready` is written only after both checksums and
 `java -version` / `mvn -version` succeed. `JAVA_HOME` and `PATH` are
 exported before `mvn -version`: the Maven launcher does not search the
-unpacked JDK on its own, and without that it exits before `ready` exists. `curl` uses `--max-time 300` and
-retries. Failure removes the prefix, emits a warning, and exits 0.
+unpacked JDK on its own, and without that it exits before `ready` exists. Each
+download runs `curl --retry 2 --retry-delay 2 --max-time 120` under an outer
+`timeout -k 5 300` ceiling (305s total). Failure removes the prefix, emits a
+warning, and exits 0.
 
 `/opt` is container-local and root-owned, so the `node` user cannot plant
 `ready`. The container is new per job, so `ready` cannot leak from a

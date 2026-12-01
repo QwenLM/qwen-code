@@ -77,8 +77,9 @@ GitHub 和 Actions 凭据。
 `java -version` / `mvn -version` 都成功之后才写 `/opt/verify-java/ready`。
 `mvn -version` 之前会导出 `JAVA_HOME` 和 `PATH`：Maven 启动脚本不会自己去找刚解压的
 JDK，否则它会在 `ready` 写出来之前退出。
-`curl` 使用 `--max-time 300` 并重试。失败时删掉前缀、打出 warning、以 0
-退出。
+每次下载都在外层 `timeout -k 5 300`（总计 305 秒）内运行
+`curl --retry 2 --retry-delay 2 --max-time 120` 重试。失败时删掉前缀、打出
+warning、以 0 退出。
 
 `/opt` 在容器本地且属 root，`node` 用户不能投放 `ready`。容器每个 job 都是
 新的，`ready` 不会从上一次运行漏过来。

@@ -13143,14 +13143,27 @@ describe('qwen-triage verify Java toolchain', () => {
     const GNU_TIMEOUT = '/usr/bin/timeout';
     if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
     const source = stepIn('verify', 'Install Java toolchain');
-    const production = source.match(
-      /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/,
-    )?.[0];
-    expect(production).toBeDefined();
-    let attempts = 0;
-    const server = http.createServer((_request, response) => {
-      attempts += 1;
-      if (attempts === 1) return;
+    const downloads = [
+      {
+        path: '/JDK',
+        pattern:
+          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/jdk\.tar\.gz"/,
+      },
+      {
+        path: '/Maven',
+        pattern:
+          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/maven\.tar\.gz"/,
+      },
+    ].map(({ path, pattern }) => {
+      const production = source.match(pattern)?.[1];
+      expect(production, `${path} download wrapper`).toBeDefined();
+      return { path, production };
+    });
+    const attempts = new Map(downloads.map(({ path }) => [path, 0]));
+    const server = http.createServer((request, response) => {
+      const count = (attempts.get(request.url) ?? 0) + 1;
+      attempts.set(request.url, count);
+      if (count === 1) return;
       response.end('ok\n');
     });
     await new Promise((resolve, reject) => {
@@ -13158,29 +13171,43 @@ describe('qwen-triage verify Java toolchain', () => {
       server.listen(0, '127.0.0.1', resolve);
     });
     const port = server.address().port;
-    const wrapper = `${production
-      .replace('timeout -k 5 300', 'timeout -k 1 6')
-      .replace('--retry-delay 2', '--retry-delay 1')
-      .replace('--max-time 120', '--max-time 1')} http://127.0.0.1:${port}/JDK`;
-    const args = wrapper.split(' ');
-    const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
-    let stderr = '';
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
-    const watchdog = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    const children = [];
+    const watchdogs = [];
     try {
-      const result = await new Promise((resolve, reject) => {
-        child.once('error', reject);
-        child.once('close', (code, signal) => resolve({ code, signal }));
-      });
-      expect(result.signal, stderr).toBeNull();
-      expect(result.code, stderr).toBe(0);
-      expect(attempts, stderr).toBe(2);
+      await Promise.all(
+        downloads.map(async ({ path, production }) => {
+          const wrapper = `${production
+            .replace('timeout -k 5 300', 'timeout -k 1 6')
+            .replace('--retry-delay 2', '--retry-delay 1')
+            .replace(
+              '--max-time 120',
+              '--max-time 1',
+            )} http://127.0.0.1:${port}${path}`;
+          const args = wrapper.split(' ');
+          const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+          children.push(child);
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          watchdogs.push(setTimeout(() => child.kill('SIGKILL'), 15_000));
+          const result = await new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('close', (code, signal) => resolve({ code, signal }));
+          });
+          expect(result.signal, `${path}: ${stderr}`).toBeNull();
+          expect(result.code, `${path}: ${stderr}`).toBe(0);
+          expect(attempts.get(path), `${path}: ${stderr}`).toBe(2);
+        }),
+      );
     } finally {
-      clearTimeout(watchdog);
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill('SIGKILL');
+      for (const watchdog of watchdogs) {
+        clearTimeout(watchdog);
+      }
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
       }
       await new Promise((resolve) => {
         server.close(resolve);
