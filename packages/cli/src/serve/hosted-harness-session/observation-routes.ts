@@ -24,7 +24,13 @@ import type {
   HostedSession,
 } from './session-state.js';
 
-async function eventEnvelope(
+/**
+ * How long a status read waits for a finished Turn's cleanup; a longer
+ * cleanup is still reported busy.
+ */
+const HOSTED_SETTLING_WAIT_MS = 2_000;
+
+export async function eventEnvelope(
   session: HostedSession,
   event: ManagedSessionEvent,
   streamedDeltaIds: Set<string>,
@@ -383,7 +389,10 @@ export function registerHostedObservationRoutes({
   });
 
   app.get('/session/:id/status', async (req, res) => {
-    const session = identity(req, sessions);
+    // A control-plane instance that did not load the Session reads the same
+    // committed evidence without a client id; a mismatched one is refused.
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
     if (!session) return error(res, 404, 'hosted_session_not_found');
     const promptId = req.query['promptId'];
     if (
@@ -391,8 +400,27 @@ export function registerHostedObservationRoutes({
       (typeof promptId !== 'string' || !HOSTED_UUID.test(promptId))
     )
       return error(res, 400, 'invalid_managed_runtime_recovery');
+    // A Turn whose result is written still runs its cleanup before the
+    // Session takes another prompt. The attached client that learned the
+    // Turn ended asks next, before its next prompt, so it waits that out
+    // briefly instead of reading a busy Session and backing off. An
+    // unattached read keeps its own short bound and answers at once.
+    const settling =
+      promptId === undefined && !unattached
+        ? session.active?.settling
+        : undefined;
+    if (settling) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        settling,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
     const recovery = await inspectHostedRecovery(session, promptId);
-    if (identity(req, sessions) !== session)
+    if (identity(req, sessions, unattached) !== session)
       return error(res, 404, 'hosted_session_not_found');
     res.json({
       sessionId: req.params['id'],

@@ -18,10 +18,19 @@ import {
   backgroundTurnContext,
   type BackgroundNotificationTurn,
 } from '../utils/background-turn-context.js';
-import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import {
+  createRootAgentToolOwnerResolver,
+  findDeletedLegacyAgentLaunchIds,
+  type RootAgentToolOwnerResolver,
+} from '../agents/agent-transcript.js';
+import {
+  getAgentLaunchPromptId,
+  getCurrentAgentId,
+} from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import * as jsonl from '../utils/jsonl-utils.js';
 import {
   isManagedExecutionTranscriptSync,
   readManagedExecutionEvidenceSync,
@@ -36,7 +45,8 @@ import {
   type SessionExecutionEngine,
   type SessionExecutionEnginePayload,
 } from './session-execution-engine.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   PartListUnion,
@@ -69,6 +79,19 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
+import {
+  addPromptUuidToBloom,
+  createPromptUuidBloom,
+  decodePromptUuidBloom,
+  encodePromptUuidBloom,
+  PROMPT_UUID_BLOOM_MAX_BYTES,
+  PROMPT_UUID_BLOOM_MAX_ITEMS,
+  readSessionPromptTimeSidecarAsync,
+  removeSessionPromptTimeSidecar,
+  sessionPromptTimeSidecarPath,
+  writeSessionPromptTimeSidecar,
+  type PromptUuidBloomState,
+} from './session-prompt-time-sidecar.js';
 import type {
   ChatCompressionInfo,
   ToolCallResponseInfo,
@@ -90,6 +113,7 @@ import {
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
   withSessionArchiveWriteLockSync,
+  type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
   SessionTranscriptChangedError,
@@ -111,17 +135,21 @@ import { getRecordRewindId } from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
+  getLatestSessionPromptTurn,
 } from './session-turn-state.js';
 import {
+  createAgentLaunchCallResolver,
   deleteTranscriptMessageGroups,
   getTranscriptMessageGroups,
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
+  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
   type MessageGroupsSnapshot,
+  type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
 import type {
   AgentMentionRecordPayload,
@@ -441,7 +469,7 @@ export class ManagedSessionRecordRefusedError extends Error {
   }
 }
 
-export interface ChatRecord {
+export interface ChatRecord extends TelemetryDeletionIds {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
   /** Unique identifier for this logical message */
@@ -462,6 +490,7 @@ export interface ChatRecord {
   subtype?:
     | 'chat_compression'
     | 'memory_catalog_snapshot'
+    | 'permission_context_snapshot'
     | 'slash_command'
     | 'ui_telemetry'
     | 'at_command'
@@ -998,6 +1027,9 @@ export interface UiTelemetryRecordPayload {
     | RequestLifecycleRecord
     | ToolLifecycleRecord
     | HookLifecycleRecord;
+  rootAgentToolUseId?: string;
+  rootAgentPromptId?: string;
+  rootAgentLegacyLaunchId?: string;
 }
 
 /**
@@ -1249,7 +1281,7 @@ export interface BranchCheckpointCursor {
   pendingToolCalls: readonly BranchToolCallIdentity[];
 }
 
-export interface ChatRecordingRestoreState {
+export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1319,7 +1351,20 @@ export class ChatRecordingService {
   private turnDaemonPromptIds: Array<string | undefined> = [];
   private chatsDirEnsured = false;
   private cachedConversationFile: string | undefined;
-  private legacyArchiveGeneration?: { filePath: string; value?: string };
+  private prefixUuidBloom: PromptUuidBloomState | undefined;
+  private prefixUuidBloomPath: string | undefined;
+  private prefixHash: Hash | undefined;
+  private prefixHashOffset = 0;
+  private prefixExpectedSize = 0;
+  private prefixFileIdentity: { dev: number; ino: number } | undefined;
+  private prefixExpectedMtimeMs: number | undefined;
+  private prefixBloomNeedsResize = false;
+  private rejectedSidecarSignature: string | undefined;
+  private legacyArchiveGeneration?: {
+    filePath: string;
+    value?: string;
+    readIdentity?: SessionArchiveReadIdentity;
+  };
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1342,7 +1387,8 @@ export class ChatRecordingService {
   private handoffRequested = false;
   /** Prevents asynchronous metadata writers from becoming checkpoint siblings. */
   private topologyFence: TranscriptTopologyFence | undefined;
-  private readonly deletedTelemetryPromptIds = new Set<string>();
+  private deletedTelemetryPromptIds = new Set<string>();
+  private deletedTelemetryAgentLaunchIds = new Set<string>();
   private readonly deletedTelemetryCallIds = new Set<string>();
   private readonly invalidatedHookExecutions = new Set<string>();
   private readonly pendingHookTurnParents = new Map<string, string | null>();
@@ -1462,6 +1508,10 @@ export class ChatRecordingService {
     this.config = config;
     this.writerLeaseRequired = writerLeaseRequired;
     const resumed = config.getResumedSessionData();
+    if (!restoreState && !resumed) {
+      this.prefixUuidBloom = createPromptUuidBloom(1024);
+      this.prefixUuidBloomPath = undefined;
+    }
     if (writerLeaseRequired) {
       this.lastRecordUuid =
         restoreState?.lastCompletedUuid ?? resumed?.lastCompletedUuid ?? null;
@@ -1469,7 +1519,11 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) this.captureLegacyArchiveGeneration();
+      if (restoreState || resumed) {
+        this.captureLegacyArchiveGeneration(
+          restoreState ? undefined : resumed?.archiveReadIdentity,
+        );
+      }
       if (restoreState) {
         this.restoreProjectedState(restoreState);
       } else {
@@ -1478,6 +1532,9 @@ export class ChatRecordingService {
             ? {
                 conversation: resumed.conversation ?? { messages: [] },
                 lastCompletedUuid: resumed.lastCompletedUuid,
+                deletedTelemetryPromptIds: resumed.deletedTelemetryPromptIds,
+                deletedTelemetryAgentLaunchIds:
+                  resumed.deletedTelemetryAgentLaunchIds,
               }
             : undefined,
           resumed ? this.readPersistedTitleInfo() : undefined,
@@ -1592,7 +1649,9 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration() {
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
     const filePath = path.join(
       this.config.storage.getProjectDir(),
       'chats',
@@ -1601,7 +1660,10 @@ export class ChatRecordingService {
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
       this.legacyArchiveGeneration = {
         filePath,
-        value: readSessionArchiveGeneration(filePath),
+        value: readIdentity
+          ? readIdentity.generation
+          : readSessionArchiveGeneration(filePath),
+        readIdentity,
       };
     }
     return this.legacyArchiveGeneration;
@@ -1610,13 +1672,14 @@ export class ChatRecordingService {
   private ensureConversationFile(): string {
     if (this.cachedConversationFile) return this.cachedConversationFile;
     this.ensureChatsDir();
-    const { filePath, value } = this.captureLegacyArchiveGeneration();
+    const { filePath, value, readIdentity } =
+      this.captureLegacyArchiveGeneration();
     // The async writer validates the archive epoch before writing. Only
     // creation needs the lock here; an existing file needs no mutation.
     if (!fs.existsSync(filePath)) {
       try {
         withSessionArchiveWriteLockSync(filePath, () => {
-          assertSessionArchiveGeneration(filePath, value);
+          assertSessionArchiveGeneration(filePath, value, readIdentity);
           this.createConversationFile(filePath);
         });
       } catch (error) {
@@ -1685,6 +1748,641 @@ export class ChatRecordingService {
     );
   }
 
+  private resolvePromptTimeTranscriptPath(
+    legacyConversationFile?: string,
+  ): string | undefined {
+    if (legacyConversationFile) return legacyConversationFile;
+    if (this.binding?.lease.transcriptPath) {
+      return this.binding.lease.transcriptPath;
+    }
+    if (!this.config?.storage) return undefined;
+    return path.join(this.ensureChatsDir(), `${this.getSessionId()}.jsonl`);
+  }
+
+  private promptTimeSidecarPath(
+    legacyConversationFile?: string,
+  ): string | undefined {
+    const transcriptPath = this.resolvePromptTimeTranscriptPath(
+      legacyConversationFile,
+    );
+    if (!transcriptPath) return undefined;
+    return sessionPromptTimeSidecarPath(
+      path.dirname(transcriptPath),
+      path.basename(transcriptPath, '.jsonl'),
+    );
+  }
+
+  private clearPrefixUuidBloom(): void {
+    this.prefixUuidBloom = undefined;
+    this.prefixUuidBloomPath = undefined;
+    this.prefixHash = undefined;
+    this.prefixHashOffset = 0;
+    this.prefixExpectedSize = 0;
+    this.prefixFileIdentity = undefined;
+    this.prefixExpectedMtimeMs = undefined;
+    this.prefixBloomNeedsResize = false;
+    this.rejectedSidecarSignature = undefined;
+  }
+
+  private matchesExpectedPrefixFile(stats: fs.Stats | undefined): boolean {
+    if (
+      this.prefixExpectedSize === 0 &&
+      this.prefixFileIdentity === undefined
+    ) {
+      return !stats || stats.size === 0;
+    }
+    return (
+      stats !== undefined &&
+      typeof stats.size === 'number' &&
+      this.prefixFileIdentity !== undefined &&
+      stats.size === this.prefixExpectedSize &&
+      stats.dev === this.prefixFileIdentity.dev &&
+      stats.ino === this.prefixFileIdentity.ino &&
+      stats.mtimeMs === this.prefixExpectedMtimeMs
+    );
+  }
+
+  private async catchUpPrefixStateFromSidecarAsync(
+    transcriptPath: string,
+    existing: {
+      snapshotSize: number;
+      prefixSha256: string;
+      prefixUuidBloom: { bits: string; hashes: number; count: number };
+    },
+    targetStats: fs.Stats,
+  ): Promise<
+    'caught_up' | 'bloom_ceiling' | 'verified_prefix_only' | 'unverified'
+  > {
+    const targetSize = targetStats.size;
+    const hash = await this.seedVerifiedPrefixHashAsync(
+      transcriptPath,
+      existing.snapshotSize,
+      existing.prefixSha256,
+      true,
+    );
+    if (!hash) return 'unverified';
+    const bloom = decodePromptUuidBloom(existing.prefixUuidBloom);
+    if (!bloom) return 'unverified';
+
+    const expectedTailBytes = targetSize - existing.snapshotSize;
+    if (expectedTailBytes <= 0) return 'unverified';
+
+    let tailBytes = 0;
+    let remainder = '';
+    let parseComplete = true;
+    const decoder = new StringDecoder('utf8');
+    const stream = fs.createReadStream(transcriptPath, {
+      start: existing.snapshotSize,
+      end: targetSize - 1,
+      highWaterMark: 256 * 1024,
+    });
+    const processLine = (rawLine: string): void => {
+      const trimmed = rawLine.trim();
+      if (trimmed.length === 0) return;
+      const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+        trimmed,
+        transcriptPath,
+      );
+      if (!parsed.complete) {
+        parseComplete = false;
+        return;
+      }
+      for (const value of parsed.records) {
+        if (
+          typeof value === 'object' &&
+          value !== null &&
+          typeof (value as { uuid?: unknown }).uuid === 'string' &&
+          (value as { uuid: string }).uuid.length > 0
+        ) {
+          addPromptUuidToBloom(bloom, (value as { uuid: string }).uuid);
+        }
+      }
+    };
+    try {
+      for await (const chunk of stream) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buffer.length > 0) {
+          hash.update(buffer);
+          tailBytes += buffer.length;
+          const text = remainder + decoder.write(buffer);
+          const lines = text.split('\n');
+          remainder = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            processLine(rawLine);
+            if (!parseComplete) {
+              stream.destroy();
+              break;
+            }
+          }
+          if (!parseComplete) break;
+        }
+      }
+      if (parseComplete) {
+        const flushed = remainder + decoder.end();
+        if (flushed.trim().length > 0) {
+          processLine(flushed);
+        }
+      }
+    } catch {
+      return 'verified_prefix_only';
+    } finally {
+      stream.destroy();
+    }
+    if (!parseComplete || tailBytes !== expectedTailBytes) {
+      return 'verified_prefix_only';
+    }
+
+    if (
+      bloom.count > PROMPT_UUID_BLOOM_MAX_ITEMS ||
+      (bloom.count > bloom.buffer.length &&
+        bloom.buffer.length >= PROMPT_UUID_BLOOM_MAX_BYTES)
+    ) {
+      this.clearPrefixUuidBloom();
+      return 'bloom_ceiling';
+    }
+
+    this.prefixUuidBloom = bloom;
+    this.prefixUuidBloomPath = transcriptPath;
+    this.prefixHash = hash;
+    this.prefixHashOffset = targetSize;
+    this.prefixExpectedSize = targetStats.size;
+    this.prefixFileIdentity = { dev: targetStats.dev, ino: targetStats.ino };
+    this.prefixExpectedMtimeMs = targetStats.mtimeMs;
+    this.rejectedSidecarSignature = undefined;
+    if (bloom.count > bloom.buffer.length) {
+      await this.resizePrefixUuidBloomFromFileAsync(transcriptPath, targetSize);
+      if (!this.prefixUuidBloom) {
+        this.clearPrefixUuidBloom();
+        return 'bloom_ceiling';
+      }
+    }
+    return 'caught_up';
+  }
+
+  private async seedVerifiedPrefixHashAsync(
+    transcriptPath: string,
+    prefixSize: number,
+    expectedSha256: string,
+    requireTrailingNewline = false,
+  ): Promise<Hash | undefined> {
+    if (prefixSize <= 0 || expectedSha256.length !== 64) return undefined;
+    const hash = createHash('sha256');
+    let bytesHashed = 0;
+    let lastByte = -1;
+    const stream = fs.createReadStream(transcriptPath, {
+      start: 0,
+      end: prefixSize - 1,
+      highWaterMark: 256 * 1024,
+    });
+    try {
+      for await (const chunk of stream) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buffer.length > 0) {
+          hash.update(buffer);
+          bytesHashed += buffer.length;
+          lastByte = buffer[buffer.length - 1]!;
+        }
+      }
+    } catch {
+      return undefined;
+    } finally {
+      stream.destroy();
+    }
+    if (
+      bytesHashed !== prefixSize ||
+      (requireTrailingNewline && lastByte !== 0x0a) ||
+      hash.copy().digest('hex') !== expectedSha256
+    ) {
+      return undefined;
+    }
+    return hash;
+  }
+
+  private async resizePrefixUuidBloomFromFileAsync(
+    transcriptPath: string,
+    targetSize: number,
+  ): Promise<void> {
+    this.prefixBloomNeedsResize = false;
+    if (
+      !this.prefixUuidBloom ||
+      this.prefixUuidBloomPath !== transcriptPath ||
+      targetSize <= 0
+    ) {
+      return;
+    }
+    if (this.prefixUuidBloom.buffer.length >= PROMPT_UUID_BLOOM_MAX_BYTES) {
+      this.prefixUuidBloom = undefined;
+      return;
+    }
+    const uuids = new Set<string>();
+    const stream = fs.createReadStream(transcriptPath, {
+      start: 0,
+      end: targetSize - 1,
+      highWaterMark: 64 * 1024,
+      encoding: 'utf8',
+    });
+    let remainder = '';
+    try {
+      for await (const chunk of stream) {
+        const text = remainder + String(chunk);
+        const lines = text.split('\n');
+        remainder = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (trimmed.length === 0) continue;
+          const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+            trimmed,
+            transcriptPath,
+          );
+          for (const value of parsed.records) {
+            if (
+              typeof value === 'object' &&
+              value !== null &&
+              typeof (value as { uuid?: unknown }).uuid === 'string' &&
+              (value as { uuid: string }).uuid.length > 0
+            ) {
+              uuids.add((value as { uuid: string }).uuid);
+              if (uuids.size > PROMPT_UUID_BLOOM_MAX_ITEMS) {
+                this.prefixUuidBloom = undefined;
+                return;
+              }
+            }
+          }
+        }
+      }
+      const trailing = remainder.trim();
+      if (trailing.length > 0) {
+        const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+          trailing,
+          transcriptPath,
+        );
+        for (const value of parsed.records) {
+          if (
+            typeof value === 'object' &&
+            value !== null &&
+            typeof (value as { uuid?: unknown }).uuid === 'string' &&
+            (value as { uuid: string }).uuid.length > 0
+          ) {
+            uuids.add((value as { uuid: string }).uuid);
+            if (uuids.size > PROMPT_UUID_BLOOM_MAX_ITEMS) {
+              this.prefixUuidBloom = undefined;
+              return;
+            }
+          }
+        }
+      }
+    } catch {
+      this.prefixUuidBloom = undefined;
+      return;
+    } finally {
+      stream.destroy();
+    }
+    const nextExpected = Math.max(
+      uuids.size,
+      this.prefixUuidBloom.buffer.length * 2,
+    );
+    const resized = createPromptUuidBloom(
+      Math.min(nextExpected, PROMPT_UUID_BLOOM_MAX_ITEMS),
+    );
+    if (!resized) {
+      this.prefixUuidBloom = undefined;
+      return;
+    }
+    for (const uuid of uuids) {
+      addPromptUuidToBloom(resized, uuid);
+    }
+    this.prefixUuidBloom = resized;
+  }
+
+  private preparePrefixStateBeforeWrite(
+    record: ChatRecord,
+    legacyConversationFile: string | undefined,
+  ): Promise<void> | undefined {
+    const transcriptPath = this.resolvePromptTimeTranscriptPath(
+      legacyConversationFile,
+    );
+    if (!transcriptPath) {
+      this.clearPrefixUuidBloom();
+      return undefined;
+    }
+    let stats: fs.Stats | undefined;
+    try {
+      stats = fs.existsSync(transcriptPath)
+        ? fs.statSync(transcriptPath)
+        : undefined;
+    } catch {
+      this.clearPrefixUuidBloom();
+      return undefined;
+    }
+    if (this.prefixUuidBloomPath !== undefined) {
+      if (
+        this.prefixUuidBloomPath !== transcriptPath ||
+        !this.matchesExpectedPrefixFile(stats)
+      ) {
+        this.clearPrefixUuidBloom();
+      } else if (this.prefixUuidBloom && this.prefixHash) {
+        return undefined;
+      }
+    }
+    const currentSize = stats?.size ?? 0;
+    if (currentSize === 0) {
+      if (record.parentUuid === null && this.lastPersistedRecordUuid === null) {
+        this.prefixUuidBloom = createPromptUuidBloom(1024);
+        this.prefixUuidBloomPath = transcriptPath;
+        this.prefixHash = createHash('sha256');
+        this.prefixHashOffset = 0;
+        this.prefixExpectedSize = 0;
+        this.prefixFileIdentity = stats
+          ? { dev: stats.dev, ino: stats.ino }
+          : undefined;
+        this.prefixExpectedMtimeMs = stats?.mtimeMs;
+        this.prefixBloomNeedsResize = false;
+      } else {
+        this.clearPrefixUuidBloom();
+      }
+      return undefined;
+    }
+    const sidecarPath = sessionPromptTimeSidecarPath(
+      path.dirname(transcriptPath),
+      path.basename(transcriptPath, '.jsonl'),
+    );
+    let sidecarStats: fs.Stats | undefined;
+    try {
+      sidecarStats = fs.existsSync(sidecarPath)
+        ? fs.statSync(sidecarPath)
+        : undefined;
+    } catch {
+      sidecarStats = undefined;
+    }
+    if (!stats || !sidecarStats) {
+      this.clearPrefixUuidBloom();
+      return undefined;
+    }
+    const sidecarSignature = `${sidecarPath}:${sidecarStats.dev}:${sidecarStats.ino}:${sidecarStats.size}:${sidecarStats.mtimeMs}`;
+    if (this.rejectedSidecarSignature === sidecarSignature) {
+      return undefined;
+    }
+    // Existing non-empty transcript with a persisted sidecar (e.g. resumed
+    // session or after reader self-healing): carry forward the sidecar's bloom
+    // and verified prefix hash only when it matches the exact pre-append file.
+    return this.adoptSidecarPrefixStateAsync(
+      transcriptPath,
+      sidecarPath,
+      stats,
+      sidecarSignature,
+    );
+  }
+
+  private async adoptSidecarPrefixStateAsync(
+    transcriptPath: string,
+    sidecarPath: string,
+    stats: fs.Stats,
+    sidecarSignature: string,
+  ): Promise<void> {
+    try {
+      const sidecar = await readSessionPromptTimeSidecarAsync(sidecarPath);
+      if (
+        !sidecar ||
+        sidecar.managed ||
+        !sidecar.prefixSha256 ||
+        !sidecar.prefixUuidBloom ||
+        sidecar.fileIdentity.dev !== stats.dev ||
+        sidecar.fileIdentity.ino !== stats.ino ||
+        sidecar.snapshotSize !== stats.size ||
+        sidecar.lastUpdated !== new Date(stats.mtimeMs).toISOString()
+      ) {
+        this.clearPrefixUuidBloom();
+        this.rejectedSidecarSignature = sidecarSignature;
+        return;
+      }
+      const decodedBloom = decodePromptUuidBloom(sidecar.prefixUuidBloom);
+      if (!decodedBloom) {
+        this.clearPrefixUuidBloom();
+        this.rejectedSidecarSignature = sidecarSignature;
+        return;
+      }
+      const hash = await this.seedVerifiedPrefixHashAsync(
+        transcriptPath,
+        stats.size,
+        sidecar.prefixSha256,
+      );
+      if (!hash) {
+        this.clearPrefixUuidBloom();
+        this.rejectedSidecarSignature = sidecarSignature;
+        return;
+      }
+      this.prefixUuidBloom = decodedBloom;
+      this.prefixUuidBloomPath = transcriptPath;
+      this.prefixHash = hash;
+      this.prefixHashOffset = stats.size;
+      this.prefixExpectedSize = stats.size;
+      this.prefixFileIdentity = { dev: stats.dev, ino: stats.ino };
+      this.prefixExpectedMtimeMs = stats.mtimeMs;
+      this.rejectedSidecarSignature = undefined;
+      this.prefixBloomNeedsResize =
+        decodedBloom.count >= decodedBloom.buffer.length;
+    } catch {
+      this.clearPrefixUuidBloom();
+      this.rejectedSidecarSignature = sidecarSignature;
+    }
+  }
+
+  private async advancePrefixHashToAsync(
+    transcriptPath: string,
+    targetSize: number,
+  ): Promise<string | undefined> {
+    if (
+      !this.prefixHash ||
+      this.prefixUuidBloomPath !== transcriptPath ||
+      targetSize < this.prefixHashOffset
+    ) {
+      this.clearPrefixUuidBloom();
+      return undefined;
+    }
+    if (targetSize > this.prefixHashOffset) {
+      const expectedLength = targetSize - this.prefixHashOffset;
+      let bytesHashed = 0;
+      const stream = fs.createReadStream(transcriptPath, {
+        start: this.prefixHashOffset,
+        end: targetSize - 1,
+        highWaterMark: 256 * 1024,
+      });
+      try {
+        for await (const chunk of stream) {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (buffer.length > 0) {
+            this.prefixHash.update(buffer);
+            bytesHashed += buffer.length;
+          }
+        }
+      } catch {
+        this.clearPrefixUuidBloom();
+        return undefined;
+      } finally {
+        stream.destroy();
+      }
+      if (bytesHashed !== expectedLength) {
+        this.clearPrefixUuidBloom();
+        return undefined;
+      }
+      this.prefixHashOffset = targetSize;
+    }
+    return this.prefixHash.copy().digest('hex');
+  }
+
+  private recordUuidForPrefixBloom(record: ChatRecord): void {
+    // Rewind records are append-only: every earlier physical record remains in
+    // the file and in the filter, so keep the bloom + hash across rewind and
+    // record the rewind record's own UUID as well.
+    if (!this.prefixUuidBloom || this.prefixUuidBloomPath === undefined) return;
+    let postStats: fs.Stats;
+    try {
+      postStats = fs.statSync(this.prefixUuidBloomPath);
+    } catch {
+      this.clearPrefixUuidBloom();
+      return;
+    }
+    if (
+      typeof postStats?.size !== 'number' ||
+      postStats.size <= this.prefixExpectedSize ||
+      (this.prefixFileIdentity !== undefined &&
+        (postStats.dev !== this.prefixFileIdentity.dev ||
+          postStats.ino !== this.prefixFileIdentity.ino))
+    ) {
+      this.clearPrefixUuidBloom();
+      return;
+    }
+    this.prefixExpectedSize = postStats.size;
+    this.prefixFileIdentity = { dev: postStats.dev, ino: postStats.ino };
+    this.prefixExpectedMtimeMs = postStats.mtimeMs;
+    addPromptUuidToBloom(this.prefixUuidBloom, record.uuid);
+    if (this.prefixUuidBloom.count > this.prefixUuidBloom.buffer.length) {
+      this.prefixBloomNeedsResize = true;
+    }
+  }
+
+  private async updatePromptTimeSidecar(
+    record: ChatRecord,
+    promptTime: string | undefined,
+    legacyConversationFile: string | undefined,
+    updateActiveTail: boolean,
+  ): Promise<void> {
+    try {
+      const transcriptPath = this.resolvePromptTimeTranscriptPath(
+        legacyConversationFile,
+      );
+      if (!transcriptPath) return;
+      const sidecarPath = sessionPromptTimeSidecarPath(
+        path.dirname(transcriptPath),
+        path.basename(transcriptPath, '.jsonl'),
+      );
+      if (record.subtype === 'rewind') {
+        removeSessionPromptTimeSidecar(sidecarPath);
+        return;
+      }
+      if (
+        promptTime === undefined ||
+        !updateActiveTail ||
+        this.managedSink ||
+        typeof record.cwd !== 'string' ||
+        record.cwd.length === 0
+      ) {
+        return;
+      }
+      const stats = fs.statSync(transcriptPath);
+      if (
+        this.prefixUuidBloomPath === transcriptPath &&
+        !this.matchesExpectedPrefixFile(stats)
+      ) {
+        this.clearPrefixUuidBloom();
+      }
+      if (
+        this.prefixBloomNeedsResize &&
+        this.prefixUuidBloom &&
+        this.prefixUuidBloomPath === transcriptPath
+      ) {
+        await this.resizePrefixUuidBloomFromFileAsync(
+          transcriptPath,
+          stats.size,
+        );
+      }
+      let prefixSha256 =
+        stats.size > 0 &&
+        this.prefixHash &&
+        this.prefixUuidBloomPath === transcriptPath
+          ? await this.advancePrefixHashToAsync(transcriptPath, stats.size)
+          : undefined;
+      let prefixUuidBloom =
+        prefixSha256 !== undefined &&
+        this.prefixUuidBloom &&
+        this.prefixUuidBloomPath === transcriptPath
+          ? encodePromptUuidBloom(this.prefixUuidBloom)
+          : undefined;
+      let firstRecordOwner = {
+        sessionId: record.sessionId,
+        cwd: record.cwd,
+      };
+      // Catch up from (or preserve) a verified reader-healed sidecar carrying
+      // valid prefix state when this writer does not hold prefix state (e.g. a
+      // mid-turn list read healed at S0 and assistant output grew the file
+      // before this prompt), avoiding repeated full-prefix re-hashing or
+      // clobbering tail-extension state with a prefix-less checkpoint.
+      if (prefixSha256 === undefined) {
+        const existing = await readSessionPromptTimeSidecarAsync(sidecarPath);
+        if (
+          existing &&
+          !existing.managed &&
+          existing.prefixSha256 &&
+          existing.prefixUuidBloom &&
+          stats.ino !== 0 &&
+          existing.fileIdentity.dev === stats.dev &&
+          existing.fileIdentity.ino === stats.ino &&
+          existing.firstRecordOwner.sessionId === record.sessionId &&
+          existing.snapshotSize < stats.size
+        ) {
+          const catchUp = await this.catchUpPrefixStateFromSidecarAsync(
+            transcriptPath,
+            {
+              snapshotSize: existing.snapshotSize,
+              prefixSha256: existing.prefixSha256,
+              prefixUuidBloom: existing.prefixUuidBloom,
+            },
+            stats,
+          );
+          if (
+            catchUp === 'caught_up' &&
+            this.prefixHash &&
+            this.prefixUuidBloom
+          ) {
+            prefixSha256 = this.prefixHash.copy().digest('hex');
+            prefixUuidBloom = encodePromptUuidBloom(this.prefixUuidBloom);
+            firstRecordOwner = existing.firstRecordOwner;
+          } else if (catchUp === 'verified_prefix_only') {
+            return;
+          }
+        }
+      }
+      if (
+        !writeSessionPromptTimeSidecar(sidecarPath, {
+          fileIdentity: { dev: stats.dev, ino: stats.ino },
+          snapshotSize: stats.size,
+          lastUpdated: new Date(stats.mtimeMs).toISOString(),
+          lastUserPromptAt: promptTime,
+          leafUuid: record.uuid,
+          firstRecordOwner,
+          ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+          ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
+        })
+      ) {
+        debugLogger.debug(
+          `prompt-time sidecar write skipped session=${record.sessionId} path=${sidecarPath}`,
+        );
+      }
+    } catch {
+      // Best-effort: a missing sidecar must never fail transcript recording.
+    }
+  }
+
   /**
    * Keeps the session list label independent of the transcript's head. A
    * transcript can be rebuilt without its first records (the writer recreates
@@ -1739,11 +2437,15 @@ export class ChatRecordingService {
           project(); // The active writer already owns the long-lived lease.
           return undefined;
         }
-        const generation = this.legacyArchiveGeneration?.value;
+        const generation = this.legacyArchiveGeneration;
         const published = withSessionArchiveWriteLockSync(
           legacyConversationFile,
           () => {
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
             if (!fs.existsSync(legacyConversationFile)) return false;
             project(legacyConversationFile);
             return true;
@@ -1783,10 +2485,11 @@ export class ChatRecordingService {
         this.seedTitleSidecarWhileOwned(promptDisplayText);
         return;
       }
-      const { filePath, value } = this.captureLegacyArchiveGeneration();
+      const { filePath, value, readIdentity } =
+        this.captureLegacyArchiveGeneration();
       if (!fs.existsSync(filePath)) return;
       const seed = () => {
-        assertSessionArchiveGeneration(filePath, value);
+        assertSessionArchiveGeneration(filePath, value, readIdentity);
         if (fs.existsSync(filePath)) {
           this.seedTitleSidecarWhileOwned(promptDisplayText, filePath);
         }
@@ -1847,7 +2550,7 @@ export class ChatRecordingService {
   }
 
   private restoreSessionState(
-    sessionData?: {
+    sessionData?: TelemetryDeletionIds & {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
     },
@@ -1855,6 +2558,12 @@ export class ChatRecordingService {
   ): void {
     this.lastRecordUuid = sessionData?.lastCompletedUuid ?? null;
     this.lastPersistedRecordUuid = this.lastRecordUuid;
+    this.deletedTelemetryPromptIds = new Set(
+      sessionData?.deletedTelemetryPromptIds,
+    );
+    this.deletedTelemetryAgentLaunchIds = new Set(
+      sessionData?.deletedTelemetryAgentLaunchIds,
+    );
     this.resetExternalRecordIndex();
     this.currentCustomTitle = undefined;
     this.currentTitleSource = undefined;
@@ -1871,7 +2580,12 @@ export class ChatRecordingService {
     this.userDisplayTextsForTitle.length = 0;
     this.modPromptKeysForTitle.clear();
     this.firstPromptUnknown = false;
-    if (!sessionData) return;
+    if (!sessionData) {
+      this.prefixUuidBloom = createPromptUuidBloom(1024);
+      this.prefixUuidBloomPath = undefined;
+      return;
+    }
+    this.clearPrefixUuidBloom();
     this.rebuildTurnBoundaries(sessionData.conversation.messages);
     // Tracked separately from `userDisplayTextsForTitle`: that buffer keeps
     // only the newest 20 prompts, so its head is not the session's first turn.
@@ -1960,8 +2674,13 @@ export class ChatRecordingService {
     // the first prompt (if any) predates this recorder. No record stream is
     // carried here, so the seed cannot recover it.
     this.firstPromptUnknown = true;
+    this.clearPrefixUuidBloom();
     this.lastRecordUuid = state.lastCompletedUuid;
     this.lastPersistedRecordUuid = state.lastCompletedUuid;
+    this.deletedTelemetryPromptIds = new Set(state.deletedTelemetryPromptIds);
+    this.deletedTelemetryAgentLaunchIds = new Set(
+      state.deletedTelemetryAgentLaunchIds,
+    );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.turnParentUuids = [...state.turnParentUuids];
@@ -1998,7 +2717,7 @@ export class ChatRecordingService {
 
   activate(
     lease: SessionWriterLease,
-    sessionData?: {
+    sessionData?: TelemetryDeletionIds & {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
     },
@@ -2172,7 +2891,7 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
@@ -2184,9 +2903,13 @@ export class ChatRecordingService {
         if (managedSink) {
           // The authority appends through the same lease; writing the record
           // here as well would leave a raw line in the Managed Session log.
+          this.clearPrefixUuidBloom();
           await managedSink.write(record);
         } else if (lease) {
+          const prep = this.preparePrefixStateBeforeWrite(record, undefined);
+          if (prep) await prep;
           await lease.appendJsonLine(record);
+          this.recordUuidForPrefixBloom(record);
         } else if (!this.writerLeaseRequired && legacyConversationFile) {
           const lock = await acquireSessionArchiveWriteLock(
             legacyConversationFile,
@@ -2194,7 +2917,16 @@ export class ChatRecordingService {
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
+            const prep = this.preparePrefixStateBeforeWrite(
+              record,
+              legacyConversationFile,
+            );
+            if (prep) await prep;
             if (this.cachedConversationFile !== legacyConversationFile) {
               this.createConversationFile(legacyConversationFile);
               this.cacheConversationFile(legacyConversationFile);
@@ -2205,6 +2937,19 @@ export class ChatRecordingService {
               record,
             );
             lock.assertHeld();
+            // This recorder has now joined the transcript under the archive
+            // lock. Subsequent writes only need the captured generation.
+            if (generation) generation.readIdentity = undefined;
+            this.recordUuidForPrefixBloom(record);
+            if (changesPromptTime) {
+              await this.updatePromptTimeSidecar(
+                record,
+                promptTime,
+                legacyConversationFile,
+                updateActiveTail,
+              );
+              lock.assertHeld();
+            }
             afterWrite?.(legacyConversationFile);
           } catch (error) {
             // An oversized record is a property of the record, not of the
@@ -2227,7 +2972,17 @@ export class ChatRecordingService {
         } else {
           throw new SessionWriterUnavailableError();
         }
-        if (managedSink || lease) afterWrite?.();
+        if (managedSink || lease) {
+          if (changesPromptTime) {
+            await this.updatePromptTimeSidecar(
+              record,
+              promptTime,
+              undefined,
+              updateActiveTail,
+            );
+          }
+          afterWrite?.();
+        }
         if (updateActiveTail) {
           this.lastPersistedRecordUuid = record.uuid;
         }
@@ -2614,7 +3369,7 @@ export class ChatRecordingService {
       );
     const sessionId = this.getSessionId();
     const transcriptPath = this.ensureConversationFile();
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const lease = await SessionWriterLease.acquire({
       runtimeBaseDir: this.config.storage.getRuntimeBaseDir(),
       processKind: 'acp',
@@ -2629,7 +3384,11 @@ export class ChatRecordingService {
       const lock = await acquireSessionArchiveWriteLock(transcriptPath);
       try {
         lock.assertHeld();
-        assertSessionArchiveGeneration(transcriptPath, generation);
+        assertSessionArchiveGeneration(
+          transcriptPath,
+          generation?.value,
+          generation?.readIdentity,
+        );
         await lease.assertOwnedAndUnchanged();
       } finally {
         await lock.release();
@@ -2664,7 +3423,7 @@ export class ChatRecordingService {
       const records = parseMessageGroupTranscript(text);
       return {
         snapshot: messageGroupsSnapshot(records),
-        groups: getTranscriptMessageGroups(records),
+        groups: getTranscriptMessageGroups(records, this.rootAgentToolOwners()),
       };
     });
   }
@@ -2693,14 +3452,41 @@ export class ChatRecordingService {
             'The session history changed; refresh before deleting',
           );
         }
-        const { records, result } = deleteTranscriptMessageGroups(
-          original,
-          request.groupIds,
-          {
-            ...this.createBaseRecord('system'),
-            promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
-          },
-        );
+        const { records, result, deletionAnchor } =
+          deleteTranscriptMessageGroups(
+            original,
+            request.groupIds,
+            {
+              ...this.createBaseRecord('system'),
+              promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
+            },
+            this.rootAgentToolOwners(),
+          );
+        const retained = new Set(records.map((record) => record.uuid));
+        const removedCallIds = new Set<string>();
+        for (const record of original) {
+          if (retained.has(record.uuid)) continue;
+          for (const { functionCall } of record.message?.parts ?? []) {
+            if (functionCall?.id) removedCallIds.add(functionCall.id);
+          }
+        }
+        // Bind a deleted call to the legacy sidecar generation that saw it,
+        // since another agent can use the same provider call ID.
+        if (removedCallIds.size) {
+          const resolveAgentLaunchCall =
+            createAgentLaunchCallResolver(original);
+          const legacyIds = findDeletedLegacyAgentLaunchIds(
+            this.config.storage.getProjectDir(),
+            this.getSessionId(),
+            (callId, createdAt) => {
+              if (!removedCallIds.has(callId)) return false;
+              const uuid = resolveAgentLaunchCall(callId, createdAt);
+              return uuid !== undefined && !retained.has(uuid);
+            },
+          );
+          if (legacyIds.length)
+            deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
+        }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
         await lease.replaceTranscript(
           updated,
@@ -2712,17 +3498,16 @@ export class ChatRecordingService {
         ]) {
           this.deletedTelemetryPromptIds.add(id);
         }
-        const retained = new Set(records.map((record) => record.uuid));
-        for (const record of original) {
-          if (retained.has(record.uuid)) continue;
-          for (const part of record.message?.parts ?? []) {
-            if (part.functionCall?.id)
-              this.deletedTelemetryCallIds.add(part.functionCall.id);
-          }
+        for (const id of removedCallIds) this.deletedTelemetryCallIds.add(id);
+        for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
+          this.deletedTelemetryAgentLaunchIds.add(id);
         }
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
+        this.clearPrefixUuidBloom();
+        const sidecarPath = this.promptTimeSidecarPath();
+        if (sidecarPath) removeSessionPromptTimeSidecar(sidecarPath);
         this.notifyLastUserPromptRecorded(undefined, this.getSessionId());
         this.userDisplayTextsForTitle.length = 0;
         this.modPromptKeysForTitle.clear();
@@ -2920,6 +3705,9 @@ export class ChatRecordingService {
    */
   pinSessionIdentity(sessionId: string): void {
     if (this.binding === undefined) {
+      if (this.pinnedSessionId !== sessionId) {
+        this.clearPrefixUuidBloom();
+      }
       this.pinnedSessionId = sessionId;
     }
   }
@@ -3059,6 +3847,7 @@ export class ChatRecordingService {
     }
     this.chatsDirEnsured = false;
     this.cachedConversationFile = undefined;
+    this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();
   }
 
@@ -4097,6 +4886,19 @@ export class ChatRecordingService {
     }
   }
 
+  recordPermissionContextSnapshot(snapshot: Part): void {
+    try {
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        type: 'system',
+        subtype: 'permission_context_snapshot',
+        message: { role: 'user', parts: [snapshot] },
+      });
+    } catch (error) {
+      debugLogger.error('Error saving permission context snapshot:', error);
+    }
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -4167,11 +4969,28 @@ export class ChatRecordingService {
       | HookLifecycleRecord,
   ): void {
     try {
+      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
+      const launchPromptId = subagentId
+        ? getAgentLaunchPromptId(this.getSessionId())
+        : undefined;
+      const rootOwner =
+        subagentId && !launchPromptId
+          ? this.rootAgentToolOwners()(subagentId)
+          : undefined;
+      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
+      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: { uiEvent },
+        systemPayload: {
+          uiEvent,
+          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
+          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
+          ...(rootOwner?.legacyLaunchId
+            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
+            : {}),
+        } satisfies UiTelemetryRecordPayload,
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -4208,13 +5027,33 @@ export class ChatRecordingService {
     return typeof id === 'string' && id.trim() ? id : undefined;
   }
 
+  private rootAgentToolOwners(): RootAgentToolOwnerResolver {
+    // The recorder shares its transcript with native children. Their
+    // classifier events carry a child round ID rather than a root turn ID.
+    let resolve: RootAgentToolOwnerResolver | undefined;
+    return (agentId) =>
+      (resolve ??= createRootAgentToolOwnerResolver(
+        this.config.storage.getProjectDir(),
+        this.getSessionId(),
+      ))(agentId);
+  }
+
   private isDeletedTelemetry(record: ChatRecord): boolean {
-    const { promptId, callId } = telemetryRecordIdentity(record);
-    return (
-      (promptId !== undefined &&
-        this.deletedTelemetryPromptIds.has(promptId)) ||
-      (callId !== undefined && this.deletedTelemetryCallIds.has(callId))
+    if (
+      !this.deletedTelemetryPromptIds.size &&
+      !this.deletedTelemetryAgentLaunchIds.size &&
+      !this.deletedTelemetryCallIds.size
+    )
+      return false;
+    const { promptId, callId, legacyLaunchId } = telemetryRecordIdentity(
+      record,
+      (agentId) => this.rootAgentToolOwners()(agentId),
     );
+    if (promptId !== undefined)
+      return this.deletedTelemetryPromptIds.has(promptId);
+    if (legacyLaunchId !== undefined)
+      return this.deletedTelemetryAgentLaunchIds.has(legacyLaunchId);
+    return callId !== undefined && this.deletedTelemetryCallIds.has(callId);
   }
 
   /**
@@ -4285,11 +5124,21 @@ export class ChatRecordingService {
       // post-rewind identical snapshot would be skipped and the rewound
       // session would lose all attribution state on restore.
       this.lastAttributionSnapshotJson = undefined;
+      // A rewind can leave a deletion anchor off the active branch. A later
+      // resume must still allocate new prompt IDs above the deleted turns.
+      const sessionId = this.getSessionId();
+      const deletedTurn = getLatestSessionPromptTurn(
+        this.deletedTelemetryPromptIds,
+        sessionId,
+      );
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'rewind',
         systemPayload: payload,
+        ...(deletedTurn !== undefined
+          ? { promptId: `${sessionId}########${deletedTurn}` }
+          : {}),
       };
 
       this.appendRecord(record);
@@ -4342,6 +5191,7 @@ export class ChatRecordingService {
    */
   rebuildTurnBoundaries(messages: ChatRecord[]): void {
     this.resetExternalRecordIndex();
+    this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());
     this.turnParentUuids = turns.turnParentUuids;
     this.turnPromptIds = turns.turnPromptIds;

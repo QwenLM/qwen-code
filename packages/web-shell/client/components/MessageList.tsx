@@ -23,6 +23,7 @@ import {
   useVirtualizer,
 } from '@tanstack/react-virtual';
 import type {
+  DaemonBackgroundTurn,
   DaemonContextMemoryDetail,
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
@@ -58,6 +59,7 @@ import { useI18n } from '../i18n';
 import { formatContextTokens } from '../utils/formatTokenCount';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
 import { formatTurnDuration } from '../utils/turnDuration';
+import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
 import { useAssistantFeedback } from '../hooks/useAssistantFeedback';
@@ -92,6 +94,17 @@ import {
 } from './messages/toolFormatting';
 import { McpAppSessionContext } from '../mcpAppHostContext';
 import { getMcpAppDisplay } from './messages/McpApp';
+import {
+  collectCardRevisions,
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevision,
+  type GeneratedUiRevisions,
+} from '../generated-ui/revisions';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -255,6 +268,24 @@ function getLastTurnStartMessageId(messages: Message[]): string | null {
   return null;
 }
 
+export interface BackgroundRoundGroupSummary {
+  groupId: string;
+  turnId: string;
+  roundCount: number;
+  kind?: DaemonBackgroundTurn['kind'];
+  label?: string;
+  firstStartedAt?: number;
+  lastStartedAt?: number;
+  collapsed: boolean;
+  /** Marker message ids for every round in this folded span. */
+  markerIds: readonly string[];
+  hiddenMessageIds: readonly string[];
+  hiddenToolCallIds: readonly string[];
+  /** O(1) lookup sets mirroring hiddenMessageIds / hiddenToolCallIds. */
+  hiddenMessageIdSet: ReadonlySet<string>;
+  hiddenToolCallIdSet: ReadonlySet<string>;
+}
+
 export type DisplayItem =
   | (Extract<ParallelAgentDisplayItem, { type: 'message' }> & {
       /** Metrics info for the final answer assistant message. */
@@ -265,6 +296,11 @@ export type DisplayItem =
       type: 'turn_collapse';
       key: string;
       turnCollapse: TurnCollapseHead;
+    }
+  | {
+      type: 'background_round_collapse';
+      key: string;
+      backgroundRoundCollapse: BackgroundRoundGroupSummary;
     }
   | {
       type: 'turn_outputs';
@@ -563,6 +599,7 @@ export function groupParallelAgents(sourceMessages: Message[]): DisplayItem[] {
 export function getDisplayItemVirtualKey(item: DisplayItem): string {
   if (item.type === 'parallel_agents') return `group:${item.key}`;
   if (item.type === 'turn_outputs') return `outputs:${item.key}`;
+  if (item.type === 'background_round_collapse') return `bgr:${item.key}`;
   if (item.type === 'turn_collapse') {
     const liveKey = item.turnCollapse.liveStartedAt;
     return liveKey === undefined
@@ -885,6 +922,7 @@ function isHideableStep(item: DisplayItem, isFinalAnswer: boolean): boolean {
   if (item.type === 'parallel_agents') return true;
   if (item.type === 'turn_outputs') return false;
   if (item.type === 'turn_collapse') return false;
+  if (item.type === 'background_round_collapse') return false;
   switch (item.message.role) {
     case 'tool_group':
       return !item.message.tools.some(isCompletedAskUserQuestion);
@@ -1388,11 +1426,17 @@ function isExecutionWorkStep(item: DisplayItem): boolean {
   if (item.type === 'parallel_agents') return true;
   if (item.type === 'turn_outputs') return false;
   if (item.type === 'turn_collapse') return false;
+  if (item.type === 'background_round_collapse') return false;
   return item.message.role === 'tool_group' || item.message.role === 'plan';
 }
 
 function activeExecutionKey(item: DisplayItem): string | null {
-  if (item.type === 'turn_outputs') return null;
+  if (
+    item.type === 'turn_outputs' ||
+    item.type === 'background_round_collapse'
+  ) {
+    return null;
+  }
 
   if (item.type === 'turn_collapse') {
     if (item.turnCollapse.liveStartedAt === undefined) return null;
@@ -1524,6 +1568,7 @@ function itemToolCallCount(item: DisplayItem): number {
   if (item.type === 'parallel_agents') return item.agents.length;
   if (item.type === 'turn_outputs') return 0;
   if (item.type === 'turn_collapse') return 0;
+  if (item.type === 'background_round_collapse') return 0;
   return item.message.role === 'tool_group'
     ? item.message.tools.filter(
         (tool) => !isAskUserQuestionToolName(tool.toolName),
@@ -2345,6 +2390,494 @@ export function applyTurnCollapse(
   return result;
 }
 
+export const MIN_FOLDED_BACKGROUND_ROUNDS = 3;
+const MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS = 12;
+// Only purely read-only tool kinds are trusted unconditionally by kind.
+// `execute` (which includes writers such as `image_gen` and `autofix_pr`),
+// `think` (which can include mutating helpers), and `other` (used for MCP
+// tools as well as every replayed tool in `transcript-replay.ts`) all fall
+// through to the explicit built-in name allowlist below so unknown or
+// mutating tools fail closed.
+const FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS = new Set([
+  'read',
+  'search',
+  'fetch',
+]);
+const FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES = new Set([
+  'run_shell_command',
+  'shell',
+  'bash',
+  'execute',
+  'monitor',
+  'read_file',
+  'read',
+  'read_many_files',
+  'grep_search',
+  'grep',
+  'glob',
+  'list_directory',
+  'ls',
+  'web_fetch',
+  'web_search',
+  'todo_write',
+  'task_stop',
+  'list_agents',
+  'get_goal',
+  'cron_list',
+]);
+const MUTATING_BACKGROUND_ROUND_TOOLS = new Set([
+  'edit',
+  'write_file',
+  'write',
+  'notebook_edit',
+  'replace',
+  'multi_edit',
+  'apply_patch',
+  'delete_file',
+]);
+
+function isAnyBackgroundRoundMarker(item: DisplayItem): item is Extract<
+  DisplayItem,
+  { type: 'message' }
+> & {
+  message: Extract<Message, { role: 'system' }>;
+} {
+  return (
+    item.type === 'message' &&
+    item.message.role === 'system' &&
+    item.message.source === 'background_notification_turn_started'
+  );
+}
+
+function isBackgroundRoundStartItem(item: DisplayItem): boolean {
+  return (
+    isAnyBackgroundRoundMarker(item) &&
+    !isTurnFromSession(item.message.data) &&
+    item.message.backgroundTurn?.kind !== 'peer'
+  );
+}
+
+function backgroundRoundTaskStatus(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return undefined;
+  const bgTask = (data as { backgroundTask?: unknown }).backgroundTask;
+  if (!bgTask || typeof bgTask !== 'object' || Array.isArray(bgTask)) {
+    return undefined;
+  }
+  const status = (bgTask as { status?: unknown }).status;
+  return typeof status === 'string' ? status : undefined;
+}
+
+function backgroundSystemNoticeStatus(data: unknown): string | undefined {
+  const nested = backgroundRoundTaskStatus(data);
+  if (nested) return nested;
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return undefined;
+  const status = (data as { status?: unknown }).status;
+  return typeof status === 'string' ? status : undefined;
+}
+
+function isBackgroundSystemCrossSessionOrPeer(
+  msg: Extract<Message, { role: 'system' }>,
+): boolean {
+  if (isTurnFromSession(msg.data) || msg.backgroundTurn?.kind === 'peer') {
+    return true;
+  }
+  if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
+    return false;
+  }
+  const rec = msg.data as { fromSession?: unknown; kind?: unknown };
+  if (rec.kind === 'peer') return true;
+  return (
+    typeof rec.fromSession === 'object' &&
+    rec.fromSession !== null &&
+    !Array.isArray(rec.fromSession) &&
+    typeof (rec.fromSession as { sessionId?: unknown }).sessionId === 'string'
+  );
+}
+
+function backgroundRoundLabel(
+  message: Extract<Message, { role: 'system' }>,
+): string | undefined {
+  const kind = message.backgroundTurn?.kind;
+  const turnLabel = message.backgroundTurn?.label?.trim();
+  if (turnLabel && turnLabel !== kind) return turnLabel;
+  if (
+    message.data &&
+    typeof message.data === 'object' &&
+    !Array.isArray(message.data)
+  ) {
+    const bgTask = (message.data as { backgroundTask?: unknown })
+      .backgroundTask;
+    if (bgTask && typeof bgTask === 'object' && !Array.isArray(bgTask)) {
+      const rec = bgTask as { description?: unknown; commandLabel?: unknown };
+      const desc =
+        typeof rec.description === 'string' ? rec.description.trim() : '';
+      if (desc && desc !== kind) return desc;
+      const cmd =
+        typeof rec.commandLabel === 'string' ? rec.commandLabel.trim() : '';
+      if (cmd && cmd !== kind) return cmd;
+    }
+  }
+  return undefined;
+}
+
+function isMutatingBackgroundRoundTool(tool: ACPToolCall): boolean {
+  const normalizedName = tool.toolName.toLowerCase();
+  if (MUTATING_BACKGROUND_ROUND_TOOLS.has(normalizedName)) return true;
+  if (
+    tool.kind === 'edit' ||
+    tool.kind === 'delete' ||
+    tool.kind === 'move' ||
+    tool.kind === 'switch_mode'
+  ) {
+    return true;
+  }
+  if (
+    tool.kind !== undefined &&
+    FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS.has(tool.kind)
+  ) {
+    return false;
+  }
+  return !FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES.has(normalizedName);
+}
+
+function isFoldableBackgroundRoundSegment(
+  items: readonly DisplayItem[],
+  start: number,
+  end: number,
+  pendingApprovalCallId: string | null,
+): boolean {
+  const head = items[start];
+  if (!head || head.type !== 'message' || head.message.role !== 'system') {
+    return false;
+  }
+  if (!head.message.backgroundTurn) return false;
+  if (backgroundRoundTaskStatus(head.message.data) === 'failed') return false;
+
+  let toolCount = 0;
+  for (let i = start; i < end; i++) {
+    const item = items[i]!;
+    if (item.type !== 'message' || item.turnCollapse) return false;
+    const msg = item.message;
+    switch (msg.role) {
+      case 'thinking':
+        if (msg.isStreaming) return false;
+        break;
+      case 'assistant':
+        if (msg.isStreaming || isAgentReply(item)) return false;
+        break;
+      case 'system': {
+        if (msg.variant === 'error') return false;
+        if (isBackgroundSystemCrossSessionOrPeer(msg)) return false;
+        const noticeStatus = backgroundSystemNoticeStatus(msg.data);
+        if (noticeStatus === 'failed' || noticeStatus === 'cancelled') {
+          return false;
+        }
+        if (
+          msg.source !== 'background_notification_turn_started' &&
+          msg.source !== 'background_task_completed' &&
+          msg.source !== 'hook_statistics'
+        ) {
+          return false;
+        }
+        break;
+      }
+      case 'tool_group':
+        if (msg.thoughts?.some((thought) => thought.isStreaming)) return false;
+        for (const tool of msg.tools) {
+          toolCount += 1;
+          if (toolCount > MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS) return false;
+          if (
+            pendingApprovalCallId &&
+            toolContainsCallId(tool, pendingApprovalCallId)
+          ) {
+            return false;
+          }
+          if (isActiveToolStatus(tool.status)) return false;
+          if (tool.status === 'failed') return false;
+          if (
+            isCompletedAskUserQuestion(tool) ||
+            getMcpAppDisplay(tool.rawOutput) !== undefined
+          ) {
+            return false;
+          }
+          if (isMutatingBackgroundRoundTool(tool)) return false;
+        }
+        break;
+      default:
+        return false;
+    }
+  }
+  return true;
+}
+
+export interface BackgroundRoundCollapseOptions {
+  overrides?: ReadonlyMap<string, boolean>;
+  pendingApprovalCallId?: string | null;
+  enabled?: boolean;
+}
+
+/**
+ * Collapses long runs of consecutive routine background wakeup rounds inside
+ * expanded turns into a single toggleable summary row.
+ *
+ * - Runs at the end of a turn keep the latest round visible so live progress
+ *   remains immediately readable, folding the preceding N - 1 rounds once a
+ *   run reaches {@link MIN_FOLDED_BACKGROUND_ROUNDS}.
+ * - Earlier runs followed by substantive or failed work fold all N rounds once
+ *   the run reaches {@link MIN_FOLDED_BACKGROUND_ROUNDS}.
+ */
+export function applyBackgroundRoundCollapse(
+  items: DisplayItem[],
+  options: BackgroundRoundCollapseOptions = {},
+): DisplayItem[] {
+  const {
+    overrides = new Map<string, boolean>(),
+    pendingApprovalCallId = null,
+    enabled = true,
+  } = options;
+  if (!enabled || items.length < MIN_FOLDED_BACKGROUND_ROUNDS) return items;
+
+  const sliceStarts: Array<{ start: number; turnId: string }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.type === 'message' && isTurnStartMessage(item.message)) {
+      sliceStarts.push({ start: i, turnId: item.message.id });
+    }
+  }
+  if (sliceStarts.length === 0 || sliceStarts[0]!.start > 0) {
+    sliceStarts.unshift({ start: 0, turnId: 'preamble' });
+  }
+
+  let changed = false;
+  const result: DisplayItem[] = [];
+
+  for (let s = 0; s < sliceStarts.length; s++) {
+    const { start: sliceStart, turnId } = sliceStarts[s]!;
+    const sliceEnd =
+      s + 1 < sliceStarts.length ? sliceStarts[s + 1]!.start : items.length;
+
+    const isRecapRow = (item: DisplayItem): boolean =>
+      item.type === 'message' &&
+      item.message.role === 'system' &&
+      item.message.source === 'recap';
+
+    interface BackgroundSegment {
+      start: number;
+      end: number;
+      foldable: boolean;
+    }
+    const segments: BackgroundSegment[] = [];
+    for (let i = sliceStart; i < sliceEnd; i++) {
+      if (!isBackgroundRoundStartItem(items[i]!)) continue;
+      let segEnd = i + 1;
+      while (
+        segEnd < sliceEnd &&
+        !isAnyBackgroundRoundMarker(items[segEnd]!) &&
+        !isRecapRow(items[segEnd]!) &&
+        items[segEnd]!.type !== 'turn_outputs' &&
+        items[segEnd]!.type !== 'turn_collapse'
+      ) {
+        segEnd += 1;
+      }
+      segments.push({
+        start: i,
+        end: segEnd,
+        foldable: isFoldableBackgroundRoundSegment(
+          items,
+          i,
+          segEnd,
+          pendingApprovalCallId,
+        ),
+      });
+      i = segEnd - 1;
+    }
+
+    if (segments.length < MIN_FOLDED_BACKGROUND_ROUNDS) {
+      for (let i = sliceStart; i < sliceEnd; i++) result.push(items[i]!);
+      continue;
+    }
+
+    interface FoldSpan {
+      start: number;
+      end: number;
+      segs: BackgroundSegment[];
+    }
+    const foldSpans: FoldSpan[] = [];
+    let idx = 0;
+    while (idx < segments.length) {
+      if (!segments[idx]!.foldable) {
+        idx += 1;
+        continue;
+      }
+      const run: BackgroundSegment[] = [segments[idx]!];
+      let next = idx + 1;
+      while (
+        next < segments.length &&
+        segments[next]!.foldable &&
+        segments[next]!.start === run[run.length - 1]!.end
+      ) {
+        run.push(segments[next]!);
+        next += 1;
+      }
+      if (run.length >= MIN_FOLDED_BACKGROUND_ROUNDS) {
+        const lastEnd = run[run.length - 1]!.end;
+        let trailingOnlyOutputs = true;
+        for (let k = lastEnd; k < sliceEnd; k++) {
+          const tail = items[k]!;
+          if (tail.type !== 'turn_outputs' && !isRecapRow(tail)) {
+            trailingOnlyOutputs = false;
+            break;
+          }
+        }
+        const foldedSegs = trailingOnlyOutputs ? run.slice(0, -1) : run;
+        if (foldedSegs.length >= 2) {
+          foldSpans.push({
+            start: foldedSegs[0]!.start,
+            end: foldedSegs[foldedSegs.length - 1]!.end,
+            segs: foldedSegs,
+          });
+        }
+      }
+      idx = next;
+    }
+
+    if (foldSpans.length === 0) {
+      for (let i = sliceStart; i < sliceEnd; i++) result.push(items[i]!);
+      continue;
+    }
+
+    changed = true;
+    let cursor = sliceStart;
+    for (const span of foldSpans) {
+      while (cursor < span.start) {
+        result.push(items[cursor]!);
+        cursor += 1;
+      }
+      const markerIds: string[] = [];
+      for (const seg of span.segs) {
+        const segHead = items[seg.start];
+        if (segHead?.type === 'message') {
+          markerIds.push(segHead.message.id);
+        }
+      }
+      const firstMarkerId = markerIds[0] ?? String(span.start);
+      // Key on the first marker id, and consult any member marker id in the
+      // span if `groupId` has no direct override yet, so expanding stays open
+      // whether new rounds append at the tail, the user prompt prepends above
+      // a preamble, or earlier rounds of the same run prepend via pagination.
+      const groupId = firstMarkerId;
+      const directOverride = overrides.get(groupId);
+      const collapsed =
+        directOverride !== undefined
+          ? directOverride !== true
+          : !markerIds.some((id) => overrides.get(id) === true);
+
+      let commonKind: DaemonBackgroundTurn['kind'] | undefined;
+      let kindMixed = false;
+      let lastLabel: string | undefined;
+      let firstStartedAt: number | undefined;
+      let lastStartedAt: number | undefined;
+      const hiddenMessageIds: string[] = [];
+      const hiddenToolCallIds: string[] = [];
+
+      for (const seg of span.segs) {
+        const segHead = items[seg.start];
+        if (segHead?.type === 'message' && segHead.message.role === 'system') {
+          const kind = segHead.message.backgroundTurn?.kind;
+          if (kind) {
+            if (commonKind === undefined) commonKind = kind;
+            else if (commonKind !== kind) kindMixed = true;
+          }
+          const lbl = backgroundRoundLabel(segHead.message);
+          if (lbl) lastLabel = lbl;
+          const startedAt =
+            segHead.message.backgroundTurn?.startedAt ??
+            segHead.message.timestamp;
+          if (startedAt !== undefined && Number.isFinite(startedAt)) {
+            if (firstStartedAt === undefined || startedAt < firstStartedAt) {
+              firstStartedAt = startedAt;
+            }
+            if (lastStartedAt === undefined || startedAt > lastStartedAt) {
+              lastStartedAt = startedAt;
+            }
+          }
+        }
+        for (let k = seg.start; k < seg.end; k++) {
+          const entry = items[k]!;
+          if (entry.type === 'message') {
+            hiddenMessageIds.push(entry.message.id);
+            if (entry.message.role === 'tool_group') {
+              for (const tool of entry.message.tools) {
+                hiddenToolCallIds.push(tool.callId);
+                if (tool.subTools) {
+                  for (const sub of tool.subTools) {
+                    hiddenToolCallIds.push(sub.callId);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const summary: BackgroundRoundGroupSummary = {
+        groupId,
+        turnId,
+        roundCount: span.segs.length,
+        ...(commonKind && !kindMixed ? { kind: commonKind } : {}),
+        ...(lastLabel ? { label: lastLabel } : {}),
+        ...(firstStartedAt !== undefined ? { firstStartedAt } : {}),
+        ...(lastStartedAt !== undefined ? { lastStartedAt } : {}),
+        collapsed,
+        markerIds,
+        hiddenMessageIds,
+        hiddenToolCallIds,
+        hiddenMessageIdSet: new Set(hiddenMessageIds),
+        hiddenToolCallIdSet: new Set(hiddenToolCallIds),
+      };
+      result.push({
+        type: 'background_round_collapse',
+        key: groupId,
+        backgroundRoundCollapse: summary,
+      });
+      if (!collapsed) {
+        for (let k = span.start; k < span.end; k++) {
+          result.push(items[k]!);
+        }
+      }
+      cursor = span.end;
+    }
+    while (cursor < sliceEnd) {
+      result.push(items[cursor]!);
+      cursor += 1;
+    }
+  }
+
+  return changed ? result : items;
+}
+
+function findCollapsedBackgroundRoundGroupId(
+  items: readonly DisplayItem[],
+  messageId: string,
+  callId?: string,
+): string | null {
+  for (const item of items) {
+    if (
+      item.type !== 'background_round_collapse' ||
+      !item.backgroundRoundCollapse.collapsed
+    ) {
+      continue;
+    }
+    const { groupId, hiddenMessageIdSet, hiddenToolCallIdSet } =
+      item.backgroundRoundCollapse;
+    if (callId && hiddenToolCallIdSet.has(callId)) return groupId;
+    if (messageId && hiddenMessageIdSet.has(messageId)) return groupId;
+  }
+  return null;
+}
+
 /**
  * Locate a tool by call id when available because compacting or splitting can
  * move it under a different message id. Otherwise locate the message itself.
@@ -2398,7 +2931,12 @@ function displayItemMatchesLocateTarget(
       !!callId && item.agents.some((agent) => toolContainsCallId(agent, callId))
     );
   }
-  if (item.type === 'turn_outputs') return false;
+  if (
+    item.type === 'turn_outputs' ||
+    item.type === 'background_round_collapse'
+  ) {
+    return false;
+  }
   return false;
 }
 
@@ -2416,6 +2954,9 @@ function displayItemSourceBlockIds(
           message.tools.some((tool) => toolContainsCallId(tool, agent.callId)),
         )
       );
+    }
+    if (item.type === 'background_round_collapse') {
+      return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
     }
     return (
       message.id ===
@@ -2657,8 +3198,93 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   );
 });
 
+const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
+  summary,
+  onToggle,
+}: {
+  summary: BackgroundRoundGroupSummary;
+  onToggle: (
+    groupId: string,
+    nextExpanded: boolean,
+    markerIds: readonly string[],
+  ) => void;
+}) {
+  const { t } = useI18n();
+  const countKey =
+    summary.kind === 'shell'
+      ? 'background.rounds.shell'
+      : summary.kind === 'monitor'
+        ? 'background.rounds.monitor'
+        : summary.kind === 'agent'
+          ? 'background.rounds.agent'
+          : summary.kind === 'workflow'
+            ? 'background.rounds.workflow'
+            : 'background.rounds.generic';
+  const countLabel = t(countKey, { count: summary.roundCount });
+  const durationLabel =
+    summary.firstStartedAt !== undefined &&
+    summary.lastStartedAt !== undefined &&
+    summary.lastStartedAt > summary.firstStartedAt
+      ? formatDuration(summary.lastStartedAt - summary.firstStartedAt)
+      : undefined;
+  const toggleLabel = summary.collapsed
+    ? t('background.rounds.expand')
+    : t('background.rounds.collapse');
+  const toggleExpanded = () =>
+    onToggle(summary.groupId, summary.collapsed, summary.markerIds);
+
+  return (
+    <div
+      className={turnCollapseStyles.backgroundRoundRow}
+      data-background-round-collapse={summary.groupId}
+      data-collapsed={summary.collapsed ? 'true' : 'false'}
+      role="button"
+      tabIndex={0}
+      aria-expanded={!summary.collapsed}
+      aria-label={`${toggleLabel}: ${countLabel}`}
+      title={toggleLabel}
+      onClick={toggleExpanded}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        toggleExpanded();
+      }}
+    >
+      <span className={turnCollapseStyles.collapseIcon} aria-hidden="true">
+        <span
+          className={
+            summary.collapsed
+              ? turnCollapseStyles.chevronRight
+              : turnCollapseStyles.chevronDown
+          }
+        />
+      </span>
+      <span className={turnCollapseStyles.backgroundRoundCount}>
+        {countLabel}
+      </span>
+      {summary.label && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span
+            className={turnCollapseStyles.backgroundRoundDetail}
+            title={summary.label}
+          >
+            {summary.label}
+          </span>
+        </>
+      )}
+      {durationLabel && (
+        <span className={turnCollapseStyles.backgroundRoundDuration}>
+          {durationLabel}
+        </span>
+      )}
+    </div>
+  );
+});
+
 function getChatRowClassName(item: DisplayItem): string | undefined {
   if (item.type === 'turn_collapse') return styles.turnStatusRow;
+  if (item.type === 'background_round_collapse') return styles.turnStatusRow;
   if (item.type === 'turn_outputs') return styles.turnContentRow;
   if (item.type !== 'message') return undefined;
   if (item.turnCollapse) return styles.turnAnswerRow;
@@ -2678,7 +3304,8 @@ const SESSION_TIMELINE_KIND_LABEL: Record<TurnTimelineNodeKind, string> = {
 type SessionTimelineTooltip = {
   entry: SessionTimelineEntry;
   top: number;
-  left: number;
+  left?: number;
+  right?: number;
   clamped: boolean;
   themeVars: CSSProperties;
 };
@@ -2709,7 +3336,7 @@ const SessionTimeline = memo(function SessionTimeline({
   onSelect: (turnId: string) => void;
 }) {
   const portalRoot = useWebShellPortalRoot();
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -2737,11 +3364,16 @@ const SessionTimeline = memo(function SessionTimeline({
       if (!panel) return null;
       const computedStyle = getComputedStyle(panel);
       const rect = el.getBoundingClientRect();
+      // Anchor to the 28px hovered tick, not the full-width button. The tick
+      // sits at the button's inline start: rect.left in LTR, rect.right in RTL,
+      // where the card opens toward the content from the right edge instead.
+      const anchor = isRtl
+        ? { right: window.innerWidth - (rect.right - 28 - 8) }
+        : { left: rect.left + 28 + 8 };
       return {
         entry,
         top: rect.top + rect.height / 2,
-        // Anchor to the 28px hovered tick, not the full-width button.
-        left: rect.left + 28 + 8,
+        ...anchor,
         clamped: false,
         themeVars: Object.fromEntries(
           SESSION_TIMELINE_TOOLTIP_THEME_VARS.map((name) => [
@@ -2751,7 +3383,7 @@ const SessionTimeline = memo(function SessionTimeline({
         ) as CSSProperties,
       };
     },
-    [],
+    [isRtl],
   );
 
   const findTooltipAnchor = useCallback((entry: SessionTimelineEntry) => {
@@ -2991,6 +3623,7 @@ const SessionTimeline = memo(function SessionTimeline({
                 ...tooltip.themeVars,
                 top: tooltip.top,
                 left: tooltip.left,
+                right: tooltip.right,
               }}
             >
               <span className={styles.sessionTimelineDetailsTitle}>
@@ -3056,6 +3689,51 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
         </div>
       </div>
     </>
+  );
+}
+
+function GeneratedUiRevisionsProvider({
+  messages,
+  scrollToMessage,
+  children,
+}: {
+  messages: readonly Message[];
+  scrollToMessage: (messageId: string, callId: string) => boolean;
+  children: ReactNode;
+}) {
+  const parentRevealStore = useToolRevealStore();
+  const revealStore = useMemo(
+    () => parentRevealStore ?? createToolRevealStore(),
+    [parentRevealStore],
+  );
+  // Keyed by content so streaming updates elsewhere keep the same value.
+  const revisionKey = useMemo(
+    () => JSON.stringify([...collectCardRevisions(messages)]),
+    [messages],
+  );
+  const revisions = useMemo<GeneratedUiRevisions>(
+    () => ({
+      replacedBy: new Map(
+        JSON.parse(revisionKey) as Array<[string, GeneratedUiRevision]>,
+      ),
+      locate: ({ messageId, callId }) => {
+        const scroll = () => scrollToMessage(messageId, callId);
+        revealStore.request(callId, (target) => {
+          target.focus({ preventScroll: true });
+          scroll();
+        });
+        if (!scroll()) revealStore.cancel(callId);
+      },
+    }),
+    [revisionKey, revealStore, scrollToMessage],
+  );
+
+  return (
+    <ToolRevealProvider store={revealStore}>
+      <GeneratedUiRevisionsContext.Provider value={revisions}>
+        {children}
+      </GeneratedUiRevisionsContext.Provider>
+    </ToolRevealProvider>
   );
 }
 
@@ -3899,6 +4577,9 @@ export const MessageList = memo(
     const [collapseOverrides, setCollapseOverrides] = useState<
       ReadonlyMap<string, boolean>
     >(() => new Map());
+    const [backgroundRoundOverrides, setBackgroundRoundOverrides] = useState<
+      ReadonlyMap<string, boolean>
+    >(() => new Map());
     // Turns kept expanded despite being complete. Two sources: pagination
     // split-turn detection (tail was on screen before the user prompt
     // arrived), and the anchor fallback (a turn collapsed while a history
@@ -4025,6 +4706,7 @@ export const MessageList = memo(
       initialBottomFollowPending.current = true;
       pendingPaginationTurnCompares.current.clear();
       setCollapseOverrides((prev) => (prev.size ? new Map() : prev));
+      setBackgroundRoundOverrides((prev) => (prev.size ? new Map() : prev));
       setPaginatedExpandedTurns((prev) => (prev.size ? new Set() : prev));
     }, []);
 
@@ -4097,6 +4779,7 @@ export const MessageList = memo(
       const dependencies = [
         historicalEdgeTurns,
         collapseOverrides,
+        backgroundRoundOverrides,
         isResponding,
         activeTurnStartedAt,
         terminalBackgroundShellTaskIds,
@@ -4213,9 +4896,16 @@ export const MessageList = memo(
             };
           })
         : collapsedItems;
-      const pinnedItems = pinActiveParallelAgentsToTurnEnd(
-        itemsWithMetrics,
-        automaticallyExpandedAgentKeys,
+      const pinnedItems = applyBackgroundRoundCollapse(
+        pinActiveParallelAgentsToTurnEnd(
+          itemsWithMetrics,
+          automaticallyExpandedAgentKeys,
+        ),
+        {
+          overrides: backgroundRoundOverrides,
+          pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+          enabled: collapseEnabled,
+        },
       );
       if (!hideFirstUserMessage) {
         visibleItemsCache.current = {
@@ -4246,6 +4936,7 @@ export const MessageList = memo(
       displayItems,
       streamingTailPosition,
       collapseOverrides,
+      backgroundRoundOverrides,
       isResponding,
       activeTurnStartedAt,
       terminalBackgroundShellTaskIds,
@@ -4564,6 +5255,30 @@ export const MessageList = memo(
       [scheduleFollowRecheck, setShouldFollow],
     );
 
+    const handleToggleBackgroundRoundCollapse = useCallback(
+      (
+        groupId: string,
+        nextExpanded: boolean,
+        markerIds: readonly string[] = [],
+      ) => {
+        const el = containerRef.current;
+        if (!el || el.scrollHeight > el.clientHeight + 1) {
+          followPausedByUserRef.current = true;
+          setShouldFollow(false);
+        }
+        scheduleFollowRecheck();
+        setBackgroundRoundOverrides((prev) => {
+          const next = new Map(prev);
+          for (const id of markerIds) {
+            if (id !== groupId) next.delete(id);
+          }
+          next.set(groupId, nextExpanded);
+          return next;
+        });
+      },
+      [scheduleFollowRecheck, setShouldFollow],
+    );
+
     useLayoutEffect(() => {
       if (turnLayoutPending || !turnLayoutTransitionStarted.current) return;
       turnLayoutTransitionStarted.current = false;
@@ -4663,7 +5378,12 @@ export const MessageList = memo(
         if (hasHeader && index === HEADER_INDEX) return ESTIMATE_HEADER;
         if (hasTailContent && index === tailContentIndex) return ESTIMATE_TAIL;
         const item = virtualizerItems[index - headerOffset];
-        if (item?.type === 'turn_collapse') return ESTIMATE_TURN_COLLAPSE;
+        if (
+          item?.type === 'turn_collapse' ||
+          item?.type === 'background_round_collapse'
+        ) {
+          return ESTIMATE_TURN_COLLAPSE;
+        }
         return ESTIMATE_MESSAGE;
       },
       [
@@ -4851,6 +5571,29 @@ export const MessageList = memo(
             return;
           }
         }
+        // Or the anchor row vanished because the prepended page grew a
+        // background-round run past MIN_FOLDED_BACKGROUND_ROUNDS and folded
+        // the anchor into a newly-collapsed group. Re-expand that group unless
+        // the user explicitly collapsed it so the reader's position holds.
+        if (olderHistoryAnchor.rowKey.startsWith('msg:')) {
+          const anchorMsgId = olderHistoryAnchor.rowKey.slice('msg:'.length);
+          const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+            visibleItems,
+            anchorMsgId,
+          );
+          if (
+            collapsedBgGroupId &&
+            backgroundRoundOverrides.get(collapsedBgGroupId) !== false
+          ) {
+            setBackgroundRoundOverrides((prev) => {
+              if (prev.get(collapsedBgGroupId) === true) return prev;
+              const next = new Map(prev);
+              next.set(collapsedBgGroupId, true);
+              return next;
+            });
+            return;
+          }
+        }
         if (
           olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
         ) {
@@ -4946,6 +5689,7 @@ export const MessageList = memo(
       olderHistoryAnchor,
       visibleItems,
       collapseOverrides,
+      backgroundRoundOverrides,
       paginatedExpandedTurns,
     ]);
     const virtualItems = virtualizer.getVirtualItems();
@@ -5175,8 +5919,24 @@ export const MessageList = memo(
           });
           return true;
         }
-        // Not on screen — it may be folded inside a collapsed turn. Locate it
-        // in the full list, expand that turn, and defer the scroll.
+        // Not on screen — it may sit inside a collapsed background-round group
+        // or a collapsed turn. Expand whichever container hides it and defer
+        // the scroll until the row materializes.
+        const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+          visibleItems,
+          messageId,
+          callId,
+        );
+        if (collapsedBgGroupId) {
+          pendingScrollRef.current = { messageId, callId };
+          setBackgroundRoundOverrides((prev) => {
+            if (prev.get(collapsedBgGroupId) === true) return prev;
+            const next = new Map(prev);
+            next.set(collapsedBgGroupId, true);
+            return next;
+          });
+          return true;
+        }
         const fullIndex = findDisplayItemIndex(displayItems, messageId, callId);
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
@@ -5208,7 +5968,22 @@ export const MessageList = memo(
         pending.messageId,
         pending.callId,
       );
-      if (idx < 0) return;
+      if (idx < 0) {
+        const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+          visibleItems,
+          pending.messageId,
+          pending.callId,
+        );
+        if (collapsedBgGroupId) {
+          setBackgroundRoundOverrides((prev) => {
+            if (prev.get(collapsedBgGroupId) === true) return prev;
+            const next = new Map(prev);
+            next.set(collapsedBgGroupId, true);
+            return next;
+          });
+        }
+        return;
+      }
       pendingScrollRef.current = null;
       performScrollToRow(idx + headerOffset, pending);
     }, [visibleItems, headerOffset, performScrollToRow]);
@@ -5241,7 +6016,22 @@ export const MessageList = memo(
             }
           | undefined;
         if (useVirtualScroll) {
-          const firstMessageKey = String(getItemKey(headerOffset));
+          // Pick the first `msg:` row (matching the non-virtual path below) so
+          // a leading `bgr:` / `tc:` collapse row never becomes an unresolvable
+          // anchor when older history extends that group.
+          let anchorIdx = headerOffset;
+          const currentVisibleItems = scrollToMessageState.current.visibleItems;
+          for (let i = 0; i < currentVisibleItems.length; i++) {
+            if (
+              getDisplayItemVirtualKey(currentVisibleItems[i]!).startsWith(
+                'msg:',
+              )
+            ) {
+              anchorIdx = headerOffset + i;
+              break;
+            }
+          }
+          const firstMessageKey = String(getItemKey(anchorIdx));
           let remainingFrames = OLDER_HISTORY_ANCHOR_WAIT_FRAMES;
           virtualAnchor = await new Promise<
             | {
@@ -5963,7 +6753,7 @@ export const MessageList = memo(
                 workspaceCwd={workspaceCwd}
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
-                onOpenArtifact={onOpenArtifact ?? noopTurnOutputAction}
+                onOpenArtifact={onOpenArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
@@ -5977,6 +6767,15 @@ export const MessageList = memo(
               <TurnCollapseRow
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
+              />
+            );
+          }
+
+          if (displayItem.type === 'background_round_collapse') {
+            return (
+              <BackgroundRoundCollapseRow
+                summary={displayItem.backgroundRoundCollapse}
+                onToggle={handleToggleBackgroundRoundCollapse}
               />
             );
           }
@@ -6221,6 +7020,7 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
+        handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
         onOpenScheduledTask,
@@ -6299,7 +7099,9 @@ export const MessageList = memo(
             ? item.message.id
             : item.type === 'turn_collapse'
               ? item.turnCollapse.turnId
-              : item.turnId;
+              : item.type === 'background_round_collapse'
+                ? item.backgroundRoundCollapse.turnId
+                : item.turnId;
         return (
           deletion.groupByMessage.get(messageId) ??
           deletion.groupByMessage.get(
@@ -6323,7 +7125,11 @@ export const MessageList = memo(
       }
       let turnId = 'unowned';
       for (const item of visibleItems) {
-        if (item.type === 'turn_collapse' || item.type === 'turn_outputs')
+        if (
+          item.type === 'turn_collapse' ||
+          item.type === 'background_round_collapse' ||
+          item.type === 'turn_outputs'
+        )
           continue;
         const group = groupOf(item);
         if (item.type === 'message' && isTurnStartMessage(item.message)) {
@@ -6359,7 +7165,7 @@ export const MessageList = memo(
       );
     };
 
-    return (
+    const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
         <div className={styles.listFrame}>
           <SessionTimeline
@@ -6476,6 +7282,18 @@ export const MessageList = memo(
           </div>
         </div>
       </McpAppSessionContext.Provider>
+    );
+
+    return import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode !== 'document' ? (
+      <GeneratedUiRevisionsProvider
+        messages={messages}
+        scrollToMessage={scrollToMessage}
+      >
+        {list}
+      </GeneratedUiRevisionsProvider>
+    ) : (
+      list
     );
   }),
 );

@@ -87,7 +87,10 @@ function getFileLock(filePath: string): Mutex {
  *
  * Exported for unit tests; not part of the module's stable surface.
  */
-function recoverObjectsFromLine<T = unknown>(line: string): ParsedJsonlLine<T> {
+function recoverObjectsFromLine<T = unknown>(
+  line: string,
+  onRecordLocation?: (start: number, end: number) => void,
+): ParsedJsonlLine<T> {
   const out: T[] = [];
   let depth = 0;
   let inString = false;
@@ -119,6 +122,7 @@ function recoverObjectsFromLine<T = unknown>(line: string): ParsedJsonlLine<T> {
         const fragment = line.slice(start, i + 1);
         try {
           out.push(JSON.parse(fragment) as T);
+          onRecordLocation?.(start, i + 1);
         } catch {
           complete = false;
           // Skip un-parseable fragment; caller may still recover others.
@@ -157,10 +161,13 @@ export function _recoverObjectsFromLine<T = unknown>(line: string): T[] {
  * filtered out: JSONL records in this codebase are always objects, and
  * forwarding scalars or arrays would trip property accesses in callers
  * (`record.type`, `record.uuid`).
+ * The optional callback receives each recovered object's half-open UTF-16
+ * range in the input line, in the same order as the returned records.
  */
 export function parseLineTolerantWithIntegrity<T>(
   line: string,
   filePath: string,
+  onRecordLocation?: (start: number, end: number) => void,
 ): ParsedJsonlLine<T> {
   try {
     const parsed = JSON.parse(line);
@@ -169,12 +176,13 @@ export function parseLineTolerantWithIntegrity<T>(
       typeof parsed === 'object' &&
       !Array.isArray(parsed)
     ) {
+      onRecordLocation?.(0, line.length);
       return { records: [parsed as T], complete: true };
     }
     debugLogger.warn(`Skipping non-object JSONL value in ${filePath}`);
     return { records: [], complete: false };
   } catch {
-    const recovered = recoverObjectsFromLine<T>(line);
+    const recovered = recoverObjectsFromLine<T>(line, onRecordLocation);
     if (recovered.records.length === 0) {
       debugLogger.warn(`Failed to parse line in ${filePath}`);
     } else {

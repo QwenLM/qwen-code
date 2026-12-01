@@ -133,6 +133,37 @@ public class JdbcWorkspaceLifecycleStore
         return requireIdleJournal(jdbc, json, tenant, session, allowCleanup, v2, null);
     }
 
+    /**
+     * Idle-journal check for Workspace retirement: a managed head that a session
+     * deletion already fully reclaimed is idle evidence on its own.
+     *
+     * <p>{@code state = 'DELETED'} with
+     * {@code compacted_through_revision >= journal_revision} proves that no journal
+     * revision can be pending — compaction deleted every row it covers and the head
+     * records how far it reached. That is the steady state after a Workspace member
+     * is deleted, and it is the same predicate {@link ManagedRuntimeRetentionGuard}
+     * uses to call a head reclaimed; the lifecycle close path cannot use it because
+     * it also has to settle the close journal it is producing. Every head still
+     * short of that point falls through to the lifecycle check, so a genuinely
+     * unsettled journal keeps raising the documented refusal.
+     */
+    public static void requireIdleJournalForRetirement(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session) {
+        var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, state, compacted_through_revision, journal_revision"
+                + " FROM ma_session_head"
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
+                tenant, session);
+        if (!heads.isEmpty()) {
+            var head = heads.getFirst();
+            if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
+                    && "DELETED".equals(head.get("state"))
+                    && ((Number) head.get("compacted_through_revision")).longValue()
+                            >= ((Number) head.get("journal_revision")).longValue()) {
+                return;
+            }
+        }
+        requireIdleJournal(jdbc, json, tenant, session);
+    }
+
     public static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session, boolean allowCleanup, boolean v2, JdbcJournalPacks packs) {
         var heads = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, session_id, compacted_through_revision, journal_revision"
                 + " FROM ma_session_head"
@@ -183,6 +214,7 @@ public class JdbcWorkspaceLifecycleStore
         var cleanup = new HashMap<String, String>();
         var settled = new HashSet<String>();
         var accepted = new HashSet<String>();
+        var queuedAutomations = new HashSet<String>();
         jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
                 + " ORDER BY journal_revision" + (locking ? " FOR UPDATE" : ""), row -> {
                 long revision = row.getLong("journal_revision");
@@ -207,6 +239,8 @@ public class JdbcWorkspaceLifecycleStore
                             String source = event.path("payload").path("source").asText();
                             if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop").contains(source)) {
                                 pending.add(turn);
+                            } else if ("automation".equals(source)) {
+                                queuedAutomations.add(turn);
                             }
                         } else if (v2 && "activation.changed".equals(event.path("kind").asText())
                                 && "turn".equals(event.path("payload").path("subject").path("type").asText())) {
@@ -214,7 +248,21 @@ public class JdbcWorkspaceLifecycleStore
                             if (!settled.contains(active)) {
                                 pending.add(active);
                             }
+                        } else if (!queuedAutomations.isEmpty() && "model.attempt".equals(event.path("kind").asText())
+                                && "started".equals(event.path("payload").path("state").asText())
+                                && "managed-hosted-model-route".equals(event.path("payload").path("routeRef").path("kind").asText())) {
+                            // Resident automation turns share the Session activation. Their main
+                            // attempt is committed under the journal fence before calling the model.
+                            String attempt = event.path("payload").path("attemptId").asText();
+                            int suffix = attempt.lastIndexOf(":main:");
+                            if (suffix > 0) {
+                                String active = attempt.substring(0, suffix);
+                                if (queuedAutomations.remove(active)) {
+                                    pending.add(active);
+                                }
+                            }
                         } else if ("turn.settled".equals(event.path("kind").asText())) {
+                            queuedAutomations.remove(turn);
                             pending.remove(turn);
                             settled.add(turn);
                         }

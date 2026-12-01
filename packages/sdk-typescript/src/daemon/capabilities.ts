@@ -173,6 +173,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_agents: { since: 'v1' },
   session_agent_trace: { since: 'v1' },
   scheduled_task_session_reuse: { since: 'v1' },
+  // Item mutations honor expectedSessionId and reject ambiguous ids rather
+  // than acting on an arbitrary matching legacy task.
+  scheduled_task_owner_selection: { since: 'v1' },
   // Scheduled tasks accept a `gate`: a command run at each fire outside the
   // model, so a quiet watch costs no turn. Clients that send `gate` to an
   // older daemon would have it silently dropped on POST.
@@ -289,6 +292,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // request and swallow a 404 from a daemon too old to have it.
   web_shell_brand: { since: 'v1' },
   workspace_settings: { since: 'v1' },
+  workspace_model_preferences: { since: 'v1' },
   // `GET /workspace/permissions` is always available when this tag is
   // advertised. `POST /workspace/permissions` updates the active ACP
   // child and returns `permission_session_required` when no live ACP
@@ -336,6 +340,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
+  // one pull request reference (open, merged, or closed) via `gh pr view` in
+  // the workspace or session worktree repository (read-only), enabling Web
+  // Shell's `/pr` command to bind immediately without queueing behind a turn.
+  workspace_github_pr_resolve: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -378,6 +387,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_git_worktrees: { since: 'v1' },
   // Read-only, bounded Git ignore classification for per-turn file summaries.
   workspace_git_check_ignore: { since: 'v1' },
+  // Workspace-scoped composer prompt and shell input history (`GET`/`POST`
+  // `/workspace/input-history` and `/workspaces/:workspace/input-history`),
+  // auto-recorded from admitted prompts, mid-turn messages, and shell runs so
+  // desktop and mobile Web Shell sessions share history per workspace.
+  workspace_input_history: { since: 'v1' },
   // `POST /workspace/mcp/:server/restart` performs
   // a single-server MCP restart (disconnect + reconnect + rediscover)
   // through the ACP child's `McpClientManager`. Pre-checks the live
@@ -626,12 +640,18 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // restore surface reports the superseded / interrupted / missing-marker
   // classifications as typed 409s.
   session_worktree_reset_v1: { since: 'v1' },
+  // Restore an owned retained-chat worktree snapshot with workspace and
+  // owner validation before the ordinary session load/attestation phase.
+  session_worktree_restore_v1: { since: 'v1' },
   // "Create branch here": `POST /session/:id/worktree-branch` turns a
   // detached managed worktree into a named branch at its current HEAD.
   session_worktree_branch_v1: { since: 'v1' },
   // "Hand off": `POST /session/:id/worktree-handoff` moves the same session
   // between its managed worktree and the local checkout, carrying the work.
   session_worktree_handoff_v1: { since: 'v1' },
+  // `POST /session/:id/move` moves an idle session's storage into another
+  // registered workspace, which then lists, loads and runs it.
+  session_move_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

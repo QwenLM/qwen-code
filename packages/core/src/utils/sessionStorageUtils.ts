@@ -986,7 +986,7 @@ export function readManagedExecutionEvidenceSync(
   if (!before.isFile() || before.isSymbolicLink()) return undefined;
   let fd: number | undefined;
   try {
-    fd = openSyncNoFollow(filePath, fs.constants?.O_NONBLOCK ?? 0);
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
     const stats = fs.fstatSync(fd);
     if (
       !stats.isFile() ||
