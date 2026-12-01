@@ -746,6 +746,13 @@ public class HarnessPlacementStoreTest {
                 + " (?, 'reserved', 'qwen-code', ?, ?, 1, 1), (?, 'older', 'qwen-code', ?, NULL, 1, 1),"
                 + " (?, 'lapsed', 'qwen-code', ?, ?, 1, 1)",
                 TENANT, now - 60_000, now + 60_000, TENANT, now - 5_000, TENANT, now - 1_000, now - 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, session_kind, deleted_at,"
+                + " retired_at, harness_claim_requested_at, gmt_create, gmt_modified) VALUES"
+                + " (?, 'closed', 'qwen-code', 'CLOSED', 'PUBLIC', NULL, NULL, ?, 1, 1),"
+                + " (?, 'deleted', 'qwen-code', 'ACTIVE', 'PUBLIC', 1, NULL, ?, 1, 1),"
+                + " (?, 'retired', 'qwen-code', 'ACTIVE', 'PUBLIC', NULL, 1, ?, 1, 1),"
+                + " (?, 'unbound-control', NULL, 'ACTIVE', 'CONTROL', NULL, NULL, ?, 1, 1)",
+                TENANT, now - 60_000, TENANT, now - 60_000, TENANT, now - 60_000, TENANT, now - 60_000);
         var backlog = placements.demandBacklog();
         assertThat(backlog.count()).isEqualTo(2);
         assertThat(backlog.oldestAgeMillis()).isBetween(5_000L, 55_000L);

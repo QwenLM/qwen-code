@@ -34,7 +34,7 @@ public interface HarnessPlacementStore {
     public record DemandMark(long count, long latest) {
     }
 
-    /** The same demand with the age of its oldest entry in database time, 0 when there is none. */
+    /** Claimable active Sessions with unreserved demand and the age of the oldest in database time, 0 when none. */
     public record DemandBacklog(long count, long oldestAgeMillis) {
     }
 

@@ -49,6 +49,11 @@ public class JdbcHarnessPlacementStore
             + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
     private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
             + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
+    // Narrower than UNRESERVED_DEMAND: the wake tick only watches for changes, while the gauges must exclude
+    // Sessions no poller can claim again (closed, deleted, retired, or unbound CONTROL rows).
+    private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
+            + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
+            + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
     private final JdbcTemplate jdbc;
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -305,7 +310,7 @@ public class JdbcHarnessPlacementStore
 
     public DemandBacklog demandBacklog() {
         return jdbc.queryForObject("SELECT COUNT(*), MIN(harness_claim_requested_at), " + ManagedSchemaTime.SQL_NOW
-                + " FROM ma_session" + UNRESERVED_DEMAND, (row, index) -> new DemandBacklog(row.getLong(1),
+                + " FROM ma_session" + CLAIMABLE_DEMAND, (row, index) -> new DemandBacklog(row.getLong(1),
                         row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
