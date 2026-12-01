@@ -53,6 +53,7 @@ qwen:
       enabled: '${QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED:false}'
     harness-pull:
       enabled: '${QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED:false}'
+      claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_PULL_CLAIM_DEADLINE:120s}'
       first-placement:
         enabled: '${QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED:false}'
     definition-models: '${QWEN_MANAGED_AGENT_DEFINITION_MODELS:}'

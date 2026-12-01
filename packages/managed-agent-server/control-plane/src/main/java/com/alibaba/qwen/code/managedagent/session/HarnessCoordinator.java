@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -117,6 +118,8 @@ public class HarnessCoordinator {
     private final boolean sessionCreateWarm;
     @Value("${qwen.managed-agent.event-ingest.enabled:false}")
     private boolean eventIngestEnabled;
+    @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}")
+    private Duration claimDeadline = Duration.ofSeconds(120);
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
     private final String owner = runner.owner();
@@ -1740,6 +1743,24 @@ public class HarnessCoordinator {
                     "Hosted Harness remained unavailable before Turn"
                             + " admission.", error);
         }
+        // Pull-only mode bounds a Turn's wait for a claim. It starts at the
+        // later of the Turn's acceptance and the Session's current demand:
+        // a Turn queued behind earlier work, or on a Session that lost its
+        // holder later, starts waiting only when the demand is recorded, and
+        // demand left by an earlier failed Turn does not shorten its wait.
+        long claimWaitLeft = Long.MAX_VALUE;
+        if (!submissionAttempted && error instanceof HarnessClaimWait wait) {
+            long now = clock.millis();
+            claimWaitLeft = Math.max(turn.createdAt(), now - wait.demandAgeMillis())
+                    + claimDeadline.toMillis() - now;
+            if (claimWaitLeft <= 0) {
+                LOG.error("Managed Turn found no Hosted Harness claim in time"
+                                + " tenant={} session={} turn={}",
+                        turn.tenantId(), turn.sessionId(), turn.turnId());
+                return fail(turn, "hosted_harness_capacity_unavailable",
+                        "No Hosted Harness claimed the Session in time.");
+            }
+        }
         // The budget counts consecutive failures without journaled
         // progress: the fenced cursor updates reset that counter (the pacing
         // counter retry_count is never reset — the backoff must keep growing
@@ -1844,8 +1865,8 @@ public class HarnessCoordinator {
                     "Hosted Harness remained unavailable after Turn"
                             + " admission.");
         }
-        long delay = retryDelay(retryInitialDelay, retryMaxDelay,
-                current.retryCount());
+        long delay = Math.min(retryDelay(retryInitialDelay, retryMaxDelay,
+                current.retryCount()), claimWaitLeft);
         long retryAfter = Math.addExact(clock.millis(), delay);
         store.scheduleTurnRetry(turn.tenantId(), turn.sessionId(),
                 turn.turnId(), owner, retryAfter, exempt);

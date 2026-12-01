@@ -2,7 +2,7 @@
 
 [English](2026-11-11-event-bus-agent-loop.md) | [简体中文](2026-11-11-event-bus-agent-loop.zh-CN.md)
 
-- **状态**：PR 1–3 已合入（#16935 原语、#16938 handler、#16949 流式评估）；PR 4（headless opt-in 设置）已在 #16994 合入；从统一 loop 的 PR 5c 起，同一设置下 AgentCore 的轮次也跑在内核上。headless 和 Ink TUI 现在默认使用内核。ACP、OpenTUI 和 AgentCore 默认使用共享 loop 的过程式路径。
+- **状态**：PR 1–3 已合入（#16935 原语、#16938 handler、#16949 流式评估）；PR 4（headless opt-in 设置）已在 #16994 合入；从统一 loop 的 PR 5c 起，同一设置下 AgentCore 的轮次也跑在内核上。headless、Ink TUI 和 AgentCore 现在默认使用内核。ACP 和 OpenTUI 默认使用共享 loop 的过程式路径。
 - **日期**：2026-11-11，基于 `origin/main` `da270e434957`。
 - **关联**：
   - [Unified agent loop](2026-10-23-unified-agent-loop.zh-CN.md) —— 本设计对其做内部架构升级的已批准设计；跟踪 issue #15327，#15343 批准，headless 已在 #15369 合入，ACP 模型轮已在 #15509 合入；
@@ -139,13 +139,17 @@ preview 按 `queryId` 路由、用 UUID `roundId` 标记轮次。main 的循环�
 
 handler 按今天的方式读取 run 的 `signal` 与 `toolSignal` 并传给 `runModelRound`/`runToolBatch`；Tool 通过执行器 signal 取消在飞批次，Conversation 在 Llm 与 Tool 安静后收尾一次。run 在 `loop.finished` 到达时结算。
 
-signal 中止时，适配器发布一次 `loop.cancelled`。Conversation 在独立的投递队列中启动 10 秒收尾计时器，因此等待轮次结束回调时也能启动计时。上限内按过程式循环处理取消，入口要求保留被打断批次的结果时仍会保留。到上限仍未结算时以 `cancelled` 结束，不带工具结果。挂起的 handler 恢复时会停止读取模型流、拒绝后续工具启动，并在循环边界丢弃工具进度和结果。已经开始的工具或回调仍可能执行完毕。运行结算后，适配器移除 abort 监听并清除计时器。过程式路径会等待模型轮或工具批结束。
+signal 中止时，适配器发布一次 `loop.cancelled`。Conversation 在独立的投递队列中启动 10 秒收尾计时器，因此等待轮次结束回调时也能启动计时。上限内按过程式循环处理取消，入口要求保留被打断批次的结果时仍会保留。到上限仍未结算时，若宿主未要求等待正在执行的工具批次，则以 `cancelled` 结束且不带工具结果。挂起的 handler 恢复时会停止读取模型流、拒绝后续工具启动，并在循环边界丢弃工具进度和结果。已经开始的工具或回调仍可能执行完毕。运行结算后，适配器移除 abort 监听并清除计时器。过程式路径会等待模型轮或工具批结束。
 
 达到上限时，Managed ACP 只等待尚未结算的 Runtime 调用。这些调用可能仍在运行；如果在结果明确之前报告取消，下一条提示可能过早进入。一旦 Runtime 结果已知，就可以结束该轮，不必继续等待宿主侧 hook 或输出整理。ACP 会保留已知结果；如果无法确认某个结果，该轮失败，会话保持阻断。
 
+绑定到 Git 工作树的 AgentCore 运行达到上限时，仍会等待正在执行的工具批次结束，并保留整理后的取消响应。工作树所有者根据子代理的完成状态决定何时检查、删除或交接工作树。嵌套子代理从工作树配置继承这个要求。容器绑定当前目录时保留继承的策略。后台任务的取消通知使用任务注册表自己的宽限期。
+
+进程内交互式子代理达到上限时也会等待正在执行的工具批次。取消提示会立即显示，队列中的下一条消息会等当前轮次结算后启动。对需要收尾的子代理，达到单工具时限时会中止工具、选定超时结果，并提示工具已超时、仍在等待结算。工具结算后，子代理视图和 Agent 任务活动会清除这条提示。工作流会在工具超时时立即将其记入实时日志。失败 hook、后续轮次和工作区交接都会等实际调用结束。内核和过程式路径均遵循这一规则。取消时会等待已启动的执行和调度收尾完成，包括取消 hook。尚未答复的批准请求会立即取消。它们启动的前台子代理也会继承这个要求。
+
 `runAgentLoop` 返回 promise。暴露事件流的入口可以在消费方停止读取时中止对应运行。OpenTUI 为模型流使用本轮的 signal，工具批次继续使用父 turn 的 signal，因此同一个 turn 的多个轮次共享工具资源额度。提供方关闭流时卡住也受上限约束。如果运行尚未结束，handler 失败仍以原始错误拒绝。
 
-达到上限后，默认调度器和各入口自己的调度器停止转发工具进度和结果，调度器仍可完成清理。批量结果整理在开始持久化前和每次写入后检查运行状态。
+当达到上限导致运行结束时，默认调度器和各入口自己的调度器停止转发工具进度和结果，调度器仍可完成清理。批量结果整理在开始持久化前和每次写入后检查运行状态。
 
 共用的 `LlmChat` 还会在调用方 signal 中止时停止等待 provider 流的创建、读取和关闭，即使 provider 不响应中止。响应处理器先保存已经交付的部分输出并退出，再释放 chat 的发送锁，让下一条提示可以继续使用同一个 chat。迟到的 provider 结果在进入历史或 token 记账之前被丢弃；仍会尝试清理 provider，但不会因此阻塞取消。这个 provider 边界对两条 loop 路径都生效；过程式 loop 对其他卡住的工作仍没有收尾上限。
 
@@ -166,7 +170,7 @@ signal 中止时，适配器发布一次 `loop.cancelled`。Conversation 在独�
 3. **PR 3 —— 流式派发评估（可选，独立门控）。** preview 在流仍在运行时执行 `tool_use` 块。main 在轮结束后跑批次，且审批按批排序；流式派发改变审批时机与输出交错。此切片先写下 parity 差异并取得明确决定；架构移植本身不依赖它。
 4. **PR 4 —— headless opt-in。** 新增 `experimental.eventBusAgentLoop` 设置（环境变量覆盖 `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP`，由 `Config.isEventBusAgentLoopEnabled(surface)` 读取），让共享循环路径传入 `useEventBus`。该环境变量与 unified 一样按入口强制开关——`1` 开、`0` 关、或 `surface=0/1` 列表。headless 最先接线；AgentCore 和 OpenTUI 在统一循环迁移的后续阶段接入。该标志只在完整共享循环运行处（`runAgentLoop`）生效；仍直接使用 `runModelRound` 的入口不受影响。适配器经 `debugLogger` 记录一条 `[EVENT_BUS]` 执行标记，因此开启 `QWEN_DEBUG_LOG_FILE` 后，一次 run 走哪条路径可由调试日志证明而非假设。在该阶段，内核需要主动开启。按当前共享 loop 的默认值，将此设置设为 `true` 会让 headless、ACP、两个 TUI 和 AgentCore 使用内核。两个开关的按入口解析见 `2026-11-12-loop-rollout-switches.md`（#17045 B 块）。
 5. **取消与有界收尾**（#17045 K 块）。`loop.cancelled` 和*取消*一节所述的收尾上限；`loop.output` 从词汇表中删除。
-6. **内核的默认值**（#17045 第 4 步）。每个入口各自把内核改为默认开启，即翻转它在 `EVENT_BUS_SURFACE_DEFAULTS` 中的一项，前提是它的共享 loop 已默认开启，并且：两个设置都开启的 nightly 组自该入口的第 3 步以及第 5 项合入以来连续通过 7 晚；对 AgentCore 和 ACP，Managed 任务在两个设置都开启时通过。在过程式路径仍保留期间，`QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=<surface>=0` 可以让一个入口切回。headless 是第一个默认开启内核的入口，Ink TUI 是第二个。
+6. **内核的默认值**（#17045 第 4 步）。每个入口各自把内核改为默认开启，即翻转它在 `EVENT_BUS_SURFACE_DEFAULTS` 中的一项，前提是它的共享 loop 已默认开启，并且：两个设置都开启的 nightly 组自该入口的第 3 步以及第 5 项合入以来连续通过 7 晚；对 AgentCore 和 ACP，Managed 任务在两个设置都开启时通过。在过程式路径仍保留期间，`QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=<surface>=0` 可以让一个入口切回。headless 是第一个默认开启内核的入口，Ink TUI 是第二个，AgentCore 是第三个。
 7. **后续 —— surface 收敛**继续在 unified-agent-loop 计划下进行（TUI、OpenTUI、AgentCore、speculation、Hosted）。总线让循环级挂接（hooks、Mods、保护、录制）成为单点，这正是该计划的既定目标；这里不排任何 surface 工作。
 
 ## 测试

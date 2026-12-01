@@ -818,6 +818,34 @@ stops new such suspensions; heads already stamped are still delivered when due.
 See the [English design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.md)
 and [Chinese design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.zh-CN.md).
 
+### Pull-only Harness pool
+
+An enabled Harness pool with no `instances` is pull-only: Java configures no
+Push member, and every Hosted Harness reaches it over the work poll. Startup
+requires `qwen.managed-agent.harness-pull.enabled`,
+`qwen.managed-agent.event-ingest.enabled`,
+`qwen.managed-agent.harness-pull.first-placement.enabled`, the Session Store
+and its binding key. Each Harness sets `QWEN_MANAGED_HARNESS_WORK_URL` to the
+server's internal origin.
+
+The feature contract comes from the first poller whose capabilities
+negotiate; a later poller with a different contract receives no claims. Until
+a poller has reached an instance, its `harnessContract` health contributor
+reports down, so include it in the readiness group, for example
+`management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
+
+Every Session without a live pull holder records claim demand and waits for a
+claim; there is no 30-second fallback to a member. A Turn that has not been
+submitted fails with `hosted_harness_capacity_unavailable` once its wait
+exceeds `qwen.managed-agent.harness-pull.claim-deadline` (120 seconds by
+default), counted from the later of its acceptance and the Session's demand.
+Lifecycle operations, side queries and client-files registration still select
+a member, so they are unavailable in pull-only mode until later P5 slices move
+them onto claims and the holder channel; package preparation stays
+unavailable. See the
+[English design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md)
+and [Chinese design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md).
+
 ## Managed automation (H6)
 
 The control plane runs the H6 automation runtime for `persistent`

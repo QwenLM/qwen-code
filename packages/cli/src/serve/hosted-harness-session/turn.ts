@@ -1733,7 +1733,16 @@ export function registerHostedPromptRoute({
           );
     timer?.unref();
     session.deadlineTimer = timer;
-    session.active = { promptId, digest, abort };
+    let endSettling = (): void => {};
+    const settling = new Promise<void>((resolve) => {
+      endSettling = resolve;
+    });
+    const active: NonNullable<HostedSession['active']> = {
+      promptId,
+      digest,
+      abort,
+    };
+    session.active = active;
     void (async () => {
       // A settled Turn's owed file-history retirement runs at admission,
       // while the busy flag still holds the gate — a retirement deferred
@@ -1827,6 +1836,8 @@ export function registerHostedPromptRoute({
           undefined,
           (result) => {
             turnResult = result;
+            // Only cleanup is left now, which a status read may wait out.
+            active.settling = settling;
           },
           undefined,
           undefined,
@@ -1913,6 +1924,7 @@ export function registerHostedPromptRoute({
           }
         }
         session.active = undefined;
+        endSettling();
         noteSessionActivity(session);
         // A settled prompt Turn is a natural retry pacing — but only for a
         // lease a terminal route already owes the Broker. A lease a passive

@@ -600,11 +600,12 @@ export async function waitForCardOn(
 /**
  * Observe the host's save bar before making a change and require a fresh,
  * visible outcome for a receipt. A pending write can delay the next change
- * even when the bar is hidden.
+ * even when the bar is hidden. A change can return false to stop without
+ * waiting for a new outcome.
  */
 export async function saveOutcome(
   card: Card,
-  change: () => Promise<void>,
+  change: () => Promise<boolean | void>,
   timeoutMs = 10_000,
 ): Promise<string | undefined> {
   let frame = card.view;
@@ -668,7 +669,7 @@ export async function saveOutcome(
     );
     if (previous === 'saving') return 'saving';
     await observation.evaluate((tracker) => tracker.reset());
-    await change();
+    if ((await change()) === false) return undefined;
     const outcome = await settle(
       () => observation.evaluate((tracker) => tracker.outcome()),
       (status) => status !== undefined && status !== 'saving',

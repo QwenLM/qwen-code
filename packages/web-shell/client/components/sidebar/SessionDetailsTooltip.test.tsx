@@ -200,6 +200,100 @@ describe('SessionDetailsTooltip', () => {
   );
 
   it.each([
+    [{ hasActivePrompt: true }, false, 'Running', 'sessionStatusDotRunning'],
+    [
+      { hasRunningBackgroundTasks: true },
+      false,
+      'Background tasks running',
+      'sessionBackgroundRunning',
+    ],
+    // A turn in flight hides the row's background dot, so the combined
+    // label still carries the green running dot, not the amber one.
+    [
+      { hasActivePrompt: true, hasRunningBackgroundTasks: true },
+      false,
+      'Running · Background tasks running',
+      'sessionStatusDotRunning',
+    ],
+    [
+      { hasActivePrompt: true, isWaitingForPermission: true },
+      false,
+      'Needs approval',
+      null,
+    ],
+    [
+      { hasRunningBackgroundTasks: true, isWaitingForUserQuestion: true },
+      false,
+      'User input needed · Background tasks running',
+      null,
+    ],
+    [{}, false, 'Idle', null],
+    // The unread dot outranks the running dot on the row; the popover keeps
+    // the tower there instead of claiming a running turn.
+    [{ hasActivePrompt: true }, true, 'Finished', null],
+    // The background dot outranks the unread dot, in the popover as on the row.
+    [
+      { hasRunningBackgroundTasks: true },
+      true,
+      'Background tasks running',
+      'sessionBackgroundRunning',
+    ],
+  ])(
+    'mirrors the sidebar row status dot: %s',
+    async (flags, unread, expected, dotClass) => {
+      vi.useFakeTimers();
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        act(() =>
+          root.render(
+            <I18nProvider language="en">
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'status-dot',
+                  workspaceCwd: '/workspace',
+                  ...flags,
+                }}
+                label="Session"
+                time=""
+                completedUnread={unread}
+              >
+                <button type="button">Session</button>
+              </SessionDetailsTooltip>
+            </I18nProvider>,
+          ),
+        );
+        await openDetails(container);
+        const details = document.querySelector('[role="dialog"]');
+        expect(details?.textContent).toContain(expected);
+        const dot = details?.querySelector(
+          '[class*="sessionDetailsStatusDot"]',
+        );
+        if (dotClass) {
+          expect(dot).not.toBeNull();
+          expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
+          // The two dot colors are mutually exclusive: a mutant emitting both
+          // classes must fail here, not only in the browser capture.
+          const otherClass =
+            dotClass === 'sessionStatusDotRunning'
+              ? 'sessionBackgroundRunning'
+              : 'sessionStatusDotRunning';
+          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
+          expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
+        } else {
+          expect(dot).toBeNull();
+          expect(
+            details?.querySelector('svg.lucide-radio-tower'),
+          ).not.toBeNull();
+        }
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
+
+  it.each([
     [true, 'Custom · Background tasks running'],
     [false, 'Custom'],
   ])(
@@ -1431,6 +1525,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch,
     };
 
@@ -1558,6 +1653,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     const container = document.createElement('div');
