@@ -943,6 +943,12 @@ describe('local container recipe pins', () => {
         }
         text = text.slice(0, codeEnd);
       }
+      if (kind === 'assets') {
+        return (
+          text ===
+          '--assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> <png-file>'
+        );
+      }
       if (
         kind === 'prepare' &&
         text.endsWith(logSuffix) &&
@@ -7629,7 +7635,8 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 29 &&
+        calls.length === 30 &&
+        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
@@ -7647,6 +7654,20 @@ describe('local container recipe pins', () => {
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'assets uploader from untrusted PR clone',
+        skill.replace(
+          '<trusted-clone>/scripts/verify-pr-assets.mjs',
+          '<pr-clone>/scripts/verify-pr-assets.mjs',
+        ),
+      ],
+      [
+        'assets uploader removed',
+        skill.replace(
+          /```bash\nnode <trusted-clone>\/scripts\/verify-pr-assets\.mjs[\s\S]*?```/,
+          '',
+        ),
+      ],
       [
         'guard start from untrusted PR clone',
         skill.replace(
