@@ -429,6 +429,9 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       'draft-only-first-add',
       'false-save-first-add',
       'add-on-commit',
+      'unacknowledged-add-on-commit',
+      'preview-then-save',
+      'preview-with-draft-receipt',
       'delayed-undo-save',
       'undo-not-saved',
       'cold-history-loss',
@@ -445,6 +448,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
             <button id="add">Add</button><button id="undo">Undo</button><p id="empty" ${mode === 'hidden-empty' ? 'style="display:none"' : ''}>Empty</p><ul id="items"></ul>
             <script>
               const mode = ${JSON.stringify(mode)};
+              const addsOnBlur = mode === 'add-on-commit' || mode === 'unacknowledged-add-on-commit';
               const session = new URL(location.href).searchParams.get('session');
               const key = 'checklist-' + (mode === 'shared-card-state' ? 'fixture-card' : session);
               const saved = JSON.parse(localStorage.getItem(key) || 'null');
@@ -460,6 +464,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
                 ? [] : saved?.history || [];
               sessionStorage.setItem('checklist-mounted', '1');
               let pendingRenameReceipt = false;
+              let previewing = false;
               const byId = id => document.getElementById(id);
               const snapshot = () => JSON.parse(JSON.stringify(items));
               function applyFilter() {
@@ -498,6 +503,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
                 if (mode === 'save-unavailable') return;
                 if (mode === 'hidden-acknowledgement') bar.hidden = !saved && items.length === 1;
                 const announce = mode !== 'unacknowledged' &&
+                  (mode !== 'unacknowledged-add-on-commit' || saved || items.length !== 1) &&
                   ((mode !== 'stale-acknowledgement' && mode !== 'late-acknowledgement') || saved);
                 const json = JSON.stringify({
                   items: mode === 'progress-loss' ? items.map(item => ({ ...item, done: false })) : items,
@@ -520,21 +526,46 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
                   }
                 }
               }
+              if (mode === 'unacknowledged-add-on-commit') {
+                byId('new-item').oninput = () => { byId('add').disabled = !byId('new-item').value; };
+              }
               byId('new-item').onchange = event => {
-                if (mode === 'draft-only-first-add' && !items.length && event.target.value) {
+                if (
+                  (mode === 'draft-only-first-add' || mode === 'preview-with-draft-receipt') &&
+                  !items.length && event.target.value
+                ) {
                   localStorage.setItem(key, JSON.stringify({ items, history, draft: event.target.value }));
                   report('saved');
                 }
                 // Enter-to-add cards also add when the draft loses focus.
-                if (mode === 'add-on-commit') byId('add').onclick();
+                if (addsOnBlur) byId('add').onclick();
+                if (
+                  (mode === 'preview-then-save' || mode === 'preview-with-draft-receipt') &&
+                  !items.length && event.target.value
+                ) {
+                  history.push(snapshot());
+                  items.push({ text: event.target.value, done: false });
+                  previewing = true;
+                  render();
+                }
               };
               byId('add').onclick = () => {
                 if (${JSON.stringify(mode)} === 'inert-add') return;
-                if (mode === 'add-on-commit' && !byId('new-item').value) return;
+                if (addsOnBlur && !byId('new-item').value) return;
+                if (previewing) {
+                  previewing = false;
+                  if (byId('new-item').value === items[0].text) {
+                    localStorage.setItem(key + '-preview-confirmed', 'yes');
+                    byId('new-item').value = '';
+                    commit();
+                    return;
+                  }
+                }
                 const first = !items.length;
                 history.push(snapshot());
                 items.push({ text: byId('new-item').value, done: false });
                 byId('new-item').value = '';
+                if (mode === 'unacknowledged-add-on-commit') byId('add').disabled = true;
                 if (first && (mode === 'draft-only-first-add' || mode === 'false-save-first-add')) {
                   render();
                   if (mode === 'false-save-first-add') report('saved');
@@ -704,6 +735,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
           );
           expect(status('save-acknowledged')).toBe(
             mode === 'unacknowledged' ||
+              mode === 'unacknowledged-add-on-commit' ||
               mode === 'save-failed' ||
               mode === 'save-unavailable' ||
               mode === 'stale-acknowledgement' ||
@@ -714,6 +746,24 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
               ? 'fail'
               : 'pass',
           );
+          if (mode === 'draft-only-first-add') {
+            const receipt = results.find(
+              (check) => check.id === 'checklist.save-acknowledged',
+            );
+            expect(receipt?.detail).toBe(
+              'first Add: host outcome="no new outcome"',
+            );
+          }
+          if (
+            mode === 'preview-then-save' ||
+            mode === 'preview-with-draft-receipt'
+          ) {
+            expect(
+              await page.evaluate(() =>
+                localStorage.getItem('checklist-1-preview-confirmed'),
+              ),
+            ).toBe('yes');
+          }
         } finally {
           await context.close();
         }
