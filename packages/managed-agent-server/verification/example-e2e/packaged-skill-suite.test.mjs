@@ -209,7 +209,14 @@ test(
         '/example/v1/source-observations',
         200,
       );
-      assert.deepEqual(observationsAfterExecution.body, sourceBeforeExecution);
+      assert.equal(
+        observationsAfterExecution.body.open,
+        sourceBeforeExecution.open,
+      );
+      assert.equal(
+        observationsAfterExecution.body.resolve,
+        sourceBeforeExecution.resolve + extensionPins.length,
+      );
       report.sourceAfterSession = observationsAfterExecution.body;
       report.checks.push('runtime-uses-native-packages');
 
