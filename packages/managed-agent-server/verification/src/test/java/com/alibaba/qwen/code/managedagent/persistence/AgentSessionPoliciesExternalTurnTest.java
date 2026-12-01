@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -35,11 +36,15 @@ class AgentSessionPoliciesExternalTurnTest {
             Map.of("name", "review", "description", "d", "body", "b"));
 
     private static SessionRecord externalSession() {
-        return new SessionRecord(TENANT, SESSION_ID, "qwen-code", null, null,
+        return session("qwen-code", null, WorkspaceToolProfiles.EXTERNAL_FILES);
+    }
+
+    private static SessionRecord session(String agentId, String digest, String profile) {
+        return new SessionRecord(TENANT, SESSION_ID, agentId, digest == null ? null : "2", null,
                 "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
                 new ContextBinding(TENANT, "workspace-a", 1, "storage-a", ".",
                         WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1),
-                "default", WorkspaceToolProfiles.EXTERNAL_FILES, null, 0);
+                "default", profile, digest, 0);
     }
 
     private static AgentSessionPolicies policies(JdbcManagedSessionSkills skills) {
@@ -47,9 +52,14 @@ class AgentSessionPoliciesExternalTurnTest {
         when(workspaces.externalFilesAllowed(any())).thenReturn(true);
         when(workspaces.accessOf(anyString(), anyString(), anyString()))
                 .thenReturn(WorkspaceAccess.OWNER);
+        return policies(skills, workspaces, mock(AgentSessionQueries.class));
+    }
+
+    private static AgentSessionPolicies policies(JdbcManagedSessionSkills skills,
+            JdbcManagedWorkspaceRegistry workspaces, AgentSessionQueries queries) {
         return new AgentSessionPolicies(
                 mock(AgentEventJournal.class),
-                mock(AgentSessionQueries.class),
+                queries,
                 mock(AgentStoreRows.class),
                 mock(WorktreeFiles.class),
                 mock(HarnessRules.class),
@@ -122,5 +132,42 @@ class AgentSessionPoliciesExternalTurnTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode())
                                 .isEqualTo("workspace_unavailable"));
+    }
+
+    @Test
+    void pinnedShellTurnRequiresAnEligibleWorkspaceOperatorAndRootIdentity() {
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var queries = mock(AgentSessionQueries.class);
+        var policies = policies(mock(JdbcManagedSessionSkills.class), workspaces, queries);
+        var input = List.<Map<String, Object>>of(Map.of("type", "input_text", "text", "review"));
+        when(workspaces.externalExtensionsAllowed(any())).thenReturn(true);
+        when(workspaces.accessOf(TENANT, "operator", "workspace-a")).thenReturn(WorkspaceAccess.OPERATOR);
+
+        for (String profile : List.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3, WorkspaceToolProfiles.SHELL_V4)) {
+            var pinned = session("custom-agent", "a".repeat(64), profile);
+            assertThatCode(() -> policies.requireExternalTurnAllowed(TENANT, "operator", SESSION_ID, pinned, input))
+                    .doesNotThrowAnyException();
+        }
+        var pinned = session("custom-agent", "a".repeat(64), WorkspaceToolProfiles.SHELL);
+        for (WorkspaceAccess role : List.of(WorkspaceAccess.READER, WorkspaceAccess.NONE)) {
+            when(workspaces.accessOf(TENANT, "operator", "workspace-a")).thenReturn(role);
+            assertTurnRefused(policies, pinned, input);
+        }
+        when(workspaces.accessOf(TENANT, "operator", "workspace-a")).thenReturn(WorkspaceAccess.OPERATOR);
+        when(workspaces.externalExtensionsAllowed(pinned.workspace())).thenReturn(false);
+        assertTurnRefused(policies, pinned, input);
+        when(workspaces.externalExtensionsAllowed(pinned.workspace())).thenReturn(true);
+        when(queries.findChildLineage(TENANT, SESSION_ID)).thenReturn(new SessionLineage("parent", "root", "run", 1));
+        assertTurnRefused(policies, pinned, input);
+        when(queries.findChildLineage(TENANT, SESSION_ID)).thenReturn(null);
+        assertTurnRefused(policies, session("custom-agent", null, WorkspaceToolProfiles.SHELL), input);
+        assertTurnRefused(policies, session("qwen-code", "a".repeat(64), WorkspaceToolProfiles.SHELL), input);
+    }
+
+    private static void assertTurnRefused(AgentSessionPolicies policies, SessionRecord session,
+            List<Map<String, Object>> input) {
+        assertThatThrownBy(() -> policies.requireExternalTurnAllowed(TENANT, "operator", SESSION_ID, session, input))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
     }
 }

@@ -224,7 +224,6 @@ public final class JdbcExternalWorkspaceOwnership {
                         || row.getObject("parent_session_id") != null
                         || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
                                 || WorkspaceToolProfiles.isPublicShell(row.getString("tool_profile"))
-                                        && "qwen-code".equals(row.getString("agent_id"))
                                         && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(scope.getCapabilityDigest()))
                         || !WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("workspace_config_ref"))
                         || !WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("workspace_policy_ref"))
