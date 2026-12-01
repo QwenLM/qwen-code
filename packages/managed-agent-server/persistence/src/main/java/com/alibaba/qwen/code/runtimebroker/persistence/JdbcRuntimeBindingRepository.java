@@ -46,6 +46,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 
+import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcRepositorySupport.BINDING_COLUMNS;
 import static com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.HarnessFence;
 import static com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.admissionClosed;
 import static com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.fence;
@@ -57,47 +58,6 @@ import static com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFe
 /** JDBC Runtime binding repository coordinated through a shared database. */
 public final class JdbcRuntimeBindingRepository
         implements RuntimeBindingRepository, JdbcHarnessResources {
-    private static final String BINDING_COLUMNS =
-            String.join(
-                    ", ",
-                    "binding_id",
-                    "request_id",
-                    "scope_id",
-                    "tenant_id",
-                    "workspace_id",
-                    "workspace_generation",
-                    "canonical_cwd",
-                    "capability_digest",
-                    "isolation_class",
-                    "isolation_key",
-                    "provisioner_kind",
-                    "runtime_generation",
-                    "binding_state",
-                    "provision_request_id",
-                    "provision_seed_ciphertext",
-                    "credential_key_id",
-                    "resource_handle_version",
-                    "resource_handle_json",
-                    "runtime_instance_id",
-                    "runtime_endpoint",
-                    "runtime_lease_id",
-                    "runtime_epoch",
-                    "runtime_credential_ciphertext",
-                    "runtime_credential_key_id",
-                    "attestation_generation",
-                    "is_drain_requested",
-                    "operation_owner",
-                    "operation_lease_until",
-                    "operation_generation",
-                    "record_version",
-                    "last_health_at",
-                    "last_reconciled_at",
-                    "last_active_at",
-                    "storage_id",
-                    "loss_evidence_json",
-                    "stop_evidence_json",
-                    "drain_receipt_json");
-
     private final DataSource dataSource;
     private final SecretProtector secretProtector;
     private final Supplier<String> idSupplier;
@@ -989,6 +949,27 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
+        requireRequest(request);
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
+                    + " FROM ma_runtime_binding WHERE request_id = ? ORDER BY runtime_generation DESC LIMIT 1")) {
+                JdbcRepositorySupport.setIdentity(statement, 1, JdbcRepositorySupport.requestKey(request));
+                try (ResultSet rows = statement.executeQuery()) {
+                    if (!rows.next()) {
+                        return null;
+                    }
+                    RuntimeBindingRecord binding = mapBinding(rows);
+                    if (!request.equals(binding.getRequest())) {
+                        throw new IllegalStateException("Runtime binding request identity is inconsistent");
+                    }
+                    return binding;
+                }
+            }
+        });
+    }
+
+    @Override
     public RuntimeBindingRecord findActive(
             RuntimeProvisionRequest request) {
         requireRequest(request);
@@ -1717,14 +1698,20 @@ public final class JdbcRuntimeBindingRepository
                         + "AND (provision_request_id IS NULL OR provision_seed_ciphertext IS NULL OR credential_key_id IS NULL))))) "
                         + "AND (storage_id IS NULL "
                         + "OR CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
-                        + "OR CAST(canonical_cwd AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
+                        // A registered ephemeral Worker has its own filesystem.
+                        + "OR (CAST(canonical_cwd AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
+                        + "AND NOT EXISTS (SELECT 1 FROM ma_storage target_storage WHERE target_storage.tenant_id = ma_runtime_binding.tenant_id "
+                        + "AND target_storage.storage_id = ? "
+                        + "AND target_storage.storage_kind = 'EPHEMERAL' AND target_storage.registration_state = 'REGISTERED')) "
                         + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048))) LIMIT 1")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 3, RuntimeProviderKinds.LOCAL_PROCESS);
             JdbcRepositorySupport.setIdentity(statement, 4, request.getStorageId());
             JdbcRepositorySupport.setIdentity(statement, 5, scope.getCanonicalCwd());
-            JdbcRepositorySupport.setIdentity(statement, 6, scope.getWorkspaceId());
+            JdbcRepositorySupport.setIdentity(statement, 6,
+                    WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request) ? request.getStorageId() : null);
+            JdbcRepositorySupport.setIdentity(statement, 7, scope.getWorkspaceId());
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
                     throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",

@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -50,7 +51,10 @@ public class JdbcManagedUserMessageStore
         this.agents = agents;
     }
 
-    @Transactional
+    // Each queue transaction locks its Session row first, which orders it against the Session's other queue
+    // transactions. REPEATABLE READ would also take gap locks on key ranges shared with the tenant's other
+    // Sessions, where their concurrent inserts deadlock (#18793).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot queryMessages(String tenant, String actor, String session) {
         agents.authorizeUserMessages(tenant, actor, session);
         if (!agents.supportsUserMessageQueue()) {
@@ -61,7 +65,7 @@ public class JdbcManagedUserMessageStore
         return snapshot(tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot command(String tenant, String actor, String session, String key, Command command) {
         agents.authorizeUserMessageActor(tenant, actor, session);
         if (key == null || key.isBlank()) {
@@ -162,7 +166,7 @@ public class JdbcManagedUserMessageStore
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
         lock(tenant, session);
         reconcile(tenant, session);

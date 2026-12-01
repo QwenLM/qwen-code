@@ -25,8 +25,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -1114,6 +1120,58 @@ class HarnessPoolConnectorTest {
             // A holder that no longer owns anything gives its channel client back.
             pool.refresh();
             verify(channelLeaf).close();
+        }
+    }
+
+    @Test
+    void aCallThroughAChannelQueuesAnExchangeWhosePathNamesNoSessionOnTheCallsSession() {
+        var placements = placementStore();
+        var b = endpoint("b", 4102);
+        var clientB = client("b");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = clientB.capabilities().getBootId();
+        when(channelClient.capabilities().getBootId()).thenReturn(boot);
+        var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+        doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+        doReturn(held).when(placements).placementOf("b", boot, "session");
+        var store = mock(HarnessRequestStore.class);
+        var transport = new AtomicReference<HarnessRequestChannel>();
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.httpClient(any())).thenAnswer(call -> {
+            transport.set(call.getArgument(0));
+            return builder;
+        });
+        when(builder.build()).thenReturn(channelClient);
+        // A create names its Session only in its body.
+        var create = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{\"sessionId\":\"session\"}"))
+                .build();
+        var outcome = new AtomicReference<Throwable>();
+        doAnswer(call -> {
+            try {
+                transport.get().send(create, HttpResponse.BodyHandlers.discarding());
+            } catch (IOException | InterruptedException | RuntimeException failure) {
+                outcome.set(failure);
+            }
+            return null;
+        }).when(channelLeaf).recoverForWake("tenant", "session");
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(b), true),
+                        endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                ? channelLeaf : leaf(),
+                        null, null, ignored -> clientB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.refresh();
+            pool.useHolderChannel(store);
+
+            pool.recoverForWake("tenant", "session");
+
+            verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
+                    anyLong());
+            // The mocked store loses the item, so the outcome is unknown rather than refused.
+            assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }
 
