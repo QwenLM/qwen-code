@@ -65,7 +65,7 @@ test(
       };
       const { body: replayedImport } = await sourceImport(
         sourceReference,
-        'example-source-skill-direct-skill-v1',
+        'example-source-skill-direct-skill-1.0.0',
       );
       assert.equal(replayedImport.state, 'settled');
       assert.ok(
@@ -86,7 +86,7 @@ test(
 
       const { body: selectedSkill } = await sourceImport(
         { ...sourceReference, revision: '1.1.0' },
-        'example-source-skill-direct-skill-v2',
+        'example-source-skill-direct-skill-1.1.0',
       );
       assert.equal(selectedSkill.state, 'settled');
       assert.equal(
@@ -110,12 +110,21 @@ test(
 
       const { body: conflict } = await sourceImport(
         { ...sourceReference, revision: '1.1.0' },
-        'example-source-skill-direct-skill-v1',
+        'example-source-skill-direct-skill-1.0.0',
         409,
       );
       assert.equal(conflict.error?.code, 'idempotency_conflict');
       report.idempotencyConflict = conflict;
       report.checks.push('source-conflict-refused');
+
+      // Pin the exact open count after the explicit 1.1.0 upgrade (+1) and before
+      // session execution so execution-time opens (expected delta: 0) are attributed cleanly.
+      const { body: sourceBeforeExecution } = await request(
+        '/example/v1/source-observations',
+        200,
+      );
+      assert.equal(sourceBeforeExecution.open, observations.open + 1);
+      report.sourceBeforeExecution = sourceBeforeExecution;
 
       const create = () =>
         request('/v1/agents/sessions', 202, {
@@ -200,7 +209,7 @@ test(
         '/example/v1/source-observations',
         200,
       );
-      assert.equal(observationsAfterExecution.body.open, 3);
+      assert.deepEqual(observationsAfterExecution.body, sourceBeforeExecution);
       report.sourceAfterSession = observationsAfterExecution.body;
       report.checks.push('runtime-uses-native-packages');
 

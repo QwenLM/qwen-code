@@ -2,13 +2,9 @@
 
 [English](2026-11-26-managed-agent-extension-loading-example.md) | [简体中文](2026-11-26-managed-agent-extension-loading-example.zh-CN.md)
 
-> **Status:** All three primary lanes and all four auxiliary local/inline scenarios now pass end-to-end on this Docker host:
-> - `external-files`: passed (9.41s, 2 Sessions × 2 Turns, resident external Worker + close/delete) under `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-13326-778574/`;
-> - `external-shell`: passed (15.52s, 2 isolated Sessions × 2 Turns with approval-gated foreground `run_shell_command`, `tool-publication`, file bytes, and drained close/delete) under `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-650-784695/`;
-> - `packaged-skill-suite`: passed (5.08s, pre-registered `AgentDefinition` on upstream `#18114` external Workspace Worker in `developer-process-group` mode, real `ManagedExtensionSource` compilation, explicit version upgrade `1.1.0`, idempotency conflict refusal, active native pins, real direct Skill, Suite Skill, and stdio MCP calls inside `external-worker-1`, idempotent replay, and full close/delete) under `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-19614-794742/`;
-> - Auxiliary local/inline suite (`single-session`, `skill-loading`, `agent-definition`, `harness-tools`): all 4 passed under `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-7167-800095/`.
+> **Scope & Dependencies:** This design covers a standalone, manual-acceptance consumer example (`packages/managed-agent-server/example/pom.xml`, intentionally excluded from the parent Maven reactor so it consumes `qwen-managed-agent-spring-boot-starter` like an external host) and its Docker Compose E2E harness (`packages/managed-agent-server/verification/example-e2e/`). It is run manually by integrating hosts and Managed Agent maintainers rather than wired into PR CI workflows.
 >
-> `external-shell` now runs directly on `dev/managed-agent` (following #18829, with post-review ownership hardening tracked in PR #18850), while `packaged-skill-suite` currently depends on PR #18847 (Fixes #18833, pinned `AgentDefinition` admission, shared `workspace` isolation, and MCP close recovery on external extension workers). `developer-process-group` on external Workers supervises registered process groups without requiring Linux cgroup v2 (`cgroup.kill`); it does not establish `linux-cgroup` process-tree isolation, and full standalone-image acceptance (`EXAMPLE_BUILD=1`) and required CI profiles remain separate acceptance gates.
+> `external-files` and `external-shell` target `dev/managed-agent` directly; `packaged-skill-suite` additionally relies on external Workspace extension execution (`#18114`, `#18844`, and `#18847`). Using `developer-process-group` on external Workers supervises registered process groups without requiring Linux cgroup v2 (`cgroup.kill`); it does not establish `linux-cgroup` process-tree isolation, and standalone full-image packaging (`EXAMPLE_BUILD=1`) remains a separate check.
 
 ## Objective
 

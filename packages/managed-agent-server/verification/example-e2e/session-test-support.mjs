@@ -135,6 +135,8 @@ export async function workspaceText(fileName) {
 
 export async function turnEvents(sessionId, runId, after = 0) {
   let nextAfter = after;
+  const seenSequences = new Set();
+  const collectedEvents = [];
   const answered = new Set();
   const approvals = [];
   const deadline = Date.now() + 180_000;
@@ -172,19 +174,22 @@ export async function turnEvents(sessionId, runId, after = 0) {
       approvals.push({ action, operation: settled });
     }
     const { body: events } = await request(
-      `/v1/agents/sessions/${sessionId}/events?after=${after}&limit=100`,
+      `/v1/agents/sessions/${sessionId}/events?after=${nextAfter}&limit=100`,
       200,
     );
-    nextAfter = Math.max(
-      nextAfter,
-      ...events.data.map(({ sequence }) => sequence),
-    );
+    for (const event of events.data) {
+      if (!seenSequences.has(event.sequence)) {
+        seenSequences.add(event.sequence);
+        collectedEvents.push(event);
+      }
+      nextAfter = Math.max(nextAfter, event.sequence);
+    }
     if (
-      events.data.some((event) =>
+      collectedEvents.some((event) =>
         ['turn.completed', 'turn.failed'].includes(event.type),
       )
     ) {
-      return { events: events.data, approvals, nextAfter };
+      return { events: collectedEvents, approvals, nextAfter };
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
-export function externalWorkspaceText(fileName) {
+export function externalWorkspaceText(fileName, service = 'external-worker') {
   return execFileSync(
     'docker',
     [
       'exec',
-      `${process.env.EXAMPLE_COMPOSE_PROJECT}-external-worker-1`,
+      `${process.env.EXAMPLE_COMPOSE_PROJECT}-${service}-1`,
       'cat',
       `/var/lib/qwen-managed-agent/workspace/${fileName}`,
     ],

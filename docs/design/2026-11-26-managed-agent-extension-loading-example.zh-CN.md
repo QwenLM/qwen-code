@@ -2,13 +2,9 @@
 
 [English](2026-11-26-managed-agent-extension-loading-example.md) | [简体中文](2026-11-26-managed-agent-extension-loading-example.zh-CN.md)
 
-> **状态：** 三条必过主线与四个本地 Inline 辅助场景现已在本机 Docker 环境下全部端到端通过：
-> - `external-files`：通过（9.41s，2 个 Session × 2 轮会话，共享外部 Worker 驻留及关闭／删除），报告位于 `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-13326-778574/`；
-> - `external-shell`：通过（15.52s，2 个独立 Session × 2 轮会话，含审批门控前台 `run_shell_command`、`tool-publication`、文件字节核验与排空关闭／删除），报告位于 `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-650-784695/`；
-> - `packaged-skill-suite`：通过（5.08s，采用上游 `#18114` 外部 Workspace Worker 的 `developer-process-group` 模式与预注册 `AgentDefinition`，完成真实 `ManagedExtensionSource` 编译、显式版本升级 `1.1.0`、幂等冲突拒绝、原生 Pin 激活、`external-worker-1` 容器内真实直接 Skill／Suite Skill／stdio MCP 调用、幂等重放与完整 v2 关闭／删除），报告位于 `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-19614-794742/`；
-> - 四个本地 Inline 辅助场景（`single-session`、`skill-loading`、`agent-definition`、`harness-tools`）：全部通过，报告位于 `.qwen/e2e-tests/managed-agent-example/qwen-ma-example-7167-800095/`。
+> **范围与依赖：** 本设计覆盖一个独立的手动验收消费方示例（`packages/managed-agent-server/example/pom.xml`，刻意不并入父 Maven reactor，以便像外部业务宿主一样消费 `qwen-managed-agent-spring-boot-starter`）及其 Docker Compose 端到端测试套件（`packages/managed-agent-server/verification/example-e2e/`）。该套件定位为由业务接入方与 Managed Agent 维护者按需手动执行的集成验收，不接入 PR CI 工作流。
 >
-> `external-shell` 现已可直接在 `dev/managed-agent` 上运行（`#18829` 已合入，合并后所有权加固见 PR #18850），而 `packaged-skill-suite` 当前依赖 PR #18847（Fixes #18833，外部扩展 Worker 上的预注册 `AgentDefinition` 准入、共享 `workspace` 隔离与 MCP 关闭恢复）。外部 Worker 上的 `developer-process-group` 监督已注册进程组且不依赖宿主 Linux cgroup v2（`cgroup.kill`），但不等同于 `linux-cgroup` 进程树隔离；完整独立镜像验收（`EXAMPLE_BUILD=1`）及必需 CI profile 仍为独立验收项。
+> `external-files` 与 `external-shell` 直接运行在 `dev/managed-agent` 之上；`packaged-skill-suite` 额外依赖外部 Workspace 扩展执行能力（`#18114`、`#18844` 与 `#18847`）。外部 Worker 上的 `developer-process-group` 监督已注册进程组且不依赖宿主 Linux cgroup v2（`cgroup.kill`），但不等同于 `linux-cgroup` 进程树隔离；完整独立镜像打包（`EXAMPLE_BUILD=1`）仍为独立验收项。
 
 ## 目标
 

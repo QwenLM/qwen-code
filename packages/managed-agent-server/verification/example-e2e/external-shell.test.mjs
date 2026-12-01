@@ -42,7 +42,7 @@ function createSession(marker, key) {
   });
 }
 
-async function shellProof(sessionId, marker) {
+async function shellProof(sessionId, marker, workerService) {
   const before = await modelRequests();
   const turn = await turnEvents(sessionId, runId, eventCursors.get(sessionId));
   eventCursors.set(sessionId, turn.nextAfter);
@@ -102,7 +102,7 @@ async function shellProof(sessionId, marker) {
         id === toolCalls[1].id && JSON.stringify(result).includes(content),
     ),
   );
-  assert.equal(await externalWorkspaceText(fileName), content);
+  assert.equal(await externalWorkspaceText(fileName, workerService), content);
 
   const shellFile = `${marker}.shell.txt`;
   const shellContent = `${marker}_SHELL_FILE`;
@@ -114,21 +114,32 @@ async function shellProof(sessionId, marker) {
         JSON.stringify(result).includes(`${marker}_SHELL_STDOUT`),
     ),
   );
-  assert.equal(await externalWorkspaceText(shellFile), shellContent);
+  assert.equal(
+    await externalWorkspaceText(shellFile, workerService),
+    shellContent,
+  );
 
   const workers = await externalWorkerEvidence();
   assert.ok(workers.workers.length > 0);
-  for (const worker of workers.workers) {
-    assert.equal(worker.state, 'RUNNING');
-    assert.equal(
-      worker.storage.mountRoot,
-      '/var/lib/qwen-managed-agent/workspace',
-    );
-    assert.equal(worker.storage.continuity, 'confirms');
-  }
+  const activeWorker = workers.workers.find(
+    ({ endpoint }) => new URL(endpoint).hostname === workerService,
+  );
+  assert.ok(
+    activeWorker,
+    `Expected worker on ${workerService}: ${JSON.stringify(workers)}`,
+  );
+  assert.equal(activeWorker.state, 'RUNNING');
+  assert.equal(
+    activeWorker.storage.mountRoot,
+    '/var/lib/qwen-managed-agent/workspace',
+  );
+  assert.equal(activeWorker.storage.continuity, 'confirms');
+  assert.match(activeWorker.storage.storageRef, /^[a-f0-9]{64}$/);
   const record = {
     sessionId,
     marker,
+    workerService,
+    worker: activeWorker,
     file: { path: fileName, content },
     shellFile: { path: shellFile, content: shellContent },
     events: turn.events,
@@ -153,7 +164,12 @@ test(
       first = { definition };
       report.definition = definition;
 
-      for (const letter of ['A', 'B']) {
+      const sessionLanes = [
+        { letter: 'A', workerService: 'external-worker' },
+        { letter: 'B', workerService: 'external-worker-2' },
+      ];
+      const sessionSummaries = [];
+      for (const { letter, workerService } of sessionLanes) {
         const marker = `${prefix}_${letter}_A`;
         const key = `external-shell-${runId}-${letter}`;
         const { body: session } = await createSession(marker, key);
@@ -163,7 +179,35 @@ test(
         assert.equal(session.workspace.workspace_id, 'example-workspace');
         assert.equal(session.workspace.state, 'ready');
         report.checks.push('definition-and-workspace');
-        await shellProof(id, marker);
+        const firstTurn = await shellProof(id, marker, workerService);
+        assert.equal(
+          firstTurn.workers.workers.length,
+          sessionSummaries.length + 1,
+        );
+        if (sessionSummaries.length > 0) {
+          const previous = sessionSummaries[0];
+          assert.notEqual(
+            firstTurn.worker.provisionRequestId,
+            previous.worker.provisionRequestId,
+          );
+          assert.notEqual(
+            new URL(firstTurn.worker.endpoint).hostname,
+            new URL(previous.worker.endpoint).hostname,
+          );
+          assert.equal(
+            firstTurn.worker.storage.storageRef,
+            previous.worker.storage.storageRef,
+          );
+          // Verify previous session's written and Shell files survived handoff on worker 2.
+          assert.equal(
+            await externalWorkspaceText(previous.file.path, workerService),
+            previous.file.content,
+          );
+          assert.equal(
+            await externalWorkspaceText(previous.shellFile.path, workerService),
+            previous.shellFile.content,
+          );
+        }
         report.checks.push('approval-completed');
         report.checks.push('file-write-and-read');
         report.checks.push('shell-executed');
@@ -183,7 +227,16 @@ test(
           },
         );
         assert.equal(second.paused, false);
-        await shellProof(id, `${prefix}_${letter}_B`);
+        const secondTurn = await shellProof(
+          id,
+          `${prefix}_${letter}_B`,
+          workerService,
+        );
+        assert.equal(
+          secondTurn.worker.provisionRequestId,
+          firstTurn.worker.provisionRequestId,
+        );
+        assert.equal(secondTurn.worker.endpoint, firstTurn.worker.endpoint);
 
         const beforeReplay = await modelRequests();
         const { body: replay, headers } = await createSession(marker, key);
@@ -197,16 +250,36 @@ test(
           afterReplay,
         });
         report.checks.push('idempotent-replay');
+        sessionSummaries.push({
+          sessionId: id,
+          workerService,
+          worker: firstTurn.worker,
+          file: firstTurn.file,
+          shellFile: firstTurn.shellFile,
+        });
         await closeAndDelete(id, `${runId}-${letter}`, report);
         closedSessions.add(id);
       }
       assert.equal(new Set(sessions).size, 2);
-      const workerIds = new Set(
-        report.turns.flatMap(({ workers }) =>
-          workers.workers.map(({ provisionRequestId }) => provisionRequestId),
-        ),
+      assert.equal(
+        new Set(sessionSummaries.map(({ worker }) => worker.provisionRequestId))
+          .size,
+        2,
       );
-      assert.equal(workerIds.size, 2);
+      assert.equal(
+        new Set(
+          sessionSummaries.map(
+            ({ worker }) => new URL(worker.endpoint).hostname,
+          ),
+        ).size,
+        2,
+      );
+      assert.equal(
+        new Set(sessionSummaries.map(({ worker }) => worker.storage.storageRef))
+          .size,
+        1,
+      );
+      report.handoff = sessionSummaries;
       report.checks.push('multi-session-multi-turn');
       report.workerAfterClose = await externalWorkerEvidence();
       report.checks.push('external-shell-session-workers-isolated');

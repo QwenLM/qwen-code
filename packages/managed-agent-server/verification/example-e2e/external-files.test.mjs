@@ -25,6 +25,7 @@ const report = {
   turns: [],
 };
 const sessions = [];
+const closedSessions = new Set();
 const eventCursors = new Map();
 let first;
 
@@ -193,6 +194,7 @@ test(
 
       for (const [index, sessionId] of sessions.entries()) {
         await closeAndDelete(sessionId, `${runId}-${index}`, report);
+        closedSessions.add(sessionId);
       }
       report.workerResidentAfterClose = await externalWorkerEvidence();
       assert.ok(
@@ -208,8 +210,9 @@ test(
     } finally {
       try {
         for (const [index, sessionId] of sessions.entries()) {
-          if (report.cleanup !== 'closed-deleted-confirmed') {
+          if (!closedSessions.has(sessionId)) {
             await closeAndDelete(sessionId, `${runId}-${index}`, report);
+            closedSessions.add(sessionId);
           }
         }
       } catch (error) {

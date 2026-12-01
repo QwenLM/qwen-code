@@ -109,7 +109,7 @@ public final class ExampleDefinitionPreparation implements ApplicationRunner {
             .ManagedExtensionSource.Reference reference) throws IOException {
         var command = new SourceImport(reference, new Target("linux", "any"));
         return packages.importSource(TENANT, ACTOR, WORKSPACE,
-                "example-source-" + reference.kind() + "-" + reference.resourceId() + "-v1",
+                "example-source-" + reference.kind() + "-" + reference.resourceId() + "-" + reference.revision(),
                 command).pin();
     }
 
