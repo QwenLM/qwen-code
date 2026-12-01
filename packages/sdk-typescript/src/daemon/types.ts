@@ -758,6 +758,23 @@ export interface DaemonGitHubPullRequestCreateResult {
   number: number | null;
 }
 
+/** Response from `GET /workspaces/:workspace/github/prs/resolve`. */
+export type DaemonGitHubPullRequestResolution =
+  | {
+      v: 1;
+      workspaceCwd: string;
+      status: 'pr';
+      number: number;
+      url: string;
+      state: 'open' | 'merged' | 'closed';
+    }
+  | {
+      v: 1;
+      workspaceCwd: string;
+      status: 'error';
+      reason: 'unavailable' | 'timeout' | 'failed';
+    };
+
 /**
  * Web Shell product branding returned from `GET /brand`, resolved from the
  * operator settings scopes only (system defaults, user, system). Every field is
@@ -1220,6 +1237,21 @@ export interface DaemonStatusReport {
     error?: string;
     sessions: { active: number };
     permissions: { pending: number; policy: string };
+    /**
+     * Load-based fresh-session admission state. Additive — older daemons
+     * omit this field, and `enabled: false` marks the operator opt-out or
+     * an injected bridge. While `overloaded`, new child spawns are refused
+     * with 503 `system_overloaded`; live sessions and the control plane stay
+     * open. `reason` is widened to string per the SDK convention.
+     */
+    loadAdmission?: {
+      enabled: boolean;
+      overloaded: boolean;
+      reason: string | null;
+      loadRatio: number;
+      eventLoopLagP99Ms: number;
+      sampledAtMs: number;
+    };
     channel: { live: boolean };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
@@ -1489,6 +1521,10 @@ export interface DaemonWorktreeInfo {
    * not re-list pre-session work. Absent when unknown.
    */
   baseBranch?: string;
+  /** An owned checkout removed after capturing its retained snapshot. */
+  worktreeRemoved?: { archiveKey: string };
+  /** True only after a matching archive pair passed strict validation. */
+  canRestore?: boolean;
 }
 
 /** Result of `POST /session/:id/worktree-branch` ("Create branch here"). */
@@ -1503,6 +1539,13 @@ export interface DaemonWorktreeHandoffResult {
   /** Null after handing off to the local checkout. */
   worktree: DaemonWorktreeInfo | null;
   currentCwd: string;
+}
+
+/** Result of `POST /session/:id/move`. */
+export interface DaemonSessionMoveResult {
+  sessionId: string;
+  /** The target workspace, which now owns the session. */
+  workspaceCwd: string;
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -1953,6 +1996,12 @@ export interface DaemonSessionSummary {
   baseCommit?: string;
   /** Present when GitHub PRs have been bound to the session (last = latest). */
   prs?: DaemonSessionPrInfo[];
+  /**
+   * True on `GET /session/:id/status` when the persisted PR sidecar is corrupt
+   * or unreadable and no live in-memory bindings are present, so callers can
+   * distinguish unreadable bindings from an authoritative empty list.
+   */
+  prsUnreadable?: boolean;
   /**
    * Session artifact count, present when non-zero. Live sessions carry the
    * live public count; there, absent means ZERO — the in-memory store is
@@ -2604,6 +2653,11 @@ export interface DaemonArtifactLibraryMemberError {
   status: number;
   code: string;
   message: string;
+  snapshotSize?: number;
+  maxBytes?: number;
+  dimension?: 'snapshot' | 'line' | 'index' | 'replay' | 'artifact_library';
+  measuredBytes?: number;
+  retryable?: boolean;
 }
 
 export interface DaemonWorkspaceArtifactLibraryResult {
@@ -4148,6 +4202,26 @@ export interface DaemonSessionWorkflowTaskStatus {
   error?: string;
 }
 
+export interface DaemonSessionScheduledTaskStatus {
+  id: string;
+  /** 'cron' for session-scoped cron_create jobs, 'wakeup' for self-paced loop_wakeup. */
+  source: 'cron' | 'wakeup';
+  cronExpr: string;
+  prompt: string;
+  recurring: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+  lastFiredAt: number | null;
+  nextRunAt: number | null;
+  gate?: string;
+  /** False when the owning session's scheduler has been disabled. */
+  enabled?: boolean;
+}
+
+export type DaemonSessionCancelableTaskKind =
+  | DaemonSessionTaskWithWorkflowStatus['kind']
+  | 'cron';
+
 export type DaemonSessionTaskStatus =
   | DaemonSessionAgentTaskStatus
   | DaemonSessionShellTaskStatus
@@ -4164,6 +4238,8 @@ export interface DaemonSessionTasksStatus {
   tasks: DaemonSessionTaskStatus[];
   /** Present when requested with `includeSubSessions`. */
   subSessions?: DaemonSessionSubSessionTaskStatus[];
+  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
+  scheduledTasks?: DaemonSessionScheduledTaskStatus[];
 }
 
 /**
@@ -4250,6 +4326,8 @@ export interface DaemonSessionWorkflowTasksStatus {
   sessionId: string;
   now: number;
   tasks: DaemonSessionTaskWithWorkflowStatus[];
+  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
+  scheduledTasks?: DaemonSessionScheduledTaskStatus[];
 }
 
 export interface DaemonLspServerStatus {
@@ -4429,8 +4507,10 @@ export type DaemonUsageRange = 'today' | 'week' | 'month';
 export interface DaemonUsageDashboardTotals {
   totalTokens: number;
   inputTokens: number;
+  /** Output tokens with reasoning counted once, so input + output = total. */
   outputTokens: number;
   cachedTokens: number;
+  /** Raw reasoning count; most providers already include it in outputTokens. */
   thoughtsTokens: number;
   requests: number;
   sessions: number;
@@ -4457,10 +4537,11 @@ export interface DaemonUsageSkillCall {
   count: number;
 }
 
-/** One day's totals for the daily charts. Mirrors core's `UsageDailyPoint`. */
+/** Tokens plus distinct active-session counts for daily charts. Mirrors `UsageDailyPoint`. */
 export interface DaemonUsageDailyPoint {
   date: string;
   tokens: number;
+  /** Distinct `sessionId`s from ended non-supplement records and ledger rows on this date. */
   sessions: number;
 }
 
@@ -4485,7 +4566,7 @@ export interface DaemonUsageDashboard {
   models: DaemonUsageModelShare[];
   /** Skill invocations for the range, sorted by count desc. */
   skills: DaemonUsageSkillCall[];
-  /** Per-day tokens + sessions across the range window. */
+  /** Per-day tokens + distinct active-session counts across the range window. */
   daily: DaemonUsageDailyPoint[];
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
@@ -4537,6 +4618,12 @@ export const DAEMON_REASONING_SELECTIONS = [
 ] as const;
 
 export type ReasoningSelection = (typeof DAEMON_REASONING_SELECTIONS)[number];
+
+export interface ReasoningSelectionOptions {
+  persist?: boolean;
+  /** Set an initial default for an explicit tier when no default exists. */
+  persistIfUnset?: boolean;
+}
 
 export interface DaemonSessionConfigOptionResult {
   configOptions: unknown[];
@@ -4769,6 +4856,12 @@ export interface DaemonSettingDescriptor {
   description?: string;
   requiresRestart: boolean;
   default: unknown;
+  /**
+   * The value a host writes when it toggles a boolean that has no stored
+   * value and no schema default, mirroring `unsetToggleValue` in the CLI
+   * settings dialogs. Absent when the schema does not declare one.
+   */
+  unsetToggleValue?: boolean;
   options?: ReadonlyArray<{ value: string | number; label: string }>;
   values: {
     effective: unknown;
@@ -4805,6 +4898,68 @@ export interface DaemonModelConfiguration {
   purpose: 'chat' | 'image' | 'voice' | 'realtime';
   imageModel?: string;
   advisorModel?: string;
+}
+
+export type DaemonModelPreferenceScope = 'user' | 'workspace';
+export type DaemonModelPreferenceEffort = Exclude<
+  ReasoningSelection,
+  'none' | 'default'
+>;
+export type DaemonModelPreferenceField = 'enabled' | 'effort' | 'contextWindow';
+export type DaemonModelPreferenceSource =
+  | DaemonModelPreferenceScope
+  | 'system'
+  | 'model';
+
+export interface DaemonModelPreference {
+  contextWindow?: number;
+  reasoning?: { enabled?: boolean; effort?: DaemonModelPreferenceEffort };
+}
+
+export interface DaemonModelPreferenceRow {
+  key: string;
+  modelId: string;
+  authType: string;
+  name: string;
+  provider?: string;
+  isCurrent: boolean;
+  contextLimit: number;
+  reasoning?: {
+    canEnable: boolean;
+    canDisable: boolean;
+    efforts: DaemonModelPreferenceEffort[];
+    effortEnablesThinking: boolean;
+  };
+  locked: DaemonModelPreferenceField[];
+  values: {
+    user: DaemonModelPreference;
+    workspace: DaemonModelPreference;
+    userEffective: DaemonModelPreference;
+    effective: DaemonModelPreference;
+    inherited: Record<DaemonModelPreferenceScope, DaemonModelPreference>;
+  };
+  sources: Record<DaemonModelPreferenceField, DaemonModelPreferenceSource>;
+  inheritedSources: Record<
+    DaemonModelPreferenceScope,
+    Record<DaemonModelPreferenceField, DaemonModelPreferenceSource>
+  >;
+}
+
+export interface DaemonModelPreferences {
+  workspaceWritable: boolean;
+  models: DaemonModelPreferenceRow[];
+}
+
+export interface DaemonModelPreferencesPatch {
+  scope: DaemonModelPreferenceScope;
+  changes: Array<{
+    key: string;
+    contextWindow?: number | null;
+    reasoning?: {
+      enabled?: boolean | null;
+      effort?: DaemonModelPreferenceEffort | null;
+    };
+  }>;
 }
 
 export interface DaemonModelConfigurationUpdateResult {

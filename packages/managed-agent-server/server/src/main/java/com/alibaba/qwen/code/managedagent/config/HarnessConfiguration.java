@@ -5,7 +5,10 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.harness.HarnessDiscovery;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
@@ -14,21 +17,27 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.HashSet;
 
 @Configuration
 public class HarnessConfiguration {
     @Bean
-    public com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules managedHarnessRules() {
-        return new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules();
+    public HarnessRules managedHarnessRules() {
+        return new SdkHarnessRules();
     }
 
     @Bean(destroyMethod = "close")
@@ -42,14 +51,28 @@ public class HarnessConfiguration {
             JdbcWorkspaceExecutionStore workspaceExecution,
             JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
+            HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords) {
-        BrokerSecurity.checkHarnessTransport(properties, new java.util.ArrayList<>());
+            JdbcManagedExtensionRecordStore extensionRecords,
+            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            @Value("${qwen.managed-agent.harness-pull.first-placement.enabled:false}") boolean firstPlacement,
+            @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest) {
+        BrokerSecurity.checkHarnessTransport(properties, new ArrayList<>());
         var pool = properties.getHarness().getPool();
+        if (workPull && !pool.isEnabled()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.harness-pull.enabled requires qwen.managed-agent.harness.pool.enabled");
+        }
         if (pool.isEnabled()) {
             HarnessDiscovery discovery;
             if ("static".equals(pool.getDiscovery())) {
-                if (pool.getInstances().isEmpty() || pool.getInstances().size() > 256) {
+                // Without instances the pool is pull-only: pollers claim every Session, so nothing may assign one.
+                if (pool.getInstances().isEmpty() && !(workPull && eventIngest && firstPlacement)) {
+                    throw new IllegalStateException("A Harness pool without instances requires"
+                            + " qwen.managed-agent.harness-pull.enabled, qwen.managed-agent.event-ingest.enabled"
+                            + " and qwen.managed-agent.harness-pull.first-placement.enabled");
+                }
+                if (pool.getInstances().size() > 256) {
                     throw new IllegalStateException("Static Harness pool requires 1..256 instances");
                 }
                 var identities = new HashSet<String>();
@@ -64,13 +87,26 @@ public class HarnessConfiguration {
                 throw new IllegalStateException("Harness pool discovery must be static");
             }
             try {
-                return new com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary(new HarnessPoolConnector(properties, placements, discovery,
+                var pooled = new HarnessPoolConnector(properties, placements, discovery,
                         endpoint -> {
                             var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
                                     actions, definitions, resources, ssh);
                             connector.configureExtensionResources(extensionRecords, json);
                             return connector;
-                        }, skills));
+                        }, skills);
+                if (workPull) {
+                    // A poller outside the pool claims only with ingest, which serves its Sessions' Turns.
+                    pooled.enableWorkPull(eventIngest);
+                    if (firstPlacement) {
+                        pooled.enableFirstPlacement();
+                    }
+                }
+                if (pool.getInstances().isEmpty()) {
+                    pooled.enablePullOnly();
+                }
+                // Whatever the flag says now, a Session a poller holds is reached only through its poll.
+                pooled.useHolderChannel(requests);
+                return new SdkHarnessBoundary(pooled);
             } catch (RuntimeException error) {
                 discovery.close();
                 throw error;
@@ -79,7 +115,17 @@ public class HarnessConfiguration {
         var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution, actions, definitions, resources, ssh);
         connector.configureSessionSkills(skills);
         connector.configureExtensionResources(extensionRecords, json);
-        return new com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary(connector);
+        return new SdkHarnessBoundary(connector);
+    }
+
+    /** {@code harnessContract}: a pull-only deployment includes it in its readiness group. Actuator is optional. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class ContractHealth {
+        @Bean
+        HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
+            return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
+        }
     }
 
     @Bean

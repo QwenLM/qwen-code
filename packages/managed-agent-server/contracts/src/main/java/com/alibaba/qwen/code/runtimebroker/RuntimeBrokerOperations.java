@@ -2,9 +2,23 @@ package com.alibaba.qwen.code.runtimebroker;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
 public interface RuntimeBrokerOperations {
+    /**
+     * H4b: the live physical Runtime binding of a Harness Session — how
+     * the child result relay and the close cascade confirm the child
+     * Session's Runtime identity and generation. {@code warm()} creates
+     * the binding when the Hosted tool turn is constructed, so it exists
+     * even for a child that finishes without ever acquiring a tool
+     * Session. Only READY rows answer: a drained, lost, recovering or
+     * released binding no longer holds the live Runtime it would pin.
+     * "Latest" is the greatest READY binding id across the whole
+     * traversal — the page a row lands on says nothing, and
+     * {@code generation} is not consulted for the choice.
+     */
     public RuntimeBindingRecord findLatestBindingByHarnessSession(
             String tenantId, String harnessSessionId);
 
@@ -45,8 +59,8 @@ public interface RuntimeBrokerOperations {
      * this process does not hold the live binding.
      */
     public default CompletionStage<Boolean> reclaimParkedMcp(String bindingId, long generation,
-            String runtimeSessionId, java.util.function.BooleanSupplier parked) {
-        return java.util.concurrent.CompletableFuture.completedFuture(false);
+            String runtimeSessionId, BooleanSupplier parked) {
+        return CompletableFuture.completedFuture(false);
     }
 
     public CompletionStage<Map<String, Object>> extensionControl(String harnessSessionId, String expectedBindingId,
@@ -118,14 +132,14 @@ public interface RuntimeBrokerOperations {
             String runtimeSessionId,
             Long writerGeneration,
             Map<String, Long> appliedThrough) {
-        return java.util.concurrent.CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
                 "runtime_publisher_detach_unsupported",
                 "Runtime Broker does not support Shell publisher detach.", false));
     }
 
     public default CompletionStage<List<Map<String, Object>>> listStagedDeliveries(
             String harnessSessionId, String writerId, long writerGeneration) {
-        return java.util.concurrent.CompletableFuture.completedFuture(List.of());
+        return CompletableFuture.completedFuture(List.of());
     }
 
     public default CompletionStage<Void> acknowledgeStagedDeliveries(
@@ -134,7 +148,7 @@ public interface RuntimeBrokerOperations {
             long writerGeneration,
             String executionCallId,
             long throughSeq) {
-        return java.util.concurrent.CompletableFuture.completedFuture(null);
+        return CompletableFuture.completedFuture(null);
     }
 
     public CompletionStage<Map<String, Object>> acknowledgeExecution(

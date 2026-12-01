@@ -1381,6 +1381,7 @@ describe('getReasoningEffortsForConfig', () => {
       reasoning,
       undefined,
       false,
+      undefined,
       thinkingStrength,
     );
     expect(option?.options).toEqual([
@@ -1504,6 +1505,26 @@ describe('external reasoning controls', () => {
     authType: 'openai',
     baseUrl: 'https://gateway.example/v1',
   } as ContentGeneratorConfig;
+
+  it.each([undefined, 'openai-reasoning'] as const)(
+    'previews a saved enabled-only GPT preference with profile %s',
+    (profile) => {
+      const gpt = { ...generation, model: 'gpt-5.4' };
+      const reasoning = resolveReasoningCapabilities(
+        gpt,
+        profile ? { profile } : undefined,
+      );
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined)?.[0]
+          .currentValue,
+      ).toBe('none');
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined, false, {
+          enabled: true,
+        })?.[0].currentValue,
+      ).toBe('medium');
+    },
+  );
 
   it('previews the built-in Gemini 4 ladder without persisting its default', () => {
     const geminiGeneration: ContentGeneratorConfig = {

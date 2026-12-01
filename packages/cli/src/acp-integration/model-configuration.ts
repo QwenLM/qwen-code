@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { normalizeReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  resolveModelPreferenceReasoning,
+  type ModelPreference,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   parseModelReasoningCapabilities,
   REASONING_EFFORT_TIERS,
@@ -119,6 +124,7 @@ export type ReasoningSelection =
 
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
+export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
 
@@ -764,6 +770,7 @@ export function buildModelReasoningRoutePreview(
   reasoning: ResolvedReasoning | undefined,
   selection: unknown,
   opaqueRoute = false,
+  preference?: ModelPreference['reasoning'],
   thinkingStrength?: SubscriptionThinkingStrength,
 ): SessionConfigOption[] | undefined {
   const model = getRequestModel(generation);
@@ -784,6 +791,24 @@ export function buildModelReasoningRoutePreview(
     !getDeepSeekReasoningState(generation, routeReasoning)
   )
     return undefined;
+  if (preference) {
+    const capability = getModelConfiguration(model, routeReasoning)?.reasoning;
+    generation = {
+      ...generation,
+      reasoning: resolveModelPreferenceReasoning(
+        generation.reasoning,
+        preference,
+        selection === REASONING_EFFORT_NONE
+          ? selection
+          : normalizeReasoningEffort(
+              typeof selection === 'string' ? selection : undefined,
+            ),
+        !thinkingMandatory && capability?.canDisable !== false,
+        routeReasoning ?? getGptReasoningCapabilities(model),
+      ),
+    };
+    selection = undefined;
+  }
   const parsedSelection = parseReasoningSelection(selection);
   const usesConfiguredState =
     !parsedSelection ||
