@@ -76,7 +76,6 @@ import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
-import { formatTimestamp } from '../MessageTimestamp';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
@@ -122,7 +121,8 @@ import {
   normalizeArtifactMimeType,
   normalizePath,
   readWorkspaceFileAsBlob,
-  loadArtifactPreviewDocument,
+  loadArtifactPreviewBody,
+  wrapArtifactPreview,
 } from './artifactUtils';
 import {
   displayPath,
@@ -4288,6 +4288,9 @@ export function ArtifactDetail({
               'nextRunAt',
               t('artifact.nextRun'),
               true,
+              typeof artifact.metadata.timezone === 'string'
+                ? artifact.metadata.timezone
+                : undefined,
             )}
             {metadataField(
               artifact.metadata,
@@ -5278,6 +5281,8 @@ function useWorkspaceFileContent({
   maxPreviewBytes?: number;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [content, setContent] = useState<string | null>(previewContent ?? null);
   const [sizeBytes, setSizeBytes] = useState<number>();
   const [error, setError] = useState<string | null>(null);
@@ -5293,10 +5298,10 @@ function useWorkspaceFileContent({
       .then((stat) => {
         if (cancelled) return;
         if (stat.type === 'directory') {
-          throw new Error(t('artifact.directoryUnsupported'));
+          throw new Error(tRef.current('artifact.directoryUnsupported'));
         }
         if (maxPreviewBytes !== undefined && stat.sizeBytes > maxPreviewBytes)
-          throw new Error(t('files.sourceTooLarge'));
+          throw new Error(tRef.current('files.sourceTooLarge'));
         return workspaceActions.readWorkspaceFile(workspacePath, {
           maxBytes: 256 * 1024,
         });
@@ -5342,7 +5347,6 @@ function useWorkspaceFileContent({
     workspaceActions,
     workspacePath,
     maxPreviewBytes,
-    t,
   ]);
 
   return { content, error, sizeBytes };
@@ -5410,22 +5414,27 @@ function RenderedHtmlPreview({
 }) {
   const { t } = useI18n();
   const title = t('artifact.previewTitle', { path: workspacePath });
-  const [document, setDocument] = useState<string | null>(null);
+  const [previewBody, setPreviewBody] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setDocument(null);
+    setPreviewBody(null);
     setError(null);
-    void loadArtifactPreviewDocument(content, title, controller.signal).then(
-      (document) => {
-        if (!controller.signal.aborted) setDocument(document);
+    void loadArtifactPreviewBody(content, controller.signal).then(
+      (body) => {
+        if (!controller.signal.aborted) setPreviewBody(body);
       },
       (error: unknown) => {
         if (!controller.signal.aborted) setError(extractErrorDetail(error));
       },
     );
     return () => controller.abort();
-  }, [content, title]);
+  }, [content]);
+  const document = useMemo(
+    () =>
+      previewBody === null ? null : wrapArtifactPreview(previewBody, title),
+    [previewBody, title],
+  );
   if (error)
     return (
       <div className={styles.previewError}>
@@ -5640,12 +5649,74 @@ function Field({
   );
 }
 
-// Daemon timestamps are ISO 8601 UTC; show them in the viewer's local time
-// like the rest of the app, keeping the raw string for the hover title.
+function formatLocalDateTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatLocalUtcOffset(ms: number): string {
+  const offsetMinutes = -new Date(ms).getTimezoneOffset();
+  if (offsetMinutes === 0) return 'UTC';
+  const sign = offsetMinutes > 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+function formatDateTimeInZone(ms: number, timeZone: string): string | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
+    const pick = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value;
+    const year = pick('year');
+    const month = pick('month');
+    const day = pick('day');
+    const rawHour = pick('hour');
+    const minute = pick('minute');
+    const second = pick('second');
+    if (!year || !month || !day || !rawHour || !minute || !second) return null;
+    const hour = rawHour === '24' ? '00' : rawHour;
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  } catch {
+    return null;
+  }
+}
+
+// Daemon timestamps are ISO 8601 UTC; always include the date on record
+// fields (touch devices cannot hover for the full ISO), keeping the raw
+// string as the hover title.
 function artifactTime(iso?: string): string | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? iso : formatTimestamp(ms);
+  return Number.isNaN(ms) ? iso : formatLocalDateTime(ms);
+}
+
+// Scheduled next-run timestamps sit next to the snapshot's timezone row:
+// render in that timezone when valid so the two rows agree, or append an
+// explicit UTC offset to local time when no valid timezone is present.
+function artifactScheduledTime(
+  iso?: string,
+  timeZone?: string,
+): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  if (timeZone) {
+    const inZone = formatDateTimeInZone(ms, timeZone);
+    if (inZone) return inZone;
+  }
+  return `${formatLocalDateTime(ms)} ${formatLocalUtcOffset(ms)}`;
 }
 
 // Closed protocol sets are localized through the catalog; unknown protocol
@@ -5665,6 +5736,7 @@ function metadataField(
   key: string,
   label: string,
   timestamp = false,
+  timeZone?: string,
 ) {
   const value = metadata[key];
   if (value === undefined || value === null || value === '') return null;
@@ -5673,7 +5745,7 @@ function metadataField(
     <Field
       key={key}
       label={label}
-      value={timestamp ? artifactTime(text) : text}
+      value={timestamp ? artifactScheduledTime(text, timeZone) : text}
       title={timestamp ? text : undefined}
     />
   );

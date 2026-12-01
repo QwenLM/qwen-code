@@ -1377,6 +1377,9 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.value.kind.CSV',
   'artifact.value.kind.Notebook',
   'artifact.value.kind.Document',
+  'artifact.value.kind.image',
+  'artifact.value.kind.video',
+  'artifact.value.kind.audio',
   'artifact.value.kind.file',
   'artifact.value.kind.link',
   'artifact.value.kind.other',
@@ -1439,7 +1442,7 @@ describe('zh coverage sweep catalog parity', () => {
     ['sidebar.liveVoicePending', '语音聊天'],
     ['workflow.history.agents', '智能体'],
     ['workflow.metric.agents', '智能体'],
-    ['workflow.metric.tokens', 'Token 数'],
+    ['workflow.metric.tokens', 'Token'],
     ['tasks.detail.tokenCount', 'Token 数'],
     ['goals.budget.tokens', 'Token 数'],
   ])('pins the translated zh-CN value of %s', (key, expected) => {
@@ -1460,7 +1463,7 @@ describe('zh coverage sweep catalog parity', () => {
     ['about.noSandbox', '無沙箱'],
     ['workflow.history.agents', '智慧體'],
     ['workflow.metric.agents', '智慧體'],
-    ['workflow.metric.tokens', 'Token 數'],
+    ['workflow.metric.tokens', 'Token'],
     ['tasks.detail.tokenCount', 'Token 數'],
     ['goals.budget.tokens', 'Token 數'],
   ])('pins the translated zh-TW value of %s', (key, expected) => {
@@ -1501,13 +1504,30 @@ describe('zh coverage sweep catalog parity', () => {
     expect(en('spinner.label')).toBe('Loading');
     expect(zh('artifact.value.kind.link')).toBe('链接');
     expect(tw('artifact.value.kind.link')).toBe('連結');
+    expect(zh('artifact.value.kind.image')).toBe('图片');
+    expect(zh('artifact.value.kind.video')).toBe('视频');
+    expect(zh('artifact.value.kind.audio')).toBe('音频');
+    expect(tw('artifact.value.kind.image')).toBe('圖片');
+    expect(tw('artifact.value.kind.video')).toBe('影片');
+    expect(tw('artifact.value.kind.audio')).toBe('音訊');
+    expect(tw('artifact.value.kind.file')).toBe('檔案');
+    expect(tw('artifact.value.kind.Document')).toBe('文件');
+    expect(tw('artifact.value.kind.file')).not.toBe(
+      tw('artifact.value.kind.Document'),
+    );
     expect(zh('artifact.value.storage.external_url')).toBe('外部链接');
     expect(zh('artifact.value.source.tool')).toBe('工具');
+    expect(zh('artifact.value.source.hook')).toBe('钩子');
+    expect(tw('artifact.value.source.hook')).toBe('掛鉤');
+    expect(en('artifact.value.source.hook')).toBe('hook');
     expect(zh('artifact.value.status.available')).toBe('可用');
     expect(tw('artifact.value.storage.published')).toBe('已發佈');
     expect(en('artifact.value.storage.external_url')).toBe('external_url');
     expect(en('artifact.value.status.available')).toBe('available');
     expect(en('artifact.value.kind.link')).toBe('link');
+    expect(en('artifact.value.kind.video')).toBe('video');
+    expect(en('artifact.value.kind.audio')).toBe('audio');
+    expect(en('artifact.value.kind.image')).toBe('image');
   });
 
   it('keeps the English copy byte-identical', () => {

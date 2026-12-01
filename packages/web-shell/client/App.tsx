@@ -30397,7 +30397,10 @@ export function App({
                     }
                   }}
                   {...(artifactPanelFullscreen
-                    ? { role: 'dialog' as const, 'aria-label': 'Right panel' }
+                    ? {
+                        role: 'dialog' as const,
+                        'aria-label': t('common.rightPanel'),
+                      }
                     : {})}
                   className={
                     artifactPanelFullscreen

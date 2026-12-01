@@ -23,18 +23,29 @@ language is `zh-CN` (and, for the same keys, `zh-TW`):
 
 The audit ran against `baf5cefce09` with three probes:
 
-- **Catalog key diff**: evaluated the EN table (`i18n.tsx`, 5424 keys) and
-  the standalone `ZH` table (`i18n-zh-cn.ts`, 5778 keys). Unlike the x1
-  monolith, main's ZH does not spread EN, so missing entries are real:
-  3 keys absent from ZH (`sidebar.gitCloneJobGone`,
-  `channels.editor.field.github.prCommentWatch` and its `.description`),
-  74 keys with identical EN/ZH values, and 86 ZH string values containing no
-  CJK characters (catching case-only fall-throughs such as
-  `workflow.metric.tokens` EN "tokens" / ZH "Tokens"). `zh-TW`
-  (`i18n-zh-tw.ts`) was checked key by key against the same list; it already
-  translated the clone-job and PR-comment-watch copy but shared the
-  remaining gaps. Each candidate was triaged against its consumers and the
-  existing terminology conventions of each variant.
+- **Catalog key diff**: evaluated the EN table (`i18n.tsx`) against each
+  shipped standalone catalog (`i18n-zh-cn.ts` and `i18n-zh-tw.ts`). Unlike
+  the x1 monolith, main's catalogs do not spread EN, so missing entries are
+  real:
+  - At base `baf5cefce09`, `zh-CN` was missing 3 EN keys
+    (`sidebar.gitCloneJobGone`,
+    `channels.editor.field.github.prCommentWatch` and its `.description`),
+    had 74 keys with identical EN/ZH values, and 86 ZH string values
+    containing no CJK characters (catching case-only fall-throughs such as
+    `workflow.metric.tokens` EN "tokens" / ZH "Tokens").
+  - Diffing EN's full key set against `zh-TW` on the merged `2d52a618f92`
+    tree measures **130** pre-existing EN keys absent from `i18n-zh-tw.ts`
+    (primarily `hooks.*` 38, `changeOverview.*` 15, `mcpApp.*` 12,
+    `sidebar.*` 11, `branchPicker.*` 10, `tasks.*` 8, `channels.*` 8,
+    `send.*` 7, `pdf.*` 7). `zh-TW` is therefore a mostly-complete
+    standalone catalog with a standing backlog, not a 100%-complete one. This
+    PR ships complete `zh-TW` parity for every new key it introduces and
+    fixes the 7 matching value gaps from the zh-CN sweep (it already
+    translated the clone-job, PR-comment-watch, and voice-chat copy);
+    completing the 130 pre-existing `zh-TW` backlog keys is queued as a
+    follow-up alongside `ru`.
+  - Going forward, the audit method diffs EN's key set against **each**
+    shipped catalog (not only `zh-CN`) before triaging candidates.
 - **Settings coverage**: the settings rows served by `GET /workspace/settings`
   are covered by the existing `settings.*` overrides; no change needed.
 - **AST scan**: parsed every production `.tsx`/`.ts` under `client/`
@@ -101,16 +112,24 @@ zh-CN (`i18n-zh-cn.ts`) — 3 missing entries added, 8 values fixed:
 | `sidebar.liveVoicePending`                                | 语音聊天                                                                                                                                       |
 | `workflow.history.agents`                                 | 智能体                                                                                                                                         |
 | `workflow.metric.agents`                                  | 智能体                                                                                                                                         |
-| `workflow.metric.tokens`                                  | Token 数                                                                                                                                       |
+| `workflow.metric.tokens`                                  | Token                                                                                                                                          |
 | `tasks.detail.tokenCount`                                 | Token 数                                                                                                                                       |
 | `goals.budget.tokens`                                     | Token 数                                                                                                                                       |
 
 zh-TW (`i18n-zh-tw.ts`) — 1 missing entry added, 6 values fixed, using the
-variant's own conventions (`智慧體`, `Token 數`, `無代理`/`無沙箱`):
+variant's own conventions (`智慧體`, `Token 數`, `Token`, `無代理`/`無沙箱`):
 `goals.budget.tokens` (added), `about.noProxy`, `about.noSandbox`,
-`workflow.history.agents`, `workflow.metric.agents`, `workflow.metric.tokens`,
-`tasks.detail.tokenCount`. The clone-job, PR-comment-watch, and voice-chat
-copy was already translated in zh-TW and is untouched.
+`workflow.history.agents`, `workflow.metric.agents`, `workflow.metric.tokens`
+(`Token` — unit suffix rendered directly after a numeral in
+`WorkflowExecutionView`, matching zh-CN so it reads `1.2k Token` rather than
+`1.2k Token 數`), `tasks.detail.tokenCount`. The clone-job, PR-comment-watch,
+and voice-chat copy was already translated in zh-TW and is untouched.
+
+In `workflow-mode-messages.ts` (composer-only), `ZH.label` and `ZH_TW.label`
+are updated from `'Workflow 模式'` to `'工作流模式'` so that the visible
+button text (`工作流`) is a substring of the control's accessible name
+(`工作流模式`) across the chip, switch, and both composer menu layouts
+(matching EN `'Workflow'` inside `'Workflow mode'`).
 
 The `prCommentWatch` wording follows the sibling fields' established terms
 (`prWatchEvents` = "PR 状态监视事件", `deliverToBoundSessions` = "投递到 PR
@@ -123,8 +142,9 @@ outlier.
 
 ### B. Hardcoded component strings wired to `t()`
 
-New key pairs added to EN (`i18n.tsx`), zh-CN (`i18n-zh-cn.ts`), and zh-TW
-(`i18n-zh-tw.ts`):
+71 new catalog keys added to EN (`i18n.tsx`), zh-CN (`i18n-zh-cn.ts`), and
+zh-TW (`i18n-zh-tw.ts`) — 42 UI-string keys (40 in the main tables + 2
+`files.*` keys) and 29 protocol-value keys (`artifact.value.*`, §B4):
 
 - `artifact.detailTitle`, `artifact.automationSnapshot`,
   `artifact.field.{type,storage,status,source,size,created,updated,tool,toolCall}`,
@@ -134,12 +154,23 @@ New key pairs added to EN (`i18n.tsx`), zh-CN (`i18n-zh-cn.ts`), and zh-TW
   `artifact.{noFileChanges,noDiff,diffUnavailable,directoryUnsupported,badge}`,
   `artifact.closeTab` (vars: `title`), `artifact.closeTabTitle`,
   `artifact.downloadFile` (vars: `name`), `artifact.previewTitle` (vars: `path`)
-  — consumed by `ArtifactPanel.tsx` and `DocxPreview.tsx`.
-- `common.rightPanel` — `App.tsx` drawer `DrawerTitle` (sr-only) and
-  `ArtifactPanel.tsx` panel/tablist `aria-label`.
-- `files.previewFailed`, `files.previewAttachmentFailed` — `App.tsx`
-  `formatError` fallbacks for the preview toasts (EN/ZH in
-  `files-messages.ts`, zh-TW inline in `i18n-zh-tw.ts`).
+  — consumed by `ArtifactPanel.tsx` and `DocxPreview.tsx`. In
+  `RenderedHtmlPreview`, the preview body cache (`artifactUtils.ts`) is keyed
+  only on the raw HTML content and wrapped with the localized `title` in
+  `useMemo`, so switching UI language updates the iframe titles without
+  blanking the preview or refetching megabyte-scale export renderer assets.
+- `common.rightPanel` — `App.tsx` drawer `DrawerTitle` (sr-only), `App.tsx`
+  fullscreen surface `aria-label`, and `ArtifactPanel.tsx` panel/tablist
+  `aria-label`.
+- `spinner.label` — `ui/spinner.tsx` `aria-label` (EN `Loading`, zh-CN
+  `加载中...`, zh-TW `載入中…`). Spinner renders in `StandaloneAuth`
+  **outside** the `I18nProvider`, where the default context echoes the raw
+  key; the component checks `label === 'spinner.label'` and keeps `Loading`,
+  so the English accessible name is identical inside and outside the provider
+  (§B4).
+- `files.previewFailed`, `files.previewAttachmentFailed` — `App.tsx` and
+  `ChatPane.tsx` `formatError` / `reportError` fallbacks for the preview
+  toasts (EN/ZH in `files-messages.ts`, zh-TW inline in `i18n-zh-tw.ts`).
 - `dialog.close` — `ui/dialog.tsx`: the `DialogContent` sr-only close label
   now defaults to the catalog value while keeping the existing `closeLabel`
   prop override, and the `DialogFooter` close button uses it.
@@ -147,15 +178,13 @@ New key pairs added to EN (`i18n.tsx`), zh-CN (`i18n-zh-cn.ts`), and zh-TW
 - `at.previousTab`, `at.nextTab` — `AtMentionPanel.tsx`.
 - `composer.removeTag` (vars: `name`), `composer.removeImage` —
   `ChatEditor.tsx` (`TopComposerTag` gains `useI18n`; the main editor already
-  has it).
+  has it) and `useComposerCore.ts` (inline CodeMirror `ComposerTagWidget`
+  remove button, refreshed on language switch via a dedicated state field and
+  included in `ComposerTagWidget.eq`).
 - `diff.fileDiff` — `messages/tools/DiffView.tsx` (gains `useI18n`).
 
 Reused existing keys:
 
-- `common.loading` — `ui/spinner.tsx` aria-label. Spinner renders in
-  `StandaloneAuth` **outside** the `I18nProvider`, where the default context
-  returns the raw key; the component keeps the English literal when the
-  lookup returns the key itself.
 - `common.download` — ArtifactPanel download `title`.
 - `attachment.loadingPreview`, `attachment.loadingFile` — ArtifactPanel
   HTML/Markdown/file preview loading states (existing translated keys).
@@ -167,61 +196,75 @@ Reused existing keys:
 
 ### B2. Export renderer size budget
 
-The export renderer bundles the whole i18n table, so the new keys grow it:
-the sweep tree measured **2,169,180 injected JS bytes** (+4,034 over the
-recorded 2,165,146 baseline). Following the single-source convention in
-`packages/web-templates/src/export-html/build.mjs`,
-`MEASURED_DOCUMENT_RUNTIME_BYTES` moved to that measurement with the cause
-commented. Merging main through `245d03863f1` (model-defaults settings rows,
-sidebar-entry toggles, generated-ui revisions) re-measured the merged tree
-at **2,169,496** (+316); merging again through `c1a4b414294`
-(keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
-#18523/#18522) re-measured at **2,169,654** (+158). After the spinner key
-and the 24 localized protocol-value keys across three locales, the merged
-tree measures **2,172,195** (+2,541). The constant follows the latest
-measurement; the derived warning/ceiling are 2,172,908 / 2,173,908.
+The export renderer bundles the whole i18n table, so the new keys grow it.
+Merged with `origin/main` through `2d52a618f92` (whose `#18756` baseline is
+`2,168,029` bytes), adding all **71** catalog keys across EN, zh-CN, and
+zh-TW (42 UI-string keys — 40 in the main tables including `spinner.label`
+plus 2 `files.*` keys — and **29** `artifact.value.*` protocol-value keys:
+19 kind + 4 storage + 3 source + 3 status) plus the 11 zh-CN and 7 zh-TW
+value fixes measures **2,173,949 injected JS bytes** (+5,920 over main's
+2,168,029; component CSS 1,916,065 bytes). Following the single-source
+convention in `packages/web-templates/src/export-html/build.mjs`,
+`MEASURED_DOCUMENT_RUNTIME_BYTES` moves to `2_173_949` with the cause
+commented; the derived warning/ceiling are `2,174,662` / `2,175,662`
+(+713 / +1,713 house margins).
 
 ### B3. Local-time display for artifact timestamps
 
 The detail panel previously rendered the daemon's raw ISO 8601 UTC strings
 verbatim (`2026-08-13T06:13:59.048Z`) — the only surface in the app that did
-not format timestamps. Created/Updated and the automation snapshot's
-`nextRunAt` now render in the viewer's local time through the existing
-`formatTimestamp` helper (same house format as message timestamps), while
-the raw ISO string stays available as the value's hover `title` for precise
-cross-checking. An unparseable value falls back to the raw string. The
-`Field` primitive gains an optional `title` prop; `metadataField` gains a
-`timestamp` flag used only by `nextRunAt`.
+not format timestamps. Record timestamps (`Created` / `Updated`) now render
+in the viewer's local time with the **full date always included**
+(`yyyy-MM-dd HH:mm:ss`, never truncated to bare `HH:mm:ss` on the current day
+because touch devices cannot hover), keeping the raw ISO string as the hover
+`title`. For automation snapshots, `nextRunAt` sits next to the snapshot's
+`timezone` row: it formats in `metadata.timezone` via `Intl.DateTimeFormat`
+when that IANA timezone is valid so both rows agree regardless of the
+viewer's local zone, and appends an explicit `UTC±HH:MM` offset to local
+time when `metadata.timezone` is absent or invalid. An unparseable value
+falls back to the raw string. Chat timestamps' `formatTimestamp` same-day
+branch is untouched. The `Field` primitive gains an optional `title` prop;
+`metadataField` gains `timestamp` and `timeZone` arguments used only by
+`nextRunAt`.
 
 ### B4. Localized protocol values and the spinner's stable English name
 
-The verification round found two consistency gaps. The detail panel mixed
-Chinese labels with raw daemon identifiers (`类型 link`,
+The verification and review rounds found two consistency gaps. The detail
+panel mixed Chinese labels with raw daemon identifiers (`类型 link`,
 `存储 external_url`, `状态 available`, `来源 tool`), and the spinner's
 English accessible name had moved from the pre-existing `Loading` to the
 shared `common.loading` value `Loading...`, while the no-provider fallback
-still returned `Loading`. Closed protocol sets (`kind`, `storage`, `source`,
-`status`) now resolve through `artifact.value.<group>.<value>` catalog keys;
-unknown protocol values pass through verbatim. The English values are the
-original protocol tokens, so rendered English is byte-identical to before.
-The spinner reads a dedicated `spinner.label` key whose English value is
-`Loading`, restoring the pre-existing name both inside and outside the
-provider; a test pins the two mounts to the same value. The parity guard
-asserts invariance explicitly for protocol tokens and acronyms that
-deliberately stay identical across locales (HTML, Markdown, PDF, Word,
-Excel, PowerPoint, CSV) rather than requiring a different translation.
+still returned `Loading`. Closed protocol sets (`kind`: 19 entries covering
+both `artifactKindLabel` outputs and lowercase `image`/`video`/`audio` for
+unlisted extensions; `storage`: 4; `source`: 3, with `hook` translated to
+`钩子` / `掛鉤`; `status`: 3 — **29** `artifact.value.*` keys per locale)
+now resolve through `artifact.value.<group>.<value>` catalog keys; unknown
+protocol values pass through verbatim. In zh-TW, `artifact.value.kind.file`
+uses `檔案` (matching `files.title`) while `Document` keeps `文件`, so the
+two remain distinct. The English values are the original protocol tokens, so
+rendered English is byte-identical to before. The spinner reads a dedicated
+`spinner.label` key whose English value is `Loading`, restoring the
+pre-existing name both inside and outside the provider; a test pins the two
+mounts to the same value. The parity guard asserts invariance explicitly for
+protocol tokens and acronyms that deliberately stay identical across locales
+(HTML, Markdown, PDF, Word, Excel, PowerPoint, CSV) rather than requiring a
+different translation.
 
 ### C. Files affected
 
-- `packages/web-shell/client/i18n.tsx` (EN keys)
+- `packages/web-shell/client/i18n.tsx` (71 EN keys; 2 in `files-messages.ts`)
 - `packages/web-shell/client/i18n-zh-cn.ts` (ZH keys + 11 value changes)
 - `packages/web-shell/client/i18n-zh-tw.ts` (TW keys + 7 value changes)
 - `packages/web-shell/client/i18n.test.ts` (content pins + parity)
 - `packages/web-shell/client/App.tsx`
+- `packages/web-shell/client/components/ChatPane.tsx`
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`
+- `packages/web-shell/client/components/artifacts/artifactUtils.ts`
 - `packages/web-shell/client/components/artifacts/DocxPreview.tsx`
 - `packages/web-shell/client/components/artifacts/files-messages.ts`
 - `packages/web-shell/client/components/ChatEditor.tsx`
+- `packages/web-shell/client/hooks/useComposerCore.ts`
+- `packages/web-shell/client/components/workflow-mode-messages.ts`
 - `packages/web-shell/client/components/composer/AddMenu.tsx`
 - `packages/web-shell/client/components/AtMentionPanel.tsx`
 - `packages/web-shell/client/components/messages/tools/DiffView.tsx`
@@ -241,10 +284,11 @@ Excel, PowerPoint, CSV) rather than requiring a different translation.
    New keys follow the existing per-surface namespaces.
 2. **EN copy stays byte-identical.** The sweep only adds Chinese values and
    wires existing EN strings through `t()`.
-3. **zh-TW ships with the sweep** because main's zh-TW is a full standalone
-   catalog; adding keys only to zh-CN would create the same gap for zh-TW
-   users. Values follow the variant's conventions and pass the
-   simplified-only-glyph guard.
+3. **zh-TW parity for all touched keys**: main's zh-TW is a standalone
+   catalog (currently 130 pre-existing EN keys behind EN); adding keys only
+   to zh-CN would widen that gap for zh-TW users. Values follow the variant's
+   conventions (`檔案` for file, `文件` for Document, `掛鉤` for hook, etc.)
+   and pass the simplified-only-glyph guard.
 4. **Out-of-provider guard only where a real consumer exists** (Spinner in
    StandaloneAuth). Dialog/breadcrumb consumers render inside the provider.
 5. **Export document deferred** rather than silently half-localized.
@@ -257,10 +301,12 @@ Excel, PowerPoint, CSV) rather than requiring a different translation.
 ## Validation plan
 
 - Unit: `i18n.test.ts` content pins for the fixed values in both variants,
-  parity for every new key (EN + zh-CN + zh-TW present and distinct, zh-TW
-  glyph guard, ru EN fallback); component tests render the changed surfaces
-  under `I18nProvider language="zh-CN"` and assert the Chinese copy, plus EN
-  unchanged where pinned.
+  parity for all 71 new keys (EN + zh-CN + zh-TW present and distinct except
+  the 7 invariant acronyms, zh-TW glyph guard, ru EN fallback); component
+  tests render the changed surfaces under `I18nProvider language="zh-CN"` and
+  assert the Chinese copy, field label→value pairs, language-switch preview
+  cache reuse, same-day/timezone timestamps, inline tag remove-label refresh,
+  and EN unchanged where pinned.
 - `npm run build && npm run typecheck`, focused vitest runs for every changed
   test file, the full web-shell suite, lint/format on the diff.
 - Real-browser sanity: the new e2e guard renders the artifact detail panel
@@ -277,11 +323,13 @@ Excel, PowerPoint, CSV) rather than requiring a different translation.
 
 - Localize the managed session export document (needs a language-policy
   decision).
-- Language detection gaps (`zh-HK`/`zh-MO` browser tags) and the partial `ru`
-  catalog remain separate improvement directions.
+- Complete the **130 pre-existing `zh-TW` backlog keys** (hooks 38,
+  changeOverview 15, mcpApp 12, sidebar 11, branchPicker 10, tasks 8,
+  channels 8, send 7, pdf 7, etc.) alongside the partial `ru` catalog and
+  language detection gaps (`zh-HK`/`zh-MO` browser tags).
 - Review follow-ups (triage on this PR, non-blocking): convert the
   `Breadcrumb` primitives to `forwardRef` per the Web Shell primitive
   convention (pre-existing, untouched here); the `Spinner` out-of-provider
-  sentinel compares against the catalog key echoed by the default context,
-  not against the EN value, so a future EN copy change cannot misroute the
-  fallback — kept as is.
+  sentinel compares against the catalog key echoed by the default context
+  (`'spinner.label'`), not against the EN value, so a future EN copy change
+  cannot misroute the fallback — kept as is.

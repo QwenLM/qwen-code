@@ -9292,6 +9292,22 @@ describe('ChatEditor Workflow mode', () => {
     ).toBeNull();
   });
 
+  it('keeps the zh-CN workflow chip visible text a substring of its accessible name', () => {
+    const container = renderChatEditor({
+      ...ready,
+      language: 'zh-CN',
+      visibleToolbarActions: ['addMenu', 'workflowMode', 'model'],
+      onWorkflowModeChange: vi.fn(),
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-workflow-chip]',
+    )!;
+    const aria = chip.getAttribute('aria-label') ?? '';
+    expect(aria).toBe('工作流模式');
+    expect(chip.textContent?.trim()).toBe('工作流');
+    expect(aria).toContain(chip.textContent!.trim());
+  });
+
   it('keeps the chip dismissible but marked while the requested mode is unavailable', () => {
     const onWorkflowModeChange = vi.fn();
     const container = renderChatEditor({

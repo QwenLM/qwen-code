@@ -7902,6 +7902,13 @@ describe('ArtifactPanel zh coverage', () => {
     );
   }
 
+  function fieldValueFor(container: HTMLElement, label: string): string | null {
+    const labelEl = Array.from(
+      container.querySelectorAll('[class*="fieldLabel"]'),
+    ).find((el) => el.textContent === label);
+    return labelEl?.nextElementSibling?.textContent ?? null;
+  }
+
   it('renders the artifact detail copy in Chinese', async () => {
     const container = mountPanel(
       artifactPanel(linkArtifact(), undefined, 'zh-CN'),
@@ -7918,7 +7925,10 @@ describe('ArtifactPanel zh coverage', () => {
         '更新时间',
       ]),
     );
-    expect(container.textContent).toContain('位置');
+    const sectionTitles = Array.from(
+      container.querySelectorAll('[class*="sectionTitle"]'),
+    ).map((el) => el.textContent ?? '');
+    expect(sectionTitles).toEqual(expect.arrayContaining(['产物', '位置']));
     expect(container.textContent).toContain('打开链接');
     expect(container.textContent).not.toContain('Open link');
     expect(
@@ -7930,12 +7940,28 @@ describe('ArtifactPanel zh coverage', () => {
     expect(close?.getAttribute('aria-label')).toBe('关闭 Issue 9059');
     expect(close?.getAttribute('title')).toBe('关闭');
 
-    const text = container.textContent ?? '';
-    expect(text).toContain('链接');
-    expect(text).toContain('外部链接');
-    expect(text).toContain('可用');
-    expect(text).not.toContain('external_url');
-    expect(text).not.toContain('available');
+    expect(fieldValueFor(container, '类型')).toBe('链接');
+    expect(fieldValueFor(container, '存储')).toBe('外部链接');
+    expect(fieldValueFor(container, '状态')).toBe('可用');
+    expect(fieldValueFor(container, '来源')).toBe('工具');
+  });
+
+  it('localizes lowercase image/video/audio kinds with unlisted extensions', async () => {
+    const mkv: DaemonSessionArtifact = {
+      ...linkArtifact(),
+      id: 'mkv-artifact',
+      title: 'Demo',
+      kind: 'video',
+      storage: 'published',
+      workspacePath: 'demo.mkv',
+      source: 'hook',
+    };
+    const container = mountPanel(artifactPanel(mkv, undefined, 'zh-CN'));
+    await flush();
+
+    expect(fieldValueFor(container, '类型')).toBe('视频');
+    expect(fieldValueFor(container, '存储')).toBe('已发布');
+    expect(fieldValueFor(container, '来源')).toBe('钩子');
   });
 
   it('keeps the artifact detail copy in English', async () => {
@@ -7952,11 +7978,17 @@ describe('ArtifactPanel zh coverage', () => {
         'Updated',
       ]),
     );
-    expect(container.textContent).toContain('Location');
+    const sectionTitles = Array.from(
+      container.querySelectorAll('[class*="sectionTitle"]'),
+    ).map((el) => el.textContent ?? '');
+    expect(sectionTitles).toEqual(
+      expect.arrayContaining(['Artifact', 'Location']),
+    );
     expect(container.textContent).toContain('Open link');
-    expect(container.textContent).toContain('link');
-    expect(container.textContent).toContain('external_url');
-    expect(container.textContent).toContain('available');
+    expect(fieldValueFor(container, 'Type')).toBe('link');
+    expect(fieldValueFor(container, 'Storage')).toBe('external_url');
+    expect(fieldValueFor(container, 'Status')).toBe('available');
+    expect(fieldValueFor(container, 'Source')).toBe('tool');
     const close = container.querySelector<HTMLButtonElement>(
       '[class*="tabCloseButton"]',
     );
@@ -7964,7 +7996,7 @@ describe('ArtifactPanel zh coverage', () => {
     expect(close?.getAttribute('title')).toBe('Close');
   });
 
-  it('renders automation snapshot metadata labels in Chinese', async () => {
+  it('renders automation snapshot metadata labels in Chinese and formats nextRunAt in the snapshot timezone', async () => {
     const snapshot: DaemonSessionArtifact = {
       ...linkArtifact(),
       id: 'snapshot-artifact',
@@ -7996,30 +8028,58 @@ describe('ArtifactPanel zh coverage', () => {
     const nextRun = Array.from(
       container.querySelectorAll('[class*="fieldValue"]'),
     ).find((el) => el.getAttribute('title') === '2026-09-01T09:00:00Z');
+    // Regardless of the viewer's local TZ, nextRunAt agrees with timezone: 'UTC'.
+    expect(nextRun?.textContent).toBe('2026-09-01 09:00:00');
+  });
+
+  it('appends an explicit UTC offset to nextRunAt when the snapshot timezone is missing or invalid', async () => {
+    const snapshot: DaemonSessionArtifact = {
+      ...linkArtifact(),
+      id: 'snapshot-no-tz',
+      title: 'Automation snapshot',
+      metadata: {
+        artifactType: 'automation_snapshot',
+        automationId: 'cron-2',
+        schedule: '0 9 * * *',
+        timezone: 'Not/A_Zone',
+        status: 'enabled',
+        nextRunAt: '2026-09-01T09:00:00Z',
+      },
+    };
+    const container = mountPanel(artifactPanel(snapshot, undefined, 'zh-CN'));
+    await flush();
+
+    const nextRun = Array.from(
+      container.querySelectorAll('[class*="fieldValue"]'),
+    ).find((el) => el.getAttribute('title') === '2026-09-01T09:00:00Z');
     expect(nextRun?.textContent).toMatch(
-      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC(?:[+-]\d{2}:\d{2})?$/,
     );
   });
 
-  it('shows created/updated times in local time with the raw ISO on hover', async () => {
+  it('shows created/updated times with full local date even on the current day', async () => {
+    const todayIso = new Date().toISOString();
     const container = mountPanel(
-      artifactPanel(linkArtifact(), undefined, 'zh-CN'),
+      artifactPanel(
+        { ...linkArtifact(), createdAt: todayIso, updatedAt: todayIso },
+        undefined,
+        'zh-CN',
+      ),
     );
     await flush();
 
-    const raw = '2026-08-13T06:13:59.048Z';
     const stamped = Array.from(
       container.querySelectorAll('[class*="fieldValue"]'),
-    ).filter((el) => el.getAttribute('title') === raw);
+    ).filter((el) => el.getAttribute('title') === todayIso);
     expect(stamped).toHaveLength(2);
-    const d = new Date(raw);
+    const d = new Date(todayIso);
     const pad = (n: number) => String(n).padStart(2, '0');
     const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
       d.getDate(),
     )} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     for (const el of stamped) {
       expect(el.textContent).toBe(local);
-      expect(el.textContent).not.toBe(raw);
+      expect(el.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     }
   });
 
@@ -8033,6 +8093,70 @@ describe('ArtifactPanel zh coverage', () => {
     );
     await flush();
     expect(container.textContent).toContain('not-a-date');
+  });
+
+  it('does not refetch transcript export assets or blank the HTML preview when the UI language changes', async () => {
+    vi.stubGlobal('__WEB_SHELL_VERSION__', '0.23.4');
+    const base = 'https://unpkg.com/@qwen-code/qwen-code@0.23.4/';
+    const integrity = `sha384-${'b'.repeat(64)}`;
+    const exportHtml = `<!doctype html><html><head><link id="transcript-stylesheet" rel="stylesheet" integrity="${integrity}" href="${base}export-transcript-document.css"></head><body><script id="transcript-document" type="application/json">{"langSwitch":true}</script><script id="transcript-renderer" integrity="${integrity}" crossorigin="anonymous" src="${base}export-transcript-document.js"></script></body></html>`;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('console.log("ok")'))
+      .mockResolvedValueOnce(new Response('body{}'))
+      .mockRejectedValue(new TypeError('CDN unavailable on language switch'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const htmlArtifact: DaemonSessionArtifact = {
+      ...linkArtifact(),
+      id: 'export-html-artifact',
+      title: 'export.html',
+      kind: 'html',
+      storage: 'workspace',
+      workspacePath: 'export.html',
+      mimeType: 'text/html; charset=utf-8',
+      url: undefined,
+    };
+    mockWorkspaceActions.stat.mockResolvedValue({
+      type: 'file',
+      sizeBytes: exportHtml.length,
+      modifiedMs: 1,
+    });
+    mockWorkspaceActions.readWorkspaceFile.mockResolvedValue({
+      content: exportHtml,
+      encoding: 'utf-8',
+      truncated: false,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      act(() => root.render(artifactPanel(htmlArtifact, undefined, 'en')));
+      await vi.waitFor(() => {
+        expect(container.querySelector('iframe')).not.toBeNull();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const iframeEn = container.querySelector<HTMLIFrameElement>('iframe');
+      expect(iframeEn?.getAttribute('title')).toBe('Preview export.html');
+
+      act(() => root.render(artifactPanel(htmlArtifact, undefined, 'zh-CN')));
+      // Switching language must keep the iframe mounted without another fetch
+      // or error state, updating both outer and wrapped iframe titles in place.
+      const iframeZh = container.querySelector<HTMLIFrameElement>('iframe');
+      expect(iframeZh).not.toBeNull();
+      expect(iframeZh?.getAttribute('title')).toBe('预览 export.html');
+      expect(iframeZh?.getAttribute('srcdoc')).toContain(
+        'title="预览 export.html"',
+      );
+      await flush();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(mockWorkspaceActions.readWorkspaceFile).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('renders the loading and not-found states in Chinese', () => {

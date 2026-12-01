@@ -320,7 +320,11 @@ describe('AddMenu', () => {
     );
     await openMenu();
     const row = menuItem('composer-add-menu-workflow')!;
-    expect(row.querySelector('.truncate')?.textContent).toBe('工作流');
+    const label = row.querySelector('.truncate')?.textContent ?? '';
+    const aria = row.getAttribute('aria-label') ?? '';
+    expect(label).toBe('工作流');
+    expect(aria).toBe('工作流模式');
+    expect(aria).toContain(label);
   });
 
   it.each([false, true])(

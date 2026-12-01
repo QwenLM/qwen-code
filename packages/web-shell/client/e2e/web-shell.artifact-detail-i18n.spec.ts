@@ -93,8 +93,14 @@ for (const language of ['en', 'zh-CN'] as const) {
             'Tool call',
           ],
     );
-    await expect(detail).toContainText(zh ? '产物' : 'Artifact');
-    await expect(detail).toContainText(zh ? '位置' : 'Location');
+    await expect(detail.locator('[class*="sectionTitle"]')).toHaveText(
+      zh ? ['产物', '位置'] : ['Artifact', 'Location'],
+    );
+    const values = detail.locator('[class*="fieldValue"]');
+    await expect(values.nth(0)).toHaveText('Markdown');
+    await expect(values.nth(1)).toHaveText(zh ? '已发布' : 'published');
+    await expect(values.nth(2)).toHaveText(zh ? '可用' : 'available');
+    await expect(values.nth(3)).toHaveText(zh ? '工具' : 'tool');
     await expect(detail).toContainText('report.md');
 
     // Created/updated render as local time, with the raw ISO kept on hover.

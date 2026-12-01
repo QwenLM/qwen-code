@@ -20,15 +20,24 @@ Web Shell UI 提供四种语言（`en`、`zh-CN`、`zh-TW`、`ru`）。审计发
 
 审计在 `baf5cefce09` 上用三个探针完成：
 
-- **目录键集差异**：对 EN 表（`i18n.tsx`，5424 键）与独立的 ZH 表
-  （`i18n-zh-cn.ts`，5778 键）求值。与 x1 的单体不同，main 的 ZH 不展开
-  EN，因此缺失是真实缺口：3 个键在 ZH 中不存在
-  （`sidebar.gitCloneJobGone`、`channels.editor.field.github.prCommentWatch`
-  及其 `.description`），74 个键 EN/ZH 值相同，86 个 ZH 字符串值不含中文
-  （可抓仅大小写差异的回退，如 `workflow.metric.tokens` EN "tokens" /
-  ZH "Tokens"）。`zh-TW`（`i18n-zh-tw.ts`）逐键对照同一清单：克隆任务与
-  PR 评论监视文案已翻译，其余缺口相同。每个候选都按消费方与各变体的既有
-  术语惯例甄别。
+- **目录键集差异**：用 EN 表（`i18n.tsx`）分别对照每个独立的已发语言包
+  （`i18n-zh-cn.ts` 与 `i18n-zh-tw.ts`）。与 x1 的单体不同，main 的目录不展开
+  EN，因此缺失是真实缺口：
+  - 在基线 `baf5cefce09` 上，`zh-CN` 缺失 3 个 EN 键
+    （`sidebar.gitCloneJobGone`、
+    `channels.editor.field.github.prCommentWatch` 及其 `.description`），
+    74 个键 EN/ZH 值相同，86 个 ZH 字符串值不含中文（可抓仅大小写差异的
+    回退，如 `workflow.metric.tokens` EN "tokens" / ZH "Tokens"）。
+  - 在合并后的 `2d52a618f92` 树上用 EN 完整键集对照 `zh-TW`，实测
+    `i18n-zh-tw.ts` 存在 **130** 个既有的 EN 键缺失（主要在 `hooks.*` 38、
+    `changeOverview.*` 15、`mcpApp.*` 12、`sidebar.*` 11、`branchPicker.*`
+    10、`tasks.*` 8、`channels.*` 8、`send.*` 7、`pdf.*` 7）。因此
+    `zh-TW` 是存在既有缺口的大体完整独立目录，而非 100% 完整。本 PR 为
+    自身引入的全部新键提供完整 `zh-TW` 对齐，并同步修复与 zh-CN 清单对应
+    的 7 处值缺口（克隆任务、PR 评论监视与语音聊天文案在 zh-TW 已翻译）；
+    既有 130 个 `zh-TW` 积压缺失键与 `ru` 一并排入后续事项。
+  - 后续审计方法统一规定：先用 EN 键集对照**每一个**已发语言包，再逐一
+    甄别候选。
 - **设置覆盖**：`GET /workspace/settings` 下发的设置行已被既有 `settings.*`
   覆盖键覆盖，无需改动。
 - **AST 扫描**：解析 `client/` 下全部生产 `.tsx`/`.ts`（排除测试与
@@ -87,16 +96,23 @@ zh-CN（`i18n-zh-cn.ts`）——补 3 个缺失条目，修 8 处值：
 | `sidebar.liveVoicePending`                                | 语音聊天                                                                                                                                       |
 | `workflow.history.agents`                                 | 智能体                                                                                                                                         |
 | `workflow.metric.agents`                                  | 智能体                                                                                                                                         |
-| `workflow.metric.tokens`                                  | Token 数                                                                                                                                       |
+| `workflow.metric.tokens`                                  | Token                                                                                                                                          |
 | `tasks.detail.tokenCount`                                 | Token 数                                                                                                                                       |
 | `goals.budget.tokens`                                     | Token 数                                                                                                                                       |
 
 zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该变体自身惯例
-（`智慧體`、`Token 數`、`無代理`/`無沙箱`）：`goals.budget.tokens`（新增）、
-`about.noProxy`、`about.noSandbox`、`workflow.history.agents`、
-`workflow.metric.agents`、`workflow.metric.tokens`、
-`tasks.detail.tokenCount`。克隆任务、PR 评论监视、语音聊天文案在 zh-TW
-已翻译，不动。
+（`智慧體`、`Token 數`、`Token`、`無代理`/`無沙箱`）：`goals.budget.tokens`
+（新增）、`about.noProxy`、`about.noSandbox`、`workflow.history.agents`、
+`workflow.metric.agents`、`workflow.metric.tokens`（`Token`——在
+`WorkflowExecutionView` 中紧跟数字作为单位后缀，与 zh-CN 一致显示
+`1.2k Token` 而非 `1.2k Token 數`）、`tasks.detail.tokenCount`。克隆任务、
+PR 评论监视、语音聊天文案在 zh-TW 已翻译，不动。
+
+在 `workflow-mode-messages.ts`（仅 composer 使用）中，将 `ZH.label` 与
+`ZH_TW.label` 从 `'Workflow 模式'` 改为 `'工作流模式'`，使可见按钮文字
+（`工作流`）成为控件可访问名称（`工作流模式`）的子串，覆盖 chip、开关及
+两套 composer 菜单布局（与英文 `'Workflow'` 包含于 `'Workflow mode'`
+严格对称）。
 
 `prCommentWatch` 的措辞沿用兄弟字段的既有术语（`prWatchEvents` = "PR 状态
 监视事件"、`deliverToBoundSessions` = "投递到 PR 绑定会话"）。`i18n.test.ts`
@@ -106,8 +122,9 @@ zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该
 
 ### B. 组件硬编码字符串接入 `t()`
 
-新增键对，加入 EN（`i18n.tsx`）、zh-CN（`i18n-zh-cn.ts`）、zh-TW
-（`i18n-zh-tw.ts`）：
+新增 71 个目录键，加入 EN（`i18n.tsx`）、zh-CN（`i18n-zh-cn.ts`）、zh-TW
+（`i18n-zh-tw.ts`）——42 个 UI 字符串键（主表 40 个 + `files.*` 2 个）与
+29 个协议取值键（`artifact.value.*`，见 §B4）：
 
 - `artifact.detailTitle`、`artifact.automationSnapshot`、
   `artifact.field.{type,storage,status,source,size,created,updated,tool,toolCall}`、
@@ -117,26 +134,34 @@ zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该
   `artifact.{noFileChanges,noDiff,diffUnavailable,directoryUnsupported,badge}`、
   `artifact.closeTab`（变量：`title`）、`artifact.closeTabTitle`、
   `artifact.downloadFile`（变量：`name`）、`artifact.previewTitle`（变量：
-  `path`）——由 `ArtifactPanel.tsx` 与 `DocxPreview.tsx` 消费。
-- `common.rightPanel`——`App.tsx` 抽屉 `DrawerTitle`（sr-only）与
-  `ArtifactPanel.tsx` 面板/tablist 的 `aria-label`。
-- `files.previewFailed`、`files.previewAttachmentFailed`——`App.tsx` 预览
-  toast 的 `formatError` 兜底文案（EN/ZH 在 `files-messages.ts`，zh-TW
-  内联在 `i18n-zh-tw.ts`）。
+  `path`）——由 `ArtifactPanel.tsx` 与 `DocxPreview.tsx` 消费。在
+  `RenderedHtmlPreview` 中，预览主体缓存（`artifactUtils.ts`）仅以原始
+  HTML 内容为键，本地化 `title` 通过 `useMemo` 同步包裹，因此切换界面语言
+  只会更新 iframe 标题，不会清空正在渲染的预览，也不会重新下载数 MB 的导出
+  渲染器资源。
+- `common.rightPanel`——`App.tsx` 抽屉 `DrawerTitle`（sr-only）、`App.tsx`
+  全屏表面 `aria-label` 与 `ArtifactPanel.tsx` 面板/tablist 的 `aria-label`。
+- `spinner.label`——`ui/spinner.tsx` 的 `aria-label`（EN `Loading`、zh-CN
+  `加载中...`、zh-TW `載入中…`）。Spinner 会在 `StandaloneAuth` 中渲染于
+  **`I18nProvider` 之外**，默认上下文回显原始键；组件判断
+  `label === 'spinner.label'` 并保持 `Loading`，因此 provider 内外的英文
+  无障碍名称完全一致（§B4）。
+- `files.previewFailed`、`files.previewAttachmentFailed`——`App.tsx` 与
+  `ChatPane.tsx` 预览 toast 的 `formatError`/`reportError` 兜底文案（EN/ZH
+  在 `files-messages.ts`，zh-TW 内联在 `i18n-zh-tw.ts`）。
 - `dialog.close`——`ui/dialog.tsx`：`DialogContent` 的 sr-only 关闭标签
   默认改为目录值，同时保留既有 `closeLabel` prop 覆盖；`DialogFooter`
   关闭按钮使用该键。
 - `breadcrumb.label`、`breadcrumb.more`——`ui/breadcrumb.tsx`。
 - `at.previousTab`、`at.nextTab`——`AtMentionPanel.tsx`。
 - `composer.removeTag`（变量：`name`）、`composer.removeImage`——
-  `ChatEditor.tsx`（`TopComposerTag` 新增 `useI18n`；主编辑器已有）。
+  `ChatEditor.tsx`（`TopComposerTag` 新增 `useI18n`；主编辑器已有）与
+  `useComposerCore.ts`（编辑器内 CodeMirror `ComposerTagWidget` 移除按钮，
+  通过专用 StateField 在语言切换时刷新，并纳入 `ComposerTagWidget.eq`）。
 - `diff.fileDiff`——`messages/tools/DiffView.tsx`（新增 `useI18n`）。
 
 复用既有键：
 
-- `common.loading`——`ui/spinner.tsx` 的 aria-label。Spinner 会在
-  `StandaloneAuth` 中渲染于 **`I18nProvider` 之外**，默认上下文返回原始键；
-  组件在查表返回键本身时保留英文字面量。
 - `common.download`——ArtifactPanel 下载按钮 `title`。
 - `attachment.loadingPreview`、`attachment.loadingFile`——ArtifactPanel
   HTML/Markdown/文件预览的加载态（既有已翻译键）。
@@ -148,52 +173,64 @@ zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该
 
 ### B2. 导出渲染器体积预算
 
-导出渲染器打包整张 i18n 表，新键使其增大：补全树实测 **2,169,180 注入 JS
-字节**（比记录的 2,165,146 基线高 4,034）。按
+导出渲染器打包整张 i18n 表，因此新键使其增大。合入 `origin/main` 至
+`2d52a618f92`（其中 `#18756` 的基线为 `2,168,029` 字节）后，计入 EN /
+zh-CN / zh-TW 三语言全部 **71** 个新目录键（42 个 UI 字符串键——主表 40
+个含 `spinner.label` 加 2 个 `files.*` 键——与 **29** 个 `artifact.value.*`
+协议取值键：19 kind + 4 storage + 3 source + 3 status）以及 11 处 zh-CN
+与 7 处 zh-TW 值修复，本树实测为 **2,173,949 注入 JS 字节**（相对 main
+基线 `2,168,029` 增加 `+5,920` 字节；组件 CSS 为 `1,916,065` 字节）。按
 `packages/web-templates/src/export-html/build.mjs` 的单源派生惯例，
-`MEASURED_DOCUMENT_RUNTIME_BYTES` 移至该实测值并注释原因。合入 main 至
-`245d03863f1`（模型默认设置行、侧栏入口开关、generated-ui 修订）后合并树
-重测为 **2,169,496**（+316）；再合入至 `c1a4b414294`（键盘感知移动对话框
-#18706、Responses/Gemini 多模态 #18523/#18522）重测为 **2,169,654**
-（+158）；加入 Spinner 键与三语言 24 个协议取值键后，合并树重测为
-**2,172,195**（+2,541）。常量跟随最新实测值，派生警告/上限为
-2,172,908 / 2,173,908。
+`MEASURED_DOCUMENT_RUNTIME_BYTES` 移至 `2_173_949` 并注释原因；派生警告/
+上限为 `2,174,662` / `2,175,662`（沿用 `+713` / `+1,713` 既有余量）。
 
 ### B3. 产物时间戳按本地时间显示
 
 详情面板此前把 daemon 的原始 ISO 8601 UTC 串逐字渲染
-（`2026-08-13T06:13:59.048Z`）——是应用中唯一不做时间格式化的界面。
-创建/更新时间与自动化快照的 `nextRunAt` 现在经既有 `formatTimestamp`
-helper 按查看者本地时间渲染（与消息时间戳同一固定格式），原始 ISO 串保留
-为值的悬停 `title` 供精确核对。无法解析的值回退为原始串。`Field` 原语新增
-可选 `title` prop；`metadataField` 新增仅 `nextRunAt` 使用的 `timestamp`
-标志。
+（`2026-08-13T06:13:59.048Z`）——是应用中唯一不做时间格式化的界面。记录型
+时间戳（`创建时间` / `更新时间`）现在按查看者本地时间渲染，并**始终包含完整
+日期**（`yyyy-MM-dd HH:mm:ss`，即使在当天也不截短为裸 `HH:mm:ss`，因为触屏
+设备无法悬停），原始 ISO 串保留为值的悬停 `title`。对于自动化快照，
+`nextRunAt` 紧邻快照的 `时区` 行：当 `metadata.timezone` 为有效 IANA 时区
+时，通过 `Intl.DateTimeFormat` 按该时区格式化，使两行在任何本地时区下都
+一致无歧义；当 `metadata.timezone` 缺失或非法时，在本地完整时间后附上明确
+的 `UTC±HH:MM` 偏移量。无法解析的值回退为原始串。聊天消息时间戳
+`formatTimestamp` 的同日分支保持不变。`Field` 原语新增可选 `title` prop；
+`metadataField` 新增仅 `nextRunAt` 使用的 `timestamp` 与 `timeZone` 参数。
 
 ### B4. 协议取值本地化与 Spinner 稳定英文名
 
-验证轮发现两处一致性缺口：详情面板把中文标签与原始 daemon 标识混排
+验证与评审轮发现两处一致性缺口：详情面板把中文标签与原始 daemon 标识混排
 （`类型 link`、`存储 external_url`、`状态 available`、`来源 tool`），且
 Spinner 的英文无障碍名已从原有的 `Loading` 变成共享 `common.loading` 值
-`Loading...`，而 provider 外回退仍返回 `Loading`。封闭协议集合
-（kind、storage、source、status）现在通过
-`artifact.value.<group>.<value>` 目录键本地化，未知协议值原样透传。
-英文值为原始协议 token，因此渲染英文与之前逐字节一致。Spinner 改读专用
-`spinner.label` 键（英文值 `Loading`），provider 内外都恢复原名，并有测试
-钉住两种挂载方式同名。parity 守卫对刻意跨语言一致的协议 token 与缩写
-（HTML、Markdown、PDF、Word、Excel、PowerPoint、CSV）显式断言不变性，
-而不是要求必须不同译。
+`Loading...`，而 provider 外回退仍返回 `Loading`。封闭协议集合（`kind`
+19 项，覆盖 `artifactKindLabel` 的全部输出以及未列扩展名返回的小写
+`image`/`video`/`audio`；`storage` 4 项；`source` 3 项，其中 `hook` 译为
+`钩子` / `掛鉤`；`status` 3 项——每个语言包共 **29** 个 `artifact.value.*`
+键）现在通过 `artifact.value.<group>.<value>` 目录键本地化，未知协议值原样
+透传。在 zh-TW 中，`artifact.value.kind.file` 译为 `檔案`（与 `files.title`
+一致），`Document` 保持 `文件`，避免二者撞名。英文值为原始协议 token，因此
+渲染英文与之前逐字节一致。Spinner 改读专用 `spinner.label` 键（英文值
+`Loading`），provider 内外都恢复原名，并有测试钉住两种挂载方式同名。parity
+守卫对刻意跨语言一致的协议 token 与缩写（HTML、Markdown、PDF、Word、Excel、
+PowerPoint、CSV）显式断言不变性，而不是要求必须不同译。
 
 ### C. 受影响文件
 
-- `packages/web-shell/client/i18n.tsx`（EN 键）
+- `packages/web-shell/client/i18n.tsx`（71 个 EN 键；其中 2 个在
+  `files-messages.ts`）
 - `packages/web-shell/client/i18n-zh-cn.ts`（ZH 键 + 11 处值变更）
 - `packages/web-shell/client/i18n-zh-tw.ts`（TW 键 + 7 处值变更）
 - `packages/web-shell/client/i18n.test.ts`（内容钉住 + parity）
 - `packages/web-shell/client/App.tsx`
+- `packages/web-shell/client/components/ChatPane.tsx`
 - `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`
+- `packages/web-shell/client/components/artifacts/artifactUtils.ts`
 - `packages/web-shell/client/components/artifacts/DocxPreview.tsx`
 - `packages/web-shell/client/components/artifacts/files-messages.ts`
 - `packages/web-shell/client/components/ChatEditor.tsx`
+- `packages/web-shell/client/hooks/useComposerCore.ts`
+- `packages/web-shell/client/components/workflow-mode-messages.ts`
 - `packages/web-shell/client/components/composer/AddMenu.tsx`
 - `packages/web-shell/client/components/AtMentionPanel.tsx`
 - `packages/web-shell/client/components/messages/tools/DiffView.tsx`
@@ -210,8 +247,10 @@ Spinner 的英文无障碍名已从原有的 `Loading` 变成共享 `common.load
 1. **能复用就不造新键**：既有键承载同一字符串时复用。新键沿用既有按界面
    划分的命名空间。
 2. **EN 文案逐字节不变**。本次只补中文值并把既有英文字符串接入 `t()`。
-3. **zh-TW 随本次一起交付**：main 的 zh-TW 是完整独立目录，只补 zh-CN
-   会给 zh-TW 用户留下同样缺口。值沿用该变体惯例并通过简体专用字形守卫。
+3. **本变更触及键的 zh-TW 同步对齐**：main 的 zh-TW 是独立目录（目前相对
+   EN 仍有 130 个既有缺失键），只补 zh-CN 会让 zh-TW 缺口进一步扩大。译名
+   沿用该变体惯例（file 用 `檔案`、Document 用 `文件`、hook 用 `掛鉤` 等）
+   并通过简体专用字形守卫。
 4. **只在确有真实消费方时加 provider 外兜底**（StandaloneAuth 中的
    Spinner）。dialog/breadcrumb 的消费方都渲染于 provider 内。
 5. **导出文档延后**，而不是悄悄做一半本地化。
@@ -223,10 +262,11 @@ Spinner 的英文无障碍名已从原有的 `Loading` 变成共享 `common.load
 
 ## 验证计划
 
-- 单测：`i18n.test.ts` 对两个变体的修复值做内容钉住，对每个新键做 parity
-  （EN + zh-CN + zh-TW 均存在且互异、zh-TW 字形守卫、ru 回退 EN）；组件
-  测试在 `I18nProvider language="zh-CN"` 下渲染被改界面并断言中文文案，
-  已钉住的 EN 保持不变。
+- 单测：`i18n.test.ts` 对两个变体的修复值做内容钉住，对全部 71 个新键做
+  parity（EN + zh-CN + zh-TW 均存在且除 7 个不变缩写外互异、zh-TW 字形守卫、
+  ru 回退 EN）；组件测试在 `I18nProvider language="zh-CN"` 下渲染被改界面并
+  断言中文文案、字段标签→值配对、语言切换缓存复用、同日与带时区时间戳、
+  内联标签移除文案刷新，以及已钉住的 EN 保持不变。
 - `npm run build && npm run typecheck`，对每个改动的测试文件跑聚焦 vitest，
   跑 web-shell 全量套件，对 diff 跑 lint/format。
 - 真实浏览器抽查：新 e2e 守卫在 mock daemon 下以 `en` 与 `zh-CN` 渲染产物
@@ -241,9 +281,11 @@ Spinner 的英文无障碍名已从原有的 `Loading` 变成共享 `common.load
 ## 开放问题 / 跟进项
 
 - Managed 会话导出文档的本地化（需先定语言策略）。
-- 语言检测缺口（`zh-HK`/`zh-MO` 浏览器标签）与 `ru` 部分目录仍是独立的
-  改进方向。
+- 补齐 **130 个既有的 `zh-TW` 积压缺失键**（hooks 38、changeOverview 15、
+  mcpApp 12、sidebar 11、branchPicker 10、tasks 8、channels 8、send 7、
+  pdf 7 等），与 `ru` 部分目录及区域标签检测缺口（`zh-HK`/`zh-MO`）一并
+  跟进。
 - 评审跟进项（本 PR triage，非阻断）：按 Web Shell 原语约定把
   `Breadcrumb` 原语改为 `forwardRef`（既有状况，本次未动）；`Spinner` 的
-  provider 外哨兵比较的是默认上下文回显的目录键，而非英文值，因此日后
-  英文文案变化不会使回退误路由——保持现状。
+  provider 外哨兵比较的是默认上下文回显的目录键（`'spinner.label'`），
+  而非英文值，因此日后英文文案变化不会使回退误路由——保持现状。

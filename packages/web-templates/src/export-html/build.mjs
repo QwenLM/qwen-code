@@ -93,10 +93,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // The forbidden-input guard passes. Keep 713 bytes to the warning and 1,713
 // bytes to the ceiling.
 // The Web Shell zh coverage sweep (docs/design/web-shell-zh-coverage.md) adds
-// UI-string keys, localized protocol-value keys, and untranslated Chinese
-// value fixes across EN, ZH-CN, and ZH-TW; placeholder below will be updated
-// from the re-measured merged build after applying the review fixes.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_195;
+// 71 catalog keys across EN, ZH-CN, and ZH-TW (42 UI-string keys — 40 in the
+// main tables including spinner.label plus 2 files.* keys — and 29 localized
+// artifact.value.* protocol-value keys: 19 kind + 4 storage + 3 source + 3
+// status) plus 11 zh-CN and 7 zh-TW value fixes; none of its component code
+// reaches the document entry beyond the inlined catalog. Merged with main
+// through 2d52a618f92 (#18756 baseline 2,168,029 bytes), this tree measures
+// 2,173,949 injected JS bytes (+5,920 over 2,168,029; component CSS
+// 1,916,065 bytes). Retain the house margins (+713 warning / +1,713 ceiling:
+// 2,174,662 / 2,175,662).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_949;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
