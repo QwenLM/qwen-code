@@ -302,7 +302,7 @@ class ManagedSessionMessageStoreTest {
 
     @Test
     void bindsAChildsOwnRoutesToItsLineage() {
-        String parent = UUID.randomUUID().toString();
+        String parent = session();
         String child = session();
         ExtensionRecordJournal journal = journal(child);
         String toParent = "Session message to a parent must follow this"
