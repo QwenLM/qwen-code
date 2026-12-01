@@ -41,9 +41,9 @@ final class ManagedLoopSkill {
      * Which workspace profile receives which sidecar, declared once as data.
      * A profile absent here has no /loop creator and receives no skill. The
      * Java routing test enumerates every {@link WorkspaceToolProfiles} constant
-     * against this map, and the TypeScript parity test reads the same
-     * declaration, so neither the behaviour nor the cross-language pair can
-     * drift from it alone. See
+     * against an independent expected map, and the TypeScript parity test reads
+     * this declaration and checks that it is read outside its declaration, so
+     * neither the behaviour nor the cross-language pair can drift alone. See
      * docs/design/2026-11-30-managed-loop-routing-declaration.md.
      */
     private static final Map<String, String> PROFILE_KEYS = Map.of(

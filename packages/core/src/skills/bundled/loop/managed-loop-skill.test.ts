@@ -64,25 +64,49 @@ const FIXED_INTERVAL_PROFILES = MANAGED_LOOP_PROFILES.filter((profile) =>
   asset(profile).body.includes('CronCreate'),
 );
 
+/** Strip block and line comments from Java source. The files read below carry
+ * no string literal containing a comment marker, so both forms strip cleanly. */
+function stripJavaComments(javaCode: string): string {
+  return javaCode.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
 /** Read the routing DECLARATION, not the selector's control flow. Java routes
  * by looking a profile up in ManagedLoopSkill.PROFILE_KEYS, so there is no
- * if / else-if chain left to re-derive: a behaviour-preserving rewrite of
- * forProfile (switch, lookup, early return) cannot redden this suite. The
- * Java routing test binds the declaration to behaviour over every declared
- * profile; this reader binds it across languages. Kept a top-level pure
- * declaration so a synthetic declaration can witness the reader. */
+ * if / else-if chain left to re-derive: any behaviour-preserving rewrite of
+ * forProfile that still reads PROFILE_KEYS (Optional::map, ternary, helper
+ * extraction, getOrDefault) stays green. Kept a top-level pure declaration so
+ * synthetic declarations can witness every fail-closed branch. */
 function declaredRouting(javaCode: string): Map<string, string> {
-  const code = javaCode
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
-  const declaration = /PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/.exec(code);
-  if (!declaration) {
+  const code = stripJavaComments(javaCode);
+  const declarations = [
+    ...code.matchAll(/PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/g),
+  ];
+  if (declarations.length === 0) {
     throw new Error(
       'ManagedLoopSkill no longer declares PROFILE_KEYS as Map.of(...); the parity reader must be updated with it',
     );
   }
+  if (declarations.length > 1) {
+    throw new Error(
+      `ManagedLoopSkill declares PROFILE_KEYS ${declarations.length} times`,
+    );
+  }
+  const body = declarations[0]![1]!;
+  // Every argument pair inside Map.of(...) must match the exact
+  // WorkspaceToolProfiles.<NAME>, "<key>" grammar. Checking the whole body
+  // rather than counting mentions or quotes separately leaves no room for any
+  // unparsed entry — hyphenated keys, parenthesised keys, string-literal
+  // profile keys, alias-spelled entries (`ALIAS, KEY_CONST`), or an empty
+  // Map.of() all fail closed here.
+  const wholeBody =
+    /^\s*WorkspaceToolProfiles\.\w+\s*,\s*"\w+"(?:\s*,\s*WorkspaceToolProfiles\.\w+\s*,\s*"\w+")*\s*$/;
+  if (!wholeBody.test(body)) {
+    throw new Error(
+      'PROFILE_KEYS contains an entry that is not a WorkspaceToolProfiles.<NAME>, "<key>" pair',
+    );
+  }
   const routed = new Map<string, string>();
-  for (const match of declaration[1]!.matchAll(
+  for (const match of body.matchAll(
     /WorkspaceToolProfiles\.(\w+)\s*,\s*"(\w+)"/g,
   )) {
     const [, profile, key] = match;
@@ -94,37 +118,30 @@ function declaredRouting(javaCode: string): Map<string, string> {
     }
     routed.set(profile!, key!);
   }
-  // Every entry names a profile constant, so an entry the pair pattern could
-  // not read — a key with a hyphen or a paren, a spelling this reader does not
-  // know — must not disappear quietly into a smaller mapping.
-  const named = [...declaration[1]!.matchAll(/WorkspaceToolProfiles\.\w+/g)]
-    .length;
-  if (named !== routed.size) {
-    throw new Error(
-      `PROFILE_KEYS names ${named} profiles but only ${routed.size} entries parsed`,
-    );
-  }
-  // Every entry also spells exactly one key literal. An entry keyed by a
-  // profile STRING rather than a constant names no WorkspaceToolProfiles
-  // symbol, so the count above cannot see it and the Java reflection test
-  // cannot either — no constant carries that value. Counting the literals is
-  // what makes such an entry fail closed instead of routing silently.
-  const literals = [...declaration[1]!.matchAll(/"[^"]*"/g)].length;
-  if (literals !== routed.size) {
-    throw new Error(
-      `PROFILE_KEYS spells ${literals} key literals but only ${routed.size} entries parsed`,
-    );
-  }
   return routed;
+}
+
+/** Whether ManagedLoopSkill.java actually reads PROFILE_KEYS outside its own
+ * declaration (ignoring comments and string literals). Checking identifier
+ * liveness rather than pinning one call spelling like
+ * `PROFILE_KEYS.get(profile)` keeps behaviour-preserving rewrites of forProfile
+ * green while catching an inline rewrite that bypasses the declaration and
+ * leaves it dead data. */
+function hasDeclarationRead(javaCode: string): boolean {
+  const withoutDeclaration = stripJavaComments(javaCode)
+    .replace(/PROFILE_KEYS\s*=\s*Map\.of\([\s\S]*?\);/g, '')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+  return /\bPROFILE_KEYS\b/.test(withoutDeclaration);
 }
 
 /** The profile constants whose own Javadoc declares a /loop creator. Used as a
  * ONE-WAY subset check — documented-loop implies declared — not as an equality
  * oracle. The direction matters: equality reddened on a docs-only reword that
  * dropped the keywords, which is why the equality form was removed; the subset
- * form stays green on that reword and still reddens when a newly documented
- * creator is forgotten in PROFILE_KEYS. A constant whose doc lacks the keywords
- * is invisible here, which is the residual the design record names. */
+ * form stays green on that reword (even when every declared creator is
+ * reworded) and still reddens when a newly documented creator is forgotten in
+ * PROFILE_KEYS. Non-vacuity is witnessed synthetically below rather than via a
+ * real-source floor, so a uniform docs-only reword never reddens. */
 function documentedLoopProfiles(javaCode: string): string[] {
   return [
     ...javaCode.matchAll(
@@ -493,11 +510,12 @@ describe('managed loop skill parity', () => {
     // reaches one, and forProfile looks the latter up. Pin the supply key set
     // AND the profile→key mapping — a target set alone cannot see two profiles
     // swapping bodies, which would hand a workspace the wrong creators. The
-    // Java routing test binds PROFILE_KEYS to behaviour over every declared
-    // constant, so this reader and that test meet at one declaration. The
-    // provenance-only "bundled" key is allowed in sidecars() (it backs the
-    // bundled-import comparison, not a tool profile); a creator-less profile
-    // is absent from PROFILE_KEYS and receives no skill.
+    // Java routing test binds an independent expected map to forProfile()'s
+    // runtime behaviour over every declared constant, while this test reads
+    // PROFILE_KEYS and checks that ManagedLoopSkill.java reads it outside its
+    // declaration. The provenance-only "bundled" key is allowed in sidecars()
+    // (it backs the bundled-import comparison, not a tool profile); a
+    // creator-less profile is absent from PROFILE_KEYS and receives no skill.
     const javaSource = readFileSync(
       join(
         here,
@@ -508,15 +526,17 @@ describe('managed loop skill parity', () => {
     // Read code, not prose: a comment that happens to spell a declaration
     // entry must not redden this suite. The file carries no string literal
     // containing a comment marker, so the two comment forms strip cleanly.
-    const javaCode = javaSource
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/[^\n]*/g, '');
+    const javaCode = stripJavaComments(javaSource);
     const javaKeys = [...javaCode.matchAll(/"(\w+)",\s*readSidecar\(/g)]
       .map((match) => match[1])
       .filter((key) => key !== 'bundled')
       .sort();
     expect(javaKeys).toEqual([...MANAGED_LOOP_PROFILES].sort());
     const routed = declaredRouting(javaCode);
+    // Liveness: PROFILE_KEYS must actually be read outside its declaration, so
+    // an inline rewrite of forProfile() that stops consulting the declaration
+    // cannot leave it dead data while both suites stay green.
+    expect(hasDeclarationRead(javaSource)).toBe(true);
     expect(Object.fromEntries(routed)).toEqual({
       SHELL_V4: 'union',
       FILES_V4: 'cron',
@@ -530,8 +550,9 @@ describe('managed loop skill parity', () => {
     // invisible: the Java test's expected map has no entry for it, so it
     // asserts the null production returns, and this reader sees an unchanged
     // declaration. One-way subset — documented implies declared — catches it
-    // without reddening on a docs-only reword, which is what the old equality
-    // form did and why that form was removed.
+    // without reddening on a docs-only reword (even when every declared
+    // creator is reworded). Non-vacuity of documentedLoopProfiles is witnessed
+    // synthetically below rather than by a real-source `length > 0` floor.
     const profilesSource = readFileSync(
       join(
         here,
@@ -539,14 +560,9 @@ describe('managed loop skill parity', () => {
       ),
       'utf8',
     );
-    const documented = documentedLoopProfiles(profilesSource);
-    // Non-vacuity floor: a classifier that matched nothing would make the
-    // subset assertion below trivially true. A floor, NOT an equality — an
-    // equality here would redden on a docs-only reword that drops the keywords
-    // from a declared creator, which is the false red the one-way form exists
-    // to avoid. Measured both ways.
-    expect(documented.length).toBeGreaterThan(0);
-    const undocumented = documented.filter((profile) => !routed.has(profile));
+    const undocumented = documentedLoopProfiles(profilesSource).filter(
+      (profile) => !routed.has(profile),
+    );
     expect(undocumented).toEqual([]);
   });
 
@@ -570,28 +586,42 @@ describe('managed loop skill parity', () => {
     const undeclared = (src: string) =>
       documentedLoopProfiles(src).filter((p) => !declared.has(p));
     const baseline = build([declaredCreator, declaredPlain]);
+    // Non-vacuity witness: the classifier must actually observe SHELL_V4 on
+    // the baseline, so a classifier that matches nothing fails here rather
+    // than turning the subset check into expect([]).toEqual([]).
+    expect(documentedLoopProfiles(baseline)).toEqual(['SHELL_V4']);
     expect(undeclared(baseline)).toEqual([]);
     // The shape the declaration alone cannot see: a newly documented creator
-    // nobody declared. Every fixture below carries it, so the expected result
-    // is NON-EMPTY — a classifier that matched nothing would fail these rather
-    // than turn the guard into expect([]).toEqual([]).
+    // nobody declared.
     const withUndeclared = build([
       declaredCreator,
       declaredPlain,
       undeclaredCreator,
     ]);
+    expect(documentedLoopProfiles(withUndeclared)).toEqual([
+      'SHELL_V4',
+      'SHELL_V5',
+    ]);
     expect(undeclared(withUndeclared)).toEqual(['SHELL_V5']);
     // The direction that made the equality form untenable: rewording a
-    // DECLARED creator's doc to drop the keywords must not add a finding.
-    expect(
-      undeclared(
-        build([
-          constant(rewordedDoc, 'SHELL_V4'),
-          declaredPlain,
-          undeclaredCreator,
-        ]),
-      ),
-    ).toEqual(['SHELL_V5']);
+    // DECLARED creator's doc to drop the keywords actually removes SHELL_V4
+    // from documentedLoopProfiles (equality would redden), while the one-way
+    // subset stays green — even when zero documented creators remain.
+    const rewordedOnly = build([
+      constant(rewordedDoc, 'SHELL_V4'),
+      declaredPlain,
+    ]);
+    expect(documentedLoopProfiles(rewordedOnly)).toEqual([]);
+    expect(undeclared(rewordedOnly)).toEqual([]);
+    const rewordedWithUndeclared = build([
+      constant(rewordedDoc, 'SHELL_V4'),
+      declaredPlain,
+      undeclaredCreator,
+    ]);
+    expect(documentedLoopProfiles(rewordedWithUndeclared)).toEqual([
+      'SHELL_V5',
+    ]);
+    expect(undeclared(rewordedWithUndeclared)).toEqual(['SHELL_V5']);
     // The residual direction, measured: rewording a NON-creator's doc to ADD
     // the keywords does redden, because the guard reads prose. Disclosed in the
     // design record rather than claimed away.
@@ -605,6 +635,7 @@ describe('managed loop skill parity', () => {
       ),
     ).toEqual(['MCP', 'SHELL_V5']);
     // A constant with no doc at all is not classified either way.
+    expect(documentedLoopProfiles(constant(null, 'MCP'))).toEqual([]);
     expect(undeclared(constant(null, 'MCP'))).toEqual([]);
     // The doc capture is tempered so it cannot run past its own `*/`, and the
     // gap admits the line comments Java allows between a doc and its
@@ -665,11 +696,16 @@ describe('managed loop skill parity', () => {
     };
     expect(Object.fromEntries(declaredRouting(declaration))).toEqual(expected);
     // A commented-out entry must not be read. The comment sits INSIDE the
-    // declaration body: a comment before `Map.of(` is outside the captured
-    // group and would be ignored whether or not comments were stripped, so
-    // such a fixture proves nothing. Both forms were measured to survive
-    // before the entry moved inside.
-    const inside = (comment: string) => build([comment, ...entries]);
+    // declaration body without a stray comma outside the comment: a comment
+    // before `Map.of(` is outside the captured group and proves nothing.
+    const inside = (comment: string) =>
+      [
+        'private static final Map<String, String> PROFILE_KEYS = Map.of(',
+        `        ${comment}`,
+        ...entries.map((line, i) =>
+          i === entries.length - 1 ? `        ${line});` : `        ${line},`,
+        ),
+      ].join('\n');
     expect(
       Object.fromEntries(
         declaredRouting(inside('// WorkspaceToolProfiles.READ, "cron",')),
@@ -688,36 +724,68 @@ describe('managed loop skill parity', () => {
         build([...entries, 'WorkspaceToolProfiles.SHELL_V4, "cron"']),
       ),
     ).toThrow(/declares SHELL_V4 twice/);
-    // An entry the pair pattern cannot read must not shrink the mapping
-    // silently: both of these name a profile the reader then fails to pair.
+    // Any entry that does not match WorkspaceToolProfiles.<NAME>, "<key>"
+    // fails closed under the whole-body grammar — hyphenated key,
+    // parenthesised key, string-literal profile key, alias-spelled entry, or
+    // an empty Map.of().
+    const invalidEntry = /not a WorkspaceToolProfiles\.<NAME>, "<key>" pair/;
     expect(() =>
       declaredRouting(
-        build(
-          entries.map((e, i) =>
-            i === 1 ? e.replace('"cron"', '"cron-2"') : e,
-          ),
-        ),
+        build([
+          entries[0]!,
+          'WorkspaceToolProfiles.FILES_V4, "cron-2"',
+          entries[2]!,
+          entries[3]!,
+        ]),
       ),
-    ).toThrow(/names 4 profiles but only 3 entries parsed/);
+    ).toThrow(invalidEntry);
     expect(() =>
       declaredRouting(
-        build(entries.map((e) => e.replace('"union"', '"un(ion)"'))),
+        build([
+          'WorkspaceToolProfiles.SHELL_V4, "un(ion)"',
+          entries[1]!,
+          entries[2]!,
+          entries[3]!,
+        ]),
       ),
-    ).toThrow(/names 4 profiles but only 3 entries parsed/);
-    // An entry keyed by a profile STRING names no constant, so neither the
-    // mention count nor the Java reflection enumeration can see it. Only the
-    // literal count makes it fail closed.
+    ).toThrow(invalidEntry);
     expect(() =>
       declaredRouting(
         build([...entries, '"hosted-workspace-team-lead/3", "union"']),
       ),
-    ).toThrow(/spells 6 key literals but only 4 entries parsed/);
+    ).toThrow(invalidEntry);
+    expect(() =>
+      declaredRouting(build([...entries, 'SOME_ALIAS, CRON_KEY'])),
+    ).toThrow(invalidEntry);
+    expect(() =>
+      declaredRouting(
+        'private static final Map<String, String> PROFILE_KEYS = Map.of();',
+      ),
+    ).toThrow(invalidEntry);
+    // A second declaration in the same file fails closed instead of letting
+    // the first match shadow the second.
+    expect(() => declaredRouting(`${declaration}\n${declaration}`)).toThrow(
+      /declares PROFILE_KEYS 2 times/,
+    );
     // A selector rewritten without the declaration leaves nothing to read:
     // the reader names that rather than returning an empty mapping that
     // would silently satisfy a subset assertion.
     expect(() =>
       declaredRouting('String key = switch (profile) { default -> null; };'),
     ).toThrow(/no longer declares PROFILE_KEYS/);
+    // Liveness: any rewrite of forProfile that still reads PROFILE_KEYS stays
+    // live, while an inline bypass (even with a comment or string mentioning
+    // PROFILE_KEYS) fails closed.
+    expect(
+      hasDeclarationRead(
+        `${declaration}\nString k = Optional.ofNullable(p).map(PROFILE_KEYS::get).orElse(null);`,
+      ),
+    ).toBe(true);
+    expect(
+      hasDeclarationRead(
+        `${declaration}\n// PROFILE_KEYS\nString k = "PROFILE_KEYS";`,
+      ),
+    ).toBe(false);
   });
 
   it('the Nd month-boundary caveat matches the Managed slot compiler', () => {

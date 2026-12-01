@@ -51,17 +51,24 @@ private static final Map<String, String> PROFILE_KEYS = Map.of(
 routing chain disappears, so there is no control flow left for a reader to
 re-derive.
 
-Three consumers, one declaration:
+Four consumers, one declaration:
 
-| Consumer                                         | What it asserts                                                                                                                                                                          |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forProfile()` (production)                      | routes by the declaration                                                                                                                                                                |
-| `ManagedLoopSkillTest` (Java)                    | for **every** `WorkspaceToolProfiles` constant, discovered by reflection, `forProfile` returns a skill iff the declaration names it, and the body is the sidecar the declaration selects |
-| `managed-loop-skill.test.ts` (documented subset) | every constant whose Javadoc declares a /loop creator is present in the declaration                                                                                                      |
-| `managed-loop-skill.test.ts` (core parity)       | the declaration's profile→key mapping equals the expected mapping, and its **value** set equals `MANAGED_LOOP_PROFILES` (the keys are four profiles sharing three sidecars)              |
+| Consumer                                         | What it asserts                                                                                                                                                                                                                               |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forProfile()` (production)                      | routes by the declaration                                                                                                                                                                                                                     |
+| `ManagedLoopSkillTest` (Java)                    | for **every** `WorkspaceToolProfiles` constant, discovered by reflection, `forProfile` returns a skill iff an independent expected map names it, and the body is the sidecar that map selects                                                 |
+| `managed-loop-skill.test.ts` (documented subset) | every constant whose Javadoc declares a /loop creator is present in the declaration                                                                                                                                                           |
+| `managed-loop-skill.test.ts` (core parity)       | the declaration's profile→key mapping equals the expected mapping, its **value** set equals `MANAGED_LOOP_PROFILES` (four profiles sharing three sidecars), and `ManagedLoopSkill.java` actually reads `PROFILE_KEYS` outside its declaration |
 
-The Java test is what binds the declaration to behaviour; the TypeScript test is
-what binds it across languages. Neither can drift alone.
+The Java test binds the **intended** routing to `forProfile()`'s runtime
+behaviour; the TypeScript parity test binds the **declaration** across languages
+and verifies that `ManagedLoopSkill.java` actually reads `PROFILE_KEYS` outside
+its declaration (`hasDeclarationRead`). Checking identifier liveness (comments
+and string literals stripped) rather than one fixed call spelling keeps
+behaviour-preserving rewrites of `forProfile()` that still consult
+`PROFILE_KEYS` green (`Optional::map`, ternary, `getOrDefault`, helper
+extraction), while catching an inline rewrite that bypasses `PROFILE_KEYS` and
+leaves the declaration dead data.
 
 The Java test's expected mapping is **deliberately a separate literal**, not read
 back from `PROFILE_KEYS`. Reading it back would make the assertion tautological —
@@ -73,10 +80,11 @@ The prose classifier is **kept in one direction only**. `documentedLoopProfiles`
 still reads the Javadoc, but the assertion is a **subset** — documented-loop
 implies declared — not the old equality. The direction is the whole point:
 equality reddened on a docs-only reword that dropped the keywords, while the
-subset stays green on that reword and still reddens when a newly documented
-creator is forgotten in `PROFILE_KEYS`. Deleting the classifier outright gave
-up exactly that catch, which a review round measured against the base commit;
-the subset form keeps it without the false red.
+subset stays green on that reword (even when every declared creator is reworded)
+and still reddens when a newly documented creator is forgotten in `PROFILE_KEYS`.
+Non-vacuity of `documentedLoopProfiles` is witnessed synthetically rather than
+by a real-source `length > 0` floor, so a uniform docs-only reword never reddens
+while a broken classifier still reddens the suite.
 
 ## What this does not cover
 
@@ -87,30 +95,41 @@ the subset form keeps it without the false red.
   a DECLARED creator is the direction the subset fixes; adding them to a
   non-creator is the direction it keeps. Any guard that reads prose has this
   edge, and it is disclosed rather than claimed away.
-- **A creator whose doc lacks the keywords is still invisible.** The subset
-  guard reads the Javadoc, so a new loop-bearing constant documented without
-  `/loop` or `cron` is not classified and stays green. That is the residual the
-  old equality oracle also had. The forgotten-declaration shape — house-style
-  doc, no `PROFILE_KEYS` entry — is **covered** by the subset, so it is not a
-  limit of this design; an earlier revision of this record claimed it was
-  unavoidable, and a review round disproved that by measurement.
+- **Keyword-free creators — split by whether the constant is routed.**
+  - **Unrouted** constant whose doc lacks `/loop` or `cron`: invisible to both
+    the old equality oracle and the new one-way subset (the shared residual).
+  - **Routed** constant (declared in `PROFILE_KEYS` and the expected map) whose
+    doc lacks `/loop` or `cron`: caught by the old equality oracle (measured at
+    base: 34/35 red), **deliberately accepted** by the one-way subset (35/35
+    green) — the same relaxation that keeps docs-only rewords of routed creators
+    green.
+  - The forgotten-declaration shape — house-style doc with `/loop` or `cron`, no
+    `PROFILE_KEYS` entry — is **covered** by the subset, so it is not a limit of
+    this design.
 - **The TypeScript reader still reads Java text.** It reads a data declaration
-  rather than control flow, which is the named defect: rewriting `forProfile`
-  can no longer redden `packages/core`. Rewriting the _declaration itself_ into
-  another construction (`Map.ofEntries(entry(...))`, a static block) would still
-  break the reader. That surface is one declaration in one file, not an
-  unbounded family of rewrites. The reader fails closed with a named message on
-  **four** shapes, each with a committed fixture: the declaration is gone; a
-  profile is declared twice (which `Map.of` would reject at class
-  initialisation); fewer entries parse than profiles are named — a hyphenated
-  or parenthesised key, for instance; and the key-literal count EXCEEDS the
-  parsed-entry count — an entry keyed by a profile STRING adds two literals and
-  no parsed pair, and it names no constant, so it is invisible to both the
-  mention count and the Java reflection enumeration. The
-  two count checks are **not** redundant: the third catches an unreadable key
-  on a named constant, the fourth catches an entry that names no constant at
-  all. Both were added after adversarial passes measured the reader silently
-  returning a smaller mapping.
+  rather than control flow, which is the named defect: rewriting `forProfile()`
+  into another control-flow shape that still reads `PROFILE_KEYS` can no longer
+  redden `packages/core`. Rewriting the _declaration itself_ into another
+  construction (`Map.ofEntries(entry(...))`, a static block) would still break
+  the reader. That surface is one declaration in one file, not an unbounded
+  family of rewrites. The reader fails closed with a named message on every
+  shape outside the exact grammar, each with a committed fixture: missing
+  declaration, duplicate declaration, duplicate profile key (which `Map.of`
+  rejects at class initialisation), and a **whole-body grammar check** over
+  `Map.of(...)` that rejects any argument not matching
+  `WorkspaceToolProfiles.<NAME>, "<key>"` — closing hyphenated keys,
+  parenthesised keys, string-literal profile keys, alias-spelled entries
+  (`SOME_ALIAS, CRON_KEY`), and an empty `Map.of()` in one check instead of
+  partial count heuristics.
+- **Static liveness boundary.** `hasDeclarationRead` verifies that
+  `PROFILE_KEYS` is referenced outside its declaration (comments and string
+  literals stripped). A deliberate dead-read decoy (`if (PROFILE_KEYS.isEmpty())`
+  alongside an inline bypass) is outside static identifier liveness, as with
+  SpotBugs' unread-field check.
+- **Pre-existing supply-key scrape.** `managed-loop-skill.test.ts` keeps its
+  pre-existing `sidecars()` supply-key check (`"(\w+)", readSidecar(`); it reads
+  a `Map.of` literal rather than control flow, and every sidecar key selected by
+  `PROFILE_KEYS` is also loaded and asserted at runtime by `ManagedLoopSkillTest`.
 - No change to which workspace receives which body. The equivalence is proved,
   not asserted: the Java test enumerates every declared constant and compares
   against the mapping the chain produced.
@@ -119,19 +138,23 @@ the subset form keeps it without the false red.
 
 - Java: `ManagedLoopSkillTest` runs the exhaustive enumeration; a wrong key, a
   dropped entry and an entry naming an undeclared profile each redden it.
-- TypeScript: the core parity suite keeps its supply-key and mapping assertions;
-  a changed declaration reddens them.
+- TypeScript: the core parity suite keeps its supply-key, mapping, liveness and
+  one-way subset assertions; a changed declaration, an inline bypass that drops
+  `PROFILE_KEYS`, or an undeclared documented creator each redden it.
 - Equivalence: the expected mapping in both suites is the one the `if / else if`
   chain produced at the base commit, read from the base source rather than
-  copied from memory.
+  copied from memory. Rewriting `forProfile()` with a different control flow
+  that still reads `PROFILE_KEYS` (`Optional.ofNullable(profile).map(PROFILE_KEYS::get)`)
+  keeps both suites green.
 - Mutation witnesses in the established style: apply the wrong edit, watch the
   matching assertion redden, restore byte-equal.
 
 ## Files affected
 
-| File                                                                       | Change                                                                                         |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | declare `PROFILE_KEYS`; `forProfile` looks up instead of chaining                              |
-| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | exhaustive reflection-driven routing test                                                      |
-| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | read the declaration; the prose classifier becomes a one-way subset, its capture fixtures kept |
-| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | this design                                                                                    |
+| File                                                                       | Change                                                                                                    |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | declare `PROFILE_KEYS`; `forProfile` looks up instead of chaining                                         |
+| `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | exhaustive reflection-driven routing test                                                                 |
+| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | read the declaration with whole-body grammar + liveness check; narrow prose oracle to a one-way subset    |
+| `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | this design                                                                                               |
+| `docs/design/2026-11-17-managed-loop-deferred-pins.md` + `.zh-CN.md`       | mark the superseded routing-chain / equality-oracle passages and close #17673 items 4 and 6 in the record |
