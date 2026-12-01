@@ -111,7 +111,7 @@ class HostedPublicWorkspaceIT {
     private final AtomicReference<Throwable> modelFailure = new AtomicReference<>();
     // Holds the model reply to a G0_CANCEL prompt so the test can cancel a running Turn.
     private volatile CountDownLatch heldReply = new CountDownLatch(1);
-    @TempDir(cleanup = CleanupMode.ON_SUCCESS)
+    @TempDir(cleanup = CleanupMode.NEVER)
     private Path temporary;
     private ServletWebServerApplicationContext spring;
     private HttpServer model;
