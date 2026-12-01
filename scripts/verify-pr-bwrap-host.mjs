@@ -132,7 +132,7 @@ const SECCOMP_ARCH_TABLE = Object.freeze({
 const CREDENTIAL_ENV_SET = new Set(CREDENTIAL_ENV);
 const ALLOWED_PROXY_ENV = new Set(['QWEN_VERIFY_PROXY_TOKEN']);
 const SECRET_ENV_NAME_RE =
-  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|COOKIE)(?:_|$)/i;
+  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_|$)|^(?:DATABASE|REDIS|MONGO|POSTGRES|MYSQL)_URL$/i;
 const CREDENTIAL_REL_BASES = Object.freeze([
   ...CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
   '.qwen',
@@ -329,7 +329,7 @@ function detectHostCgroupV2Delegation({
 const NESTED_USERNS_DENIAL_RE =
   /No permissions to creat(?:e|ing) new namespace|Operation not permitted|Creating new namespace failed|\bEPERM\b/i;
 
-function parseBwrapProbeOutput(stdout, hostNamespaces) {
+export function parseBwrapProbeOutput(stdout, hostNamespaces) {
   const [nsAndMount = '', rest = ''] = stdout.split('---STATUS---');
   const [nsSection = '', mountSection = ''] =
     nsAndMount.split('---MOUNTINFO---');

@@ -73,7 +73,7 @@ export const BWRAP_REQUIRED_NAMESPACES = Object.freeze([
   'ipc',
   'uts',
 ]);
-export const BWRAP_BUDGET_MODES = Object.freeze(['cgroup-v2', 'prlimit-only']);
+export const BWRAP_BUDGET_MODES = Object.freeze(['prlimit-only']);
 export const EXECUTION_RECORD_SCHEMA = 'verify-pr-exec-record-v1';
 export const GUARD_VERDICT_SCHEMA = 'verify-pr-guard-verdict-v1';
 export const DEFAULT_GUARD_MAX_AGE_SEC = 600;

@@ -219,8 +219,8 @@ const ESCALATION_RULES = [
     test: (p) =>
       (/^scripts\//i.test(p) &&
         !/^scripts\/tests\//i.test(p) &&
-        /\.(?:[cm]?js|ts)$/i.test(p)) ||
-      (/^packages\/.+\/(?:scripts\/.*\.(?:[cm]?js|ts)|(?:build|install|postinstall|preinstall)\.[cm]?js)$/i.test(
+        /\.(?:[cm]?[jt]sx?|py)$/i.test(p)) ||
+      (/^packages\/.+\/(?:scripts\/.*\.(?:[cm]?[jt]sx?|py)|(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py))$/i.test(
         p,
       ) &&
         !/(?:^|\/)(?:__tests__\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(p)),

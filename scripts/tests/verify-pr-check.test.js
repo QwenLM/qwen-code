@@ -6886,7 +6886,7 @@ describe('bwrap lightweight backend contract', () => {
         ),
         ANCHOR,
       ).errors.join('\n'),
-    ).toMatch(/resourceBudgetMode must be one of cgroup-v2 \| prlimit-only/);
+    ).toMatch(/resourceBudgetMode must be one of prlimit-only/);
 
     // Container boundary contradicting a bwrap execution-record is refused.
     expect(

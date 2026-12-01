@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildBwrapLaunchPlan,
   buildNestedUsernsSeccompBpf,
+  parseBwrapProbeOutput,
   probeBwrapCapabilities,
   runBwrapRound,
 } from '../verify-pr-bwrap-host.mjs';
@@ -293,6 +294,9 @@ describe('verify-pr-bwrap-host unit tests', () => {
     });
 
     expect(plan.argv).toContain('--unshare-all');
+    const hostnameIdx = plan.argv.indexOf('--hostname');
+    expect(hostnameIdx).toBeGreaterThan(-1);
+    expect(plan.argv[hostnameIdx + 1]).toBe('verify-bwrap');
     expect(plan.argv).toContain('--die-with-parent');
     expect(plan.argv).toContain('--new-session');
     expect(plan.argv).toContain('--tmpfs');
@@ -386,6 +390,10 @@ describe('verify-pr-bwrap-host unit tests', () => {
       { TOKEN_PREFIX: 'prefix-secret' },
       { SECRET_VALUE: 'prefix-secret-2' },
       { API_KEY_PRIMARY: 'infix-secret' },
+      { GITHUB_APP_PRIVATE_KEY: 'pem-secret' },
+      { CI_JOB_JWT: 'jwt-secret' },
+      { DATABASE_URL: 'postgres://u:p@h/db' },
+      { DOCKER_AUTH_CONFIG: '{"auths":{}}' },
       { SANDBOX_MOUNTS: '/:/host' },
       { HOME: '/root' },
       { QWEN_HOME: '/tmp/qwen' },
@@ -473,6 +481,120 @@ describe('verify-pr-bwrap-host unit tests', () => {
     );
     expect(winToolchainCli.status).toBe(2);
     expect(winToolchainCli.stderr).toMatch(/POSIX absolute path/);
+  });
+
+  it('pins parseBwrapProbeOutput against missing binaries (126/127), unrelated errors, and genuine EPERM denials (kills M4/M5 in every lane)', () => {
+    const hostNs = {
+      user: 'user:[1]',
+      mnt: 'mnt:[2]',
+      pid: 'pid:[3]',
+      net: 'net:[4]',
+      ipc: 'ipc:[5]',
+      uts: 'uts:[6]',
+    };
+    const makeOut = (nestedBlock) =>
+      [
+        'NS:user=user:[11]',
+        'NS:mnt=mnt:[12]',
+        'NS:pid=pid:[13]',
+        'NS:net=net:[14]',
+        'NS:ipc=ipc:[15]',
+        'NS:uts=uts:[16]',
+        '---MOUNTINFO---',
+        '42 1 0:30 / / rw - tmpfs tmpfs rw',
+        '---STATUS---',
+        'CapEff:\t0000000000000000',
+        'NoNewPrivs:\t1',
+        'Seccomp:\t2',
+        '---NESTED---',
+        nestedBlock,
+      ].join('\n');
+
+    // Genuine denial shapes pass.
+    expect(
+      parseBwrapProbeOutput(
+        makeOut('RC=1\nbwrap: No permissions to creating new namespace'),
+        hostNs,
+      ).nestedUsernsBlocked,
+    ).toBe(true);
+    expect(
+      parseBwrapProbeOutput(makeOut('RC=1\nOperation not permitted'), hostNs)
+        .nestedUsernsBlocked,
+    ).toBe(true);
+
+    // 127 and 126 must NEVER be counted as blocked — even if stderr contains a denial phrase (kills M4 independently).
+    expect(
+      parseBwrapProbeOutput(makeOut('RC=127\nOperation not permitted'), hostNs)
+        .nestedUsernsBlocked,
+    ).toBe(false);
+    expect(
+      parseBwrapProbeOutput(makeOut('RC=126\nOperation not permitted'), hostNs)
+        .nestedUsernsBlocked,
+    ).toBe(false);
+
+    // Non-zero exit without a real namespace/EPERM refusal must fail closed (kills M5 independently).
+    expect(
+      parseBwrapProbeOutput(
+        makeOut('RC=1\nexecvp: unrelated dynamic linker failure'),
+        hostNs,
+      ).nestedUsernsBlocked,
+    ).toBe(false);
+    expect(
+      parseBwrapProbeOutput(makeOut('RC=0\n'), hostNs).nestedUsernsBlocked,
+    ).toBe(false);
+  });
+
+  it('refuses intermediate/dangling symlink escapes and requireSeccomp=false before probing bwrap (kills M2/M7 in every lane)', async () => {
+    const root = makeTempDir('vbw-preprobe-');
+    const ctxDir = join(root, 'ctx');
+    const prClone = join(root, 'clone');
+    const outside = join(root, 'outside');
+    const safeArt = join(root, 'art');
+    mkdirSync(ctxDir, { recursive: true });
+    mkdirSync(prClone, { recursive: true });
+    mkdirSync(join(outside, 'nested'), { recursive: true });
+    mkdirSync(safeArt, { recursive: true });
+    const okCtx = writeHostContext(ctxDir);
+
+    // Intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync or probe.
+    symlinkSync(outside, join(prClone, 'tmp'));
+    const symOut = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: join(root, 'l-sym'),
+      artifactDir: join(prClone, 'tmp', 'nested', 'round'),
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(symOut.ok).toBe(false);
+    expect(symOut.errors.join('\n')).toMatch(/symbolic link/);
+    expect(existsSync(join(outside, 'nested', 'round'))).toBe(false);
+
+    // Dangling symlink refused before mkdirSync.
+    symlinkSync(join(root, 'missing-target'), join(prClone, 'dangling'));
+    const dangOut = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: join(root, 'l-dang'),
+      artifactDir: join(prClone, 'dangling', 'round'),
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(dangOut.ok).toBe(false);
+    expect(dangOut.errors.join('\n')).toMatch(/symbolic link/);
+
+    // requireSeccomp=false refused before probing bwrap.
+    const noSec = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: join(root, 'l-nosec'),
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      requireSeccomp: false,
+      command: ['/usr/bin/true'],
+    });
+    expect(noSec.ok).toBe(false);
+    expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
   });
 });
 
