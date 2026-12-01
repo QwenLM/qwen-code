@@ -114,13 +114,13 @@ There is no `placesNew` condition and no fallback age. A placement that is not p
 
 ### Candidates and claims
 
-- **Candidates.** In pull-only mode the candidate queries also admit Sessions whose status is `CLOSING`, `ARCHIVING` or `DELETING`, with the same head conditions as `ACTIVE` ones. They are offered only to `first-placement/1` holder-channel pollers, and always placement-only, because the coordinator's own load carries the lifecycle authority.
-- **Claim.** For such a candidate, `claim` reads the Session's open lifecycle operation and runs the takeover, or the assignment for a Session with no placement, through `lockEligible` with it: the tenant's lifecycle and tool-publication locks, then the Session row, then `requireLifecycleClaim`. These are the checks `takeoverForLifecycle` runs. An operation whose claim lapsed or moved refuses the claim with `workspace_lifecycle_claim_fenced`, which the poll adds to its skipped codes.
+- **Candidates.** In pull-only mode the candidate query of `first-placement/1` holder-channel pollers also admits Sessions whose status is `CLOSING`, `ARCHIVING` or `DELETING`, with the same head conditions as `ACTIVE` ones, while their open operation of that kind is leased and its claim has not expired. The candidate carries that operation's claim: its ID, kind, claim generation, owner and lifecycle protocol version. Such a candidate, and a reservation of one offered again, is always placement-only, because the coordinator's own load carries the lifecycle authority.
+- **Claim.** The poll claims such a candidate with `claimForLifecycle`, which runs the takeover, or the assignment for a Session with no placement, through `lockEligible` with the candidate's operation claim: the tenant's lifecycle and tool-publication locks, then the Session row, then `requireLifecycleClaim`. These are the checks `takeoverForLifecycle` runs. An operation whose claim lapsed or moved since the candidate read refuses the claim with `workspace_lifecycle_claim_fenced`, which the poll adds to its skipped codes.
 - **Lock order.** For lifecycle candidates only, the poll claim takes the tenant locks before the Session row, the order `assignForLifecycle` uses.
 
 ### Coordinator
 
-`SessionLifecycleCoordinator` adds `harness_placement_released` to the refusals it treats as self-clearing (`SELF_CLEARING_DAEMON_REFUSALS`). The wait does not spend the operation's retry budget, and past the budget the operation is published as `recovery_blocked` with that code, so an operation waiting for capacity stays visible.
+`SessionLifecycleCoordinator` already treats `harness_placement_released` as a pool wait (`HarnessCoordinator.isPoolWait`), like the 503 `harness_pool_unavailable` that a lifecycle selection answered before. The wait does not spend the operation's retry budget, and past the budget the operation is published as `recovery_blocked` with that code, so an operation waiting for capacity stays visible. The coordinator changes only the latch: it records that the settle reached the Harness when a close returns an answering boot.
 
 ## 7. Side queries
 
@@ -286,12 +286,13 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 - `control-plane/.../session/HarnessWorkPoll.java`: restoring the added fields at delivery, lifecycle candidates for `first-placement/1` pollers, the skipped code, and abandoning a refused claim (P5.4).
 - `control-plane/.../session/HarnessCoordinator.java`: the claim deadline, and the claim wait in one drive (P5.4).
 - `server/.../api/HarnessWorkController.java`: the `claims:abandon` route (P5.4).
-- `control-plane/.../session/SessionLifecycleCoordinator.java`: the self-clearing wait, and the latch only on an answered close.
+- `control-plane/.../session/SessionLifecycleCoordinator.java`: the latch only on an answered close.
 - `control-plane/.../session/ManagedSideQueryService.java`: preparation inside the executor task, with the Session.
 - `control-plane/.../session/ClientFilesRelayService.java`: the derived registration token.
 - `persistence/.../ManagedSideQueryStore.java`: the derived claim token.
-- `persistence/.../JdbcHarnessPlacementStore.java` and `contracts/.../repository/HarnessPlacementStore.java`: lifecycle candidates and claims, the gauge query, and abandoning a claim (P5.4).
+- `persistence/.../JdbcHarnessPlacementStore.java` and `contracts/.../repository/HarnessPlacementStore.java`: lifecycle candidates and `claimForLifecycle`, the gauge query, and abandoning a claim (P5.4).
 - `persistence/.../JdbcHarnessRequestStore.java`: refusing enqueue once a claim reservation has lapsed or been abandoned (P5.4).
+- `contracts/.../harness/HarnessConnector.java` and `SdkHarnessBoundary.java`: `pullOnly()`, which the work poll reads to offer lifecycle candidates.
 - A new gauge binder in `control-plane/.../session/`.
 
 ### Deployment

@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -767,48 +768,51 @@ class WorkspaceLifecycleStoreTest {
         assertThat(fixture.store.findTurn("tenant", fixture.session, turn).orElseThrow().status()).isEqualTo("FAILED");
     }
 
-    @Test
-    void prEventInputBlocksCloseAndDeleteUntilItsTurnSettles() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"pr_event", "automation"})
+    void activeInputBlocksCloseAndDeleteUntilItsTurnSettles(String source) throws Exception {
         var fixture = fixture();
         fixture.jdbc.update("UPDATE ma_session SET tool_profile = ?", WorkspaceToolProfiles.SHELL);
         var journal = new ExtensionRecordJournal(com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc),
                 "tenant", "workspace", fixture.session);
         fixture.transactions.executeWithoutResult(ignored -> journal.open());
-        var accepted = fixture.promptCommit("pr-event-turn", false, "pr_event");
-        fixture.transactions.executeWithoutResult(ignored -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc)
-                .commit("tenant", fixture.session, "extension-writer-token-0123456789", accepted));
-        // pr_event is deliberately absent from the non-blocking source list:
-        // an injected PR-event turn is real work, so close and delete must
-        // wait for its settlement instead of handing back or deleting the
-        // mount under a running turn.
+        String turn = source + "-turn";
+        var accepted = fixture.promptCommit(turn, false, source);
+        fixture.transactions.executeWithoutResult(ignored -> journal.commit(accepted));
+        var active = accepted;
+        if ("automation".equals(source)) {
+            var attempt = fixture.json.createObjectNode().put("attemptId", turn + ":main:" + UUID.randomUUID()).put("state", "started");
+            attempt.putObject("routeRef").put("kind", "managed-hosted-model-route");
+            var started = fixture.nextEvent(accepted, "model.attempt", attempt);
+            fixture.transactions.executeWithoutResult(ignored -> journal.commit(started));
+            active = started;
+        }
         assertThatThrownBy(() -> fixture.transactions.executeWithoutResult(ignored -> fixture.store.beginWorkspaceLifecycle(
-                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-pr-event", "digest", true, 2)))
+                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-active", "digest", true, 2)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("turn_active"));
         assertThatThrownBy(() -> fixture.transactions.executeWithoutResult(ignored -> fixture.store.beginWorkspaceLifecycle(
-                "tenant", fixture.session, OperationKind.DELETE, "owner", "a".repeat(64), "delete-pr-event", "digest", true, 2)))
+                "tenant", fixture.session, OperationKind.DELETE, "owner", "a".repeat(64), "delete-active", "digest", true, 2)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("turn_active"));
-        var settled = fixture.turnSettledCommit("pr-event-turn");
-        fixture.transactions.executeWithoutResult(ignored -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc)
-                .commit("tenant", fixture.session, "extension-writer-token-0123456789", settled));
+        var settled = fixture.nextEvent(active, "turn.settled", fixture.json.createObjectNode().put("turnId", turn).put("outcome", "completed"));
+        fixture.transactions.executeWithoutResult(ignored -> journal.commit(settled));
         var admission = fixture.transactions.execute(ignored -> fixture.store.beginWorkspaceLifecycle(
-                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-pr-event-settled", "digest", true, 2));
+                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-settled", "digest", true, 2));
         assertThat(admission).isNotNull();
     }
 
-    @Test
-    void channelInputDoesNotBlockClose() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"channel", "automation"})
+    void queuedWakeInputDoesNotBlockClose(String source) throws Exception {
         var fixture = fixture();
         fixture.jdbc.update("UPDATE ma_session SET tool_profile = ?", WorkspaceToolProfiles.SHELL);
         var journal = new ExtensionRecordJournal(com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc),
                 "tenant", "workspace", fixture.session);
         fixture.transactions.executeWithoutResult(ignored -> journal.open());
-        var accepted = fixture.promptCommit("channel-turn", false, "channel");
+        var accepted = fixture.promptCommit("queued-turn", false, source);
         fixture.transactions.executeWithoutResult(ignored -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc)
                 .commit("tenant", fixture.session, "extension-writer-token-0123456789", accepted));
-        // channel stays a fire-and-forget source: its unsettled input must
-        // not block the lifecycle.
         var admission = fixture.transactions.execute(ignored -> fixture.store.beginWorkspaceLifecycle(
-                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-channel", "digest", true, 2));
+                "tenant", fixture.session, OperationKind.CLOSE, "owner", "a".repeat(64), "close-queued", "digest", true, 2));
         assertThat(admission).isNotNull();
     }
 
@@ -993,20 +997,20 @@ class WorkspaceLifecycleStoreTest {
                     Base64.getEncoder().encodeToString(recordBytes), DigestUtils.sha256Hex(recordBytes), resources);
         }
 
-        /** The settlement revision chained after an unsettled promptCommit. */
-        ManagedSessionStoreModels.CommitTransactionRequest turnSettledCommit(String turn) {
-            ObjectNode terminal = json.createObjectNode().put("v", 1).put("sequence", 2)
-                    .put("eventId", "late-settled").put("kind", "turn.settled").put("occurredAt", 1_000);
-            terminal.putObject("sessionKey").put("tenantId", "tenant").put("workspaceId", "workspace")
-                    .put("sessionId", session);
-            terminal.putObject("payload").put("turnId", turn).put("outcome", "completed");
-            String records = "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":" + terminal + "}\n"
+        ManagedSessionStoreModels.CommitTransactionRequest nextEvent(ManagedSessionStoreModels.CommitTransactionRequest previous,
+                String kind, ObjectNode payload) {
+            long sequence = previous.lastSequence() + 1;
+            ObjectNode event = json.createObjectNode().put("v", 1).put("sequence", sequence)
+                    .put("eventId", kind).put("kind", kind).put("occurredAt", 1_000);
+            event.putObject("sessionKey").put("tenantId", "tenant").put("workspaceId", "workspace").put("sessionId", session);
+            event.set("payload", payload);
+            String records = "{\"subtype\":\"managed_session_event_v1\",\"managedSession\":" + event + "}\n"
                     + "{\"subtype\":\"managed_session_commit_v1\"}\n";
+            String digest = DigestUtils.sha256Hex(records);
             return new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "writer-extension", 1,
-                    2, 1, "late-transaction-settled", "completeTurn", "late-command-settled",
-                    DigestUtils.sha256Hex("late-command-settled"), 2, 2, 1, DigestUtils.sha256Hex("late-events-settled"),
-                    DigestUtils.sha256Hex("late-commit"), DigestUtils.sha256Hex("late-commit-settled"), 0, null, 2,
-                    Base64.getEncoder().encodeToString(records.getBytes(StandardCharsets.UTF_8)), DigestUtils.sha256Hex(records),
+                    previous.expectedJournalRevision() + 1, previous.lastSequence(), "tx-" + kind, "completeTurn", kind,
+                    digest, sequence, sequence, 1, digest, previous.commitDigest(), digest, 0, null, 2,
+                    Base64.getEncoder().encodeToString(records.getBytes(StandardCharsets.UTF_8)), digest,
                     List.of());
         }
 

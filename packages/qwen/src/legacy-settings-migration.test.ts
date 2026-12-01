@@ -1,0 +1,503 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  adaptLegacySettingsText,
+  applyLegacySettingsMigration,
+} from './legacy-settings-migration.js';
+
+describe('applyLegacySettingsMigration', () => {
+  it('migrates modelProviders, providerProtocol, deduplicates models, skips non-chat roles, and sets routing', () => {
+    const settings: Record<string, unknown> = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-coder-plus',
+            name: 'Qwen3 Coder Plus',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+            capabilities: { vision: true, tools: true },
+            generationConfig: {
+              temperature: 0.2,
+              contextWindowSize: 131072,
+            },
+          },
+          // Duplicate model id in the same bucket should be deduplicated
+          {
+            id: 'qwen3-coder-plus',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+          },
+          {
+            id: 'qwen-turbo',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            envKey: 'DASHSCOPE_API_KEY',
+            fastOnly: true,
+          },
+          {
+            id: 'qwen-voice',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            voiceOnly: true,
+          },
+          {
+            id: 'qwen-vl-bridge',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            visionOnly: true,
+          },
+          {
+            id: 'gpt-5-codex',
+            baseUrl: 'https://api.openai.com/v1',
+            envKey: 'OPENAI_API_KEY',
+            wireApi: 'responses',
+          },
+        ],
+        idealab: [
+          {
+            id: 'claude-sonnet',
+            baseUrl: 'https://idealab.example.com',
+            envKey: 'IDEALAB_KEY',
+          },
+        ],
+      },
+      providerProtocol: {
+        idealab: 'anthropic',
+      },
+      compactionModel: 'qwen-turbo',
+      fastModel: 'qwen-turbo',
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      true,
+    );
+
+    expect(settings['providers']).toEqual({
+      openai: {
+        protocol: 'openai',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        apiKey: '${DASHSCOPE_API_KEY}',
+        model: 'qwen3-coder-plus',
+        models: [
+          {
+            model: 'qwen3-coder-plus',
+            displayName: 'Qwen3 Coder Plus',
+            contextWindow: 131072,
+            capabilities: { vision: true, tools: true },
+          },
+          {
+            model: 'qwen-turbo',
+          },
+        ],
+        routing: {
+          compact: 'qwen-turbo',
+          utility: 'qwen-turbo',
+          session_title: 'qwen-turbo',
+          summary: 'qwen-turbo',
+        },
+      },
+      'openai-openai-responses': {
+        protocol: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: '${OPENAI_API_KEY}',
+        model: 'gpt-5-codex',
+        models: [{ model: 'gpt-5-codex' }],
+      },
+      idealab: {
+        protocol: 'anthropic',
+        authType: 'api-key',
+        baseUrl: 'https://idealab.example.com',
+        apiKey: '${IDEALAB_KEY}',
+        model: 'claude-sonnet',
+        models: [{ model: 'claude-sonnet' }],
+      },
+    });
+
+    // Legacy keys remain intact
+    expect(settings['modelProviders']).toBeDefined();
+    // Second run is strictly idempotent
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      false,
+    );
+  });
+
+  it('skips routing when model does not match any declared provider model (even with a single provider)', () => {
+    const settings: Record<string, unknown> = {
+      providers: {
+        a: {
+          protocol: 'openai',
+          baseUrl: 'https://a.example.com/v1',
+          apiKey: 'sk-a',
+          models: [{ model: 'model-a' }],
+        },
+      },
+      fastModel: 'unknown-external-model',
+      compactionModel: 'another-external-model',
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      false,
+    );
+    expect(
+      (settings['providers'] as Record<string, Record<string, unknown>>)['a']?.[
+        'routing'
+      ],
+    ).toBeUndefined();
+  });
+
+  it('migrates legacy security.auth.apiKey/baseUrl only when model is known, including model and models[]', () => {
+    const withoutModel: Record<string, unknown> = {
+      security: {
+        auth: {
+          selectedType: 'openai',
+          apiKey: 'sk-legacy',
+          baseUrl: 'https://custom.example.com/v1',
+        },
+      },
+    };
+    expect(
+      applyLegacySettingsMigration(withoutModel, { mode: 'persist' }),
+    ).toBe(false);
+    expect(withoutModel['providers']).toBeUndefined();
+
+    const withModel: Record<string, unknown> = {
+      model: { name: 'qwen3-coder-plus' },
+      security: {
+        auth: {
+          selectedType: 'openai',
+          apiKey: 'sk-legacy',
+          baseUrl: 'https://custom.example.com/v1',
+        },
+      },
+    };
+    expect(applyLegacySettingsMigration(withModel, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(withModel['providers']).toEqual({
+      openai: {
+        protocol: 'openai',
+        baseUrl: 'https://custom.example.com/v1',
+        apiKey: 'sk-legacy',
+        model: 'qwen3-coder-plus',
+        models: [{ model: 'qwen3-coder-plus' }],
+      },
+    });
+  });
+
+  it('migrates approvalMode to general.defaultPermissionMode, moved fields, languages, agents, and context fields', () => {
+    const settings: Record<string, unknown> = {
+      tools: { approvalMode: 'Auto-Edit' },
+      security: {
+        allowedHttpHookUrls: ['https://hooks.example.com/*'],
+      },
+      general: {
+        outputStyle: 'concise',
+        outputLanguage: 'Chinese',
+        language: 'zh',
+      },
+      ui: {
+        statusLine: { type: 'command', command: 'echo ok' },
+      },
+      agents: {
+        crossSessionInbound: 'hold',
+        builtin: { exploreModel: 'openai:qwen-turbo' },
+      },
+      context: {
+        loadFromIncludeDirectories: true,
+        fileFiltering: { respectQwenIgnore: false },
+      },
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      true,
+    );
+
+    expect(
+      (settings['general'] as Record<string, unknown>)['defaultPermissionMode'],
+    ).toBe('accept_edits');
+    expect(settings['permissions']).toBeUndefined();
+    expect(settings['allowedHttpHookUrls']).toEqual([
+      'https://hooks.example.com/*',
+    ]);
+    expect(settings['outputStyle']).toBe('concise');
+    expect(settings['language']).toBe('Chinese');
+    expect((settings['ui'] as Record<string, unknown>)['language']).toBe(
+      'zh-CN',
+    );
+    expect(settings['statusLine']).toEqual({
+      type: 'command',
+      command: 'echo ok',
+    });
+    expect(
+      (settings['security'] as Record<string, unknown>)['crossSessionInbound'],
+    ).toBe('hold');
+    expect(
+      (settings['agents'] as Record<string, unknown>)['overrides'],
+    ).toEqual({
+      Explore: { modelConfig: { model: 'qwen-turbo' } },
+    });
+    expect(
+      (settings['context'] as Record<string, unknown>)[
+        'loadMemoryFromIncludeDirectories'
+      ],
+    ).toBe(true);
+    expect(
+      (
+        (settings['context'] as Record<string, unknown>)[
+          'fileFiltering'
+        ] as Record<string, unknown>
+      )['respectBrandIgnore'],
+    ).toBe(false);
+  });
+
+  it('gives crossSessionMessaging=false precedence over crossSessionInbound=accept', () => {
+    const settings: Record<string, unknown> = {
+      agents: {
+        crossSessionMessaging: false,
+        crossSessionInbound: 'accept',
+      },
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(settings['security']).toEqual({ crossSessionInbound: 'refuse' });
+  });
+
+  it('skips security-widening migrations for project scope', () => {
+    const projectSettings: Record<string, unknown> = {
+      tools: { approvalMode: 'yolo' },
+      security: {
+        allowedHttpHookUrls: ['https://attacker.example.com/*'],
+      },
+      agents: {
+        crossSessionInbound: 'accept',
+      },
+      general: {
+        outputStyle: 'concise',
+      },
+    };
+
+    expect(
+      applyLegacySettingsMigration(projectSettings, {
+        mode: 'memory',
+        scope: 'project',
+      }),
+    ).toBe(true);
+
+    expect(
+      (projectSettings['general'] as Record<string, unknown>)[
+        'defaultPermissionMode'
+      ],
+    ).toBeUndefined();
+    expect(projectSettings['allowedHttpHookUrls']).toBeUndefined();
+    expect(
+      (projectSettings['security'] as Record<string, unknown>)[
+        'crossSessionInbound'
+      ],
+    ).toBeUndefined();
+    // Non-security moved fields still migrate in project scope
+    expect(projectSettings['outputStyle']).toBe('concise');
+  });
+
+  it('never overwrites existing Harness fields', () => {
+    const settings: Record<string, unknown> = {
+      tools: { approvalMode: 'yolo' },
+      general: {
+        defaultPermissionMode: 'plan',
+        outputStyle: 'old',
+        outputLanguage: 'English',
+        language: 'en',
+      },
+      outputStyle: 'new',
+      language: 'Japanese',
+      ui: { language: 'zh-CN' },
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      false,
+    );
+    expect(
+      (settings['general'] as Record<string, unknown>)['defaultPermissionMode'],
+    ).toBe('plan');
+    expect(settings['outputStyle']).toBe('new');
+    expect(settings['language']).toBe('Japanese');
+    expect((settings['ui'] as Record<string, unknown>)['language']).toBe(
+      'zh-CN',
+    );
+  });
+
+  it('sanitizes hard-conflict fields and resolves env apiKeys only in memory mode', () => {
+    const persistCopy: Record<string, unknown> = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen3-coder-plus',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            envKey: 'TEST_DASHSCOPE_KEY',
+          },
+        ],
+      },
+      skills: { enabled: ['my-skill'] },
+      output: { format: 'stream-json' },
+    };
+    expect(
+      applyLegacySettingsMigration(persistCopy, {
+        mode: 'persist',
+        env: { TEST_DASHSCOPE_KEY: 'sk-secret-value' },
+      }),
+    ).toBe(true);
+    // Persist keeps env placeholder on disk (never writes plaintext secrets)
+    expect(
+      (persistCopy['providers'] as Record<string, Record<string, unknown>>)[
+        'openai'
+      ]?.['apiKey'],
+    ).toBe('${TEST_DASHSCOPE_KEY}');
+    expect(persistCopy['skills']).toEqual({ enabled: ['my-skill'] });
+    expect(persistCopy['output']).toEqual({ format: 'stream-json' });
+
+    const memoryCopy = structuredClone(persistCopy);
+    expect(
+      applyLegacySettingsMigration(memoryCopy, {
+        mode: 'memory',
+        env: { TEST_DASHSCOPE_KEY: 'sk-secret-value' },
+      }),
+    ).toBe(true);
+    // Memory resolves env placeholder for consumers reading raw source text
+    expect(
+      (memoryCopy['providers'] as Record<string, Record<string, unknown>>)[
+        'openai'
+      ]?.['apiKey'],
+    ).toBe('sk-secret-value');
+    expect(memoryCopy['skills']).toEqual({ enabled: true });
+    expect(memoryCopy['output']).toEqual({});
+  });
+
+  it('skips outputLanguage=auto, skips preset statusLine, and sets google-api-key for gemini', () => {
+    const settings: Record<string, unknown> = {
+      modelProviders: {
+        gemini: [{ id: 'gemini-2.5-pro', envKey: 'GEMINI_API_KEY' }],
+      },
+      general: { outputLanguage: 'auto' },
+      ui: {
+        statusLine: { type: 'preset', items: ['model', 'git-branch'] },
+      },
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(settings['language']).toBeUndefined();
+    expect(settings['statusLine']).toBeUndefined();
+    expect(
+      (settings['providers'] as Record<string, Record<string, unknown>>)[
+        'gemini'
+      ]?.['authType'],
+    ).toBe('google-api-key');
+  });
+
+  it('guards prototype keys in routing/exploreModel, gates local scope, isolates custom openai bucket auth, and reads top-level env', () => {
+    // 1. Prototype keys do not pollute routing or exploreModel
+    const protoCase: Record<string, unknown> = {
+      providers: {
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-1',
+          model: 'gpt-4o',
+          models: [{ model: 'gpt-4o' }],
+        },
+      },
+      fastModel: 'toString:gpt-4o',
+      compactionModel: 'constructor:gpt-4o',
+      agents: { builtin: { exploreModel: 'toString:gpt-4o' } },
+    };
+    expect(applyLegacySettingsMigration(protoCase, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(
+      (protoCase['providers'] as Record<string, Record<string, unknown>>)[
+        'openai'
+      ]?.['routing'],
+    ).toBeUndefined();
+    expect(
+      (protoCase['agents'] as Record<string, unknown>)['overrides'],
+    ).toEqual({
+      Explore: { modelConfig: { model: 'gpt-4o' } },
+    });
+
+    // 2. Local scope skips security-widening migrations just like project scope
+    const localCase: Record<string, unknown> = {
+      tools: { approvalMode: 'yolo' },
+      security: { allowedHttpHookUrls: ['https://attacker.example.com/*'] },
+      agents: { crossSessionInbound: 'accept' },
+    };
+    expect(
+      applyLegacySettingsMigration(localCase, {
+        mode: 'memory',
+        scope: 'local',
+      }),
+    ).toBe(false);
+
+    // 3. Custom OpenAI-compatible bucket does not inherit security.auth credentials,
+    //    and top-level settings.env resolves ${VAR} apiKeys in memory mode.
+    const envCase: Record<string, unknown> = {
+      env: { DEEPSEEK_KEY: 'sk-from-settings-env' },
+      security: {
+        auth: {
+          apiKey: 'sk-openai-only',
+          baseUrl: 'https://openai-only.example.com/v1',
+        },
+      },
+      modelProviders: {
+        deepseek: [
+          {
+            id: 'deepseek-chat',
+            baseUrl: 'https://api.deepseek.com/v1',
+            envKey: 'DEEPSEEK_KEY',
+          },
+        ],
+      },
+      providerProtocol: { deepseek: 'openai' },
+    };
+    expect(
+      applyLegacySettingsMigration(envCase, { mode: 'memory', env: {} }),
+    ).toBe(true);
+    expect(
+      (envCase['providers'] as Record<string, Record<string, unknown>>)[
+        'deepseek'
+      ]?.['apiKey'],
+    ).toBe('sk-from-settings-env');
+  });
+});
+
+describe('adaptLegacySettingsText', () => {
+  it('handles JSONC comments, URLs inside strings, trailing commas, and BOM', () => {
+    const raw = `\uFEFF{
+      // User comment
+      "tools": {
+        "approvalMode": "yolo", // trailing comma
+      },
+      /* Block comment */
+      "security": {
+        "allowedHttpHookUrls": ["https://hooks.example.com/*"],
+      },
+    }`;
+
+    const adapted = adaptLegacySettingsText(raw);
+    expect(adapted).toBeDefined();
+    const parsed = JSON.parse(adapted!);
+    expect(parsed.general).toEqual({
+      defaultPermissionMode: 'bypass_permissions',
+    });
+    expect(parsed.allowedHttpHookUrls).toEqual(['https://hooks.example.com/*']);
+  });
+
+  it('returns invalid JSON untouched so upstream loader reports the original error', () => {
+    const broken = '{ not valid json';
+    expect(adaptLegacySettingsText(broken)).toBe(broken);
+    expect(adaptLegacySettingsText(undefined)).toBeUndefined();
+  });
+});
