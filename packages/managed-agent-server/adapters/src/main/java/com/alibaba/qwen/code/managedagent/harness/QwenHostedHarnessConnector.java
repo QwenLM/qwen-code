@@ -956,9 +956,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         // Mirror the register route's refusal (hosted-harness-session): a
         // foregroundOnly or profile-less Session never declares a client-files
         // catalog, so the capability must not advertise it there.
-        if (!supportsClientFiles()) {
-            return false;
-        }
+        return supportsClientFiles() && clientFilesProfile(session);
+    }
+
+    /** Whether the Session's profile admits client files; it reads no Harness, so an unconfigured leaf answers. */
+    boolean clientFilesProfile(SessionRecord session) {
         try {
             return !foregroundOnly(session)
                     && session.toolProfile() != null && !session.toolProfile().isBlank();
@@ -1173,7 +1175,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public SideQueryTarget prepareSideQuery() {
+    public SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         if (!supportsSideQueries()) {
             throw new ManagedAgentException(409, "unsupported_feature", "Hosted side queries are unavailable.");
         }
