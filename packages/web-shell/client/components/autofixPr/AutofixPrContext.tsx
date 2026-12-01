@@ -19,6 +19,8 @@ export interface AutofixPrInSessionRequest {
   /** The session that runs the command in its own checkout. */
   sessionId: string;
   workspaceCwd?: string;
+  /** Localized copy for a dispatch failure; defaults to the start copy. */
+  failureFallback?: string;
 }
 
 export interface AutofixPrContextValue {

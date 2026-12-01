@@ -6153,17 +6153,22 @@ export function WebShellSidebar({
             return [];
           }
           // Everything below dispatches into this session, so it can only work
-          // when the watch lives in this very checkout: an in-place watch is
-          // pinned to the checkout it was prepared in, and the daemon confines a
-          // session's commands to its own directory. A sibling checkout of the
-          // same clone can *see* the watch but cannot act on it — the status item
+          // Actionable items need a dispatch that can actually run. An in-place
+          // watch belongs to the session that prepared it, so that session may
+          // act regardless of which workspace's cwd the index happened to keep;
+          // any other watch needs the session's own checkout, because the daemon
+          // confines a session's commands to its own directory. A sibling
+          // checkout can *see* a watch but cannot act on it — the status item
           // above covers that, and the PR watches page owns the rest.
           if (archived) return [];
           if (entry) {
+            const ownsInPlaceWatch =
+              entry.watch.inPlace === true &&
+              entry.watch.session === session.sessionId;
             const watchCwd = nonEmptyCwd(entry.workspaceCwd);
-            if (watchCwd === undefined || watchCwd !== sessionTargetCwd) {
-              return [];
-            }
+            const sameCheckout =
+              watchCwd !== undefined && watchCwd === sessionTargetCwd;
+            if (!ownsInPlaceWatch && !sameCheckout) return [];
           }
           if (
             !entry &&
@@ -6185,6 +6190,7 @@ export function WebShellSidebar({
                     prompt: resumeCommand(entry.watch),
                     sessionId: session.sessionId,
                     workspaceCwd: sessionTargetCwd,
+                    failureFallback: t('autofixPrWatches.resumeFailed'),
                   });
                 },
               },

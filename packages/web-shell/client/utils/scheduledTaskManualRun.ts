@@ -28,9 +28,9 @@ export function createScheduledTaskCancellation(message: string): DOMException {
 }
 
 /**
- * A deliberate drop of an older waiting run. Deliberately outside the
- * cancellation family: every existing consumer of that family stays silent for
- * it, and a run the user asked for that never started must not go unreported.
+ * A deliberate drop of an older waiting run, deliberately OUTSIDE the
+ * cancellation family so consumers that silence that family keep REPORTING it —
+ * a run the user asked for that never started must not go unreported.
  * Only a caller discarding its own superseded attempt matches this tag.
  */
 export function createScheduledTaskDrop(message: string): DOMException {

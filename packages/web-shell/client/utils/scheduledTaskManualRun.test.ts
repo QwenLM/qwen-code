@@ -9,7 +9,7 @@ import {
 } from './scheduledTaskManualRun';
 
 describe('deliberate drop vs refusal taxonomy', () => {
-  it('keeps a drop inside the cancellation family but distinguishable from a refusal', () => {
+  it('keeps a drop OUTSIDE the cancellation family so family-silencing consumers still report it', () => {
     const drop = createScheduledTaskDrop('superseded by another run');
     const refusal = createScheduledTaskCancellation(
       'Another scheduled run is already dispatching',

@@ -21202,7 +21202,10 @@ export function App({
         // must still be reported. It is an AbortError, which the generic sink
         // discards, so this needs the abort-aware one.
         if (isScheduledTaskDrop(error)) return;
-        reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
+        reportScheduledTaskError(
+          error,
+          request.failureFallback ?? t('autofixPrWatches.startFailed'),
+        );
       }
     },
     [reportScheduledTaskError, runTaskManually, t],

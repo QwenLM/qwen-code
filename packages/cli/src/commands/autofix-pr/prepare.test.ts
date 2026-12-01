@@ -1834,17 +1834,19 @@ describe('runPrepare (real git)', () => {
       // started in. Forcing --in-place here dead-ends on "cleanup first" and
       // discards the state; the classic retry must stay recoverable instead.
       runPrepare({ pr: 7, repo: 'o/r' });
+      const recordedWorktree = readState(statePath())!.worktreePath;
       expect(() => runPrepare({ pr: 7, repo: 'o/r', inPlace: true })).toThrow(
         /already has a watch/,
       );
-      let classicMessage = '';
-      try {
-        runPrepare({ pr: 7, repo: 'o/r' });
-      } catch (err) {
-        classicMessage = (err as Error).message;
-      }
-      expect(classicMessage).not.toMatch(/cleanup 7/);
-      expect(readState(statePath())!.inPlace).toBeUndefined();
+      // Not merely "no cleanup in the message": the classic retry must go all the
+      // way to the gh calls and re-record the worktree watch — runPrepare is void,
+      // so success means no throw plus these side effects.
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(mocks.gh).toHaveBeenCalled();
+      expect(existsSync(statePath())).toBe(true);
+      const classic = readState(statePath())!;
+      expect(classic.inPlace).toBeUndefined();
+      expect(classic.worktreePath).toBe(recordedWorktree);
     });
 
     it('classic prepare refuses an in-place state', () => {

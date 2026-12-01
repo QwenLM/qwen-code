@@ -720,10 +720,12 @@ describe('WebShellSidebar bind PR', () => {
     menu = await openSessionMenu();
     act(() => click(menuItem(menu, 'Resume autofix PR #103')!));
     await flushSidebar();
+    // Resume carries its own copy: a refused resume must not read as "start failed".
     expect(startInSession).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr resume 103',
       sessionId: 's1',
       workspaceCwd: '/tmp/project',
+      failureFallback: 'Could not resume the watch',
     });
 
     // The session menu never spawns a dedicated autofix session.
@@ -1281,6 +1283,83 @@ describe('WebShellSidebar bind PR', () => {
     expect(startInSession).not.toHaveBeenCalled();
   });
 
+  it('lets the owning session act on its in-place watch even when the index representative is a sibling checkout', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    // Same shape as the sibling case: the index keeps the OTHER checkout's cwd,
+    // so cwd equality alone would hide the item on the only session that can run
+    // it. Ownership, not the representative cwd, admits it.
+    const watch = {
+      pr: 210,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/210',
+      headRefName: 'feat/owned',
+      headSha: 'e'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 's-owner',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      inPlace: true,
+      watch: null,
+      ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+      needsHuman: [],
+      worktreeExists: false,
+      fix: null,
+    };
+    const lists = new Map([
+      ['main', { available: true, root: '/repo', watches: [watch] }],
+      ['feature', { available: true, root: '/repo', watches: [watch] }],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(
+        lists,
+        new Map([
+          ['main', '/tmp/other-checkout'],
+          ['feature', '/tmp/project'],
+        ]),
+      ),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    active.sessions = [
+      makeSession('s-owner', {
+        workspaceCwd: '/tmp/project',
+        prs: [
+          {
+            number: 210,
+            url: 'https://github.com/o/r/pull/210',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    const item = menuItem(menu, 'Autofix PR #210 in this session');
+    expect(item).not.toBeUndefined();
+    act(() => click(item!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/210 --in-place --watch',
+      sessionId: 's-owner',
+      workspaceCwd: '/tmp/project',
+    });
+  });
+
   it('keeps the read-only watch status item on an archived row unless that row owns the watch', async () => {
     const openWatch = vi.fn().mockResolvedValue(undefined);
     const watching = (owner: string) => ({
@@ -1389,6 +1468,57 @@ describe('WebShellSidebar bind PR', () => {
     expect(
       menuItem(openMenu, 'Autofix PR #207 in this session'),
     ).not.toBeUndefined();
+
+    // The gate also applies on the entry-present restart branch, not only to a
+    // fresh start: with a restartable watch present, false still withholds.
+    const watchedLists = new Map([
+      [
+        '',
+        {
+          available: true,
+          watches: [
+            {
+              pr: 207,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/207',
+              headRefName: 'feat/gated',
+              headSha: 'f'.repeat(40),
+              pushes: 1,
+              maxPushes: 10,
+              session: 'ended-owner',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: false,
+              lastRound: null,
+              stopped: null,
+              inPlace: true,
+              watch: null,
+              ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+              needsHuman: [],
+              worktreeExists: false,
+              fix: null,
+            },
+          ],
+        },
+      ],
+    ]);
+    await dismissMenu();
+    renderSidebar({
+      autofixCtx: {
+        ...base,
+        lists: watchedLists,
+        watchIndex: indexAutofixPrWatches(
+          watchedLists,
+          new Map([['', '/tmp/project']]),
+        ),
+      },
+    });
+    await flushSidebar();
+    const restartMenu = await openSessionMenu();
+    expect(
+      menuItem(restartMenu, 'Autofix PR #207 in this session'),
+    ).toBeUndefined();
   });
 
   it('distinguishes Needs you, Fixing, and Retrying active watch statuses in the session overflow menu', async () => {

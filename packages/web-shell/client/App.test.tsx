@@ -59441,7 +59441,7 @@ describe('App PR watches from another context', () => {
     expect(toasts.map(([, m]) => m)).toContain('Could not stop the watch');
   });
 
-  it('reports an in-session autofix start whose target was replaced before it dispatched', async () => {
+  it('stays silent when a waiting in-session autofix start is superseded by a later bound run', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
       features: ['autofix_pr_watches'],
@@ -59455,16 +59455,15 @@ describe('App PR watches from another context', () => {
         },
       ],
     };
-    // The connection sits on a different session, so the first bound run stays
-    // latched on the load instead of dispatching straight away.
-    mockConnection.sessionId = 'other-session';
+    // Keep the replay catching up on the very session being targeted, so the
+    // first bound run stays latched and no navigation replaces its target. A
+    // later bound run therefore drops it rather than replacing it.
+    mockConnection.sessionId = 'existing-session';
     mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.catchingUp = true;
     mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
     mockSessionActions.sendPrompt.mockImplementation(
-      (_text: string, opts?: { onAdmitted?: () => void }) => {
-        opts?.onAdmitted?.();
-        return Promise.resolve();
-      },
+      () => new Promise<void>(() => {}),
     );
 
     const toasts: Array<[string, string]> = [];
@@ -59473,9 +59472,9 @@ describe('App PR watches from another context', () => {
     const startInSession = testState.autofixCtx?.startInSession;
     expect(typeof startInSession).toBe('function');
 
-    let firstWaiting!: Promise<void>;
+    let superseded!: Promise<void>;
     await act(async () => {
-      firstWaiting = Promise.resolve(
+      superseded = Promise.resolve(
         startInSession!({
           prompt:
             '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
@@ -59483,36 +59482,25 @@ describe('App PR watches from another context', () => {
           workspaceCwd: '/tmp/project',
         }),
       );
-      await Promise.resolve();
-    });
-    // Let the first attempt register its pending bound-run entry, then supersede
-    // it with a dedicated-session start — the sibling drop producer.
-    await flush();
-    const { container } = { container: document.body };
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    await flush();
-    const { onStartWatch } = testState.latestPrWatchesProps!;
-    await act(async () => {
+      // A second bound run arriving while the first still waits drops it.
       void Promise.resolve(
-        onStartWatch!({
-          prompt: '/autofix-pr https://github.com/o/r/pull/78',
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/78 --in-place --watch',
+          sessionId: 'existing-session',
           workspaceCwd: '/tmp/project',
-          sessionTitle: 'Autofix PR #78',
         }),
       ).catch(() => {});
       await Promise.resolve();
     });
-    await firstWaiting;
+    await superseded;
 
-    // A replaced target never dispatched either, so it is reported rather than
-    // silent. Only the narrow drop tag is silent; widening this catch back to the
-    // whole cancellation family would silence both this and the refusal above.
-    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+    // A deliberately dropped attempt must not read as a failed start: deleting
+    // the drop early-return, or untagging its producer, surfaces this toast.
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(toasts.map(([, m]) => m)).not.toContain(
+      'Could not start /autofix-pr',
+    );
   });
 });
 
