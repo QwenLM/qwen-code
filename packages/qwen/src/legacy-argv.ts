@@ -73,9 +73,13 @@ const OPTIONAL_VALUE_OPTIONS = new Set(['-r', '--resume', '--worktree']);
 const SUBCOMMANDS = new Set([
   'mcp',
   'plugins',
+  'plugin',
   'skills',
+  'skill',
   'hooks',
+  'hook',
   'agents',
+  'agent',
   'install',
   'update',
   'rollback',
@@ -120,6 +124,10 @@ function isExplicitHeadless(argv: readonly string[]): boolean {
       arg === '--input-format=stream-json' ||
       (arg === '--input-format' && args[i + 1] === 'stream-json'),
   );
+}
+
+function isFlag(arg: string): boolean {
+  return arg.startsWith('-') && arg !== '-' && !/^-\d/.test(arg);
 }
 
 function invalidChoice(
@@ -195,6 +203,18 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
     const inline = eq > 0 ? arg.slice(eq + 1) : undefined;
     const takeValue = (): string | undefined =>
       inline ?? (i + 1 < argv.length ? argv[++i] : undefined);
+    // Like 0.28, a 0.28 flag does not take a following flag as its value.
+    const takeLegacyValue = (): string | undefined =>
+      inline ??
+      (i + 1 < argv.length && !isFlag(argv[i + 1]!) ? argv[++i] : undefined);
+    // 0.28 array flags take every value up to the next flag.
+    const takeLegacyValues = (): string[] => {
+      const values = inline === undefined ? [] : [inline];
+      while (i + 1 < argv.length && !isFlag(argv[i + 1]!)) {
+        values.push(argv[++i]!);
+      }
+      return values;
+    };
     const missing = (placeholder: string): LegacyArgvResult => ({
       error: `error: option '${flag} <${placeholder}>' argument missing`,
     });
@@ -206,7 +226,7 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
       case '-s':
         return { error: "error: unknown option '-s'" };
       case '--approval-mode': {
-        const value = takeValue();
+        const value = takeLegacyValue();
         if (value === undefined) return missing('mode');
         const mode = APPROVAL_MODES.get(value);
         if (!mode) {
@@ -216,7 +236,7 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         continue;
       }
       case '--channel': {
-        const value = takeValue();
+        const value = takeLegacyValue();
         if (value === undefined) return missing('channel');
         if (!CHANNELS.includes(value)) {
           return invalidChoice('channel', value, CHANNELS);
@@ -229,7 +249,7 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         continue;
       }
       case '--auth-type': {
-        const value = takeValue();
+        const value = takeLegacyValue();
         if (value === undefined) return missing('type');
         if (!AUTH_TYPES.includes(value)) {
           return invalidChoice('auth-type', value, AUTH_TYPES);
@@ -242,29 +262,45 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         continue;
       }
       case '--include-directories': {
-        const value = takeValue();
-        if (value === undefined) return missing('dir');
-        out.push(`--add-dir=${value}`);
+        const values = takeLegacyValues();
+        if (values.length === 0) return missing('dir');
+        for (const dir of values.flatMap((value) => value.split(','))) {
+          if (dir.trim()) out.push(`--add-dir=${dir.trim()}`);
+        }
         continue;
       }
       case '--max-session-turns': {
-        const value = takeValue();
+        const value = takeLegacyValue();
         if (value === undefined) return missing('count');
-        out.push(`--max-turns=${value}`);
+        const turns = value.trim();
+        if (!/^-?\d+$/.test(turns)) {
+          return {
+            error: `error: --max-session-turns must be an integer, got "${value}"`,
+          };
+        }
+        // 0.28 read a negative limit as no limit and 0 as stop at the first
+        // turn; --max-turns reads 0 as no limit and has no "no turns".
+        if (Number(turns) === 0) {
+          return {
+            error:
+              'error: --max-session-turns 0 is not supported in this version; use a positive limit, or -1 for no limit.',
+          };
+        }
+        out.push(`--max-turns=${turns.startsWith('-') ? '0' : turns}`);
         continue;
       }
       case '--exclude-tools':
       case '--core-tools': {
-        const value = takeValue();
-        if (value === undefined) return missing('tool');
-        const rejected = rejectLegacyToolNames(flag, [value]);
+        const values = takeLegacyValues();
+        if (values.length === 0) return missing('tool');
+        const rejected = rejectLegacyToolNames(flag, values);
         if (rejected) return rejected;
         const target =
           flag === '--core-tools' ? '--tools' : '--disallowed-tools';
         // `=` keeps the variadic --tools from swallowing the prompt. An empty
         // value stays one flag so `--core-tools ""` still means no tools.
-        const rules = splitToolRules(value);
-        for (const rule of rules.length > 0 ? rules : [value]) {
+        const rules = values.flatMap(splitToolRules);
+        for (const rule of rules.length > 0 ? rules : ['']) {
           out.push(`${target}=${rule}`);
         }
         continue;

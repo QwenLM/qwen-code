@@ -94,28 +94,76 @@ describe('translateLegacyArgv', () => {
     expect(rejected('--auth-type', 'nope')).toMatch(/Argument: auth-type/);
   });
 
-  it('renames --include-directories and --max-session-turns', () => {
-    expect(translated('--include-directories', '/a,/b')).toEqual([
-      '--add-dir=/a,/b',
-    ]);
+  it('adds one --add-dir per --include-directories directory', () => {
+    expect(
+      translated('--include-directories', '/a,/b', '/c', '-p', 'go'),
+    ).toEqual(['--add-dir=/a', '--add-dir=/b', '--add-dir=/c', '-p', 'go']);
+    expect(translated('--include-directories=/a')).toEqual(['--add-dir=/a']);
+  });
+
+  it('maps --max-session-turns onto --max-turns', () => {
     expect(translated('--max-session-turns=3')).toEqual(['--max-turns=3']);
+    expect(translated('--max-session-turns', '-1', '-p', 'go')).toEqual([
+      '--max-turns=0',
+      '-p',
+      'go',
+    ]);
+    expect(rejected('--max-session-turns', '0')).toMatch(
+      /--max-session-turns 0 is not supported/,
+    );
+    expect(rejected('--max-session-turns', '2.5')).toMatch(
+      /--max-session-turns must be an integer/,
+    );
+  });
+
+  it.each([
+    '--approval-mode',
+    '--channel',
+    '--auth-type',
+    '--include-directories',
+    '--max-session-turns',
+    '--exclude-tools',
+    '--core-tools',
+  ])('does not take a following flag as the value of %s', (flag) => {
+    expect(rejected(flag, '-p', 'go')).toMatch(/argument missing/);
   });
 
   it('renames the tool filters one rule per flag', () => {
-    expect(translated('--exclude-tools', 'Bash,Read', 'go')).toEqual([
+    expect(translated('--exclude-tools', 'Bash,Read', '-p', 'go')).toEqual([
       '--disallowed-tools=Bash',
       '--disallowed-tools=Read',
+      '-p',
       'go',
     ]);
-    expect(translated('--core-tools', 'Read', 'go')).toEqual([
+    expect(translated('--core-tools', 'Read', '-p', 'go')).toEqual([
       '--tools=Read',
+      '-p',
       'go',
     ]);
     expect(translated('--exclude-tools', 'Bash(git push), Read')).toEqual([
       '--disallowed-tools=Bash(git push)',
       '--disallowed-tools=Read',
     ]);
-    expect(translated('--core-tools', '', 'go')).toEqual(['--tools=', 'go']);
+    expect(translated('--core-tools', '', '-p', 'go')).toEqual([
+      '--tools=',
+      '-p',
+      'go',
+    ]);
+  });
+
+  it('takes every value up to the next flag, like 0.28 arrays', () => {
+    expect(
+      translated('--exclude-tools', 'Bash', 'Read,Glob', '-p', 'go'),
+    ).toEqual([
+      '--disallowed-tools=Bash',
+      '--disallowed-tools=Read',
+      '--disallowed-tools=Glob',
+      '-p',
+      'go',
+    ]);
+    expect(
+      rejected('--exclude-tools', 'Read', 'run_shell_command', '-p', 'go'),
+    ).toMatch(/`run_shell_command`.*`Bash`/);
   });
 
   it('rejects -s instead of letting it join the prompt', () => {
@@ -128,6 +176,10 @@ describe('translateLegacyArgv', () => {
     ['--allowed-tools', 'run_shell_command(git status)', /`Bash`/],
     ['--disallowed-tools', 'Shell', /`Shell`.*`Bash`/],
     ['--tools', 'list_directory', /`list_directory`.*not supported/],
+    ['--exclude-tools', 'get_goal', /`get_goal`.*`GetGoal`/],
+    ['--exclude-tools', 'exec', /`exec`.*`CodeMode`/],
+    ['--core-tools', 'LoopWakeup', /`LoopWakeup`.*`ScheduleWakeup`/],
+    ['--exclude-tools', 'omni_ocr_image', /`omni_ocr_image`.*not supported/],
   ])('rejects the 0.28 tool name in %s %s', (flag, value, pattern) => {
     expect(rejected(flag, value, '-p', 'go')).toMatch(pattern);
     expect(rejected(`${flag}=${value}`, '-p', 'go')).toMatch(pattern);
@@ -144,6 +196,10 @@ describe('translateLegacyArgv', () => {
       '-p',
       'go',
     ]);
+  });
+
+  it('passes --tools with a flag-shaped value to the kernel unchanged', () => {
+    expect(translated('--tools', '-p', 'go')).toEqual(['--tools', '-p', 'go']);
   });
 
   it('does not read option values as flags', () => {
@@ -165,6 +221,14 @@ describe('translateLegacyArgv', () => {
     expect(translated('-y', ...add)).toEqual(['--yolo', ...add]);
     expect(translated('-p', 'mcp', '-y')).toEqual(['-p', 'mcp', '--yolo']);
   });
+
+  it.each(['plugin', 'skill', 'agent', 'hook'])(
+    'leaves the %s alias subcommand arguments alone',
+    (alias) => {
+      const argv = [alias, 'install', 'foo', '-s', 'project'];
+      expect(translated(...argv)).toEqual(argv);
+    },
+  );
 
   it('only treats the first operand as a subcommand', () => {
     expect(translated('fix', 'the', 'mcp', '-y')).toEqual([
