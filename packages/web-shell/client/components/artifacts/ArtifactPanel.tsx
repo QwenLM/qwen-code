@@ -122,7 +122,8 @@ import {
   normalizeArtifactMimeType,
   normalizePath,
   readWorkspaceFileAsBlob,
-  loadArtifactPreviewDocument,
+  loadArtifactPreviewBody,
+  wrapArtifactPreview,
 } from './artifactUtils';
 import {
   displayPath,
@@ -988,11 +989,15 @@ export function ArtifactPanel({
           ? { flexBasis: panelWidth, width: panelWidth }
           : undefined
       }
-      aria-label="Right panel"
+      aria-label={t('common.rightPanel')}
     >
       <div className={styles.header}>
         {tabs.length > 0 && (
-          <div className={styles.tabs} role="tablist" aria-label="Right panel">
+          <div
+            className={styles.tabs}
+            role="tablist"
+            aria-label={t('common.rightPanel')}
+          >
             {tabs.map((tab) => (
               <div
                 key={tab.id}
@@ -1128,8 +1133,13 @@ export function ArtifactPanel({
                   type="button"
                   className={styles.tabCloseButton}
                   onClick={() => onCloseTab(tab.id)}
-                  aria-label={`Close ${tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title}`}
-                  title="Close"
+                  aria-label={t('artifact.closeTab', {
+                    title:
+                      tab.kind === 'turn_calls'
+                        ? t('turnCalls.title')
+                        : tab.title,
+                  })}
+                  title={t('artifact.closeTabTitle')}
                 >
                   <CloseIcon />
                 </button>
@@ -1280,7 +1290,9 @@ export function ArtifactPanel({
             aria-pressed="true"
             title={t('chatHeader.toggleRightPanel')}
           >
-            <PanelRightIcon className={styles.panelToggleIcon} />
+            <PanelRightIcon
+              className={`${styles.panelToggleIcon} rtl:-scale-x-100`}
+            />
           </button>
         </div>
       </div>
@@ -2204,6 +2216,7 @@ function ArtifactDetailTab({
   loading?: boolean;
   error?: string | null;
 }) {
+  const { t } = useI18n();
   const artifact = artifacts.find((item) => item.id === artifactId);
   if (artifact) {
     return (
@@ -2216,12 +2229,12 @@ function ArtifactDetailTab({
     );
   }
   if (loading) {
-    return <div className={styles.empty}>Loading artifact...</div>;
+    return <div className={styles.empty}>{t('artifact.loading')}</div>;
   }
   if (error) {
     return <div className={styles.empty}>{error}</div>;
   }
-  return <div className={styles.empty}>Artifact not found.</div>;
+  return <div className={styles.empty}>{t('artifact.notFound')}</div>;
 }
 
 function matchesScheduledTaskScope(
@@ -3020,7 +3033,7 @@ function ScheduledTaskDetail({
       </div>
 
       <div className={styles.section}>
-        <div className={styles.sectionTitle}>Prompt</div>
+        <div className={styles.sectionTitle}>{t('scheduledTasks.prompt')}</div>
         <div className={styles.description}>{detailPrompt}</div>
       </div>
 
@@ -3330,7 +3343,7 @@ function ReviewChanges({
   ) => Promise<void>;
   onDownloadError: (error: unknown) => void;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [isTreeOpen, setIsTreeOpen] = useState(false);
   const [isFileListOpen, setIsFileListOpen] = useState(true);
   const [isReviewStacked, setIsReviewStacked] = useState(false);
@@ -3404,10 +3417,10 @@ function ReviewChanges({
       };
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
-        pendingWidth = Math.min(
-          maxWidth,
-          Math.max(180, startWidth + (moveEvent.clientX - startX)),
-        );
+        const deltaX = isRtl
+          ? startX - moveEvent.clientX
+          : moveEvent.clientX - startX;
+        pendingWidth = Math.min(maxWidth, Math.max(180, startWidth + deltaX));
         if (animationFrame === null) {
           animationFrame = window.requestAnimationFrame(flushWidth);
         }
@@ -3435,10 +3448,10 @@ function ReviewChanges({
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerUp);
     },
-    [],
+    [isRtl],
   );
   if (changes.length === 0) {
-    return <div className={styles.empty}>No file changes to review.</div>;
+    return <div className={styles.empty}>{t('artifact.noFileChanges')}</div>;
   }
 
   const totals = sumLineStats(changes);
@@ -3654,8 +3667,9 @@ function ReviewChanges({
 }
 
 function DiffPreview({ change }: { change: TurnOutputFileChange }) {
+  const { t } = useI18n();
   if (change.diffs.length === 0) {
-    return <div className={styles.diffEmpty}>No diff available.</div>;
+    return <div className={styles.diffEmpty}>{t('artifact.noDiff')}</div>;
   }
   const diffs = getDisplayDiffs(change.diffs);
   return (
@@ -3695,6 +3709,7 @@ function CodeMirrorDiff({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [isWide, setIsWide] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     const host = hostRef.current;
@@ -3778,7 +3793,9 @@ function CodeMirrorDiff({
     <div className={styles.codeMirrorDiffWrap}>
       <div ref={hostRef} className={styles.codeMirrorDiff} />
       {error && (
-        <div className={styles.diffError}>Diff unavailable: {error}</div>
+        <div className={styles.diffError}>
+          {t('artifact.diffUnavailable', { error })}
+        </div>
       )}
     </div>
   );
@@ -3802,6 +3819,7 @@ function TreeNode({
 }) {
   const isFile = Boolean(node.file);
   const [isOpen, setIsOpen] = useState(true);
+  const { t } = useI18n();
   const rowClassName = [
     styles.treeRow,
     isFile ? styles.treeFile : styles.treeFolder,
@@ -3809,7 +3827,7 @@ function TreeNode({
     .filter(Boolean)
     .join(' ');
   const rowStyle = {
-    paddingLeft: 10 + depth * 18,
+    paddingInlineStart: 10 + depth * 18,
     '--tree-row-line-left': `${19 + Math.max(0, depth - 1) * 18}px`,
   } as CSSProperties;
   const childrenStyle = {
@@ -3840,7 +3858,7 @@ function TreeNode({
         <span className={styles.treeName}>{node.name}</span>
       </span>
       {node.file?.isArtifact && (
-        <span className={styles.reviewBadge}>artifact</span>
+        <span className={styles.reviewBadge}>{t('artifact.badge')}</span>
       )}
     </>
   );
@@ -4198,52 +4216,115 @@ export function ArtifactDetail({
     <div className={styles.detail}>
       <div className={styles.section}>
         <div className={styles.sectionTitle}>
-          {isAutomationSnapshot ? 'Automation Snapshot' : 'Artifact'}
+          {isAutomationSnapshot
+            ? t('artifact.automationSnapshot')
+            : t('artifact.detailTitle')}
         </div>
         <div className={styles.fieldGrid}>
           <Field
-            label="Type"
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            label={t('artifact.field.type')}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
-          <Field label="Storage" value={artifact.storage} />
-          <Field label="Status" value={artifact.status} />
-          <Field label="Source" value={artifact.source} />
-          <Field label="Size" value={formatArtifactSize(artifact.sizeBytes)} />
-          <Field label="Created" value={artifact.createdAt} />
-          <Field label="Updated" value={artifact.updatedAt} />
+          <Field
+            label={t('artifact.field.storage')}
+            value={artifactProtocolValue('storage', artifact.storage, t)}
+          />
+          <Field
+            label={t('artifact.field.status')}
+            value={artifactProtocolValue('status', artifact.status, t)}
+          />
+          <Field
+            label={t('artifact.field.source')}
+            value={artifactProtocolValue('source', artifact.source, t)}
+          />
+          <Field
+            label={t('artifact.field.size')}
+            value={formatArtifactSize(artifact.sizeBytes)}
+          />
+          <Field
+            label={t('artifact.field.created')}
+            value={artifactTime(artifact.createdAt)}
+            title={artifact.createdAt}
+          />
+          <Field
+            label={t('artifact.field.updated')}
+            value={artifactTime(artifact.updatedAt)}
+            title={artifact.updatedAt}
+          />
           {artifact.toolName && (
-            <Field label="Tool" value={artifact.toolName} />
+            <Field label={t('artifact.field.tool')} value={artifact.toolName} />
           )}
           {artifact.toolCallId && (
-            <Field label="Tool call" value={artifact.toolCallId} />
+            <Field
+              label={t('artifact.field.toolCall')}
+              value={artifact.toolCallId}
+            />
           )}
         </div>
       </div>
 
       {artifact.description && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Description</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.descriptionSection')}
+          </div>
           <div className={styles.description}>{artifact.description}</div>
         </div>
       )}
 
       {isAutomationSnapshot && artifact.metadata && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Details</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.detailsSection')}
+          </div>
           <div className={styles.fieldGrid}>
-            {metadataField(artifact.metadata, 'automationId', 'Automation ID')}
-            {metadataField(artifact.metadata, 'schedule', 'Schedule')}
-            {metadataField(artifact.metadata, 'timezone', 'Timezone')}
-            {metadataField(artifact.metadata, 'status', 'Status')}
-            {metadataField(artifact.metadata, 'nextRunAt', 'Next run')}
-            {metadataField(artifact.metadata, 'prompt', 'Prompt')}
+            {metadataField(
+              artifact.metadata,
+              'automationId',
+              t('artifact.automationId'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'schedule',
+              t('artifact.schedule'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'timezone',
+              t('artifact.timezone'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'status',
+              t('artifact.field.status'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'nextRunAt',
+              t('artifact.nextRun'),
+              true,
+              typeof artifact.metadata.timezone === 'string'
+                ? artifact.metadata.timezone
+                : undefined,
+            )}
+            {metadataField(
+              artifact.metadata,
+              'prompt',
+              t('scheduledTasks.prompt'),
+            )}
           </div>
         </div>
       )}
 
       {(location || safeUrl) && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Location</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.locationSection')}
+          </div>
           {safeUrl ? (
             <div className={styles.locationRow}>
               <a
@@ -4363,13 +4444,29 @@ function DownloadableWorkspaceArtifact({
         <div className={styles.sectionTitle}>{t('common.download')}</div>
         <div className={styles.fieldGrid}>
           <Field
-            label="Type"
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            label={t('artifact.field.type')}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
-          <Field label="Size" value={formatArtifactSize(artifact.sizeBytes)} />
-          {location ? <Field label="Location" value={location} /> : null}
+          <Field
+            label={t('artifact.field.size')}
+            value={formatArtifactSize(artifact.sizeBytes)}
+          />
+          {location ? (
+            <Field label={t('artifact.locationSection')} value={location} />
+          ) : null}
           {artifact.status !== 'available' && artifact.status !== 'changed' ? (
-            <Field label="Status" value={artifact.status ?? 'missing'} />
+            <Field
+              label={t('artifact.field.status')}
+              value={artifactProtocolValue(
+                'status',
+                artifact.status ?? 'missing',
+                t,
+              )}
+            />
           ) : null}
         </div>
         <div className={styles.downloadRow}>
@@ -4522,7 +4619,9 @@ function SourceDetail({
                     data,
                   );
                 }}
-                aria-label={`Download ${source.title}`}
+                aria-label={t('artifact.downloadFile', {
+                  name: source.title,
+                })}
                 title={t('common.download')}
               >
                 <DownloadIcon />
@@ -4621,6 +4720,7 @@ function SourceBlobPreview({
   showDownload?: boolean;
 }) {
   const [url, setUrl] = useState<string>();
+  const { t } = useI18n();
   const [downloadError, setDownloadError] = useState<string>();
   useEffect(() => {
     const objectUrl = URL.createObjectURL(data);
@@ -4643,7 +4743,7 @@ function SourceBlobPreview({
         <a
           href={url}
           download={title}
-          aria-label={`Download ${title}`}
+          aria-label={t('artifact.downloadFile', { name: title })}
           onClick={(event) => {
             setDownloadError(undefined);
             handleNativeDownload(
@@ -5080,7 +5180,9 @@ function PdfAttachmentPreview({
           <a
             href={src}
             download={fileName(title)}
-            aria-label={`Download ${fileName(title)}`}
+            aria-label={t('artifact.downloadFile', {
+              name: fileName(title),
+            })}
           >
             <DownloadIcon aria-hidden="true" />
             {t('common.download')}
@@ -5093,7 +5195,7 @@ function PdfAttachmentPreview({
         <iframe
           className={`${styles.pdfAttachmentPreview} min-h-0 flex-1`}
           src={src}
-          title={`Preview ${title}`}
+          title={t('artifact.previewTitle', { path: title })}
         />
       )}
     </div>
@@ -5139,6 +5241,7 @@ function ImageArtifactPreview({
   const [src, setSrc] = useState<string | null>(null);
   const [data, setData] = useState<Blob>();
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
@@ -5195,14 +5298,16 @@ function ImageArtifactPreview({
                 data,
               );
             }}
-            aria-label={`Download ${fileName(workspacePath)}`}
-            title="Download"
+            aria-label={t('artifact.downloadFile', {
+              name: fileName(workspacePath),
+            })}
+            title={t('common.download')}
           >
             <DownloadIcon size={16} strokeWidth={1.8} />
           </a>
         </>
       ) : !error ? (
-        <div className={styles.empty}>Loading image...</div>
+        <div className={styles.empty}>{t('artifact.loadingImage')}</div>
       ) : null}
       {error && <div className={styles.previewError}>{error}</div>}
     </div>
@@ -5227,6 +5332,8 @@ function useWorkspaceFileContent({
   maxPreviewBytes?: number;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [content, setContent] = useState<string | null>(previewContent ?? null);
   const [sizeBytes, setSizeBytes] = useState<number>();
   const [error, setError] = useState<string | null>(null);
@@ -5242,10 +5349,10 @@ function useWorkspaceFileContent({
       .then((stat) => {
         if (cancelled) return;
         if (stat.type === 'directory') {
-          throw new Error('Directories cannot be opened as artifacts.');
+          throw new Error(tRef.current('artifact.directoryUnsupported'));
         }
         if (maxPreviewBytes !== undefined && stat.sizeBytes > maxPreviewBytes)
-          throw new Error(t('files.sourceTooLarge'));
+          throw new Error(tRef.current('files.sourceTooLarge'));
         return workspaceActions.readWorkspaceFile(workspacePath, {
           maxBytes: 256 * 1024,
         });
@@ -5291,7 +5398,6 @@ function useWorkspaceFileContent({
     workspaceActions,
     workspacePath,
     maxPreviewBytes,
-    t,
   ]);
 
   return { content, error, sizeBytes };
@@ -5323,10 +5429,13 @@ function HtmlArtifactPreview({
     onLoadError,
   });
 
+  const { t } = useI18n();
   return (
     <div className={styles.htmlPreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading preview...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingPreview')}</div>
+        )
       ) : (
         <LargeDocumentPreview
           content={content}
@@ -5354,24 +5463,29 @@ function RenderedHtmlPreview({
   content: string;
   workspacePath: string;
 }) {
-  const title = `Preview ${workspacePath}`;
   const { t } = useI18n();
-  const [document, setDocument] = useState<string | null>(null);
+  const title = t('artifact.previewTitle', { path: workspacePath });
+  const [previewBody, setPreviewBody] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setDocument(null);
+    setPreviewBody(null);
     setError(null);
-    void loadArtifactPreviewDocument(content, title, controller.signal).then(
-      (document) => {
-        if (!controller.signal.aborted) setDocument(document);
+    void loadArtifactPreviewBody(content, controller.signal).then(
+      (body) => {
+        if (!controller.signal.aborted) setPreviewBody(body);
       },
       (error: unknown) => {
         if (!controller.signal.aborted) setError(extractErrorDetail(error));
       },
     );
     return () => controller.abort();
-  }, [content, title]);
+  }, [content]);
+  const document = useMemo(
+    () =>
+      previewBody === null ? null : wrapArtifactPreview(previewBody, title),
+    [previewBody, title],
+  );
   if (error)
     return (
       <div className={styles.previewError}>
@@ -5444,10 +5558,13 @@ function FileArtifactPreview({
     return () => view.destroy();
   }, [content, sourceRenderer]);
 
+  const { t } = useI18n();
   return (
     <div className={styles.filePreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading file...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingFile')}</div>
+        )
       ) : sourceRenderer ? (
         <div className={styles.codeMirrorFile}>{sourceRenderer(content)}</div>
       ) : (
@@ -5487,7 +5604,7 @@ function LargeDocumentPreview({
       <div className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
         <span>{t('artifact.longDocument')}</span>
         <Button
-          className="ml-auto shrink-0"
+          className="ms-auto shrink-0"
           variant="outline"
           size="sm"
           onClick={() => setRenderedContent(rendered ? null : content)}
@@ -5537,10 +5654,13 @@ function MarkdownArtifactPreview({
     onLoadError,
   });
 
+  const { t } = useI18n();
   return (
     <div className={styles.htmlPreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading preview...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingPreview')}</div>
+        )
       ) : (
         <LargeDocumentPreview
           content={content}
@@ -5560,22 +5680,124 @@ function MarkdownArtifactPreview({
   );
 }
 
-function Field({ label, value }: { label: string; value?: string }) {
+function Field({
+  label,
+  value,
+  title,
+}: {
+  label: string;
+  value?: string;
+  title?: string;
+}) {
   if (!value) return null;
   return (
     <>
       <span className={styles.fieldLabel}>{label}</span>
-      <span className={styles.fieldValue}>{value}</span>
+      <span className={styles.fieldValue} title={title}>
+        {value}
+      </span>
     </>
   );
+}
+
+function formatLocalDateTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatLocalUtcOffset(ms: number): string {
+  const offsetMinutes = -new Date(ms).getTimezoneOffset();
+  if (offsetMinutes === 0) return 'UTC';
+  const sign = offsetMinutes > 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+function formatDateTimeInZone(ms: number, timeZone: string): string | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
+    const pick = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value;
+    const year = pick('year');
+    const month = pick('month');
+    const day = pick('day');
+    const rawHour = pick('hour');
+    const minute = pick('minute');
+    const second = pick('second');
+    if (!year || !month || !day || !rawHour || !minute || !second) return null;
+    const hour = rawHour === '24' ? '00' : rawHour;
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  } catch {
+    return null;
+  }
+}
+
+// Daemon timestamps are ISO 8601 UTC; always include the date on record
+// fields (touch devices cannot hover for the full ISO), keeping the raw
+// string as the hover title.
+function artifactTime(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? iso : formatLocalDateTime(ms);
+}
+
+// Scheduled next-run timestamps sit next to the snapshot's timezone row:
+// render in that timezone when valid so the two rows agree, or append an
+// explicit UTC offset to local time when no valid timezone is present.
+function artifactScheduledTime(
+  iso?: string,
+  timeZone?: string,
+): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  if (timeZone) {
+    const inZone = formatDateTimeInZone(ms, timeZone);
+    if (inZone) return inZone;
+  }
+  return `${formatLocalDateTime(ms)} ${formatLocalUtcOffset(ms)}`;
+}
+
+// Closed protocol sets are localized through the catalog; unknown protocol
+// values pass through verbatim.
+function artifactProtocolValue(
+  group: 'kind' | 'storage' | 'source' | 'status',
+  value: string,
+  t: (key: string) => string,
+): string {
+  const key = `artifact.value.${group}.${value}`;
+  const localized = t(key);
+  return localized === key ? value : localized;
 }
 
 function metadataField(
   metadata: NonNullable<DaemonSessionArtifact['metadata']>,
   key: string,
   label: string,
+  timestamp = false,
+  timeZone?: string,
 ) {
   const value = metadata[key];
   if (value === undefined || value === null || value === '') return null;
-  return <Field key={key} label={label} value={String(value)} />;
+  const text = String(value);
+  return (
+    <Field
+      key={key}
+      label={label}
+      value={timestamp ? artifactScheduledTime(text, timeZone) : text}
+      title={timestamp ? text : undefined}
+    />
+  );
 }

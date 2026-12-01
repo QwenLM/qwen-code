@@ -107,10 +107,18 @@ final class AgentSessionAdmissions {
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
+        if (!requireCreationScope(tenantId, idempotencyKey, false)) {
+            var receipt = ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, true);
+            if (receipt == null) {
+                throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
+            }
+            ManagedWorkspaceRegistry.requireSessionVisibility(
+                    storeRows.requireSession(tenantId, receipt.sessionId()), actorId, workspaces);
+            return sessionCommands.replayCommand(receipt, requestDigest);
+        }
         requireModelConfiguration(modelConfig);
         AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision,
                 false);
-        requireCreationScope(tenantId, idempotencyKey, false);
         Admission admission = insertSession(tenantId, operation, idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
                 null, actorId, pin);
@@ -123,7 +131,7 @@ final class AgentSessionAdmissions {
 
     // Pre-admission capability read for default Skill discovery: resolves the
     // same pin admission will use, without locking the Workspace. External
-    // storage never admits extension pins, so it answers null.
+    // storage needs the full extension-execution configuration.
     String creationToolProfile(String tenantId, String actorId,
             String agentId, String requestedRevision, String workspaceId) {
         AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
@@ -133,7 +141,10 @@ final class AgentSessionAdmissions {
         }
         ResolvedBinding workspace = workspaces.resolveForCreation(
                 tenantId, actorId, new WorkspaceSelection(workspaceId, "."));
-        return workspaces.isExternal(workspace.binding()) ? null : pin.toolProfile();
+        return workspaces.isExternal(workspace.binding())
+                && !ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
+                        workspaces, workspace.binding(), WorkspaceToolProfiles.SHELL)
+                ? null : pin.toolProfile();
     }
 
     Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
@@ -407,13 +418,14 @@ final class AgentSessionAdmissions {
                 false);
     }
 
-    void requireCreationScope(String tenantId, String idempotencyKey, boolean workspaceBound) {
+    boolean requireCreationScope(String tenantId, String idempotencyKey, boolean workspaceBound) {
         var namespace = ManagedSchemaContract.ReceiptNamespace.SESSION_CREATE_MODE;
         var scope = ManagedSchemaContract.ReceiptScope.TENANT;
         try {
             ManagedReceipts.insert(jdbc, namespace, tenantId, scope, tenantId, idempotencyKey,
                     ManagedSchemaKeys.key(Boolean.toString(workspaceBound)),
                     null, null, null, null, "RESERVED", null, workspaceBound, clock.millis());
+            return true;
         } catch (DuplicateKeyException existing) {
             // The independently persisted creation-mode claim cannot be overwritten by replay.
         }
@@ -424,6 +436,7 @@ final class AgentSessionAdmissions {
             throw new ManagedAgentException(409, "idempotency_conflict",
                     "The idempotency key was reused with different content.");
         }
+        return false;
     }
 
     Admission insertSession(String tenantId, String operation,
@@ -464,10 +477,10 @@ final class AgentSessionAdmissions {
                         + " cwd_relative, context_config_ref,"
                         + " context_revision, workspace_config_ref,"
                         + " workspace_policy_ref, tool_profile,"
-                        + " creator_actor_key, owner_actor_key, approval_mode,"
+                        + " creator_actor_key, owner_actor_key, owner_only, approval_mode,"
                         + " is_plan_enabled, selected_approval_mode, approval_revision, model_id, model_revision) VALUES"
                         + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, sessionId, agentId, pin.revision(), pin.digest(),
                 title, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
@@ -479,7 +492,7 @@ final class AgentSessionAdmissions {
                 resolved == null ? null : resolved.configRef(),
                 resolved == null ? null : resolved.policyRef(),
                 workspace == null ? null : pin.toolProfile(),
-                actorId, actorId,
+                actorId, actorId, workspace == null && actorId != null,
                 workspace != null || pin.digest() != null ? pin.approvalMode() : "yolo",
                 planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1);
         jdbc.update("INSERT INTO ma_event_stream"

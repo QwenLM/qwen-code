@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildInputManifest } from '../verify-pr-vm-channel.mjs';
 import {
+  DEFAULT_ALLOWED_MIRRORS,
   DEFAULT_DEP_VSOCK_PORT,
   createDependencyGateway,
   isBlockedIpAddress,
@@ -622,6 +623,11 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
           res.end('{"name":"tiny-pkg","version":"1.0.0"}');
           return;
         }
+        if (req.url === '/com/example/demo/1.0/demo-1.0.pom') {
+          res.writeHead(200, { 'content-type': 'application/xml' });
+          res.end('<project><artifactId>demo</artifactId></project>');
+          return;
+        }
         res.writeHead(404);
         res.end('missing');
       });
@@ -702,6 +708,31 @@ with urllib.request.urlopen(reg.rstrip("/") + "/tiny-pkg", timeout=10) as resp:
     ok_status = resp.status
     ok_body = resp.read().decode("utf-8")
 
+# Verify guest workload wrote $HOME/.m2/settings.xml pointing at the port-55 maven route
+# R2-20: verify direct child ./m:mirrors/m:mirror has BOTH m:url and m:mirrorOf='*' on the same node
+m2_settings = Path(os.environ["HOME"]) / ".m2" / "settings.xml"
+m2_text = m2_settings.read_text(encoding="utf-8") if m2_settings.is_file() else ""
+import xml.etree.ElementTree as ET
+maven_url = ""
+maven_mirror_of = ""
+if m2_text:
+    root_xml = ET.fromstring(m2_text)
+    ns = {"m": "http://maven.apache.org/SETTINGS/1.0.0"}
+    mirror_el = root_xml.find("./m:mirrors/m:mirror", ns)
+    if mirror_el is not None:
+        url_el = mirror_el.find("m:url", ns)
+        mof_el = mirror_el.find("m:mirrorOf", ns)
+        if url_el is not None and url_el.text:
+            maven_url = url_el.text.strip()
+        if mof_el is not None and mof_el.text:
+            maven_mirror_of = mof_el.text.strip()
+maven_status = None
+maven_body = ""
+if maven_url:
+    with urllib.request.urlopen(maven_url.rstrip("/") + "/com/example/demo/1.0/demo-1.0.pom", timeout=10) as resp:
+        maven_status = resp.status
+        maven_body = resp.read().decode("utf-8")
+
 # Attempt unapproved mirror route (must be 403)
 bad_route_status = None
 try:
@@ -720,8 +751,14 @@ except urllib.error.HTTPError as exc:
 Path(${JSON.stringify(observedPath)}).write_text(json.dumps({
     "registry": reg,
     "replaceHost": os.environ.get("npm_config_replace_registry_host"),
+    "mavenOpts": os.environ.get("MAVEN_OPTS"),
+    "home": os.environ.get("HOME"),
+    "mavenUrl": maven_url,
+    "mavenMirrorOf": maven_mirror_of,
     "okStatus": ok_status,
     "okBody": ok_body,
+    "mavenStatus": maven_status,
+    "mavenBody": maven_body,
     "badRouteStatus": bad_route_status,
     "postStatus": post_status,
 }))
@@ -789,6 +826,10 @@ print(f"stdout trace registry={reg} auth={api_tok}")
             npm: {
               baseUrl: `http://npm.mirror.test:${npmPort}`,
               allowedHosts: ['npm.mirror.test'],
+            },
+            maven: {
+              baseUrl: `http://maven.mirror.test:${npmPort}`,
+              allowedHosts: ['maven.mirror.test'],
             },
           },
           resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
@@ -862,7 +903,7 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(res.ok, JSON.stringify(res, null, 2)).toBe(true);
       expect(res.checkExitCode).toBe(0);
       expect(res.teardownStatus).toBe('destroyed');
-      expect(res.depGatewayStats.acceptedRequests).toBe(1);
+      expect(res.depGatewayStats.acceptedRequests).toBe(2);
       expect(res.depGatewayStats.rejectedHost).toBe(1);
       expect(res.depGatewayStats.rejectedMethod).toBe(1);
 
@@ -870,8 +911,23 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(obs.replaceHost).toBe('always');
       expect(obs.okStatus).toBe(200);
       expect(obs.okBody).toBe('{"name":"tiny-pkg","version":"1.0.0"}');
+      expect(obs.mavenMirrorOf).toBe('*');
+      expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
+      // R2-21 & F1: pin exact DEFAULT_ALLOWED_MIRRORS.maven upstream + allowlist and composed route suffix
+      expect(DEFAULT_ALLOWED_MIRRORS.maven).toEqual({
+        baseUrl: 'https://repo1.maven.org/maven2',
+        allowedHosts: ['repo1.maven.org'],
+      });
+      expect(obs.mavenUrl.endsWith('/maven')).toBe(true);
+      expect(obs.mavenStatus).toBe(200);
+      expect(obs.mavenBody).toContain('<artifactId>demo</artifactId>');
       expect(obs.badRouteStatus).toBe(403);
       expect(obs.postStatus).toBe(405);
+
+      const workloadSummary = JSON.parse(
+        readFileSync(join(vaultDir, 'logs', 'workload-summary.json'), 'utf8'),
+      );
+      expect(workloadSummary.mavenMirrorConfigured).toBe(true);
 
       const runtimeLog = JSON.parse(
         readFileSync(join(vaultDir, 'logs', 'guest-runtime.json'), 'utf8'),
@@ -985,7 +1041,383 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(badUidRes.errors.join(' ')).toMatch(
         /depGateway\.vmmUid must be a positive integer/,
       );
+
+      // M12: XML escaping in write_maven_settings round-trips &, <, and quotes cleanly
+      const xmlTestHome = join(root, 'xml-escape-home');
+      mkdirSync(xmlTestHome, { mode: 0o700 });
+      const xmlProbe = spawnSync(
+        'python3',
+        [
+          '-c',
+          [
+            'import importlib.util, sys, xml.etree.ElementTree as ET',
+            'spec = importlib.util.spec_from_file_location("gw", sys.argv[1])',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'url = "http://127.0.0.1:18080/t/abc&def<ghi>\\"jkl/maven"',
+            'p = mod.write_maven_settings(sys.argv[2], maven_mirror_url=url)',
+            'root = ET.parse(p).getroot()',
+            'got = root.find(".//{http://maven.apache.org/SETTINGS/1.0.0}mirror/{http://maven.apache.org/SETTINGS/1.0.0}url").text',
+            'assert got == url, f"mismatch: {got!r} != {url!r}"',
+          ].join('\n'),
+          GUEST_WORKLOAD_PY,
+          xmlTestHome,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(xmlProbe.status, xmlProbe.stderr).toBe(0);
     },
     30_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'allows Playwright CDN redirect to playwright.download.prss.microsoft.com (R2-11) and enforces per-response cap for 196 MiB browser artifact (R2-5)',
+    async () => {
+      // R2-11: validateTargetUrl accepts the official Playwright 1.61.1 redirect host
+      expect(DEFAULT_ALLOWED_MIRRORS.browser.allowedHosts).toContain(
+        'playwright.download.prss.microsoft.com',
+      );
+      const browserAllowed = new Set(
+        DEFAULT_ALLOWED_MIRRORS.browser.allowedHosts,
+      );
+      const prssCheck = validateTargetUrl(
+        'https://playwright.download.prss.microsoft.com/builds/chromium/1228/chromium-linux-arm64.zip',
+        { allowedHosts: browserAllowed },
+      );
+      expect(prssCheck.ok).toBe(true);
+      const evilRedirectCheck = validateTargetUrl(
+        'https://evil.playwright.example/builds/chromium/1228/chromium-linux-arm64.zip',
+        { allowedHosts: browserAllowed },
+      );
+      expect(evilRedirectCheck.ok).toBe(false);
+      expect(evilRedirectCheck.reason).toMatch(/^host-not-allowlisted/);
+
+      // Live redirect + HEAD Content-Length: 196280473 probe (standard 128 MiB -> 413; browser/full 256 MiB -> 200)
+      const cdnTarget = http.createServer((req, res) => {
+        res.writeHead(200, {
+          'content-type': 'application/zip',
+          'content-length': '196280473',
+        });
+        res.end();
+      });
+      const cdnTargetPort = await listenServer(cdnTarget);
+      const cdnStart = http.createServer((req, res) => {
+        res.writeHead(307, {
+          location: `http://playwright.download.prss.microsoft.com:${cdnTargetPort}/builds/chromium/1228/chromium-linux-arm64.zip`,
+        });
+        res.end();
+      });
+      const cdnStartPort = await listenServer(cdnStart);
+
+      const mirrors = {
+        browser: {
+          baseUrl: `http://cdn.playwright.dev:${cdnStartPort}`,
+          allowedHosts: [...DEFAULT_ALLOWED_MIRRORS.browser.allowedHosts],
+        },
+      };
+      const resolveHost = async () => [{ address: '127.0.0.1', family: 4 }];
+      const allowedPorts = new Set([cdnStartPort, cdnTargetPort]);
+      const tok = 'tok-r2-playwright-1234567890abcdef';
+      const nonce = 'nonce-r2-pw';
+      const stdGw = createDependencyGateway({
+        token: tok,
+        nonce,
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors,
+        resolveHost,
+      });
+      const browserGw = createDependencyGateway({
+        token: tok,
+        nonce,
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        maxResponseBytes: 256 * 1024 * 1024,
+        mirrors,
+        resolveHost,
+      });
+
+      try {
+        const stdPort = await listenServer(stdGw);
+        const brPort = await listenServer(browserGw);
+
+        const stdRes = await fetch(
+          `http://127.0.0.1:${stdPort}/t/${tok}/browser/builds/chromium/1228/chromium-linux-arm64.zip`,
+          { method: 'HEAD' },
+        );
+        expect(stdRes.status).toBe(413);
+        expect(stdGw.getStats().rejectedBudget).toBe(1);
+
+        const brRes = await fetch(
+          `http://127.0.0.1:${brPort}/t/${tok}/browser/builds/chromium/1228/chromium-linux-arm64.zip`,
+          { method: 'HEAD' },
+        );
+        expect(brRes.status).toBe(200);
+        expect(browserGw.getStats().acceptedRequests).toBe(1);
+      } finally {
+        stdGw.close();
+        browserGw.close();
+        cdnStart.close();
+        cdnTarget.close();
+      }
+    },
+    20_000,
+  );
+
+  const nodePasswdUid = (() => {
+    if (
+      process.platform === 'win32' ||
+      typeof process.getuid !== 'function' ||
+      process.getuid() !== 0
+    ) {
+      return null;
+    }
+    const probe = spawnSync('id', ['-u', 'node'], { encoding: 'utf8' });
+    if (probe.status !== 0) return null;
+    const parsed = Number(probe.stdout.trim());
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  })();
+
+  it.skipIf(nodePasswdUid === null)(
+    'drops to non-root node (UID 1000) with readable .m2/settings.xml, writable .m2/repository, and effective MAVEN_OPTS (R2-22)',
+    () => {
+      const root = makeTempDir('dg-nonroot-mvn-');
+      chmodSync(root, 0o755);
+      const repoDir = join(root, 'repo');
+      const inputsDir = join(root, 'inputs');
+      const artifactsDir = join(root, 'artifacts');
+      const workRoot = join(root, 'work');
+      mkdirSync(repoDir, { mode: 0o755 });
+      mkdirSync(inputsDir, { mode: 0o700 });
+      mkdirSync(artifactsDir, { mode: 0o700 });
+      mkdirSync(workRoot, { mode: 0o700 });
+
+      const git = (args) =>
+        execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+      git(['init', '-b', 'main']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test']);
+      mkdirSync(join(repoDir, '.qwen', 'skills', 'verify-pr'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(repoDir, '.qwen', 'skills', 'verify-pr', 'SKILL.md'),
+        '# Skill\n',
+      );
+      git(['add', '.']);
+      git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+      const oid = git(['rev-parse', 'HEAD']);
+
+      writeFileSync(
+        join(inputsDir, 'manifest.json'),
+        `${JSON.stringify({
+          schemaVersion: 'verify-pr-input-v1',
+          runId: 'nr-mvn-1',
+          repo: 'QwenLM/qwen-code',
+          prNumber: 18685,
+          baseRefOid: oid,
+          headRefOid: oid,
+          modelProxy: { model: 'qwen3-coder-plus' },
+        })}\n`,
+      );
+
+      const obsPath = join(root, 'nonroot-obs.json');
+      writeFileSync(obsPath, '', { mode: 0o666 });
+      chmodSync(obsPath, 0o666);
+      const fakeCli = join(root, 'fake-qwen');
+      writeFileSync(
+        fakeCli,
+        `#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("0.29.0")
+    sys.exit(0)
+home = Path(os.environ["HOME"])
+settings = home / ".m2" / "settings.xml"
+repo = home / ".m2" / "repository"
+repo.mkdir(parents=True, exist_ok=True)
+probe_file = repo / "probe.pom"
+probe_file.write_text("<project/>", encoding="utf-8")
+Path(${JSON.stringify(obsPath)}).write_text(json.dumps({
+    "uid": os.getuid(),
+    "home": str(home),
+    "settingsReadable": settings.is_file() and "qwen-dep-gateway" in settings.read_text(encoding="utf-8"),
+    "repoWritable": probe_file.is_file(),
+    "mavenOpts": os.environ.get("MAVEN_OPTS"),
+}))
+out = Path(os.environ["QWEN_VERIFY_OUTPUT_DIR"])
+out.mkdir(parents=True, exist_ok=True)
+head = os.environ["QWEN_VERIFY_HEAD_OID"]
+(out / "verdict.txt").write_text("merge-ready\\n")
+(out / "assertions.json").write_text('{"pass":1,"fail":0,"total":1}\\n')
+(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** test.\\n")
+`,
+        { mode: 0o755 },
+      );
+
+      const env = { ...process.env };
+      delete env.QWEN_VERIFY_KEEP_ROOT;
+      const runRes = spawnSync('python3', [GUEST_WORKLOAD_PY], {
+        encoding: 'utf8',
+        env: {
+          ...env,
+          HOME: workRoot,
+          TMPDIR: workRoot,
+          QWEN_VERIFY_INPUTS_DIR: inputsDir,
+          QWEN_VERIFY_ARTIFACTS_DIR: artifactsDir,
+          QWEN_VERIFY_WORKSPACE: repoDir,
+          QWEN_VERIFY_CLI_BIN: fakeCli,
+          OPENAI_BASE_URL: 'http://127.0.0.1:19999/v1',
+          OPENAI_API_KEY: 'tok-model-1234567890abcdef',
+          OPENAI_MODEL: 'qwen3-coder-plus',
+          QWEN_VERIFY_DEP_GATEWAY_URL:
+            'http://127.0.0.1:19998/t/0123456789abcdef0123456789abcdef',
+          QWEN_VERIFY_DEP_GATEWAY_ROUTES: 'maven',
+        },
+      });
+      expect(runRes.status, runRes.stderr).toBe(0);
+      const obs = JSON.parse(readFileSync(obsPath, 'utf8'));
+      expect(obs.uid).toBe(nodePasswdUid);
+      expect(obs.home).toBe(join(workRoot, 'agent-home'));
+      expect(obs.settingsReadable).toBe(true);
+      expect(obs.repoWritable).toBe(true);
+      expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
+      const summary = JSON.parse(
+        readFileSync(
+          join(artifactsDir, 'logs', 'workload-summary.json'),
+          'utf8',
+        ),
+      );
+      expect(summary.droppedRootToUser).toBe('node');
+      expect(summary.mavenMirrorConfigured).toBe(true);
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'falls back across all verified DNS addresses via Happy Eyeballs when the first address family is unreachable',
+    async () => {
+      // Bind IPv4-only upstream listener so IPv6 ::1 refuses while 127.0.0.1 succeeds
+      const ipv4Only = http.createServer((req, res) => {
+        if (req.url === '/yaml') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"name":"yaml","ok":true}');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const port = await listenServer(ipv4Only);
+      const tok = 'tok-dualstack-1234567890abcdef';
+      let lookupCalls = 0;
+      const gw = createDependencyGateway({
+        token: tok,
+        nonce: 'nonce-dualstack',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts: new Set([port]),
+        mirrors: {
+          npm: {
+            baseUrl: `http://dualstack.mirror.test:${port}`,
+            allowedHosts: ['dualstack.mirror.test'],
+          },
+        },
+        resolveHost: async () => {
+          lookupCalls += 1;
+          return [
+            { address: '::1', family: 6 },
+            { address: '127.0.0.1', family: 4 },
+          ];
+        },
+      });
+      try {
+        const gwPort = await listenServer(gw);
+        const res = await fetch(`http://127.0.0.1:${gwPort}/t/${tok}/npm/yaml`);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ name: 'yaml', ok: true });
+        expect(lookupCalls).toBe(1);
+        expect(gw.getStats().acceptedRequests).toBe(1);
+        expect(gw.getStats().upstreamErrors).toBe(0);
+      } finally {
+        gw.close();
+        ipv4Only.close();
+      }
+
+      // R1-2: npm-only mirror map pointing at registry.npmmirror.com (WITHOUT npmmirror route)
+      // automatically allows 302 redirect to companion cdn.npmmirror.com, while unknown origins do not
+      const cdnServer = http.createServer((req, res) => {
+        if (req.url === '/yaml-1.0.0.tgz') {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' });
+          res.end('tarball-bytes');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const cdnPort = await listenServer(cdnServer);
+      const redirServer = http.createServer((req, res) => {
+        res.writeHead(302, {
+          location: `http://cdn.npmmirror.com:${cdnPort}/yaml-1.0.0.tgz`,
+        });
+        res.end();
+      });
+      const redirPort = await listenServer(redirServer);
+      const allowedPorts = new Set([redirPort, cdnPort]);
+      const resolveLocal = async () => [{ address: '127.0.0.1', family: 4 }];
+      const tokBuiltin = 'tok-builtin-cdn-1234567890abcdef';
+      const gwBuiltin = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-builtin-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://registry.npmmirror.com:${redirPort}`,
+            allowedHosts: ['registry.npmmirror.com'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      const gwCustom = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-custom-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://private.corp.example:${redirPort}`,
+            allowedHosts: ['private.corp.example'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      try {
+        const pBuiltin = await listenServer(gwBuiltin);
+        const pCustom = await listenServer(gwCustom);
+        const okRes = await fetch(
+          `http://127.0.0.1:${pBuiltin}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(okRes.status).toBe(200);
+        expect(await okRes.text()).toBe('tarball-bytes');
+        expect(gwBuiltin.getStats().rejectedHost).toBe(0);
+
+        const blockedRes = await fetch(
+          `http://127.0.0.1:${pCustom}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(blockedRes.status).toBe(403);
+        expect(gwCustom.getStats().rejectedHost).toBe(1);
+      } finally {
+        gwBuiltin.close();
+        gwCustom.close();
+        redirServer.close();
+        cdnServer.close();
+      }
+    },
+    15_000,
   );
 });

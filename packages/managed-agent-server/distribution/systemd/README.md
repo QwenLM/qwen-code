@@ -219,3 +219,9 @@ cgroup root. Its receipt proves registered process groups only. It does not prov
 that detached descendants were reclaimed and is not a production process-tree
 profile. Recovery retains holds when the durable owner journal or stop proof is
 missing or uncertain.
+
+External Workspace preflight requires `developer-process-group` when managed
+extension execution is enabled. It rejects other values, including `content-only`
+(#17424). To manage packages on a files-only external Workspace, set
+`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` and leave extension execution
+disabled. Only extension execution requires the cache directory.
