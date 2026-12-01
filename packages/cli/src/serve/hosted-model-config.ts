@@ -98,13 +98,24 @@ export function parseHostedModelConfig(
   if (config['generation_config'] !== undefined) {
     const generation = object(config['generation_config']);
     for (const [key, value] of Object.entries(generation)) {
-      const integer = ['top_k', 'max_tokens', 'seed'].includes(key);
+      // The output budget travels under `max_tokens`, or under the key the
+      // pipeline sends for GPT-5 / o-series ids (`max_completion_tokens`) and
+      // the installer's `max_new_tokens`; all three are positive integers.
+      const integer = [
+        'top_k',
+        'max_tokens',
+        'max_completion_tokens',
+        'max_new_tokens',
+        'seed',
+      ].includes(key);
       if (
         ![
           'temperature',
           'top_p',
           'top_k',
           'max_tokens',
+          'max_completion_tokens',
+          'max_new_tokens',
           'presence_penalty',
           'frequency_penalty',
           'seed',

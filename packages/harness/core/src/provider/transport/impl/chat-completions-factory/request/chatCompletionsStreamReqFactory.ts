@@ -69,6 +69,32 @@ type ChatCompletionsAssistantMessage = ChatCompletionAssistantMessageParam & {
   reasoning_content?: string;
 };
 
+/**
+ * Model families whose Chat Completions endpoint rejects `max_tokens` with
+ * `unsupported_parameter` and only accepts `max_completion_tokens`: OpenAI's
+ * GPT-5 and later generations and the o-series. Mirrors
+ * `output-budget-key.ts` in `@qwen-code/qwen-code-core`, which this package
+ * does not depend on. Gateways that namespace models by publisher
+ * (`openai/gpt-5.5` on OpenRouter, `openai.gpt-5.5` on OCI Generative AI)
+ * are handled by dropping the vendor prefix; `gpt-oss` and GPT-4.x accept
+ * either key and stay on `max_tokens`.
+ */
+const MAX_COMPLETION_TOKENS_FAMILIES = /^(?:gpt-[5-9]|o\d)(?![a-z])/;
+
+/** 输出预算的请求键：按模型家族选 `max_completion_tokens` 或 `max_tokens`，二者只发一个。 */
+function outputBudgetWireKey(
+  modelId: string,
+): 'max_tokens' | 'max_completion_tokens' {
+  const bare = modelId
+    .toLowerCase()
+    .replace(/:\d+$/, '')
+    .replace(/^.*\//, '')
+    .replace(/^(?:[a-z][a-z-]*\.)+/, '');
+  return MAX_COMPLETION_TOKENS_FAMILIES.test(bare)
+    ? 'max_completion_tokens'
+    : 'max_tokens';
+}
+
 /** 把协议无关推理入参映射为 OpenAI Chat Completions 流式请求体。 */
 export function buildChatCompletionsStreamReq(
   request: ModelStreamRequest,
@@ -93,7 +119,7 @@ export function buildChatCompletionsStreamReq(
     req.temperature = sampling.temperature;
   }
   if (config.context?.maxOutputTokens !== undefined) {
-    req.max_tokens = config.context.maxOutputTokens;
+    req[outputBudgetWireKey(req.model)] = config.context.maxOutputTokens;
   }
   if (sampling?.stop && sampling.stop.length > 0) {
     req.stop = [...sampling.stop];

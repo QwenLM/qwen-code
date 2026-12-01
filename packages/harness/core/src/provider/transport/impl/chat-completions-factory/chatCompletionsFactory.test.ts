@@ -480,6 +480,23 @@ describe('buildChatCompletionsStreamReq', () => {
     });
   });
 
+  it.each([
+    ['gpt-5.5', 'max_completion_tokens'],
+    ['openai/o3-mini', 'max_completion_tokens'],
+    ['openai.gpt-5.5', 'max_completion_tokens'],
+    ['gpt-4.1', 'max_tokens'],
+    ['gpt-oss-120b', 'max_tokens'],
+    ['qwen3-coder-plus', 'max_tokens'],
+  ])('%s 的输出预算只落 %s 一个键', (key, wireKey) => {
+    const body = buildChatCompletionsStreamReq(
+      req({}, { context: { maxOutputTokens: 4096 } }, { ...model, key }),
+    );
+    expect(body).toMatchObject({ [wireKey]: 4096 });
+    expect(body).not.toHaveProperty(
+      wireKey === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens',
+    );
+  });
+
   it('显式关闭思考；无工具时不落 tool_choice；不支持思考的模型不落思考键', () => {
     const disabled = buildChatCompletionsStreamReq(
       req(
