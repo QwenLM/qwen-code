@@ -3857,7 +3857,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       const launchSessionId = this.config.getSessionId();
       const rootPromptId =
         getAgentLaunchPromptId(launchSessionId) ??
-        getToolApiOwnerPromptId(launchSessionId);
+        (isTopLevelSession()
+          ? getToolApiOwnerPromptId(launchSessionId)
+          : undefined);
       const runInLaunchContext = <T>(
         run: () => Promise<T>,
         depth?: number,

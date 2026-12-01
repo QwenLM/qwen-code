@@ -75,7 +75,9 @@ import {
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
+import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
 import {
   isTeammate,
   runWithTeammateIdentity,
@@ -6959,6 +6961,27 @@ describe('AgentTool', () => {
         expect(meta.parentSessionId).toBe('test-session-id');
         expect(meta.toolUseId).toBe('nested-1');
       });
+
+      it.each([undefined, 'original-user-prompt'])(
+        'keeps the parent launch prompt %s when the nested tool has its own round ID',
+        async (rootPromptId) => {
+          const sessionId = config.getSessionId();
+          const invocation = invokeWithCallId('nested-owner');
+          await runWithAgentLaunchPromptId(sessionId, rootPromptId, () =>
+            runWithAgentContext('parent', () =>
+              runWithToolApiTiming(
+                sessionId,
+                [],
+                { prompt_id: 'parent-internal-round', call_id: 'nested-owner' },
+                () => invocation.execute(),
+              ),
+            ),
+          );
+          const meta = readSidecar('monitor-nested-owner');
+          expect(meta.parentAgentId).toBe('parent');
+          expect(meta.rootPromptId).toBe(rootPromptId);
+        },
+      );
     });
 
     // The sidecar stores exactly the caller's fork_tools (none when derived).
