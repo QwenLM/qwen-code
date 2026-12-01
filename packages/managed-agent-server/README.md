@@ -2201,11 +2201,13 @@ npm run test:e2e:managed-big-output
 ```
 
 It streams a long answer, verifies the complete public text and stored record,
-deletes the original Harness and control-plane homes, and checks the complete
-answer in a cold replacement's model context. A short answer remains inline, and
-the scenario executes no tools. The worker survives the Broker crash so the
-replacement Broker can adopt it through its durable registration before
-admitting the second text-only Turn. Teardown stops the original process group.
+deletes the original Harness home, and checks the complete answer in a cold
+replacement's model context. A short answer remains inline, and the scenario
+executes no tools. The worker survives the Broker crash with its Runtime home
+intact, so the replacement Broker can adopt it through its durable registration
+before admitting the second text-only Turn; durable local-process is supported
+on Linux and macOS, and the Hosted job runs the arm on Linux. Teardown stops the
+original process group.
 
 A zero-delay run checks the real-model path as shown above; a controlled
 cold-start delay additionally tests serial preparation before model output:

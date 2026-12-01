@@ -2894,12 +2894,8 @@ describe('managed-agent-server e2e runner', () => {
       ),
       'only orphaned Runtime takeover modes must require Linux',
     ).not.toBeNull();
-    expect(
-      source,
-      'long-answer failover must not silently skip durable registration off Linux',
-    ).toMatch(/if \(\s*bigOutput &&\s*process\.platform !== 'linux'\s*\)/);
-    expect(source, 'off-Linux --big-output must fail loud').toMatch(
-      /if \(\s*bigOutput &&\s*process\.platform !== 'linux'\s*\)\s*\{\s*throw new Error\(\s*'--big-output requires Linux/,
+    expect(source, 'off-Linux --big-output must stay runnable').not.toContain(
+      '--big-output requires Linux',
     );
     expect(
       source.match(
@@ -2907,9 +2903,10 @@ describe('managed-agent-server e2e runner', () => {
       ),
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
-    // Every Workspace-turn mode is durable, and all of them stay Linux-gated.
+    // Every Workspace-turn mode registers durably where the provisioner can
+    // build a host identity; Windows alone stays off.
     expect(
-      source.match(/=\s*workspaceTurns &&\s*process\.platform === 'linux';/),
+      source.match(/=\s*workspaceTurns &&\s*process\.platform !== 'win32';/),
       'long-answer failover must durably register its Workspace Runtime',
     ).not.toBeNull();
     expect(
@@ -2923,6 +2920,12 @@ describe('managed-agent-server e2e runner', () => {
       'durable failover must preserve the Runtime worker during Broker replacement',
     ).toMatch(
       /(?<![!\w])durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,[\s\S]{0,160}?:\s*crashChild\(\s*spring\.child,/,
+    );
+    expect(
+      source,
+      'the adopted worker must keep the home it runs with',
+    ).toMatch(
+      /if \(!harnessOnly && !frozenControlPlane && !durableLocalProcess\) \{[\s\S]{0,300}?rmSync\(runtimeHome/,
     );
   });
 

@@ -282,14 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
-// The long-answer arm needs durable registration for the replacement to
-// reconcile; off Linux the runner would silently drop it, so fail loud.
-if (bigOutput && process.platform !== 'linux') {
-  throw new Error(
-    '--big-output requires Linux: durable local-process registration, which the long-answer failover needs, is only enabled there, so the mode cannot run off Linux. Run it in the Hosted failover E2E job or a Linux container.',
-  );
-}
-const durableLocalProcess = workspaceTurns && process.platform === 'linux';
+// Durable local-process builds a host identity on Linux and macOS only, so
+// Windows keeps the flag off. The long-answer arm needs it for the replacement
+// to reconcile the persisted binding, and drives no tools, so no W0e reclaim
+// gate applies to it.
+const durableLocalProcess = workspaceTurns && process.platform !== 'win32';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -4676,7 +4673,10 @@ try {
       // scrapped like any dead owner's.
       rmSync(harnessHome, { recursive: true, force: true });
     }
-    if (!harnessOnly && !frozenControlPlane) {
+    if (!harnessOnly && !frozenControlPlane && !durableLocalProcess) {
+      // A durably registered worker survives this crash with its HOME under
+      // runtimeHome; scrapping the tree now would strand the adopted worker
+      // on a missing QWEN_HOME. Teardown removes the temporary tree.
       rmSync(runtimeHome, { recursive: true, force: true });
     }
     await waitUntil(
