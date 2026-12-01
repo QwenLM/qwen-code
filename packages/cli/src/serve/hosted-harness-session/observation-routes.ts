@@ -24,6 +24,12 @@ import type {
   HostedSession,
 } from './session-state.js';
 
+/**
+ * How long a status read waits for a finished Turn's cleanup; a longer
+ * cleanup is still reported busy.
+ */
+const HOSTED_SETTLING_WAIT_MS = 2_000;
+
 export async function eventEnvelope(
   session: HostedSession,
   event: ManagedSessionEvent,
@@ -394,6 +400,25 @@ export function registerHostedObservationRoutes({
       (typeof promptId !== 'string' || !HOSTED_UUID.test(promptId))
     )
       return error(res, 400, 'invalid_managed_runtime_recovery');
+    // A Turn whose result is written still runs its cleanup before the
+    // Session takes another prompt. The attached client that learned the
+    // Turn ended asks next, before its next prompt, so it waits that out
+    // briefly instead of reading a busy Session and backing off. An
+    // unattached read keeps its own short bound and answers at once.
+    const settling =
+      promptId === undefined && !unattached
+        ? session.active?.settling
+        : undefined;
+    if (settling) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        settling,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
     const recovery = await inspectHostedRecovery(session, promptId);
     if (identity(req, sessions, unattached) !== session)
       return error(res, 404, 'hosted_session_not_found');
