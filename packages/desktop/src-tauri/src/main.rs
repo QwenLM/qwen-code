@@ -299,7 +299,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         *lock(&state.origin) = None;
         let failure = RuntimeFailure {
             message: format!("Qwen Code stopped: {}", stopped.status),
-            kind: classify_failure(state.is_rosetta, true),
+            kind: classify_failure(state.is_rosetta, false),
         };
         *lock(&state.last_error) = Some(failure.clone());
         let _ = navigate_to_bootstrap(&runtime_exit_handle);

@@ -22,7 +22,8 @@
         min-width: 320px;
         min-height: 100vh;
         margin: 0;
-        overflow: hidden;
+        overflow-x: hidden;
+        overflow-y: auto;
         background:
           radial-gradient(
             circle at 18% 20%,
@@ -291,6 +292,23 @@
           monospace;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+      }
+      @media (max-height: 700px) {
+        main {
+          padding: 24px 48px;
+        }
+        .shell {
+          padding: 26px 42px;
+        }
+        .actions {
+          margin-top: 18px;
+        }
+        footer {
+          margin-top: 20px;
+        }
+        #error {
+          max-height: 110px;
+        }
       }
       @media (max-width: 640px) {
         main {

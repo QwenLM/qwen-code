@@ -328,9 +328,46 @@ async function testBootstrapWorkspaceVisibility() {
     rosettaLogsFailure.element('#title').textContent,
     'Logs could not open',
   );
+  assert.match(
+    rosettaLogsFailure.element('#error').textContent,
+    /Check failed: 12 == \(\*__error\(\)\)\./,
+  );
+  assert.match(
+    rosettaLogsFailure.element('#error').textContent,
+    /no file handler/,
+  );
   assert.equal(rosettaLogsFailure.element('#download').hidden, false);
   assert.equal(rosettaLogsFailure.element('#retry').hidden, false);
   assert.equal(rosettaLogsFailure.element('#choose').hidden, false);
+
+  // Cancelling the workspace picker from the Rosetta card clears the prior
+  // error kind so a later failed "Open logs" click does not re-show the
+  // download button (F4).
+  const rosettaCancelThenLogs = await createBootstrapHarness();
+  rosettaCancelThenLogs.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  rosettaCancelThenLogs.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await rosettaCancelThenLogs.element('#choose').listeners.click();
+  assert.equal(rosettaCancelThenLogs.body.dataset.state, 'idle');
+  await rosettaCancelThenLogs.element('#logs').listeners.click();
+  assert.equal(
+    rosettaCancelThenLogs.element('#title').textContent,
+    'Logs could not open',
+  );
+  assert.equal(rosettaCancelThenLogs.element('#download').hidden, true);
+  assert.equal(rosettaCancelThenLogs.element('#retry').hidden, false);
+  assert.equal(rosettaCancelThenLogs.element('#choose').hidden, false);
 
   // Conversely, when showing a generic failure, a failed "Open logs" click
   // must NOT switch the card to the download guidance or hide Retry/Choose

@@ -78,6 +78,8 @@ function showFailure(message, kind = 'generic') {
 async function chooseWorkspace() {
   if (!invoke) return;
   snapshotOverrideStatus = 'starting';
+  currentError = '';
+  currentErrorKind = null;
   setStatus(
     'starting',
     'Opening workspace',
@@ -162,11 +164,12 @@ async function openLogs() {
   try {
     await invoke('open_logs');
   } catch (failure) {
+    const failureText = String(failure);
     setStatus(
       'error',
       'Logs could not open',
       'Review the details or try again.',
-      String(failure),
+      currentError ? `${currentError}\n\n${failureText}` : failureText,
       { showDownload: isRosettaMismatch() },
     );
   }
