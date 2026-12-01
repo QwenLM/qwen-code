@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,7 +15,12 @@ public interface HarnessPlacementStore {
             String instanceId, String bootId, long epoch, String state) {
     }
 
-    public record Claim(Placement placement, long reservedUntil) {
+    /** {@code hasHead}: whether the Session has a managed head to load; without one the claim is placement-only. */
+    public record Claim(Placement placement, long reservedUntil, boolean hasHead) {
+    }
+
+    /** A claim candidate; its placement has no instance when the Session has never been placed. */
+    public record Candidate(Placement placement, boolean hasHead) {
     }
 
     /**
@@ -21,6 +28,10 @@ public interface HarnessPlacementStore {
      * still counts as live: inside its claim reservation, or holding a live writer lease once it acquired.
      */
     public record Holder(Placement placement, boolean pullHeld, boolean live) {
+    }
+
+    /** Claim demand no live reservation covers: how many Sessions have it, and when the latest was recorded. */
+    public record DemandMark(long count, long latest) {
     }
 
     public Placement get(String tenant, String session);
@@ -52,8 +63,8 @@ public interface HarnessPlacementStore {
     public long recordDemand(String tenant, String session);
 
     /**
-     * Takes over the placement for a poller and reserves the new placement for that poller alone; a pull-held claim
-     * is then reached only through the poller's own poll.
+     * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
+     * that poller alone; a pull-held claim is then reached only through the poller's own poll.
      */
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld);
@@ -64,8 +75,16 @@ public interface HarnessPlacementStore {
     /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
     public List<Placement> findClaimCandidates(int limit);
 
+    /** The candidates of a poller that can take a placement-only claim: also Sessions never placed. */
+    public List<Candidate> findFirstPlacementCandidates(int limit);
+
     /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);
+
+    /** Those of the given Sessions that {@link #holder} would report as pull-held and live. */
+    public Set<SessionKey> findLivePullHeld(Collection<SessionKey> sessions);
+
+    public DemandMark unreservedDemand();
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;

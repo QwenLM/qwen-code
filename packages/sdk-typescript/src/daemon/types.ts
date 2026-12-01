@@ -1524,6 +1524,13 @@ export interface DaemonWorktreeHandoffResult {
   currentCwd: string;
 }
 
+/** Result of `POST /session/:id/move`. */
+export interface DaemonSessionMoveResult {
+  sessionId: string;
+  /** The target workspace, which now owns the session. */
+  workspaceCwd: string;
+}
+
 /** Branch metadata returned when a session is created with a new branch. */
 export interface DaemonBranchInfo {
   name: string;
@@ -4597,6 +4604,12 @@ export const DAEMON_REASONING_SELECTIONS = [
 
 export type ReasoningSelection = (typeof DAEMON_REASONING_SELECTIONS)[number];
 
+export interface ReasoningSelectionOptions {
+  persist?: boolean;
+  /** Set an initial default for an explicit tier when no default exists. */
+  persistIfUnset?: boolean;
+}
+
 export interface DaemonSessionConfigOptionResult {
   configOptions: unknown[];
   /** For workflow_mode, confirms session persistence; reasoning_effort retains settings persistence semantics. */
@@ -4870,6 +4883,68 @@ export interface DaemonModelConfiguration {
   purpose: 'chat' | 'image' | 'voice' | 'realtime';
   imageModel?: string;
   advisorModel?: string;
+}
+
+export type DaemonModelPreferenceScope = 'user' | 'workspace';
+export type DaemonModelPreferenceEffort = Exclude<
+  ReasoningSelection,
+  'none' | 'default'
+>;
+export type DaemonModelPreferenceField = 'enabled' | 'effort' | 'contextWindow';
+export type DaemonModelPreferenceSource =
+  | DaemonModelPreferenceScope
+  | 'system'
+  | 'model';
+
+export interface DaemonModelPreference {
+  contextWindow?: number;
+  reasoning?: { enabled?: boolean; effort?: DaemonModelPreferenceEffort };
+}
+
+export interface DaemonModelPreferenceRow {
+  key: string;
+  modelId: string;
+  authType: string;
+  name: string;
+  provider?: string;
+  isCurrent: boolean;
+  contextLimit: number;
+  reasoning?: {
+    canEnable: boolean;
+    canDisable: boolean;
+    efforts: DaemonModelPreferenceEffort[];
+    effortEnablesThinking: boolean;
+  };
+  locked: DaemonModelPreferenceField[];
+  values: {
+    user: DaemonModelPreference;
+    workspace: DaemonModelPreference;
+    userEffective: DaemonModelPreference;
+    effective: DaemonModelPreference;
+    inherited: Record<DaemonModelPreferenceScope, DaemonModelPreference>;
+  };
+  sources: Record<DaemonModelPreferenceField, DaemonModelPreferenceSource>;
+  inheritedSources: Record<
+    DaemonModelPreferenceScope,
+    Record<DaemonModelPreferenceField, DaemonModelPreferenceSource>
+  >;
+}
+
+export interface DaemonModelPreferences {
+  workspaceWritable: boolean;
+  models: DaemonModelPreferenceRow[];
+}
+
+export interface DaemonModelPreferencesPatch {
+  scope: DaemonModelPreferenceScope;
+  changes: Array<{
+    key: string;
+    contextWindow?: number | null;
+    reasoning?: {
+      enabled?: boolean | null;
+      effort?: DaemonModelPreferenceEffort | null;
+    };
+  }>;
 }
 
 export interface DaemonModelConfigurationUpdateResult {

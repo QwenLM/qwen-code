@@ -134,6 +134,26 @@ export function SessionDetailsContent({
                 ? `${t('sidebar.activityUnknown')}${backgroundSuffix}`
                 : (backgroundStatus ??
                   `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`);
+  // The status dot mirrors the sidebar row's cues and must follow the same
+  // precedence as the status text above: blocked states and the unread dot
+  // outrank the running dot, and a turn in flight hides the background dot.
+  // Detached grades ride the same gates as the row: a verified-running shell
+  // takes the background dot, an unverifiable one keeps its muted marker.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const backgroundOnly =
+    !session.hasActivePrompt &&
+    (session.hasRunningBackgroundTasks ||
+      session.detachedBackgroundWork === 'running');
+  const detachedUnknown =
+    !session.hasActivePrompt &&
+    session.detachedBackgroundWork === 'unknown' &&
+    !session.hasRunningBackgroundTasks &&
+    !completedUnread;
+  const runningDot =
+    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
+  const backgroundDot = !waiting && backgroundOnly;
+  const unknownDot = !waiting && detachedUnknown;
   const isSheet = variant === 'sheet';
 
   return (
@@ -245,7 +265,21 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        <RadioTowerIcon aria-hidden="true" />
+        {runningDot || backgroundDot || unknownDot ? (
+          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
+            <span
+              className={`${styles.sessionStatusDot} ${
+                runningDot
+                  ? styles.sessionStatusDotRunning
+                  : backgroundDot
+                    ? styles.sessionBackgroundRunning
+                    : styles.sessionBackgroundUnknown
+              }`}
+            />
+          </span>
+        ) : (
+          <RadioTowerIcon aria-hidden="true" />
+        )}
         {/* An override replaces the line but must keep naming hidden
             background work: the row hides that dot in these states. */}
         <span>

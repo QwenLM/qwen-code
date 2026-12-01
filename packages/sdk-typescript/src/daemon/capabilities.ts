@@ -292,6 +292,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // request and swallow a 404 from a daemon too old to have it.
   web_shell_brand: { since: 'v1' },
   workspace_settings: { since: 'v1' },
+  workspace_model_preferences: { since: 'v1' },
   // `GET /workspace/permissions` is always available when this tag is
   // advertised. `POST /workspace/permissions` updates the active ACP
   // child and returns `permission_session_required` when no live ACP
@@ -643,6 +644,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // "Hand off": `POST /session/:id/worktree-handoff` moves the same session
   // between its managed worktree and the local checkout, carrying the work.
   session_worktree_handoff_v1: { since: 'v1' },
+  // `POST /session/:id/move` moves an idle session's storage into another
+  // registered workspace, which then lists, loads and runs it.
+  session_move_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

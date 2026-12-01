@@ -765,6 +765,17 @@ export async function prepareManagedExtensionPackage(
       target: options.target,
       resolveRecipes: false,
     });
+    // Published packages are recompiled on restore. Reserve this setting
+    // while preparing a new archive so existing revisions still load.
+    if (
+      compiled.contributions.settings.some(
+        (setting) => setting.envVar === 'PYTHONDONTWRITEBYTECODE',
+      )
+    ) {
+      throw new ManagedPackageCompatibilityError([
+        'setting.envVar: PYTHONDONTWRITEBYTECODE is reserved',
+      ]);
+    }
     await fs.mkdir(options.destination, { recursive: true });
     const archivePath = path.join(options.destination, 'package.tar.gz');
     for (const file of files) {
