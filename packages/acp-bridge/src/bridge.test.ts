@@ -20478,6 +20478,8 @@ describe('createAcpSessionBridge', () => {
           _meta: {
             'qwen.daemon.attachmentContext':
               expect.stringContaining('"absolutePath":'),
+            'qwen.daemon.attachmentPath':
+              expect.stringMatching(/[/\\]notes\.txt$/),
           },
           resource: {
             uri: 'attachment:///notes.txt',
