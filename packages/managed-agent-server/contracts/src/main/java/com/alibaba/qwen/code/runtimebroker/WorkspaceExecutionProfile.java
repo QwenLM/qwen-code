@@ -105,6 +105,17 @@ public final class WorkspaceExecutionProfile {
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
     }
 
+    /** Saved identity only; this predicate never admits execution or replacement provisioning. */
+    public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
+        return request != null
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
+                && request.isManagedContext()
+                && "workspace".equals(request.getScope().getIsolationClass())
+                && request.getIsolationKey() == null
+                && request.getScope().getWorkspaceId().equals(request.getStorageId())
+                && request.getScope().getCapabilityDigest().matches("sha256:[0-9a-f]{64}");
+    }
+
     /** Full extension execution on registered external storage; not execution authority. */
     public static boolean isExternalWorkspaceExecutionRequest(RuntimeProvisionRequest request) {
         return isExternalWorkspaceRequest(request)
