@@ -298,10 +298,7 @@ public class JdbcWorkspaceExecutionStore
         external(context, binding, repository, session.getSession().getScope(),
                 session.getSession().getHarnessSessionId(), false,
                 (connection, owner, current) -> {
-                JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, false);
-                if (!JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, current)) {
-                    throw unavailable();
-                }
+                JdbcExternalWorkspaceOwnership.assertOriginalMember(connection, owner, current, session);
                 return null;
             });
     }
