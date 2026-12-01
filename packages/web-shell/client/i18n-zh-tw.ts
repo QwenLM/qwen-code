@@ -2025,6 +2025,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.delivery.limit': (v) =>
     `最多可選擇 ${v?.count ?? 0} 個頻道。`,
   'scheduledTasks.delivery.configuredGroupHint': '訊息會傳送到此頻道配置的群。',
+  'scheduledTasks.delivery.configuredEndpointHint':
+    '訊息會傳送到此頻道配置的端點。',
+  'scheduledTasks.delivery.endpoint': '端點',
   'scheduledTasks.delivery.configuredHint': '訊息會傳送到此頻道配置的目標。',
   'scheduledTasks.delivery.useConfiguredDestination': '使用已配置的目標',
   'scheduledTasks.delivery.differentConfiguredDestination':

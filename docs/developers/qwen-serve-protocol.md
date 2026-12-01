@@ -1657,10 +1657,11 @@ path-free `daemon_log_degraded` warning to the normal status rollup.
 
 `scheduled_task_multi_delivery` advertises `deliveries` on the primary
 `/scheduled-tasks` routes and the qualified
-`/workspaces/:workspace/scheduled-tasks` routes. A task view includes
-`deliveries` as an array and includes the legacy `delivery` object when the
-task has exactly one destination. Check the capability before sending
-`deliveries` because older daemons ignore the field.
+`/workspaces/:workspace/scheduled-tasks` routes. Every task view includes the
+`deliveries` array. An empty array (`deliveries: []`) means delivery is off.
+A task with exactly one destination also includes the legacy `delivery` object.
+Check the capability before sending `deliveries` because older daemons ignore
+the field.
 
 POST and PATCH accept `deliveries` as an array of zero to 16 `delivery`
 objects, with at most one destination per Channel instance in the task's
@@ -1674,7 +1675,9 @@ with `scheduled_task_multi_delivery_required`.
 
 When cron runs a task with multiple destinations, the daemon authorizes
 the complete saved set once and attempts each send independently in the
-task's workspace. An authorized multi-destination run emits a
+task's workspace. The daemon submits one worker request at a time per batch.
+Each request has its own 30-second IPC timeout. Once the last attempt
+settles, an authorized multi-destination run emits a
 `channel_delivery_result` event per destination with its own `deliveryId`
 and `channelName`, and the same `taskId` and `firedAt` across the events.
 If the final text is empty, each result is `skipped` and no worker is called.

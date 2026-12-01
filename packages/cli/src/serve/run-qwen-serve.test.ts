@@ -120,6 +120,7 @@ import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
   ChannelDeliveryError,
+  MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
 } from '../runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
@@ -495,6 +496,43 @@ describe('createBoundChannelDeliveryHandler', () => {
     expect(replay).toMatchObject({
       status: 'failed',
       code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers both scheduled targets with one worker slot available', async () => {
+    let inFlight = MAX_CHANNEL_DELIVERIES_IN_FLIGHT - 1;
+    const deliverChannelMessage = vi.fn(async () => {
+      if (inFlight >= MAX_CHANNEL_DELIVERIES_IN_FLIGHT) {
+        throw new ChannelDeliveryError(
+          'channel_delivery_queue_full',
+          'Channel delivery queue is full.',
+        );
+      }
+      inFlight++;
+      await Promise.resolve();
+      inFlight--;
+      return { delivered: true as const };
+    });
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+    );
+
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'delivered' },
+        { channelName: 'feishu', status: 'delivered' },
+      ],
     });
     expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
   });

@@ -470,16 +470,16 @@ export function createBoundChannelDeliveryHandler(
     };
 
     if ('targets' in info) {
-      const results = await Promise.all(
-        info.targets.map(async (target) => {
-          const deliveryId = randomUUID();
-          return {
-            deliveryId,
-            channelName: target.channelName,
-            ...(await deliver(deliveryId, target)),
-          };
-        }),
-      );
+      const results = [];
+      // Reuse one slot in the workspace worker for this scheduled fire.
+      for (const target of info.targets) {
+        const deliveryId = randomUUID();
+        results.push({
+          deliveryId,
+          channelName: target.channelName,
+          ...(await deliver(deliveryId, target)),
+        });
+      }
       return { status: 'batch', results };
     }
     return deliver(info.deliveryId, info.target);

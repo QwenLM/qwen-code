@@ -18,7 +18,7 @@ daemon 声明 `scheduled_task_multi_delivery`。Web Shell 需要同时检测到�
 
 定时任务的 POST 和 PATCH 接受 `deliveries`，其值为由零到 16 个现有 Channel 投递对象组成的数组。每个对象包含 Channel 实例、目标类型和目标 ID。服务端拒绝重复的实例名，即使目标 ID 不同，也拒绝同时提交 `delivery` 和 `deliveries` 的请求。PATCH 省略投递字段时保留原值，`deliveries: []` 表示清空。单目标任务仍支持原有的 `delivery` 对象以及通过 PATCH 的 `delivery: null` 清空。旧格式的投递请求尝试修改多目标任务时，需要在保存前拒绝。
 
-新版 daemon 在任务视图中返回 `deliveries` 列表，恰好有一个目标时也返回原有的 `delivery` 对象。单个目标仍以原有 `delivery` 对象保存。多个目标以独立的 `deliveries` 字段保存，使旧 daemon 仍可读取调度文件。回退到旧 daemon 时，此类任务仍会执行，Channel 投递暂停。要编辑或恢复多目标投递，请在修改任务投递设置前重新升级 daemon。旧 daemon 会忽略未知请求字段，因此新客户端发送 `deliveries` 前需要检查能力声明。
+新版 daemon 返回的每个任务视图都包含 `deliveries`。空数组表示已关闭投递。恰好有一个目标时，原有的 `delivery` 字段也会返回该目标。单个目标仍以原有 `delivery` 对象保存。多个目标以独立的 `deliveries` 字段保存，使旧 daemon 仍可读取调度文件。回退到旧 daemon 时，此类任务仍会执行，Channel 投递暂停。要编辑或恢复多目标投递，请在修改任务投递设置前重新升级 daemon。旧 daemon 会忽略未知请求字段，因此新客户端发送 `deliveries` 前需要检查能力声明。
 
 如果旧 daemon 为任务保存了有效的单目标，新版 daemon 读取该单目标并丢弃过期的列表字段。如果旧 daemon 将任务切换到 `per_run`，新版 daemon 会移除该模式不支持的投递配置。通过旧 daemon 清空投递时只会清空旧字段，原有列表可能仍然保留。
 
@@ -26,7 +26,9 @@ daemon 声明 `scheduled_task_multi_delivery`。Web Shell 需要同时检测到�
 
 会话在成功完成时提取一份最终回复。daemon 在任务绑定的工作区内校验回调携带的目标集合与当前授权完全一致，并在发送前按运行消费一次授权。变更或清空目标后，旧回调失效。重放回调不会触发新一轮发送。
 
-daemon 通过现有的单目标 worker 独立尝试每个目标。单个目标的失败不会阻止后续目标或改变 Agent 执行结果。各目标的结果关联同一个任务和触发时间，各有独立的投递 ID，并记录 Channel 实例名且不暴露目标 ID。空回复和历史漏跑的一次性任务通知不会投递。worker 在任务所属工作区内完成每次发送。
+同一批次内，daemon 每次向工作区共享的 Channel worker 提交一个请求。前一个请求成功、失败或达到 30 秒的 IPC 超时后，再投递下一个目标。这样即使 worker 只剩一个可用名额，整个批次也能依次投递。其他并发请求仍可能占满 worker。
+
+最后一个目标处理完毕后，bridge 才发布各目标的结果事件。每个慢目标最多会让这组事件延后 30 秒，如果 16 个请求全部超时，约需 8 分钟。IPC 超时时，worker 可能已经发出消息，因此 daemon 记录超时并继续投递下一个目标。投递失败不影响 Agent 执行结果。各目标的结果关联同一个任务和触发时间，各有独立的投递 ID，并记录 Channel 实例名且不暴露目标 ID。空回复和历史漏跑的一次性任务通知不会投递。worker 在任务所属工作区内完成每次发送。
 
 ## 验证
 
