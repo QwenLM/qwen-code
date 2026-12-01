@@ -14,6 +14,15 @@ export interface AutofixPrStartSessionRequest {
   sessionTitle?: string;
 }
 
+export interface AutofixPrInSessionRequest {
+  prompt: string;
+  /** The session that runs the command in its own checkout. */
+  sessionId: string;
+  workspaceCwd?: string;
+  /** Localized copy for a dispatch failure; defaults to the start copy. */
+  failureFallback?: string;
+}
+
 export interface AutofixPrContextValue {
   /** Indexed watches across operable workspaces, keyed by canonical PR URL. */
   watchIndex: ReadonlyMap<string, IndexedAutofixPrWatch>;
@@ -32,6 +41,8 @@ export interface AutofixPrContextValue {
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
+  /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */
+  startInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
   /** Open an active watch's owning Web Shell session, or the PR watches page. */
   openWatch: (entry: IndexedAutofixPrWatch) => Promise<void>;
 }

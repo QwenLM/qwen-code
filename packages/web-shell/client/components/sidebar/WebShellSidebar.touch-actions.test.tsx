@@ -676,6 +676,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
   it('surfaces and triggers /autofix-pr actions inside the touch Action Sheet for open PR rows', async () => {
     setTouchMedia(true);
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([['', { available: true, watches: [] }]]);
     const autofixCtx = {
       watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
@@ -685,6 +686,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     active.sessions = [
@@ -751,9 +753,12 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     act(() => {
       click(autofixAction!);
     });
-    expect(startInNewSession).toHaveBeenCalledTimes(1);
-    expect(startInNewSession.mock.calls[0]?.[0]?.prompt).toContain(
-      'https://github.com/o/r/pull/9501',
-    );
+    expect(startInSession).toHaveBeenCalledTimes(1);
+    expect(startInSession.mock.calls[0]?.[0]).toEqual({
+      prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
+      sessionId: 'alpha',
+      workspaceCwd: '/tmp/project',
+    });
+    expect(startInNewSession).not.toHaveBeenCalled();
   });
 });
