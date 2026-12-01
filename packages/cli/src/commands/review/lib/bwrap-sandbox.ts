@@ -1,0 +1,596 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Lightweight Linux bubblewrap (`bwrap`) backend for `/review`
+ * `trusted-shared-kernel` executions.
+ *
+ * Unlike `packages/core/src/sandbox/bwrap-execution.ts` (which uses
+ * `--ro-bind / /` and therefore leaves `$HOME/.ssh`, `$HOME/.qwen`, and
+ * `<repo>/.git` readable), this backend constructs a minimal empty tmpfs root
+ * (`--tmpfs /` ... `--remount-ro /`) and bind-mounts ONLY:
+ *
+ * 1. Host system runtime directories (`/usr`, `/bin`, `/sbin`, `/lib`,
+ *    `/lib64`) plus a minimal `/etc` subset (DNS, TLS trust roots, dynamic
+ *    loader cache, passwd/group, timezone, alternatives).
+ * 2. Narrow, read-only toolchain prefixes derived from the operator's trusted
+ *    `PATH` (and optional `QWEN_REVIEW_BWRAP_RO_PATHS`), excluding `$HOME`
+ *    itself, credential dot-directories, and any ancestor of the review temp
+ *    dir or a git checkout.
+ * 3. Read-write access ONLY to the review temp dir (`tmpDir`), a fresh
+ *    `/tmp`, and a fresh `/qwen-review-home`.
+ *
+ * Because older Linux distributions ship `bwrap` 0.4.x without `--clearenv`,
+ * the caller MUST spawn `bwrap` with the allowlisted `env` object returned by
+ * {@link bwrapCommand} rather than `process.env`. Commands run via `/bin/sh -c`
+ * (never `-lc`, which would source `/etc/profile.d/*.sh` and inject host vars).
+ */
+
+import { spawnSync } from 'node:child_process';
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  resolve,
+} from 'node:path';
+import {
+  CONTAINER_HOME,
+  containerEnv,
+  trustedProcessEnv,
+} from '../../../utils/container-policy.js';
+import { isFileSourcedEnvKey } from '../../../config/environment.js';
+import { raiseNpmHeap } from './heap.js';
+
+export const BWRAP_RO_PATHS_ENV = 'QWEN_REVIEW_BWRAP_RO_PATHS';
+
+export type BwrapCommandKind = 'install' | 'build' | 'test';
+
+const SYSTEM_ROOT_LINKS = ['/bin', '/sbin', '/lib', '/lib64'] as const;
+
+const MINIMAL_ETC_ENTRIES = [
+  'resolv.conf',
+  'hosts',
+  'nsswitch.conf',
+  'ssl',
+  'pki',
+  'ca-certificates',
+  'ld.so.cache',
+  'ld.so.conf',
+  'ld.so.conf.d',
+  'passwd',
+  'group',
+  'localtime',
+  'alternatives',
+] as const;
+
+const SYSTEM_MOUNT_PREFIXES = [
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+] as const;
+
+const FORBIDDEN_SUBTREES = [
+  '/etc',
+  '/proc',
+  '/dev',
+  '/sys',
+  '/run',
+  '/root',
+] as const;
+
+const FORBIDDEN_EXACT_DIRS = new Set([
+  '/',
+  '/home',
+  '/tmp',
+  '/var',
+  '/var/tmp',
+  '/opt',
+  '/mnt',
+  '/media',
+  '/srv',
+]);
+
+const GENERIC_PARENT_NAMES = new Set([
+  '.local',
+  'opt',
+  'usr',
+  'local',
+  'home',
+  'root',
+  'bin',
+  'sbin',
+  'tmp',
+  'var',
+]);
+
+const SENSITIVE_HOME_ENTRIES = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.qwen',
+  '.claude',
+  '.config',
+  '.kube',
+  '.docker',
+  '.npm',
+  '.netrc',
+  '.gitconfig',
+  '.git-credentials',
+] as const;
+
+const MAX_SYMLINKS_PER_BIN_DIR = 256;
+
+function safeRealpath(p: string): string | null {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isSameOrWithin(ancestor: string, target: string): boolean {
+  if (ancestor === target) return true;
+  if (ancestor === '/') return target.startsWith('/');
+  return target.startsWith(`${ancestor}/`);
+}
+
+function isWithinSystemRoot(p: string): boolean {
+  return SYSTEM_MOUNT_PREFIXES.some((prefix) => isSameOrWithin(prefix, p));
+}
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findBwrapBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  fileSourced: (key: string) => boolean = isFileSourcedEnvKey,
+): string | undefined {
+  const safeEnv = trustedProcessEnv(env, fileSourced);
+  const pathEnv = safeEnv['PATH'] ?? '';
+  for (const rawDir of pathEnv.split(delimiter)) {
+    const dir = rawDir.trim();
+    if (!dir || !isAbsolute(dir)) continue;
+    const candidate = join(dir, 'bwrap');
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Append host-compatible minimal rootfs mounts (`/usr`, `/bin`, `/sbin`,
+ * `/lib`, `/lib64`, minimal `/etc`, `/proc`, `/dev`) onto `args`.
+ */
+export function appendMinimalRootfsArgs(args: string[]): void {
+  args.push('--tmpfs', '/');
+  if (existsSync('/usr')) {
+    args.push('--ro-bind', '/usr', '/usr');
+  }
+  for (const entry of SYSTEM_ROOT_LINKS) {
+    try {
+      const st = lstatSync(entry);
+      if (st.isSymbolicLink()) {
+        args.push('--symlink', readlinkSync(entry), entry);
+      } else if (st.isDirectory()) {
+        args.push('--ro-bind', entry, entry);
+      }
+    } catch {
+      // Absent on this host distribution.
+    }
+  }
+  for (const name of MINIMAL_ETC_ENTRIES) {
+    const p = join('/etc', name);
+    if (existsSync(p)) {
+      args.push('--ro-bind', p, p);
+    }
+  }
+  args.push('--proc', '/proc', '--dev', '/dev');
+}
+
+let cachedBwrapPath: string | null | undefined;
+
+export function resetBwrapProbeCacheForTesting(): void {
+  cachedBwrapPath = undefined;
+}
+
+/**
+ * Real-behavior probe verifying that Linux `bwrap` can establish a user, PID,
+ * and network namespace on this host. Cached once per process when called with
+ * default arguments.
+ */
+export function probeBwrapRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  fileSourced: (key: string) => boolean = isFileSourcedEnvKey,
+  spawn: typeof spawnSync = spawnSync,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const useCache =
+    env === process.env &&
+    fileSourced === isFileSourcedEnvKey &&
+    spawn === spawnSync &&
+    platform === process.platform;
+  if (useCache && cachedBwrapPath !== undefined) {
+    return cachedBwrapPath ?? undefined;
+  }
+
+  if (platform !== 'linux') {
+    if (useCache) cachedBwrapPath = null;
+    return undefined;
+  }
+
+  const binary = findBwrapBinary(env, fileSourced);
+  if (!binary) {
+    if (useCache) cachedBwrapPath = null;
+    return undefined;
+  }
+
+  const args: string[] = [];
+  appendMinimalRootfsArgs(args);
+  args.push(
+    '--tmpfs',
+    '/tmp',
+    '--remount-ro',
+    '/',
+    '--unshare-user',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+    '--unshare-cgroup-try',
+    '--unshare-net',
+    '--cap-drop',
+    'ALL',
+    '--new-session',
+    '--die-with-parent',
+    '--',
+    '/bin/true',
+  );
+
+  let ok = false;
+  try {
+    const r = spawn(binary, args, {
+      stdio: 'ignore',
+      timeout: 5_000,
+      env: {},
+    });
+    ok = !r.error && r.status === 0;
+  } catch {
+    ok = false;
+  }
+
+  const resolved = ok ? binary : undefined;
+  if (useCache) cachedBwrapPath = resolved ?? null;
+  return resolved;
+}
+
+export interface ToolchainMountResolution {
+  /** Deduplicated, non-overlapping host directories to `--ro-bind`. */
+  roMounts: string[];
+  /** Filtered `PATH` containing only system bins and mounted toolchain bins. */
+  sandboxPath: string;
+}
+
+export interface ResolveToolchainMountsOptions {
+  /** Canonical review temp dir (`<repo>/.qwen/tmp`), mounted RW separately. */
+  tmpDir: string;
+  env?: NodeJS.ProcessEnv;
+  fileSourced?: (key: string) => boolean;
+  homeDir?: string;
+  execPath?: string;
+}
+
+function buildForbiddenChecker(
+  tmpDir: string,
+  homeDir: string | null,
+  extraSensitiveDirs: readonly string[],
+): (candidate: string) => boolean {
+  const canonicalTmp = safeRealpath(tmpDir) ?? resolve(tmpDir);
+  const sensitivePaths = [
+    ...(homeDir
+      ? SENSITIVE_HOME_ENTRIES.map((name) => join(homeDir, name))
+      : []),
+    ...extraSensitiveDirs,
+  ];
+
+  return (candidate: string): boolean => {
+    const norm = resolve(candidate);
+    if (FORBIDDEN_EXACT_DIRS.has(norm)) return true;
+    if (FORBIDDEN_SUBTREES.some((sub) => isSameOrWithin(sub, norm))) {
+      return true;
+    }
+    // Never mount `$HOME` itself or anything containing `$HOME`.
+    if (homeDir && isSameOrWithin(norm, homeDir)) return true;
+    // Bidirectional block on credential directories under `$HOME`.
+    for (const secret of sensitivePaths) {
+      if (isSameOrWithin(norm, secret) || isSameOrWithin(secret, norm)) {
+        return true;
+      }
+    }
+    // Never mount `tmpDir`, any ancestor of `tmpDir` (such as `<repo>` or
+    // `<repo>/.qwen`), or anything inside `tmpDir` as a read-only toolchain.
+    if (
+      isSameOrWithin(norm, canonicalTmp) ||
+      isSameOrWithin(canonicalTmp, norm)
+    ) {
+      return true;
+    }
+    // Never mount a git repository root (would expose `.git` read-only).
+    try {
+      if (existsSync(join(norm, '.git'))) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  };
+}
+
+function selectMountPrefixForBinDir(
+  realBinDir: string,
+  isForbidden: (p: string) => boolean,
+): string | null {
+  if (isWithinSystemRoot(realBinDir)) return null;
+  if (isForbidden(realBinDir)) return null;
+
+  if (basename(realBinDir) === 'bin') {
+    const parent = dirname(realBinDir);
+    if (
+      !GENERIC_PARENT_NAMES.has(basename(parent)) &&
+      !isWithinSystemRoot(parent) &&
+      !isForbidden(parent)
+    ) {
+      return parent;
+    }
+  }
+  return realBinDir;
+}
+
+function collapseNestedMounts(paths: Iterable<string>): string[] {
+  const sorted = [...new Set(paths)].sort((a, b) => a.length - b.length);
+  const kept: string[] = [];
+  for (const p of sorted) {
+    if (!kept.some((existing) => isSameOrWithin(existing, p))) {
+      kept.push(p);
+    }
+  }
+  return kept;
+}
+
+/**
+ * Derive minimal read-only toolchain mounts and a filtered `PATH` from the
+ * operator's trusted environment.
+ *
+ * Ignores any file-sourced `PATH` or `QWEN_REVIEW_BWRAP_RO_PATHS` so a
+ * reviewed repository `.env` cannot widen the sandbox mount table.
+ */
+export function resolveBwrapToolchainMounts(
+  opts: ResolveToolchainMountsOptions,
+): ToolchainMountResolution {
+  const env = opts.env ?? process.env;
+  const fileSourced = opts.fileSourced ?? isFileSourcedEnvKey;
+  const safeEnv = trustedProcessEnv(env, fileSourced);
+  const rawHome = opts.homeDir ?? homedir();
+  const homeDir = rawHome ? (safeRealpath(rawHome) ?? resolve(rawHome)) : null;
+  const extraSensitiveDirs: string[] = [];
+  for (const key of ['QWEN_HOME', 'XDG_CONFIG_HOME'] as const) {
+    const val = safeEnv[key]?.trim();
+    if (val && isAbsolute(val)) {
+      extraSensitiveDirs.push(safeRealpath(val) ?? resolve(val));
+    }
+  }
+  const isForbidden = buildForbiddenChecker(
+    opts.tmpDir,
+    homeDir,
+    extraSensitiveDirs,
+  );
+
+  const rawMounts = new Set<string>();
+  const pathDirs: string[] = [];
+  const seenPathDirs = new Set<string>();
+
+  const addPathDir = (dir: string): void => {
+    if (!seenPathDirs.has(dir)) {
+      seenPathDirs.add(dir);
+      pathDirs.push(dir);
+    }
+  };
+
+  const considerBinDir = (dir: string): void => {
+    const real = safeRealpath(dir);
+    if (!real) return;
+    try {
+      if (!statSync(real).isDirectory()) return;
+    } catch {
+      return;
+    }
+
+    if (isWithinSystemRoot(real)) {
+      addPathDir(real);
+      return;
+    }
+
+    const prefix = selectMountPrefixForBinDir(real, isForbidden);
+    if (!prefix) return;
+    rawMounts.add(prefix);
+    addPathDir(real);
+
+    // Follow symlinks directly inside `real` (e.g. `~/.local/bin/mvn ->
+    // ~/opt/apache-maven-3.9.11/bin/mvn`) so wrapper symlinks resolve cleanly.
+    try {
+      const entries = readdirSync(real);
+      let checked = 0;
+      for (const name of entries) {
+        if (checked >= MAX_SYMLINKS_PER_BIN_DIR) break;
+        const entryPath = join(real, name);
+        let st;
+        try {
+          st = lstatSync(entryPath);
+        } catch {
+          continue;
+        }
+        if (!st.isSymbolicLink()) continue;
+        checked++;
+        const target = safeRealpath(entryPath);
+        if (!target) continue;
+        const targetDir = dirname(target);
+        if (isWithinSystemRoot(targetDir)) continue;
+        const targetPrefix = selectMountPrefixForBinDir(targetDir, isForbidden);
+        if (targetPrefix) rawMounts.add(targetPrefix);
+      }
+    } catch {
+      // Unreadable bin directory: skip symlink expansion.
+    }
+  };
+
+  for (const rawDir of (safeEnv['PATH'] ?? '').split(delimiter)) {
+    const trimmed = rawDir.trim();
+    if (!trimmed || !isAbsolute(trimmed)) continue;
+    considerBinDir(trimmed);
+  }
+
+  // Ensure the active Node runtime directory is available even when the parent
+  // process was invoked via an absolute path not present in `PATH`.
+  const execPath = opts.execPath ?? process.execPath;
+  if (execPath) {
+    const realExec = safeRealpath(execPath);
+    if (realExec) considerBinDir(dirname(realExec));
+  }
+
+  // Optional operator-supplied extra read-only prefixes (never from repo `.env`).
+  const extraRaw = fileSourced(BWRAP_RO_PATHS_ENV)
+    ? undefined
+    : env[BWRAP_RO_PATHS_ENV]?.trim();
+  if (extraRaw) {
+    for (const rawEntry of extraRaw.split(delimiter)) {
+      const trimmed = rawEntry.trim();
+      if (!trimmed || !isAbsolute(trimmed)) continue;
+      const real = safeRealpath(trimmed);
+      if (!real || isWithinSystemRoot(real) || isForbidden(real)) continue;
+      rawMounts.add(real);
+    }
+  }
+
+  // Always retain standard system bin directories at the tail of `PATH`.
+  for (const sysBin of ['/usr/local/bin', '/usr/bin', '/bin']) {
+    if (existsSync(sysBin)) addPathDir(sysBin);
+  }
+
+  return {
+    roMounts: collapseNestedMounts(rawMounts),
+    sandboxPath: pathDirs.join(':'),
+  };
+}
+
+export interface BwrapCommandOptions {
+  /** Canonical working directory inside `tmpDir`. */
+  cwd: string;
+  /** Canonical review temp dir (`<repo>/.qwen/tmp`). */
+  tmpDir: string;
+  kind: BwrapCommandKind;
+  /** Absolute path to the verified `bwrap` binary. */
+  bwrapPath: string;
+  /** Build/install declared heap ceiling, ignored for `test`. */
+  heapMb?: number;
+  /** Tree-local npm `node-options` raised to `heapMb`, ignored for `test`. */
+  npmNodeOptions?: string;
+  /** Operator env used only to derive read-only toolchain mounts and PATH. */
+  hostEnv?: NodeJS.ProcessEnv;
+  fileSourced?: (key: string) => boolean;
+  homeDir?: string;
+  execPath?: string;
+}
+
+/**
+ * Build the `bwrap` invocation AND its credential-free allowlisted `env`.
+ *
+ * Callers MUST pass the returned `env` directly to `spawnSync(file, args, { env })`
+ * so host credentials (`OPENAI_API_KEY`, `GH_TOKEN`, etc.) never cross into the
+ * sandbox (compatible with `bwrap` 0.4.x, which lacks `--clearenv`).
+ */
+export function bwrapCommand(
+  command: string,
+  opts: BwrapCommandOptions,
+): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  const { roMounts, sandboxPath } = resolveBwrapToolchainMounts({
+    tmpDir: opts.tmpDir,
+    env: opts.hostEnv,
+    fileSourced: opts.fileSourced,
+    homeDir: opts.homeDir,
+    execPath: opts.execPath,
+  });
+
+  const args: string[] = [];
+  appendMinimalRootfsArgs(args);
+  args.push('--tmpfs', '/tmp', '--tmpfs', CONTAINER_HOME);
+  for (const mountPath of roMounts) {
+    args.push('--ro-bind', mountPath, mountPath);
+  }
+  args.push('--bind', opts.tmpDir, opts.tmpDir);
+  args.push('--remount-ro', '/');
+  args.push(
+    '--unshare-user',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+    '--unshare-cgroup-try',
+  );
+  if (opts.kind !== 'install') {
+    args.push('--unshare-net');
+  }
+  args.push(
+    '--cap-drop',
+    'ALL',
+    '--hostname',
+    'qwen-review-sandbox',
+    '--new-session',
+    '--die-with-parent',
+    '--chdir',
+    opts.cwd,
+    '--',
+    '/bin/sh',
+    '-c',
+    command,
+  );
+
+  const env: NodeJS.ProcessEnv = {
+    PATH: sandboxPath || '/usr/local/bin:/usr/bin:/bin',
+    COREPACK_HOME: join(opts.tmpDir, '.corepack-cache'),
+  };
+  for (const entry of containerEnv(join(opts.tmpDir, '.npm-cache'))) {
+    const eq = entry.indexOf('=');
+    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
+  }
+  if (opts.kind !== 'test' && opts.heapMb !== undefined) {
+    env['NODE_OPTIONS'] = `--max-old-space-size=${opts.heapMb}`;
+    if (opts.npmNodeOptions !== undefined) {
+      env['npm_config_node_options'] = raiseNpmHeap(
+        opts.npmNodeOptions,
+        opts.heapMb,
+      );
+    }
+  }
+
+  return { file: opts.bwrapPath, args, env };
+}

@@ -16,6 +16,9 @@ import { CONTAINER_HOME, containerCommandEnv } from './lib/sandboxed-exec.js';
 const mocks = vi.hoisted(() => ({
   spawnSync: vi.fn(),
   mountRoot: '',
+  verdict: { kind: 'container', runtime: 'docker' } as
+    | { kind: 'container'; runtime: 'docker' }
+    | { kind: 'bwrap'; bwrapPath: string },
 }));
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -32,7 +35,7 @@ vi.mock('./lib/sandboxed-exec.js', async (importOriginal) => {
     await importOriginal<typeof import('./lib/sandboxed-exec.js')>();
   return {
     ...actual,
-    sandboxVerdict: () => ({ kind: 'container', runtime: 'docker' }),
+    sandboxVerdict: () => mocks.verdict,
     mountRootFor: () => mocks.mountRoot,
     containerPathFor: () => '/workspace/review-pr-9',
     runtimeIsRootless: () => false,
@@ -43,6 +46,7 @@ vi.mock('./lib/sandboxed-exec.js', async (importOriginal) => {
 describe('run (boxed): the declared heap reaches the container', () => {
   let root: string;
   beforeEach(() => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
     root = mkdtempSync(join(tmpdir(), 'bt-boxed-'));
     mocks.mountRoot = root;
     writeFileSync(
@@ -133,6 +137,48 @@ describe('run (boxed): the declared heap reaches the container', () => {
       expect(opts.env['HOME']).toBe(CONTAINER_HOME);
       // A stand-in, so no preload runs on the host.
       expect(opts.env['NODE_OPTIONS']).not.toContain('--max-old-space-size');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('spawns bwrap with allowlist env, heap options, and clean PID-ns teardown on SIGKILL timeout', () => {
+    mocks.verdict = { kind: 'bwrap', bwrapPath: '/usr/bin/bwrap' };
+    vi.stubEnv('OPENAI_API_KEY', 'sk-secret-must-not-reach-bwrap');
+    try {
+      run('npm run build', root, 30_000, 'build');
+      const bwrapCalls = callsOf('/usr/bin/bwrap');
+      expect(bwrapCalls).toHaveLength(1);
+      const [, args, opts] = bwrapCalls[0]! as [
+        string,
+        string[],
+        { env: NodeJS.ProcessEnv; killSignal: string },
+      ];
+      expect(args).toContain('--unshare-net');
+      expect(args).toContain('--unshare-pid');
+      expect(args).toContain('--die-with-parent');
+      expect(opts.killSignal).toBe('SIGKILL');
+      expect(opts.env['OPENAI_API_KEY']).toBeUndefined();
+      expect(opts.env['HOME']).toBe(CONTAINER_HOME);
+      expect(opts.env['NODE_OPTIONS']).toBe('--max-old-space-size=6144');
+      expect(opts.env['npm_config_node_options']).toBe(
+        '--require=/w/preload.cjs --max-old-space-size=6144',
+      );
+
+      // Timeout SIGKILL reports clean teardown (kernel reaps PID namespace)
+      // without invoking docker/podman reap.
+      mocks.spawnSync.mockReset();
+      mocks.spawnSync.mockImplementation(() => ({
+        status: null,
+        signal: 'SIGKILL',
+        error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        stdout: '',
+        stderr: '',
+      }));
+      const timedOut = run('npm test', root, 1_000, 'test');
+      expect(timedOut.timedOut).toBe(true);
+      expect(timedOut.teardownStatus).toBe('clean');
+      expect(callsOf('docker')).toHaveLength(0);
     } finally {
       vi.unstubAllEnvs();
     }

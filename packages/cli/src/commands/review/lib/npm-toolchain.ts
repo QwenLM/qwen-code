@@ -268,6 +268,29 @@ export function lockfileInstaller(root: string): 'npm' | 'pnpm' | null {
   }
 }
 
+export function lockfileInstallCommand(
+  installer: 'npm' | 'pnpm',
+  opts?: { ignoreScripts?: boolean },
+): string {
+  const ignore = opts?.ignoreScripts === true;
+  if (installer === 'pnpm') {
+    return ignore
+      ? 'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only'
+      : 'corepack pnpm install --frozen-lockfile --reporter=append-only';
+  }
+  return ignore
+    ? 'npm ci --no-audit --no-fund --ignore-scripts'
+    : 'npm ci --no-audit --no-fund';
+}
+
+export function lockfileOfflineRebuildCommand(
+  installer: 'npm' | 'pnpm',
+): string {
+  return installer === 'pnpm'
+    ? 'corepack pnpm rebuild -r --reporter=append-only'
+    : 'npm rebuild --no-audit --no-fund';
+}
+
 /**
  * The installer's completeness marker — `npm ci` writes
  * `node_modules/.package-lock.json`, and pnpm `node_modules/.modules.yaml`,
@@ -1133,10 +1156,10 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     // instead of 33 seconds into it. An `npm ci` that dies on ENOSPC is
     // strictly worse than one that never starts: it leaves a partial tree AND a
     // full disk that fails every agent scheduled after this one.
-    const installCmd =
-      installer === 'pnpm'
-        ? 'corepack pnpm install --frozen-lockfile --reporter=append-only'
-        : 'npm ci --no-audit --no-fund';
+    const splitOfflineScripts = args.isolateInstallScriptsOffline === true;
+    const installCmd = lockfileInstallCommand(installer, {
+      ignoreScripts: splitOfflineScripts,
+    });
     const free = freeDiskBytes(root);
     if (free !== null && free < INSTALL_MIN_FREE_BYTES) {
       results.ok = false;
@@ -1162,19 +1185,15 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
       installCmd,
       root,
       Math.min(perCommandMs, remainingMs()),
-      // The one command that needs the registry. Everything else this adapter
-      // runs is offline under the sandbox policy — see `containerCommand`.
+      // The one command that needs the registry. When `splitOfflineScripts` is
+      // active, `--ignore-scripts` prevents any PR or dependency lifecycle hook
+      // from executing while egress is open; hooks run offline immediately
+      // below under `kind: 'build'`.
       'install',
     );
     results.install = install;
     if (install.timedOut) results.timedOut.push(install.command);
-    // A timeout leaves a partial tree — remove it, so this is not mistaken next time
-    // for a complete install to build against. `spawnSync`'s SIGTERM only kills the
-    // direct shell; the orphaned `npm`/`node` grandchildren keep writing the tree, so
-    // `rmSync` can race them and throw `ENOTEMPTY` — which must not replace the whole
-    // report with a raw error. Best-effort with retries; the marker gate below still
-    // decides the outcome.
-    if (install.timedOut) {
+    const discardPartialNodeModules = (): void => {
       try {
         rmSync(join(root, 'node_modules'), {
           recursive: true,
@@ -1184,6 +1203,15 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
       } catch {
         // Best effort — a partial tree left behind is caught by the marker gate.
       }
+    };
+    // A timeout leaves a partial tree — remove it, so this is not mistaken next time
+    // for a complete install to build against. `spawnSync`'s SIGTERM only kills the
+    // direct shell; the orphaned `npm`/`node` grandchildren keep writing the tree, so
+    // `rmSync` can race them and throw `ENOTEMPTY` — which must not replace the whole
+    // report with a raw error. Best-effort with retries; the marker gate below still
+    // decides the outcome.
+    if (install.timedOut) {
+      discardPartialNodeModules();
     }
     if (install.timedOut || !installComplete()) {
       results.ok = false;
@@ -1196,6 +1224,87 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
           'built or tested. This is an environment failure, not a defect in the diff — ' +
           'report it as informational.';
       return results;
+    }
+
+    if (splitOfflineScripts) {
+      const rebuildCmd = lockfileOfflineRebuildCommand(installer);
+      if (remainingMs() < BUDGET_MIN_ATTEMPT_MS) {
+        // Remove the marker-bearing tree so a later run does not skip the
+        // unexecuted offline lifecycle hooks (patch-package / native builds).
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note =
+          `The whole-call budget was spent before offline lifecycle scripts (\`${rebuildCmd}\`) could run ` +
+          `(${args.budget != null ? `--budget ${args.budget}s` : 'default budget'}), ` +
+          'so nothing could be built or tested. This is an infrastructure ' +
+          'result, not a defect in the diff — report it as informational.';
+        return results;
+      }
+      const rebuild = exec(
+        rebuildCmd,
+        root,
+        Math.min(perCommandMs, remainingMs()),
+        // Offline (`--network none` / `--unshare-net`) with build heap ceiling.
+        'build',
+      );
+      const teardownRank = (s: CommandResult['teardownStatus']): number =>
+        s === 'failed' ? 3 : s === 'partial' ? 2 : s === 'clean' ? 1 : 0;
+      const mergedTeardown =
+        teardownRank(install.teardownStatus) >=
+        teardownRank(rebuild.teardownStatus)
+          ? install.teardownStatus
+          : rebuild.teardownStatus;
+      const combinedOutput = [
+        install.output.trimEnd(),
+        rebuild.output.trimEnd()
+          ? `[offline rebuild: ${rebuildCmd}]\n${rebuild.output.trimEnd()}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const mergedFailing = [
+        ...(install.failingFiles ?? []),
+        ...(rebuild.failingFiles ?? []),
+      ];
+      results.install = {
+        command: `${install.command} && ${rebuild.command}`,
+        exitCode: install.exitCode !== 0 ? install.exitCode : rebuild.exitCode,
+        seconds: +(install.seconds + rebuild.seconds).toFixed(2),
+        timedOut: rebuild.timedOut,
+        output: combinedOutput,
+        ...(rebuild.deadlineMs !== undefined
+          ? { deadlineMs: rebuild.deadlineMs }
+          : install.deadlineMs !== undefined
+            ? { deadlineMs: install.deadlineMs }
+            : {}),
+        ...(mergedFailing.length > 0 ? { failingFiles: mergedFailing } : {}),
+        ...(install.heapExhausted || rebuild.heapExhausted
+          ? { heapExhausted: true }
+          : {}),
+        ...((rebuild.spawnError ?? install.spawnError)
+          ? { spawnError: rebuild.spawnError ?? install.spawnError }
+          : {}),
+        ...(mergedTeardown !== undefined
+          ? { teardownStatus: mergedTeardown }
+          : {}),
+      };
+      if (rebuild.timedOut || rebuild.exitCode === null) {
+        if (rebuild.timedOut) results.timedOut.push(rebuild.command);
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note = rebuild.timedOut
+          ? `Offline lifecycle scripts (\`${rebuild.command}\`) ran out of time ` +
+            `(${deadlineSecs(rebuild)}s) and left an incomplete \`node_modules\`, ` +
+            'so nothing could be built or tested against it. This is an ' +
+            'infrastructure result, not a defect in the diff — report it as ' +
+            'informational.'
+          : `Offline lifecycle scripts (\`${rebuild.command}\`) terminated ` +
+            `abnormally${rebuild.spawnError ? ` (${rebuild.spawnError})` : ''} ` +
+            'and left an incomplete `node_modules`, so nothing could be built ' +
+            'or tested against it. This is an infrastructure result, not a ' +
+            'defect in the diff — report it as informational.';
+        return results;
+      }
     }
   }
 

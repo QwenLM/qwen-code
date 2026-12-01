@@ -78,11 +78,22 @@ import {
   type ReviewTrustInput,
 } from './sandbox-trust.js';
 import {
+  probeHostReviewBackends,
   requestedSandboxBackend,
   selectReviewSandboxBackend,
   type ReviewBackendProbe,
 } from './sandbox-backends.js';
 import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
+
+export {
+  BWRAP_RO_PATHS_ENV,
+  bwrapCommand,
+  findBwrapBinary,
+  probeBwrapRuntime,
+  resolveBwrapToolchainMounts,
+  type BwrapCommandOptions,
+  type ToolchainMountResolution,
+} from './bwrap-sandbox.js';
 
 export type {
   ReviewBoundaryExecutionClass,
@@ -334,6 +345,7 @@ const infoDocuments = new Map<ContainerRuntime, string>();
 export type SandboxVerdict =
   | { kind: 'direct'; disclose?: string }
   | { kind: 'container'; runtime: ContainerRuntime }
+  | { kind: 'bwrap'; bwrapPath: string }
   | {
       kind: 'microvm';
       backend: 'firecracker' | 'vfkit';
@@ -364,17 +376,23 @@ export function sandboxVerdict(
 ): SandboxVerdict {
   const forceHardware = forceHardwareRequested(env, fileSourced);
   const requestedBackend = requestedSandboxBackend(env, fileSourced);
+  const resolveHostProbe = (): ReviewBackendProbe =>
+    hostProbe ?? probeHostReviewBackends(env, fileSourced);
 
   if (policy === 'tiered' || forceHardware) {
     const trust = classifyReviewTrust(trustContext, env, fileSourced);
     const selection = selectReviewSandboxBackend({
       executionClass: trust.executionClass,
       requestedBackend,
-      containerRuntime: probe(),
+      containerRuntime: requestedBackend === 'bwrap' ? null : probe(),
       hostProbe,
+      probeHost: resolveHostProbe,
     });
     if (selection.kind === 'container') {
       return { kind: 'container', runtime: selection.runtime };
+    }
+    if (selection.kind === 'bwrap') {
+      return { kind: 'bwrap', bwrapPath: selection.bwrapPath };
     }
     if (selection.kind === 'hardware-bridge') {
       return {
@@ -423,8 +441,9 @@ export function sandboxVerdict(
     const selection = selectReviewSandboxBackend({
       executionClass: 'hardware-isolated',
       requestedBackend,
-      containerRuntime: probe(),
+      containerRuntime: null,
       hostProbe,
+      probeHost: resolveHostProbe,
     });
     if (selection.kind === 'hardware-bridge') {
       return {
@@ -439,20 +458,43 @@ export function sandboxVerdict(
     return {
       kind: 'refused',
       reason:
-        selection.kind === 'container'
-          ? `requested hardware backend "${requestedBackend}" cannot fall back to a shared-kernel container`
+        selection.kind === 'container' || selection.kind === 'bwrap'
+          ? `requested hardware backend "${requestedBackend}" cannot fall back to a shared-kernel backend`
           : selection.reason,
+    };
+  }
+
+  if (requestedBackend === 'bwrap') {
+    const bwrapPath = resolveHostProbe().bwrapPath;
+    if (bwrapPath) return { kind: 'bwrap', bwrapPath };
+    if (policy === 'required') {
+      return {
+        kind: 'refused',
+        reason:
+          'review.sandbox is "required" and QWEN_REVIEW_SANDBOX_BACKEND=bwrap was requested, but Linux bubblewrap (bwrap with user/pid/net namespaces) is unavailable',
+      };
+    }
+    return {
+      kind: 'direct',
+      disclose:
+        'QWEN_REVIEW_SANDBOX_BACKEND=bwrap was requested, but Linux bubblewrap is unavailable, so the PR’s commands ran directly',
     };
   }
 
   const runtime = probe();
   if (runtime) return { kind: 'container', runtime };
+
+  if (requestedBackend === 'auto') {
+    const bwrapPath = resolveHostProbe().bwrapPath;
+    if (bwrapPath) return { kind: 'bwrap', bwrapPath };
+  }
+
   if (policy === 'required') {
     return {
       kind: 'refused',
       reason:
         'review.sandbox is "required" and no container runtime answered ' +
-        `(tried ${RUNTIMES.join(', ')})` +
+        `(tried ${RUNTIMES.join(', ')}${requestedBackend === 'auto' ? ', bwrap' : ''})` +
         (env['SANDBOX']
           ? ' — this session is itself sandboxed, which constrains the ' +
             'filesystem but still hands the PR’s commands this process’s ' +
@@ -527,10 +569,12 @@ export function refuseUnsandboxedPhase(
   // asks is whether THIS phase can be contained, and the mount is the half
   // that can fail while the runtime is healthy.
   if (mountRoot(root) === null) {
+    const boundaryLabel =
+      resolvedVerdict.kind === 'bwrap' ? 'bwrap' : 'container';
     return (
       `review.sandbox is "${policy}" and this tree cannot be mounted: it is ` +
       `not under a review temp dir (${root}), which is the layout the ` +
-      'container boundary is built on — a review of a local checkout has no ' +
+      `${boundaryLabel} boundary is built on — a review of a local checkout has no ` +
       'such layout, so its commands cannot be contained'
     );
   }
@@ -611,11 +655,13 @@ export function describeExecutionBoundary(opts: {
     opts.backend ??
     (opts.verdict?.kind === 'container'
       ? 'container'
-      : opts.verdict?.kind === 'microvm'
-        ? opts.verdict.backend
-        : opts.verdict?.kind === 'refused'
-          ? 'refused'
-          : 'direct');
+      : opts.verdict?.kind === 'bwrap'
+        ? 'bwrap'
+        : opts.verdict?.kind === 'microvm'
+          ? opts.verdict.backend
+          : opts.verdict?.kind === 'refused'
+            ? 'refused'
+            : 'direct');
   return {
     policy,
     prTrust: trust?.prTrust ?? 'unknown',
@@ -965,7 +1011,10 @@ export function containerCommand(
 export function containerCommandEnv(
   opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'>,
 ): string[] {
-  const entries = containerEnv(join(opts.tmpDir, '.npm-cache'));
+  const entries = [
+    ...containerEnv(join(opts.tmpDir, '.npm-cache')),
+    `COREPACK_HOME=${join(opts.tmpDir, '.corepack-cache')}`,
+  ];
   if (opts.kind !== 'test' && opts.heapMb !== undefined) {
     entries.push(`NODE_OPTIONS=--max-old-space-size=${opts.heapMb}`);
   }

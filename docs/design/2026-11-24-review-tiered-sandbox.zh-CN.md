@@ -2,7 +2,7 @@
 
 [English](2026-11-24-review-tiered-sandbox.md) | [简体中文](2026-11-24-review-tiered-sandbox.zh-CN.md)
 
-**状态：** Phase 1、Phase 2-B、Phase 2-A 与 Phase 2-D 已实现（信任分类与高风险强制升级、轻量容器硬化与可验证回收、分层 fail-closed 后端选路与启动计划器、`guest-exec-v1` UDS/vsock 本地微虚机实时执行桥接含纯内容打包与身份核验 VMM 回收、旁路子命令门禁、结构化边界披露、CI workflow 切换至 `QWEN_REVIEW_SANDBOX=tiered` 并联动 fail-closed 的 `QWEN_REVIEW_FORCE_HARDWARE` 与按行为探测的生产 CLI 能力门禁，以及操作者 opt-in 的外部内容白名单降级至硬化容器）；云端 `provider-vm` HTTP/SDK 数据面与可选的微虚机化 `drive` 执行作为后续阶段。
+**状态：** Phase 1、Phase 2-B、Phase 2-A、Phase 2-D 与 Phase 2-E 已实现（信任分类与高风险强制升级、轻量容器硬化与可验证回收、面向 `trusted-shared-kernel` 的 Linux bubblewrap `bwrap` 轻量兜底后端、分层 fail-closed 后端选路与启动计划器、`guest-exec-v1` UDS/vsock 本地微虚机实时执行桥接含纯内容打包与身份核验 VMM 回收、旁路子命令门禁、结构化边界披露、CI workflow 切换至 `QWEN_REVIEW_SANDBOX=tiered` 并联动 fail-closed 的 `QWEN_REVIEW_FORCE_HARDWARE` 与按行为探测的生产 CLI 能力门禁，以及操作者 opt-in 的外部内容白名单降级至硬化共享内核档）；云端 `provider-vm` HTTP/SDK 数据面与可选的微虚机化 `drive` 执行作为后续阶段。
 **日期：** 2026-11-24
 **关联文档：** [`/verify-pr` 分信任等级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md)、[Review CPU for Tokens](review-cpu-for-tokens.md)
 
@@ -47,7 +47,7 @@
 **防仓库篡改规则：**
 
 - `review.sandbox` 仅通过 `operatorReviewSettings()` 从 User / System / SystemDefaults 读取，忽略仓库 `.qwen/settings.json`。
-- `QWEN_REVIEW_SANDBOX`、`QWEN_REVIEW_SANDBOX_BACKEND`、`QWEN_REVIEW_FORCE_HARDWARE` 与 `QWEN_REVIEW_SANDBOX_IMAGE` 全部加入 `packages/cli/src/config/shared-env-keys.ts` 的 `PROJECT_ENV_HARDCODED_EXCLUSIONS`，并在读取点额外校验 `isFileSourcedEnvKey()`，仓库 `.env` / `.qwen/.env` 无法注入或放宽边界。
+- `QWEN_REVIEW_SANDBOX`、`QWEN_REVIEW_SANDBOX_BACKEND`、`QWEN_REVIEW_BWRAP_RO_PATHS`、`QWEN_REVIEW_FORCE_HARDWARE` 与 `QWEN_REVIEW_SANDBOX_IMAGE` 全部加入 `packages/cli/src/config/shared-env-keys.ts` 的 `PROJECT_ENV_HARDCODED_EXCLUSIONS`，并在读取点额外校验 `isFileSourcedEnvKey()`，仓库 `.env` / `.qwen/.env` 无法注入或放宽边界。
 - 操作者环境变量与操作者配置同时存在时，`sandboxPolicy()` 始终取更严格的一侧（`off < auto < required < tiered`）。
 
 ### 3.2 信任分类与高风险强制升级（`lib/sandbox-trust.ts`）
@@ -70,15 +70,23 @@
   - 同时对 `file.path` 与 `file.renameFrom` 做路径归一化与检测，防止通过重命名或冗余斜杠绕过升级。
 - **操作者 opt-in 的外部内容降级（Phase 2-D，`QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER`，默认关）：** 在无硬件隔离的 runner（如无 `/dev/kvm` 的阿里云 ECS）上，操作者可以允许 `external` PR 使用硬化共享内核容器，**仅当**其完整且非空的 diff 可证明不含可执行内容（空 diff 是零证据而非可证明非执行内容，保持 fail-closed）：无变更条目为重命名，可执行/symlink/submodule mode 与 binary 标记已由强制升级拦截，且每个变更路径落在窄白名单内——`docs/**` 下的 Markdown 加根目录 `README.md` / `CHANGELOG.md` / `CONTRIBUTING.md` / `LICENSE.md` 与无扩展名 `LICENSE`（仅 license 文件可无 `.md`；其余三个根 prose 文件必须带 `.md`）——同时零条强制升级、文件列表完整、`forceHardware` 关闭。降级只移除作者身份升级（`cross-repository-pr` / `external-author`），其余任何升级仍然优先。降级以 `downgradeReasons: ['external-content-allowlist']` 在分类与 `executionBoundary` 中如实披露，`prTrust` 保持 `external`——绝不静默。该键加入 `PROJECT_ENV_HARDCODED_EXCLUSIONS` 并经 `isFileSourcedEnvKey()` 读取，被审仓库无法自授共享内核档。与其它 review 沙箱键一致，凡 file-sourced（含 home `~/.qwen/.env`）一律忽略，操作者须通过 shell / runner 环境开启（该键没有 user-settings 路由）；被丢弃的 file-sourced 值是刻意的 no-op，而非静默授权。操作者接受的残差风险：执行的是 main 的工具链解析攻击者控制的*数据*（Markdown/frontmatter/夹具解析器 bug 仍可达）、install 仍拉取 main 锁文件依赖、持久池上共享内核逃逸仍触及 CI 凭据；白名单把注入代码面缩到零，但不消除共享内核边界。
 
-### 3.3 轻量容器档硬化（`lib/sandboxed-exec.ts`）
+### 3.3 轻量容器档硬化与 Linux `bwrap` 兜底后端（`lib/sandboxed-exec.ts`、`lib/bwrap-sandbox.ts`）
 
 每次 `containerCommand()` 调用均强制附加以下硬化选项：
 
 - `--cap-drop=ALL`：移除全部默认 Linux capability。
 - `--security-opt=no-new-privileges:true`：阻断容器内通过 setuid/setgid 提权。
 - `--pids-limit=512`：限制进程/线程数以防 fork bomb，同时兼容 Vitest / esbuild 合法并发 worker。
-- 保留网络分权：`install` 允许联网，`build` 与 `test` 强制 `--network none`。
+- 保留网络分权并引入两步离线生命周期脚本安装：在 `container` 与 `bwrap` 沙箱运行中（`isolateInstallScriptsOffline`），Phase 1 联网但带 `--ignore-scripts` 仅下载解压依赖（`npm ci --no-audit --no-fund --ignore-scripts` 或 `corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only`），使 PR 与传递依赖的 `preinstall`/`install`/`postinstall` 绝不在有网状态下运行（封堵 PR #16801 的云 IMDS/公网外泄窗口）；Phase 2 紧接着在断网 `kind: 'build'`（`--network none` / `--unshare-net`）下执行 `npm rebuild --no-audit --no-fund` 或 `corepack pnpm rebuild -r --reporter=append-only`。两后端均将 `COREPACK_HOME` 定向到 `<tmpDir>/.corepack-cache`（与 `.npm-cache` 并列），确保断网 Phase 2 可直接复用 Phase 1 缓存的固定版本 `pnpm` 而不触碰宿主 `$HOME`。若 Phase 2 超时或预算不足，清理 `node_modules` 以免后续运行误判为完整安装。
 - 可验证回收（`reapContainer()` / `killContainer()`）：先执行 `<runtime> rm -f <name>`，再通过 `<runtime> inspect --format '{{.State.Running}}' <name>`（同时捕获 stderr）核验容器确已不存在（`No such container/object`）或已停止（`false`），返回 `'clean'` 或 `'failed'`（`ReviewTeardownStatus`），防止 daemon 断连或仍在运行的容器被误报为清理成功。
+
+**Linux `bwrap` 轻量兜底后端（`lib/bwrap-sandbox.ts`，Phase 2-E）：**
+
+- **优先级与选路：** 在 `trusted-shared-kernel`（以及 `QWEN_REVIEW_SANDBOX_BACKEND=auto` 下的 `auto`/`required`）中保持 **`container` 优先、`bwrap` 兜底**（CI runner 与有 Docker/Podman 的主机行为零变动）；当无容器运行时应答时，Linux 主机在真实行为探针验证 `bwrap` 可创建 user/pid/net 命名空间后自动降落 `bwrap`。显式设置 `QWEN_REVIEW_SANDBOX_BACKEND=bwrap` 直接强制走 `bwrap`（跳过容器 daemon 探测，`required`/`tiered` 下若 `bwrap` 不可用则 fail-closed 拒绝）；设置 `QWEN_REVIEW_SANDBOX_BACKEND=container` 禁用 `bwrap` 兜底。`hardware-isolated` **一律拒绝** `bwrap`，绝不进入硬件候选链。
+- **最小 tmpfs 根与凭据读隔离：** 区别于 `packages/core/src/sandbox/bwrap-execution.ts` 的 `--ro-bind / /`，`bwrapCommand()` 从空白 `--tmpfs /` … `--remount-ro /` 构造根视图，仅挂载：宿主系统目录（`/usr`、`/bin`、`/sbin`、`/lib`、`/lib64`）、最小 `/etc` 白名单（DNS、TLS 信任根、动态链接库缓存、`passwd`/`group`、`localtime`、`alternatives`）、从操作者可信 `PATH` 与可选操作者变量 `QWEN_REVIEW_BWRAP_RO_PATHS` 推导的窄只读工具链前缀（硬性双向拦截 `$HOME`、`.ssh`/`.aws`/`.qwen`/`.gnupg`/`.config`/`.kube`/`.docker`/`.npm` 等敏感点目录、`tmpDir` 任意祖先与 git 仓库根），以及仅对 `tmpDir`、全新 `/tmp` 与全新 `/qwen-review-home` 开放读写。
+- **环境变量与 shell 卫生：** 兼容无 `--clearenv` 的旧版 `bwrap` 0.4.x，`bwrapCommand()` 直接返回白名单 `env`（裁剪 `PATH`、`containerEnv` 与 build/install 堆参数）供 `spawnSync` 传入；内部用 `/bin/sh -c` 执行（严禁 `-lc`，避免加载 `/etc/profile.d/*.sh` 注入宿主全局变量）。
+- **网络与回收对齐：** 启用 `--unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --cap-drop ALL --new-session --die-with-parent`，`build`/`test` 强制加 `--unshare-net`（保留 `127.0.0.1` loopback UP，同时阻断公网外泄与云元数据服务如 `100.100.100.200` / `169.254.169.254`）；超时 `SIGKILL` 由内核通过 PID 命名空间连带回收全部后代进程（`teardownStatus: 'clean'`）。由于白名单 `env` 直接传给 `bwrap` 进程本身，PID 命名空间内 `/proc/1/environ` 不含宿主机密钥，且宿主父进程 `/proc/<pid>/fd` 不可达。报告诚实披露 `executionBoundary.backend: 'bwrap'`。
+- **相对容器的残差权衡：** 复用宿主 `/usr` 与工具链二进制（不提供容器镜像根一致性），且无 cgroup `--pids-limit` 等价物（避免使用按宿主 real UID 全局计数的 `RLIMIT_NPROC`）。
 
 ### 3.4 分层后端适配器与 fail-closed 选路（`lib/sandbox-backends.ts`）
 
@@ -130,19 +138,21 @@
 
 ## 4. 风险与缓解
 
-| 风险                                                                                                     | 缓解措施                                                                                                                                                                              |
-| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 破坏现有本地或 CI 的 `off`/`auto`/`required` 用法                                                        | `off`/`auto`/`required` 保持既有默认行为不变；`tiered` 与 `QWEN_REVIEW_FORCE_HARDWARE` 为显式 opt-in。                                                                                |
-| `--pids-limit` 误杀合法并行构建/测试                                                                     | 默认设为 `512`，远高于常规 Node/Vitest/esbuild 并发需求，同时阻断 fork bomb。                                                                                                         |
-| 恶意 PR 通过 `.qwen/.env` 篡改 `QWEN_REVIEW_SANDBOX_BACKEND=container` 或 `QWEN_REVIEW_FORCE_HARDWARE=0` | 所有 review 沙箱环境变量全部加入 `PROJECT_ENV_HARDCODED_EXCLUSIONS` 并做 `isFileSourcedEnvKey()` 校验。                                                                               |
-| 操作者内容白名单降级让外部 PR 在持久池触及共享内核                                                       | 默认关且仅操作者；窄 Markdown 白名单、完整 diff 与零升级前提、`forceHardware` 覆盖、仓库 `.env` 拒绝、显式 `downgradeReasons` 披露；残差的数据解析器/内核逃逸风险是操作者接受的权衡。 |
-| 宿主机设置了 `review.sandbox` 影响 `drive`/`ab-drive`/`capture-tui` 单测                                 | 既有单测在默认 `off` 或隔离操作者配置下运行；新增单测显式覆盖 `off`/`auto` 放行与 `required`/`tiered`/`QWEN_REVIEW_FORCE_HARDWARE=1` fail-closed 拒绝。                               |
+| 风险                                                                                                     | 缓解措施                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 破坏现有本地或 CI 的 `off`/`auto`/`required` 用法                                                        | `off`/`auto`/`required` 保持既有默认行为不变；`tiered` 与 `QWEN_REVIEW_FORCE_HARDWARE` 为显式 opt-in。                                                                                                              |
+| `--pids-limit` 误杀合法并行构建/测试                                                                     | 默认设为 `512`，远高于常规 Node/Vitest/esbuild 并发需求，同时阻断 fork bomb。                                                                                                                                       |
+| 恶意 PR 通过 `.qwen/.env` 篡改 `QWEN_REVIEW_SANDBOX_BACKEND=container` 或 `QWEN_REVIEW_FORCE_HARDWARE=0` | 所有 review 沙箱环境变量全部加入 `PROJECT_ENV_HARDCODED_EXCLUSIONS` 并做 `isFileSourcedEnvKey()` 校验。                                                                                                             |
+| 操作者内容白名单降级让外部 PR 在持久池触及共享内核                                                       | 默认关且仅操作者；窄 Markdown 白名单、完整 diff 与零升级前提、`forceHardware` 覆盖、仓库 `.env` 拒绝、显式 `downgradeReasons` 披露；残差的数据解析器/内核逃逸风险是操作者接受的权衡。                               |
+| `bwrap` 兜底暴露宿主凭据，或在旧版 `bwrap` 0.4.x / `$HOME` 安装工具链下失效                              | 采用空白 `--tmpfs /` 最小白名单根（严禁 `--ro-bind / /`）、双向拦截 `$HOME` 与敏感点目录、窄 `PATH`/symlink 前缀推导、父进程直传白名单 `env`（不依赖 `--clearenv`），并用 `/bin/sh -c` 防止 `/etc/profile.d` 注入。 |
+| 宿主机设置了 `review.sandbox` 影响 `drive`/`ab-drive`/`capture-tui` 单测                                 | 既有单测在默认 `off` 或隔离操作者配置下运行；新增单测显式覆盖 `off`/`auto` 放行与 `required`/`tiered`/`QWEN_REVIEW_FORCE_HARDWARE=1` fail-closed 拒绝。                                                             |
 
 ## 5. 验证计划与验收标准
 
 1. **单元测试**：
    - `sandbox-trust.test.ts`：覆盖 `local-owner` / `collaborator` / `external` / `unknown`、全部强制升级触发规则（依赖、lockfile、patches、workflows、`.qwen`、脚本、可执行权限、symlink、submodule、重命名）、缺少文件列表的 fail-closed 行为以及 `QWEN_REVIEW_FORCE_HARDWARE=1`；另覆盖 Phase 2-D 内容白名单降级（opt-in 关/仓库 file-sourced 拒绝、白名单命中/未命中、混入可执行内容、依赖清单、数据格式、可执行/symlink/submodule mode、binary 标记、重命名、路径遍历、不完整/缺失列表、force-hardware 覆盖、collaborator/local 分类不变）。
-   - `sandbox-backends.test.ts`：覆盖各平台后端选路顺序、`QWEN_REVIEW_SANDBOX_BACKEND` 显式覆盖、`hardware-isolated` 拒绝 `container`、前提缺失时 fail-closed 以及 `firecracker`/`vfkit`/`provider-vm`（`fcsandbox`/`aliyun-ecs`）启动计划校验。
+   - `sandbox-backends.test.ts`：覆盖各平台后端选路顺序（含 `auto` 下 `container` 优先与 Linux `bwrap` 兜底、显式 `QWEN_REVIEW_SANDBOX_BACKEND=bwrap`/`container` 覆盖，以及 `hardware-isolated` 拒绝 `bwrap`）、前提缺失时 fail-closed 以及 `firecracker`/`vfkit`/`provider-vm`（`fcsandbox`/`aliyun-ecs`）启动计划校验。
+   - `bwrap-sandbox.test.ts`：覆盖最小根挂载推导、拒绝列表守卫（`$HOME`、`.ssh`、`.qwen`、`tmpDir` 祖先与 git 检出根）、拒绝仓库 file-sourced `PATH` / `QWEN_REVIEW_BWRAP_RO_PATHS`、白名单 env 构造，以及 Linux 下真实 `bwrap` 端到端测试（验证凭据隐藏、环境变量清洗、`/bin/sh -c` 阻断 `/etc/profile.d`、build/test 断外网且 `127.0.0.1` loopback 可通、超时 `SIGKILL` 内核 PID 命名空间零孤儿回收）。
    - `sandboxed-exec.test.ts`：覆盖 `tiered` 策略严格度优先级、仓库 `.env` 对新增变量的拦截、容器硬化参数（`--cap-drop=ALL`、`--security-opt=no-new-privileges:true`、`--pids-limit=512`）、`reapContainer()` 干净/失败校验以及 `refuseHostExecutionPhase()`。
    - `build-test` / `test-efficacy` / `test-delta` / `drive` / `ab-drive` / `capture-tui` 单测：验证 `executionBoundary` 字段、基于 plan 的信任分档执行与旁路子命令的 fail-closed 拒绝。
    - `guest-exec-bridge.test.ts`：覆盖 `guest-exec-v1` 帧编解码、UDS 路径上限与 symlink socket 拒绝、纯内容工作区打包（拒绝 symlink、非普通文件与超预算）、截断/伪造摘要拦截、按身份核验的 `reapVmWorker()`（拒绝不匹配 PID、强杀抗 `SIGTERM` 存活目标并保留无辜 canary 进程），以及真实 Unix Domain Socket 独立子进程 guest-agent 在 `tiered` + 外部 fork PR 下驱动 `runBuildTest` 与 `runTestDelta` 的端到端闭环。

@@ -5,11 +5,19 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  lockfileInstallCommand,
   lockfileInstaller,
+  lockfileOfflineRebuildCommand,
   npmInstallComplete,
   npmToolchainAdapter,
 } from './npm-toolchain.js';
@@ -281,5 +289,245 @@ describe('lockfileInstaller', () => {
     expect(npmInstallComplete(root)).toBe(false);
     writeFileSync(join(root, 'node_modules', '.modules.yaml'), '');
     expect(npmInstallComplete(root)).toBe(true);
+  });
+
+  it('builds single-phase and two-phase offline-script commands for npm and pnpm', () => {
+    expect(lockfileInstallCommand('npm')).toBe('npm ci --no-audit --no-fund');
+    expect(lockfileInstallCommand('npm', { ignoreScripts: true })).toBe(
+      'npm ci --no-audit --no-fund --ignore-scripts',
+    );
+    expect(lockfileOfflineRebuildCommand('npm')).toBe(
+      'npm rebuild --no-audit --no-fund',
+    );
+
+    expect(lockfileInstallCommand('pnpm')).toBe(
+      'corepack pnpm install --frozen-lockfile --reporter=append-only',
+    );
+    expect(lockfileInstallCommand('pnpm', { ignoreScripts: true })).toBe(
+      'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
+    );
+    expect(lockfileOfflineRebuildCommand('pnpm')).toBe(
+      'corepack pnpm rebuild -r --reporter=append-only',
+    );
+  });
+});
+
+describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffline)', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'npm-twophase-'));
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'twophase-repo',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('runs online --ignore-scripts under kind=install then offline rebuild under kind=build for npm and pnpm', () => {
+    for (const [lockfile, marker, expectedInstall, expectedRebuild] of [
+      [
+        'package-lock.json',
+        '.package-lock.json',
+        'npm ci --no-audit --no-fund --ignore-scripts',
+        'npm rebuild --no-audit --no-fund',
+      ],
+      [
+        'pnpm-lock.yaml',
+        '.modules.yaml',
+        'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
+        'corepack pnpm rebuild -r --reporter=append-only',
+      ],
+    ] as const) {
+      rmSync(join(root, 'package-lock.json'), { force: true });
+      rmSync(join(root, 'pnpm-lock.yaml'), { force: true });
+      rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+      writeFileSync(join(root, lockfile), '{}');
+
+      const seen: Array<{ cmd: string; kind: string | undefined }> = [];
+      const report = npmToolchainAdapter.run({
+        root,
+        changedFiles: ['src/index.ts'],
+        timeout: 30,
+        install: true,
+        isolateInstallScriptsOffline: true,
+        exec: (cmd, _cwd, _timeoutMs, kind) => {
+          seen.push({ cmd, kind });
+          if (cmd === expectedInstall) {
+            mkdirSync(join(root, 'node_modules'), { recursive: true });
+            writeFileSync(join(root, 'node_modules', marker), 'ok');
+          }
+          return {
+            command: cmd,
+            exitCode: 0,
+            seconds: 1,
+            timedOut: false,
+            output: `ran:${cmd}`,
+          };
+        },
+      });
+
+      expect(report.ok).toBe(true);
+      expect(seen.slice(0, 2)).toEqual([
+        { cmd: expectedInstall, kind: 'install' },
+        { cmd: expectedRebuild, kind: 'build' },
+      ]);
+      expect(report.install?.command).toBe(
+        `${expectedInstall} && ${expectedRebuild}`,
+      );
+      expect(report.install?.exitCode).toBe(0);
+      expect(report.install?.output).toContain('[offline rebuild:');
+    }
+  });
+
+  it('skips offline rebuild when Phase 1 fails or times out without leaving a complete tree', () => {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const seen: string[] = [];
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        seen.push(cmd);
+        return {
+          command: cmd,
+          exitCode: 1,
+          seconds: 1,
+          timedOut: false,
+          output: 'network error',
+        };
+      },
+    });
+    expect(seen).toEqual(['npm ci --no-audit --no-fund --ignore-scripts']);
+    expect(report.ok).toBe(false);
+  });
+
+  it('discards node_modules and aborts when Phase 2 offline rebuild times out', () => {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+          return {
+            command: cmd,
+            exitCode: 0,
+            seconds: 1,
+            timedOut: false,
+            output: 'downloaded',
+          };
+        }
+        return {
+          command: cmd,
+          exitCode: null,
+          seconds: 30,
+          timedOut: true,
+          output: 'hung in postinstall',
+          teardownStatus: 'clean',
+        };
+      },
+    });
+    expect(report.ok).toBe(false);
+    expect(report.timedOut).toContain('npm rebuild --no-audit --no-fund');
+    expect(report.install?.timedOut).toBe(true);
+    expect(report.install?.teardownStatus).toBe('clean');
+    expect(report.note).toContain('Offline lifecycle scripts');
+    // Partial tree discarded so a subsequent run will not skip rebuild.
+    expect(existsSync(join(root, 'node_modules'))).toBe(false);
+  });
+
+  it('discards node_modules and aborts when Phase 2 offline rebuild terminates with exitCode null (e.g. OOM SIGKILL or spawn error)', () => {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+          return {
+            command: cmd,
+            exitCode: 0,
+            seconds: 1,
+            timedOut: false,
+            output: 'downloaded',
+          };
+        }
+        return {
+          command: cmd,
+          exitCode: null,
+          seconds: 2,
+          timedOut: false,
+          output: 'Killed',
+          spawnError: 'SIGKILL',
+        };
+      },
+    });
+    expect(report.ok).toBe(false);
+    expect(report.timedOut).toEqual([]);
+    expect(report.note).toContain('terminated abnormally (SIGKILL)');
+    expect(existsSync(join(root, 'node_modules'))).toBe(false);
+  });
+
+  it('frames a non-zero non-timeout Phase 2 rebuild exit as informational and proceeds with build and test', () => {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+          return {
+            command: cmd,
+            exitCode: 0,
+            seconds: 1,
+            timedOut: false,
+            output: 'downloaded',
+          };
+        }
+        if (cmd.startsWith('npm rebuild')) {
+          return {
+            command: cmd,
+            exitCode: 1,
+            seconds: 2,
+            timedOut: false,
+            output: 'prepare script failed on unrelated pkg',
+          };
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+    expect(report.ok).toBe(true);
+    expect(report.install?.exitCode).toBe(1);
+    expect(report.note).toContain('exited 1 but left a usable `node_modules`');
+    expect(report.build).toHaveLength(1);
+    expect(report.test).toHaveLength(1);
   });
 });

@@ -52,6 +52,7 @@ import { join, resolve } from 'node:path';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   boxedRunLeftContainer,
+  bwrapCommand,
   closeGuestSessionSync,
   containerCommand,
   containerCommandEnv,
@@ -632,29 +633,39 @@ wait "$c"`;
  * NOT handled here: refusing is the caller's decision, because only the caller
  * knows what evidence it is about to mark unavailable.
  */
+type BoxedSpawnSpec =
+  | {
+      kind: 'container';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+      name: string;
+      runtime: ContainerRuntime;
+    }
+  | {
+      kind: 'bwrap';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+    };
+
 function containerised(
   command: string,
   cwd: string,
   kind: CommandKind,
   heapMb: number | undefined,
   trustContext?: ReviewTrustInput,
-): {
-  file: string;
-  args: string[];
-  name: string;
-  runtime: ContainerRuntime;
-} | null {
+): BoxedSpawnSpec | null {
   const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
-  if (verdict.kind !== 'container') return null;
+  if (verdict.kind !== 'container' && verdict.kind !== 'bwrap') return null;
   const tmpDir = mountRootFor(cwd);
   if (tmpDir === null) return null;
   // The CANONICAL spelling, matching the mount: the bind mount is created from
   // the root's realpath, so a lexical `--workdir` names a directory the
-  // container does not have and every command fails before it starts.
+  // sandbox does not have and every command fails before it starts.
   const workdir = containerPathFor(cwd);
   if (workdir === null) return null;
-  const name = containerName();
-  // npm is asked in the container's environment: its own entries, and of the
+  // npm is asked in the sandbox's environment: its own entries, and of the
   // host's only what npm needs to start.
   const containerQueryEnv = (): NodeJS.ProcessEnv => ({
     ...Object.fromEntries(
@@ -669,26 +680,43 @@ function containerised(
       }),
     ),
   });
+  const heapOpts =
+    heapMb === undefined
+      ? {}
+      : {
+          heapMb,
+          npmNodeOptions: npmNodeOptions(cwd, {
+            env: containerQueryEnv(),
+            pwd: workdir,
+            isolated: true,
+          }),
+        };
+  if (verdict.kind === 'bwrap') {
+    return {
+      kind: 'bwrap',
+      ...bwrapCommand(command, {
+        cwd: workdir,
+        tmpDir,
+        kind,
+        bwrapPath: verdict.bwrapPath,
+        ...heapOpts,
+      }),
+    };
+  }
+  const name = containerName();
   return {
+    kind: 'container',
     ...containerCommand(command, {
       cwd: workdir,
       tmpDir,
       kind,
-      ...(heapMb === undefined
-        ? {}
-        : {
-            heapMb,
-            npmNodeOptions: npmNodeOptions(cwd, {
-              env: containerQueryEnv(),
-              pwd: workdir,
-              isolated: true,
-            }),
-          }),
+      ...heapOpts,
       name,
       runtime: verdict.runtime,
       rootless: runtimeIsRootless(verdict.runtime),
       image: reviewSandboxImage(),
     }),
+    env: runtimeClientEnv(),
     name,
     runtime: verdict.runtime,
   };
@@ -825,12 +853,10 @@ export function run(
         // the deadline had to be enforced all along.
         killSignal: 'SIGKILL',
         stdio: ['ignore', 'pipe', 'pipe'],
-        // NOT `buildRunEnv()`: the container gets an allowlist instead (see
-        // `containerEnv`; a build's declared heap rides in the argv, see
-        // `containerCommand`), and this env is the RUNTIME CLIENT's — the caller's
-        // PATH and nothing from the review, minus the daemon-selecting
-        // variables a repository could have shipped in its own `.env`.
-        env: runtimeClientEnv(),
+        // For containers this is the RUNTIME CLIENT's env (the container gets
+        // an allowlist via `--env`). For `bwrap`, `boxed.env` IS the allowlist
+        // directly (compatible with bwrap 0.4.x which lacks `--clearenv`).
+        env: boxed.env,
       })
     : spawnSync(
         // `shell: true` on Windows, where there is no process tree to walk
@@ -853,10 +879,16 @@ export function run(
       );
   let teardownStatus: ReviewTeardownStatus | undefined;
   if (boxed && boxedRunLeftContainer(r.status)) {
-    // The deadline killed the CLIENT; the container outlives it — see the
-    // `--name` comment in `containerCommand`. Reach the daemon and verify the
-    // container stopped, then record the teardown result.
-    teardownStatus = reapContainer(boxed.runtime, boxed.name).status;
+    if (boxed.kind === 'container') {
+      // The deadline killed the CLIENT; the container outlives it — see the
+      // `--name` comment in `containerCommand`. Reach the daemon and verify the
+      // container stopped, then record the teardown result.
+      teardownStatus = reapContainer(boxed.runtime, boxed.name).status;
+    } else if (r.signal !== null) {
+      // `bwrap` runs with `--unshare-pid --die-with-parent`, so SIGKILLing it
+      // causes the kernel to reap every descendant in its PID namespace.
+      teardownStatus = 'clean';
+    }
   }
   // `spawnSync` sets `error.code === 'ETIMEDOUT'` when the deadline fired — that is
   // the authoritative signal. The `SIGTERM`/null-status pair is only a fallback: it
@@ -1352,6 +1384,9 @@ function runBuildTestUnguarded(
     undefined,
     trustContext,
   );
+  const isolateInstallScriptsOffline =
+    (initialVerdict.kind === 'container' || initialVerdict.kind === 'bwrap') &&
+    mountRootFor(root) !== null;
   const runArgs = {
     root,
     changedFiles,
@@ -1361,6 +1396,9 @@ function runBuildTestUnguarded(
     buildOnly: args.buildOnly,
     budget: args.budget,
     previous,
+    ...(isolateInstallScriptsOffline
+      ? { isolateInstallScriptsOffline: true }
+      : {}),
     ...(vmSession ? { installComplete: () => vmSession.installed } : {}),
     exec:
       args.exec ??
@@ -1692,8 +1730,9 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
       ? 'refused'
       : verdict.kind === 'microvm'
         ? verdict.backend
-        : verdict.kind === 'container' && mountable
-          ? 'container'
+        : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+            mountable
+          ? verdict.kind
           : 'direct';
   const boundaryNote =
     teardownStatus === 'failed'
@@ -1702,8 +1741,9 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
         : 'container teardown verification failed — a timed-out container may still be running'
       : teardownStatus === 'partial' && verdict.kind === 'microvm'
         ? `microVM (${verdict.backend}) teardown or guest session cleanup could not be fully verified${vmSession?.closeReason ? `: ${vmSession.closeReason}` : ''}`
-        : verdict.kind === 'container' && !mountable
-          ? 'tree is not under a review temp dir, so commands ran directly rather than in a container'
+        : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+            !mountable
+          ? `tree is not under a review temp dir, so commands ran directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
           : undefined;
   const executionBoundary = describeExecutionBoundary({
     backend: effectiveBackend,

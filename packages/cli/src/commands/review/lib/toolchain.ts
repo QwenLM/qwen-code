@@ -46,6 +46,14 @@ export interface ToolchainRunArgs {
    */
   installComplete?: () => boolean;
   /**
+   * When true (shared-kernel container/bwrap runs where only `kind: 'install'`
+   * gets network egress), acquire dependencies online with `--ignore-scripts`
+   * and then execute lifecycle scripts (`npm rebuild` / `pnpm rebuild -r`)
+   * offline under `kind: 'build'`, so PR and dependency install hooks never
+   * run with network access.
+   */
+  isolateInstallScriptsOffline?: boolean;
+  /**
    * `kind` decides the containment policy when the reviewed repository's
    * commands run sandboxed (#9556): only an install is given the network.
    * Optional, and it defaults to the RESTRICTIVE side, so an adapter that
