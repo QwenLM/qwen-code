@@ -534,24 +534,7 @@ class HostedPublicWorkspaceIT {
     @Test
     @Timeout(300)
     void aPoolWithoutMembersServesThroughPollsAndBoundsAnUnclaimedWaitOnMySql() throws Exception {
-        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
-        poolSuccessorPort = reservePort();
-        pullQuestion = true;
-        pullOutOfPool = true;
-        firstPlacement = true;
-        pullOnly = true;
-        boot();
-        register("workspace-0", "storage-0");
-        int replicaPort = pullReplica.getWebServer().getPort();
-        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(modelFailure.get()).isNull();
-            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
-            for (var instance : List.of(spring, pullReplica)) {
-                var connector = instance.getBean(HarnessConnector.class);
-                assertThat(connector.awaitsContract()).isFalse();
-                assertThat(connector.supportsEventIngest()).isTrue();
-            }
-        });
+        bootPullOnly();
 
         // A new Session is placed by B's claim, and its later Turn reaches B through its poll as well.
         String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
@@ -635,6 +618,86 @@ class HostedPublicWorkspaceIT {
         assertThat(pullPredecessorRelay.faults()).isEmpty();
         assertThat(pullSuccessorRelay.faults()).isEmpty();
         assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P5.2: with no pool member, a Session no Harness holds is closed, and another deleted: a poller claims each
+     * under its operation's claim without loading it, and the operation's own calls reach the claimer through its poll.
+     */
+    @Test
+    @Timeout(300)
+    void aPoolWithoutMembersClosesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
+        // The Harness advertises its lifecycle v2 profiles, which the close of an active Session requires.
+        shellLifecycleV2 = true;
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, String> sessions = new LinkedHashMap<>();
+        for (String kind : List.of("CLOSE", "DELETE")) {
+            String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                    "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                    "pull-only-" + kind + "-session", "actor", 202).path("id").asText();
+            String turn = request("POST", "/v1/agents/sessions/" + session + "/events",
+                    Map.of("type", "agent.session.input.message",
+                            "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_" + kind))),
+                    "pull-only-" + kind + "-turn", "actor", 202).path("turn_id").asText();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                    .untilAsserted(() -> {
+                        assertThat(modelFailure.get()).isNull();
+                        assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                    });
+            sessions.put(kind, session);
+        }
+        // B suspends each idle Session after its 60-second idle timeout and releases it, so no Harness holds either
+        // Session when its operation starts.
+        await().atMost(Duration.ofSeconds(120)).until(() -> sessions.values().stream()
+                .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
+
+        for (var entry : sessions.entrySet()) {
+            String kind = entry.getKey();
+            String session = entry.getValue();
+            String route = "/v1/agents/sessions/" + session;
+            long released = placements.get(tenant, session).epoch();
+            String operation = ("CLOSE".equals(kind)
+                    ? request("POST", route + "/close", null, "pull-only-" + kind, "actor", 202)
+                    : request("DELETE", route, null, "pull-only-" + kind, "actor", 202)).path("id").asText();
+            await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(request("GET", route + "/operations/" + operation, null, null, "actor", 200)
+                        .path("status").asText()).isEqualTo("completed");
+            });
+            assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                    String.class, tenant, session)).isEqualTo("CLOSE".equals(kind) ? "CLOSED" : "DELETED");
+            assertThat(placements.get(tenant, session).epoch()).isGreaterThan(released);
+        }
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** Boots both replicas with no pool member: B polls from outside the pool, and every pull flag is on. */
+    private void bootPullOnly() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        pullOnly = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            for (var instance : List.of(spring, pullReplica)) {
+                var connector = instance.getBean(HarnessConnector.class);
+                assertThat(connector.awaitsContract()).isFalse();
+                assertThat(connector.supportsEventIngest()).isTrue();
+            }
+        });
     }
 
     private List<String> terminalEvents(String session, String turn) {

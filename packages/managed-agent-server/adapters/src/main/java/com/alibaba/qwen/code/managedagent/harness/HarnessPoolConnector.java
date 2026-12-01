@@ -345,8 +345,9 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (mayAcquire && (placement == null || member == null || !member.reachable
                 || quiescingOwner || !"ACTIVE".equals(placement.state()))) {
             // Before any member is chosen, so demand is recorded even when no push member accepts.
-            // Pull-only mode has no member to fall back to, so every such Session waits for a claim.
-            if (operation == null && workPull() && (pullOnly || (placement == null ? placesNew()
+            // Pull-only mode has no member to fall back to, so every such Session waits for a claim, for a
+            // lifecycle operation too: a poller claims it under the operation's claim.
+            if (workPull() && (pullOnly || operation == null && (placement == null ? placesNew()
                     : pullHeld || !"ACTIVE".equals(placement.state())))) {
                 long demandAge = placements.recordDemand(tenant, session);
                 long waitStarted = System.nanoTime();
@@ -564,6 +565,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean awaitsContract() {
         return pullOnly && contract == null;
+    }
+
+    @Override
+    public boolean pullOnly() {
+        return pullOnly;
     }
 
     /**
@@ -1166,6 +1172,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public String closeSession(OperationRecord operation) {
+        if (pullOnly) {
+            // A close opens nothing, so it reaches only a live holder; without one no Harness answers.
+            Selected holder = select(operation.tenantId(), operation.sessionId(), false);
+            return holder == null ? null
+                    : call(holder, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
+        }
         return lifecycleCall(operation, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
     }
 

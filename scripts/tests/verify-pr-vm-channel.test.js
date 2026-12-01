@@ -3159,4 +3159,429 @@ try {
       expect(pyManifest.prContext.title).toBe('feat: add workload');
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'bundles shallow clones and truncates history at merge-base while recording guest .git/shallow so git log succeeds cleanly',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'vc-shallow-'));
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const originDir = join(root, 'origin');
+      const shallowDir = join(root, 'shallow-clone');
+      mkdirSync(originDir, { recursive: true });
+
+      const g = (cwd, args) => {
+        const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+        if (res.status !== 0) {
+          throw new Error(
+            `git ${args.join(' ')} failed (${res.status}): ${res.stderr}`,
+          );
+        }
+        return res.stdout.trim();
+      };
+      g(originDir, ['init', '-b', 'main']);
+      g(originDir, ['config', 'user.email', 'test@example.com']);
+      g(originDir, ['config', 'user.name', 'Test']);
+      writeFileSync(join(originDir, 'a.txt'), 'c0\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'c0']);
+      const c0 = g(originDir, ['rev-parse', 'HEAD']);
+      writeFileSync(join(originDir, 'a.txt'), 'c1\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'c1']);
+      writeFileSync(join(originDir, 'a.txt'), 'base\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+      const baseRefOid = g(originDir, ['rev-parse', 'HEAD']);
+      writeFileSync(join(originDir, 'a.txt'), 'head\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'head']);
+      const headRefOid = g(originDir, ['rev-parse', 'HEAD']);
+
+      // Shallow clone depth=2 drops c0 and c1
+      const cloneRes = spawnSync(
+        'git',
+        ['clone', '--depth=2', `file://${originDir}`, shallowDir],
+        { encoding: 'utf8' },
+      );
+      expect(cloneRes.status, cloneRes.stderr).toBe(0);
+      expect(existsSync(join(shallowDir, '.git', 'shallow'))).toBe(true);
+
+      // 1. Shallow clone bundles cleanly
+      const shallowBundlePath = join(root, 'shallow.bundle');
+      const sb = createRoundInputBundle({
+        repoDir: shallowDir,
+        baseRefOid,
+        headRefOid,
+        outPath: shallowBundlePath,
+      });
+      expect(sb.bundleBytes).toBeGreaterThan(0);
+
+      // 2. Full clone also truncates at mergeBase (baseRefOid), excluding pre-merge-base c0
+      const fullBundlePath = join(root, 'full-truncated.bundle');
+      const fb = createRoundInputBundle({
+        repoDir: originDir,
+        baseRefOid,
+        headRefOid,
+        outPath: fullBundlePath,
+      });
+      expect(fb.bundleBytes).toBeGreaterThan(0);
+
+      // 3. Node materializeTwoOidWorktrees writes .git/shallow so git log & diff succeed cleanly
+      const baseOut = join(root, 'mat-base');
+      const headOut = join(root, 'mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: shallowBundlePath,
+        baseRefOid,
+        headRefOid,
+        baseDir: baseOut,
+        headDir: headOut,
+      });
+      expect(existsSync(join(headOut, '.git', 'shallow'))).toBe(true);
+      expect(readFileSync(join(headOut, '.git', 'shallow'), 'utf8')).toContain(
+        baseRefOid,
+      );
+      expect(g(headOut, ['log', '--oneline', '-n', '5'])).toContain('head');
+      expect(g(headOut, ['diff', '--name-only', baseRefOid, headRefOid])).toBe(
+        'a.txt',
+      );
+      // Pre-merge-base commit c0 is excluded from the truncated full bundle too
+      const fullBaseOut = join(root, 'full-mat-base');
+      const fullHeadOut = join(root, 'full-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: fullBundlePath,
+        baseRefOid,
+        headRefOid,
+        baseDir: fullBaseOut,
+        headDir: fullHeadOut,
+      });
+      expect(() => g(fullHeadOut, ['cat-file', '-t', c0])).toThrow();
+      expect(g(fullHeadOut, ['log', '--oneline', '-n', '5'])).toContain('head');
+
+      // 4. Python verify-pr-vm-guest-runner.py materialize_bundle also writes .git/shallow
+      const pyRepoDir = join(root, 'py-mat-repo');
+      const guestRunnerPy = fileURLToPath(
+        new URL('../verify-pr-vm-guest-runner.py', import.meta.url),
+      );
+      const pyRes = spawnSync(
+        'python3',
+        [
+          '-c',
+          [
+            'import importlib.util, sys',
+            'spec = importlib.util.spec_from_file_location("gr", sys.argv[1])',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'mod.materialize_bundle(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])',
+          ].join('\n'),
+          guestRunnerPy,
+          shallowBundlePath,
+          pyRepoDir,
+          baseRefOid,
+          headRefOid,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(pyRes.status, pyRes.stderr).toBe(0);
+      expect(existsSync(join(pyRepoDir, '.git', 'shallow'))).toBe(true);
+      expect(
+        readFileSync(join(pyRepoDir, '.git', 'shallow'), 'utf8'),
+      ).toContain(baseRefOid);
+      expect(g(pyRepoDir, ['log', '--oneline', '-n', '5'])).toContain('head');
+      expect(
+        g(pyRepoDir, ['diff', '--name-only', baseRefOid, headRefOid]),
+      ).toBe('a.txt');
+
+      // 5. R1-4: Guest PID-1 init links /dev/fd and /dev/std{in,out,err} strictly AFTER mounting devtmpfs and proc
+      const guestInitSh = readFileSync(
+        fileURLToPath(
+          new URL('../verify-pr-vm-guest-init.sh', import.meta.url),
+        ),
+        'utf8',
+      );
+      const devMountAnchor = 'mount -t devtmpfs devtmpfs /dev';
+      const procMountAnchor = 'mount -t proc proc /proc';
+      const devMountIdx = guestInitSh.indexOf(devMountAnchor);
+      const procMountIdx = guestInitSh.indexOf(procMountAnchor);
+      expect(devMountIdx).toBeGreaterThanOrEqual(0);
+      expect(procMountIdx).toBeGreaterThanOrEqual(0);
+      expect(guestInitSh.indexOf(devMountAnchor, devMountIdx + 1)).toBe(-1);
+      for (const linkCmd of [
+        'ln -snf /proc/self/fd /dev/fd',
+        'ln -snf /proc/self/fd/0 /dev/stdin',
+        'ln -snf /proc/self/fd/1 /dev/stdout',
+        'ln -snf /proc/self/fd/2 /dev/stderr',
+      ]) {
+        const idx = guestInitSh.indexOf(linkCmd);
+        expect(idx).toBeGreaterThan(devMountIdx);
+        expect(idx).toBeGreaterThan(procMountIdx);
+      }
+
+      // 6. R1-5: Two-SHA --depth=1 host checkout (where git merge-base fails) bundles via host .git/shallow,
+      // and symlinked .git/shallow fails closed
+      const d1Dir = join(root, 'depth1-two-sha');
+      mkdirSync(d1Dir, { recursive: true });
+      g(d1Dir, ['init', '-b', 'main']);
+      g(d1Dir, ['remote', 'add', 'origin', `file://${originDir}`]);
+      g(d1Dir, ['fetch', '--depth=1', 'origin', baseRefOid]);
+      g(d1Dir, ['fetch', '--depth=1', 'origin', headRefOid]);
+      expect(
+        spawnSync('git', ['merge-base', baseRefOid, headRefOid], {
+          cwd: d1Dir,
+          encoding: 'utf8',
+        }).status,
+      ).not.toBe(0);
+      const d1BundlePath = join(root, 'depth1.bundle');
+      const d1b = createRoundInputBundle({
+        repoDir: d1Dir,
+        baseRefOid,
+        headRefOid,
+        outPath: d1BundlePath,
+      });
+      expect(d1b.bundleBytes).toBeGreaterThan(0);
+      const d1BaseOut = join(root, 'd1-mat-base');
+      const d1HeadOut = join(root, 'd1-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: d1BundlePath,
+        baseRefOid,
+        headRefOid,
+        baseDir: d1BaseOut,
+        headDir: d1HeadOut,
+      });
+      expect(() => g(d1HeadOut, ['cat-file', '-t', c0])).toThrow();
+      expect(
+        g(d1HeadOut, ['diff', '--name-only', baseRefOid, headRefOid]),
+      ).toBe('a.txt');
+
+      // Symlinked .git/shallow must fail closed
+      const symShallowTarget = join(root, 'outside-shallow');
+      writeFileSync(symShallowTarget, `${baseRefOid}\n`);
+      unlinkSync(join(d1Dir, '.git', 'shallow'));
+      symlinkSync(symShallowTarget, join(d1Dir, '.git', 'shallow'));
+      expect(() =>
+        createRoundInputBundle({
+          repoDir: d1Dir,
+          baseRefOid,
+          headRefOid,
+          outPath: join(root, 'sym-shallow.bundle'),
+        }),
+      ).toThrow(/refusing non-regular, symlinked, or oversized shallow file/);
+
+      // 7. R1-1 (Critical): "Update branch" merge shape (head = merge(feature, base), base = main tip)
+      // must preserve exact host git log --oneline <base>..<head> in BOTH Node and Python materializers
+      const updDir = join(root, 'update-branch-repo');
+      mkdirSync(updDir, { recursive: true });
+      g(updDir, ['init', '-b', 'main']);
+      g(updDir, ['config', 'user.email', 'test@example.com']);
+      g(updDir, ['config', 'user.name', 'Test']);
+      const commitFile = (dir, file, content, msg) => {
+        writeFileSync(join(dir, file), content);
+        g(dir, ['add', '.']);
+        g(dir, ['-c', 'commit.gpgsign=false', 'commit', '-m', msg]);
+        return g(dir, ['rev-parse', 'HEAD']);
+      };
+      const uC0 = commitFile(updDir, 'm.txt', 'c0\n', 'c0');
+      commitFile(updDir, 'm.txt', 'c1\n', 'c1');
+      commitFile(updDir, 'm.txt', 'c2\n', 'c2');
+      const uC3 = commitFile(updDir, 'm.txt', 'c3\n', 'c3');
+      g(updDir, ['checkout', '-b', 'feat']);
+      commitFile(updDir, 'f.txt', 'f1\n', 'f1');
+      commitFile(updDir, 'f.txt', 'f2\n', 'f2');
+      g(updDir, ['checkout', 'main']);
+      commitFile(updDir, 'm.txt', 'c4\n', 'c4');
+      const uC5 = commitFile(updDir, 'm.txt', 'c5\n', 'c5');
+      g(updDir, ['checkout', 'feat']);
+      g(updDir, [
+        '-c',
+        'commit.gpgsign=false',
+        'merge',
+        '--no-edit',
+        '-m',
+        'merge main',
+        'main',
+      ]);
+      const uHead = g(updDir, ['rev-parse', 'HEAD']);
+      const hostUpdateLog = g(updDir, ['log', '--oneline', `${uC5}..${uHead}`]);
+      expect(hostUpdateLog.split('\n')).toHaveLength(3);
+
+      const updBundle = join(root, 'update-branch.bundle');
+      createRoundInputBundle({
+        repoDir: updDir,
+        baseRefOid: uC5,
+        headRefOid: uHead,
+        outPath: updBundle,
+      });
+      const updBaseOut = join(root, 'upd-mat-base');
+      const updHeadOut = join(root, 'upd-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: updBundle,
+        baseRefOid: uC5,
+        headRefOid: uHead,
+        baseDir: updBaseOut,
+        headDir: updHeadOut,
+      });
+      expect(g(updHeadOut, ['log', '--oneline', `${uC5}..${uHead}`])).toBe(
+        hostUpdateLog,
+      );
+      expect(g(updHeadOut, ['rev-list', '--count', `${uC5}..${uHead}`])).toBe(
+        '3',
+      );
+      expect(() => g(updHeadOut, ['cat-file', '-t', uC0])).toThrow();
+      expect(
+        readFileSync(join(updHeadOut, '.git', 'shallow'), 'utf8'),
+      ).toContain(uC3);
+
+      // Verify Python materialize_bundle matches exact host log too
+      const pyUpdDir = join(root, 'py-upd-repo');
+      const pyUpdRes = spawnSync(
+        'python3',
+        [
+          '-c',
+          [
+            'import importlib.util, sys',
+            'spec = importlib.util.spec_from_file_location("gr", sys.argv[1])',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'mod.materialize_bundle(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])',
+          ].join('\n'),
+          guestRunnerPy,
+          updBundle,
+          pyUpdDir,
+          uC5,
+          uHead,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(pyUpdRes.status, pyUpdRes.stderr).toBe(0);
+      expect(g(pyUpdDir, ['log', '--oneline', `${uC5}..${uHead}`])).toBe(
+        hostUpdateLog,
+      );
+
+      // R1-1 second entrance: base tip is itself a merge commit whose other parent shares history with head
+      const mbTipDir = join(root, 'merge-base-tip-repo');
+      mkdirSync(mbTipDir, { recursive: true });
+      g(mbTipDir, ['init', '-b', 'main']);
+      g(mbTipDir, ['config', 'user.email', 'test@example.com']);
+      g(mbTipDir, ['config', 'user.name', 'Test']);
+      commitFile(mbTipDir, 'm.txt', 'c0\n', 'c0');
+      const mbC1 = commitFile(mbTipDir, 'm.txt', 'c1\n', 'c1');
+      g(mbTipDir, ['checkout', '-b', 'side']);
+      const mbS1 = commitFile(mbTipDir, 's.txt', 's1\n', 's1');
+      g(mbTipDir, ['checkout', 'main']);
+      commitFile(mbTipDir, 'm.txt', 'main-q\n', 'main-q');
+      g(mbTipDir, [
+        '-c',
+        'commit.gpgsign=false',
+        'merge',
+        '--no-edit',
+        '-m',
+        'merge side into main',
+        mbS1,
+      ]);
+      const mbBase = g(mbTipDir, ['rev-parse', 'HEAD']);
+      g(mbTipDir, ['checkout', '-b', 'pr', mbS1]);
+      commitFile(mbTipDir, 'p.txt', 'p1\n', 'p1');
+      g(mbTipDir, [
+        '-c',
+        'commit.gpgsign=false',
+        'merge',
+        '--no-edit',
+        '-m',
+        'merge c1 into pr',
+        mbC1,
+      ]);
+      const mbHead = commitFile(mbTipDir, 'p.txt', 'p2\n', 'p2');
+      const hostMbForward = g(mbTipDir, [
+        'log',
+        '--oneline',
+        `${mbBase}..${mbHead}`,
+      ]);
+      const hostMbReverse = g(mbTipDir, [
+        'log',
+        '--oneline',
+        `${mbHead}..${mbBase}`,
+      ]);
+      const mbTipBundle = join(root, 'merge-base-tip.bundle');
+      createRoundInputBundle({
+        repoDir: mbTipDir,
+        baseRefOid: mbBase,
+        headRefOid: mbHead,
+        outPath: mbTipBundle,
+      });
+      const mbTipBaseOut = join(root, 'mbt-mat-base');
+      const mbTipHeadOut = join(root, 'mbt-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: mbTipBundle,
+        baseRefOid: mbBase,
+        headRefOid: mbHead,
+        baseDir: mbTipBaseOut,
+        headDir: mbTipHeadOut,
+      });
+      expect(
+        g(mbTipHeadOut, ['log', '--oneline', `${mbBase}..${mbHead}`]),
+      ).toBe(hostMbForward);
+      expect(
+        g(mbTipHeadOut, ['log', '--oneline', `${mbHead}..${mbBase}`]),
+      ).toBe(hostMbReverse);
+
+      // 8. R1-6: Criss-cross merge history truncates at ALL merge bases (excluding pre-merge-base root)
+      const ccDir = join(root, 'crisscross-repo');
+      mkdirSync(ccDir, { recursive: true });
+      g(ccDir, ['init', '-b', 'a']);
+      g(ccDir, ['config', 'user.email', 'test@example.com']);
+      g(ccDir, ['config', 'user.name', 'Test']);
+      const ccRoot = commitFile(ccDir, 'r.txt', 'root\n', 'root');
+      const a1 = commitFile(ccDir, 'a.txt', 'a1\n', 'a1');
+      g(ccDir, ['checkout', '-b', 'b', ccRoot]);
+      const b1 = commitFile(ccDir, 'b.txt', 'b1\n', 'b1');
+      g(ccDir, ['checkout', 'a']);
+      g(ccDir, [
+        '-c',
+        'commit.gpgsign=false',
+        'merge',
+        '--no-edit',
+        '-m',
+        'MA',
+        b1,
+      ]);
+      const ma = g(ccDir, ['rev-parse', 'HEAD']);
+      g(ccDir, ['checkout', 'b']);
+      g(ccDir, [
+        '-c',
+        'commit.gpgsign=false',
+        'merge',
+        '--no-edit',
+        '-m',
+        'MB',
+        a1,
+      ]);
+      const mb = g(ccDir, ['rev-parse', 'HEAD']);
+      const hostCcRange = g(ccDir, ['rev-list', `${ma}..${mb}`]);
+
+      const ccBundle = join(root, 'crisscross.bundle');
+      createRoundInputBundle({
+        repoDir: ccDir,
+        baseRefOid: ma,
+        headRefOid: mb,
+        outPath: ccBundle,
+      });
+      const ccBaseOut = join(root, 'cc-mat-base');
+      const ccHeadOut = join(root, 'cc-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: ccBundle,
+        baseRefOid: ma,
+        headRefOid: mb,
+        baseDir: ccBaseOut,
+        headDir: ccHeadOut,
+      });
+      expect(() => g(ccHeadOut, ['cat-file', '-t', ccRoot])).toThrow();
+      const ccShallow = readFileSync(
+        join(ccHeadOut, '.git', 'shallow'),
+        'utf8',
+      );
+      expect(ccShallow).toContain(a1);
+      expect(ccShallow).toContain(b1);
+      expect(g(ccHeadOut, ['rev-list', `${ma}..${mb}`])).toBe(hostCcRange);
+    },
+    30_000,
+  );
 });
