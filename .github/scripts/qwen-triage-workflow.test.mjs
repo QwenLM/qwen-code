@@ -3363,44 +3363,58 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     const budgetEntries = new Map();
     let pendingLabel = null;
     for (const line of budgetBlockMatch[1].split('\n')) {
-      if (/^ {4}# {4,}\S/.test(line)) {
+      const parsed = line.match(/^ {4}#( +)(\S.*)$/);
+      assert.ok(parsed, `unexpected line inside verify budget table: ${line}`);
+      const indent = parsed[1].length;
+      const content = parsed[2];
+      // Classify any two-column `label  <figure>` row first regardless of
+      // indent so a row added at 4+ spaces is never silently skipped as prose.
+      const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
+      if (splitMatch) {
+        const label = pendingLabel
+          ? `${pendingLabel} ${splitMatch[1]}`
+          : splitMatch[1];
+        pendingLabel = null;
+        assert.ok(
+          !budgetEntries.has(label),
+          `duplicate verify budget row: ${label}`,
+        );
+        const figureMatch = splitMatch[2].match(
+          /^(?:≤\s*)?~?(\d+(?:\.\d+)?)m\b/,
+        );
+        assert.ok(
+          figureMatch,
+          `missing declared minute figure at start of budget column for row: ${label}`,
+        );
+        budgetEntries.set(label, Number(figureMatch[1]));
+        continue;
+      }
+      // Wrapped right-column prose sits at the exact value column (32 spaces
+      // after `#`) and never carries a two-column split or leading `~Nm`.
+      if (indent === 32) {
         assert.equal(
           pendingLabel,
           null,
           `budget row label "${pendingLabel}" is missing its figure before continuation line: ${line}`,
         );
-        continue;
-      }
-      const leftMatch = line.match(/^ {4}# {3}(\S.*)$/);
-      assert.ok(
-        leftMatch,
-        `unexpected line inside verify budget table: ${line}`,
-      );
-      const content = leftMatch[1];
-      const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
-      if (!splitMatch) {
         assert.doesNotMatch(
           content,
-          /(?:^|\s)(?:≤\s*)?~?\d+(?:\.\d+)?m\b/,
-          `budget row must align its minute column with at least two spaces: ${line}`,
+          /^(?:≤\s*~?|~)\s*\d+(?:\.\d+)?m\b/,
+          `budget figure must be declared as a labelled row, not a bare continuation: ${line}`,
         );
-        pendingLabel = pendingLabel ? `${pendingLabel} ${content}` : content;
         continue;
       }
-      const label = pendingLabel
-        ? `${pendingLabel} ${splitMatch[1]}`
-        : splitMatch[1];
-      pendingLabel = null;
-      assert.ok(
-        !budgetEntries.has(label),
-        `duplicate verify budget row: ${label}`,
+      assert.equal(
+        indent,
+        3,
+        `budget row at unexpected indent (${indent} spaces) must declare \`label  <Nm>\`: ${line}`,
       );
-      const figureMatch = splitMatch[2].match(/^(?:≤\s*)?~?(\d+(?:\.\d+)?)m\b/);
-      assert.ok(
-        figureMatch,
-        `missing declared minute figure at start of budget column for row: ${label}`,
+      assert.doesNotMatch(
+        content,
+        /(?:^|\s)(?:≤\s*)?~?\d+(?:\.\d+)?m\b/,
+        `budget row must align its minute column with at least two spaces: ${line}`,
       );
-      budgetEntries.set(label, Number(figureMatch[1]));
+      pendingLabel = pendingLabel ? `${pendingLabel} ${content}` : content;
     }
     assert.equal(
       pendingLabel,
@@ -3454,6 +3468,56 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       if (label === 'agent budget' || label === 'install + build') continue;
       FIXED_OVERHEAD_M += minutes;
     }
+    // Every step in `verify` that declares a step-level `timeout-minutes` must
+    // map to a budget table row whose accounted minutes cover its cap, so
+    // adding a new bounded step without updating the budget fails closed.
+    const boundedStepRows = new Map([
+      [
+        'Install PR resolver tools',
+        'resolver/tools, checkout, pin, upload, cleanup',
+      ],
+      ['Install and build PR app', 'install + build'],
+    ]);
+    const stepCapTotalsByRow = new Map();
+    let totalStepCaps = 0;
+    for (const step of verifyJob.steps) {
+      if (step['timeout-minutes'] === undefined) continue;
+      const stepLabel = step.name ?? step.id ?? '<unnamed>';
+      assert.ok(
+        typeof step['timeout-minutes'] === 'number' &&
+          Number.isFinite(step['timeout-minutes']) &&
+          step['timeout-minutes'] > 0,
+        `bounded verify step "${stepLabel}" must declare a positive numeric timeout-minutes`,
+      );
+      const rowName = boundedStepRows.get(step.name);
+      assert.ok(
+        rowName,
+        `bounded verify step "${stepLabel}" (timeout-minutes: ${step['timeout-minutes']}) has no matching row in the verify budget table`,
+      );
+      assert.ok(
+        budgetEntries.has(rowName),
+        `budget table is missing the row "${rowName}" for bounded step "${stepLabel}"`,
+      );
+      stepCapTotalsByRow.set(
+        rowName,
+        (stepCapTotalsByRow.get(rowName) ?? 0) + step['timeout-minutes'],
+      );
+      totalStepCaps += step['timeout-minutes'];
+    }
+    for (const [rowName, stepCapSum] of stepCapTotalsByRow) {
+      const accountedMinutes =
+        rowName === 'install + build'
+          ? installMinutes
+          : budgetEntries.get(rowName);
+      assert.ok(
+        accountedMinutes >= stepCapSum,
+        `budget row "${rowName}" (${accountedMinutes}m) must cover summed step caps (${stepCapSum}m)`,
+      );
+    }
+    assert.ok(
+      FIXED_OVERHEAD_M >= totalStepCaps,
+      `derived fixed overhead (${FIXED_OVERHEAD_M}m) must cover summed step caps (${totalStepCaps}m)`,
+    );
     const worstCase = budgetBlockMatch[2].match(
       /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/,
     );
