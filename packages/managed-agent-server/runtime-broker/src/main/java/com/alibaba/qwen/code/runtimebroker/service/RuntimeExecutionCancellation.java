@@ -137,7 +137,7 @@ final class RuntimeExecutionCancellation {
                             }
                             publicationV3 = isPublicationV3(requested.getReference());
                             drainProofLane = publicationV3
-                                    && WorkspaceExecutionProfile.isExternalShellRequest(
+                                    && WorkspaceExecutionProfile.usesExternalBrokerPull(
                                             context.binding().getRequest());
                             // An UNKNOWN record may still have an invocation
                             // running in this process, or be one its original

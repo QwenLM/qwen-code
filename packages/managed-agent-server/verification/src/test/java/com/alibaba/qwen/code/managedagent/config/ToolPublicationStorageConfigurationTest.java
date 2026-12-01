@@ -115,6 +115,15 @@ class ToolPublicationStorageConfigurationTest {
     }
 
     @Test
+    void externalWorkspaceProvisionerAllowsBlankServiceBaseUrl() {
+        runner.withUserConfiguration(CustomStorageConfiguration.class)
+                .withPropertyValues(PREFIX + "enabled=true", PREFIX + "service-base-url=",
+                        "qwen.managed-agent.runtime-broker.provisioner=external-workspace")
+                .run(context -> assertThat(context).hasNotFailed()
+                        .hasSingleBean(ToolPublicationDataStore.class));
+    }
+
+    @Test
     void theDefaultAdapterStillRequiresOssConfiguration() {
         runner.withPropertyValues(STORAGE_ENABLED + "=true", PREFIX + "enabled=true")
                 .run(context -> assertThat(context).hasFailed()

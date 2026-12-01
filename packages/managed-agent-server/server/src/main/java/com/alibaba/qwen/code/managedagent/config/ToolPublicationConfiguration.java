@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -33,7 +34,10 @@ public class ToolPublicationConfiguration {
             ToolExecutionRepository executions, RuntimeBindingRepository bindings,
             ManagedAgentProperties properties) {
         var settings = properties.getToolPublication();
-        required(settings.getServiceBaseUrl(), "publication service URL");
+        if (!RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
+                properties.getRuntimeBroker().getProvisioner())) {
+            required(settings.getServiceBaseUrl(), "publication service URL");
+        }
         var capacity = new ToolPublicationStore.Capacity(
                 required(settings.getExecutionBytes(), "execution byte capacity"),
                 required(settings.getSessionBytes(), "Session byte capacity"),

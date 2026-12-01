@@ -270,9 +270,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Void> installPublication(RuntimeLease lease,
             RuntimeSession session, RuntimePublicationGrant grant) {
         Context context = requireOwnedContext(lease, session);
-        // Legacy external publication is Broker-owned. The full execution
-        // lane uses the ordinary Session-scoped worker publication grant.
-        if (external(context) && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
+        // External placements move foreground Shell captures through the
+        // Broker-owned pull lane and never install control-plane credentials on
+        // the worker.
+        if (external(context)) {
             throw WorkspaceExecutionStore.unavailable();
         }
         assertHeld(context);
@@ -454,7 +455,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             throw WorkspaceExecutionStore.unavailable();
         }
         Context context = context(lease, session, false);
-        if (WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())) {
+        if (WorkspaceExecutionProfile.usesExternalBrokerPull(context.runtime().getRequest())) {
             // The external worker holds no control-plane credential: this lane's
             // publication lives in the control plane and the Broker is its
             // producer. The ownership proof still runs; only the local-capture

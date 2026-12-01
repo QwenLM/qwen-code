@@ -75,6 +75,20 @@ class ExternalShellDispatchLaneTest {
 
     @Test
     @Timeout(15)
+    void sharedExternalExtensionShellMovesItsCaptureAndSettlesThePublishedEnvelope() {
+        var fixture = Fixture.forSharedExtensionWorkspace();
+        fixture.dispatch();
+
+        assertEquals(List.of("begin", "execute", "drain", "published"), fixture.events);
+        assertNotNull(fixture.settled.get());
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        assertEquals("control-plane-manifest",
+                capture(fixture.settled.get()).get("manifest"));
+        assertNull(fixture.unknown.get(), "A drained extension Shell call must not be marked unknown");
+    }
+
+    @Test
+    @Timeout(15)
     void shellOutlivingItsExecuteTimeoutArrivesThroughTheResultPoll() {
         var fixture = new Fixture();
         // The execute call answers before the process ends, exactly as a
@@ -264,15 +278,24 @@ class ExternalShellDispatchLaneTest {
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
+            this(new RuntimeScope("tenant", "storage", "1", "/workspace",
+                    WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session"), "harness");
+        }
+
+        private static Fixture forSharedExtensionWorkspace() {
+            return new Fixture(new RuntimeScope("tenant", "storage", "1", "/workspace",
+                    com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
+                    "workspace"), null);
+        }
+
+        private Fixture(RuntimeScope scope, String isolationKey) {
             var registry = mock(RuntimeBindingRegistry.class);
             var bindings = mock(RuntimeBindingRepository.class);
             var sessions = mock(RuntimeSessionRepository.class);
             // The external placement names its registered storage as the
             // workspace id; a mismatch there is not this lane at all.
-            var scope = new RuntimeScope("tenant", "storage", "1", "/workspace",
-                    WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
             when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(
-                    scope, "harness", "external-workspace", "storage"));
+                    scope, isolationKey, "external-workspace", "storage"));
             when(context.binding()).thenReturn(binding);
             when(context.session()).thenReturn(session);
             when(context.lease()).thenReturn(lease);
@@ -295,6 +318,8 @@ class ExternalShellDispatchLaneTest {
             when(prepared.getState()).thenReturn(ToolExecutionRecord.State.DISPATCHING);
             when(executing.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
             when(executions.claimDispatch("execution", "broker", LEASE)).thenReturn(prepared);
+            when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), eq(LEASE), any()))
+                    .thenReturn(prepared);
             when(bindings.authorizeDispatch(sessions, executions, prepared, "broker", 7L))
                     .thenReturn(executing);
             when(executions.findByExecutionCallId("execution")).thenReturn(executing);

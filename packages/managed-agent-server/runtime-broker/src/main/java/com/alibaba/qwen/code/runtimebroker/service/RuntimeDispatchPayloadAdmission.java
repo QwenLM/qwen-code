@@ -77,7 +77,7 @@ final class RuntimeDispatchPayloadAdmission {
         // instead of hashing and parsing the same bytes a second time.
         VerifiedDispatchPayload verifiedPayload =
                 VerifiedDispatchPayload.of(digest, toolName);
-        boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(
+        boolean externalShell = WorkspaceExecutionProfile.usesExternalBrokerPull(
                 context.binding().getRequest());
         if (externalShell && v3) {
             // The external foreground-Shell lane admits exactly one Tool v3

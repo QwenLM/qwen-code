@@ -1086,7 +1086,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 return CompletableFuture.completedFuture(record);
                             }
                             bindingRegistry.requireUsableLease(context);
-                            var externalShell = WorkspaceExecutionProfile.isExternalShellRequest(
+                            var externalShell = WorkspaceExecutionProfile.usesExternalBrokerPull(
                                     context.binding().getRequest())
                                             ? publicationVerifier.externalShell() : null;
                             // The external worker holds no control-plane credential:
@@ -1388,7 +1388,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             throw conflict("runtime_execution_conflict", "Session receipt conflicts with publication");
                         }
                         bindingRegistry.requireUsableLease(context);
-                        if (WorkspaceExecutionProfile.isExternalShellRequest(
+                        if (WorkspaceExecutionProfile.usesExternalBrokerPull(
                                 context.binding().getRequest())) {
                             // The worker holds no control-plane credential and
                             // never saw this publication: its settled envelope

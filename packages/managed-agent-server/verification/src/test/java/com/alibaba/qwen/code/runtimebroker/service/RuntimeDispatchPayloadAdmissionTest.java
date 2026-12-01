@@ -121,6 +121,46 @@ class RuntimeDispatchPayloadAdmissionTest {
         verify(executions).settlePrepared(eq(record), any(), any(Instant.class));
     }
 
+    @Test
+    void externalExtensionPlacementAdmitsForegroundShellAndRefusesBackgroundAndMonitorOnV3() {
+        var context = extensionContext();
+        String foreground = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"echo ok\",\"is_background\":false}}";
+        var admitted = admission.admit(context, record(foreground), true, foreground);
+        assertEquals("run_shell_command", admitted.payload().get("toolName"));
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        for (String rejected : new String[] {
+                "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 60\",\"is_background\":true}}",
+                "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\"}}"
+        }) {
+            var record = record(rejected);
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> admission.admit(context, record, true, rejected));
+            assertEquals("runtime_payload_invalid", refusal.getCode());
+            verify(executions).settlePrepared(eq(record), any(), any(Instant.class));
+        }
+
+        when(verifier.externalShell()).thenReturn(null);
+        var noProducerRecord = record(foreground);
+        RuntimeBrokerException noProducer = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context, noProducerRecord, true, foreground));
+        assertEquals("runtime_payload_invalid", noProducer.getCode());
+    }
+
+    private SessionContext extensionContext() {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
+                "workspace");
+        var request = new RuntimeProvisionRequest(scope, null, "external-workspace", "workspace");
+        var binding = mock(RuntimeBindingRecord.class);
+        when(binding.getRequest()).thenReturn(request);
+        var context = mock(SessionContext.class);
+        when(context.binding()).thenReturn(binding);
+        when(verifier.externalShell()).thenReturn(
+                mock(com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication.class));
+        return context;
+    }
+
     private SessionContext context() {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");

@@ -132,4 +132,14 @@ public final class WorkspaceExecutionProfile {
                 && isExternalShell(request.getScope().getCapabilityDigest())
                 && "session".equals(request.getScope().getIsolationClass());
     }
+
+    /**
+     * Whether an external placement moves foreground Tool v3 Shell captures
+     * through the Broker-owned pull lane ({@code ExternalShellPublication})
+     * instead of installing control-plane publication credentials on the worker.
+     */
+    public static boolean usesExternalBrokerPull(RuntimeProvisionRequest request) {
+        return isExternalShellRequest(request)
+                || isExternalWorkspaceExecutionRequest(request);
+    }
 }

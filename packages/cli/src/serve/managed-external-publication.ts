@@ -139,6 +139,10 @@ export class ManagedExternalPublication
     return result;
   }
 
+  hasExecution(executionCallId: string): boolean {
+    return this.executions.has(executionCallId);
+  }
+
   private live(channel: Channel): void {
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
@@ -439,8 +443,8 @@ export class ManagedExternalPublication
     return this.serialize(async () => {
       const pending: string[] = [];
       for (const [id, channel] of this.channels) {
-        this.live(channel);
         if (!channel.final) {
+          this.live(channel);
           pending.push(id);
           continue;
         }
@@ -451,8 +455,10 @@ export class ManagedExternalPublication
               channel.acknowledged[stream.streamId as Stream] !==
               Math.ceil(stream.byteLength / READ_BYTES),
           )
-        )
+        ) {
+          this.live(channel);
           pending.push(id);
+        }
       }
       if (pending.length)
         return { state: 'undrained' as const, channels: pending };
@@ -482,7 +488,6 @@ export class ManagedExternalPublication
       } catch {
         return { state: 'unknown' as const };
       }
-      for (const channel of this.channels.values()) this.live(channel);
       return {
         state: 'drained' as const,
         proof: this.drainProof,
