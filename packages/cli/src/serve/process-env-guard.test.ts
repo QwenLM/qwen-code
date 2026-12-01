@@ -63,9 +63,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup checks read the process-scoped work URL and pool instance identity once per launch.',
+        'The Hosted work-poll startup checks read the process-scoped work URL, pool instance identity, and resident Session limit once per launch.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'computed:HOSTED_HARNESS_MAX_SESSIONS_ENV': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
       },
     },

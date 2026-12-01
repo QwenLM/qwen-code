@@ -106,6 +106,36 @@ class ManagedAgentMySqlIT {
                 new ObjectMapper(), streamKind);
     }
 
+    @Test
+    void concurrentUnboundCreatesReplayForTheirOwnerOnMySql() throws Exception {
+        var source = dataSource();
+        Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
+        var jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(source);
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
+                ignored -> {}, registry, new ManagedAgentProperties(),
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+        String tenant = UUID.randomUUID().toString();
+        Supplier<Admission> create = () -> transactions.execute(status -> store.insertSessionCommand(
+                tenant, "Actor", "CREATE_SESSION", "same-key", "digest",
+                "qwen-code", null, "Owned", List.of(), null));
+        var first = CompletableFuture.supplyAsync(create);
+        var second = CompletableFuture.supplyAsync(create);
+        var one = first.get(10, TimeUnit.SECONDS);
+        var two = second.get(10, TimeUnit.SECONDS);
+        assertThat(one.sessionId()).isEqualTo(two.sessionId());
+        assertThat(one.replayed()).isNotEqualTo(two.replayed());
+        assertThat(store.listSessions(tenant, "Actor", null, null, 10).sessions())
+                .extracting(session -> session.sessionId()).containsExactly(one.sessionId());
+        assertThat(store.listSessions(tenant, "actor", null, null, 10).sessions()).isEmpty();
+        assertThatThrownBy(() -> transactions.execute(status -> store.insertSessionCommand(
+                tenant, "actor", "CREATE_SESSION", "same-key", "changed-digest",
+                "qwen-code", null, "Changed", List.of(), null)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"default", "auto-edit", "yolo"})
     @Order(0)

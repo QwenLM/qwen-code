@@ -703,7 +703,8 @@ jobs:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
     steps:
-      - name: 'Restore workspace ownership'
+      - &sdk_java_restore_workspace
+        name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
@@ -726,7 +727,8 @@ jobs:
       # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
       # review/autofix jobs on the shared ECS pool fails actions/checkout's
       # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
-      - name: 'Clean stale .qwen before checkout'
+      - &sdk_java_clean_stale_qwen
+        name: 'Clean stale .qwen before checkout'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
@@ -855,7 +857,8 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - name: 'Set up Maven (self-hosted)'
+      - &sdk_java_setup_pool_maven
+        name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
@@ -1042,7 +1045,10 @@ jobs:
               # database; until then no *MySqlIT here reads them.
               # SessionOssStorageMySqlIT is a non-Hosted *MySqlIT, so the split
               # roster expects it in this lane.
+              # The Linux Java 21 matrix already runs the Broker Surefire suite.
+              # Keep the two classes that need the built Node producers here.
               mvn --batch-mode --no-transfer-progress -Pmysql-integration \
+                -Dqwen.ci.deduplicate-broker-tests=true \
                 -Dmysql.integration.forks=2 \
                 -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
                 -Dmysql.url.1="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
@@ -1238,7 +1244,7 @@ jobs:
   hosted-harness-mysql:
     name: 'Hosted process fault gates / MySQL 8.4 / Java 21'
     if: "${{ inputs.tier != 'fast' }}"
-    runs-on: 'ubuntu-latest'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The step ceilings today (216 + 20 + 50 + 20 = 306 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
     # FG10b–f workflow relay letters to 4484 s, the FG12a MCP reply-loss
@@ -1334,28 +1340,45 @@ jobs:
     # 10-14 to 10-30: 306 + 33. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
-    # allowance sits above the ~13-minute floor so that a slow setup (the
-    # CLI install makes up to three attempts) still leaves the O4 gates
-    # time to run. The failover arms run in hosted-failover-e2e.
+    # allowance leaves time for slow setup and CLI install retries.
+    # The failover arms run in hosted-failover-e2e.
     timeout-minutes: 339
-    services:
-      mysql:
-        image: 'mysql:8.4.6'
-        env:
-          MYSQL_DATABASE: 'hosted_harness_test'
-          MYSQL_ROOT_PASSWORD: 'hosted-fixture'
-        ports:
-          - '3306/tcp'
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -phosted-fixture"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 30
+    env:
+      DISK_FLOOR_MIN_FREE_KB: '8388608'
+      MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
+      QWEN_MANAGED_HOOK_CGROUP_ROOT: '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}'
     steps:
+      - *sdk_java_restore_workspace
+
+      # ci.yml's pre-checkout sweep, byte-identical to the ci.yml copies
+      # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
+      # review/autofix jobs on the shared ECS pool fails actions/checkout's
+      # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
+      - *sdk_java_clean_stale_qwen
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ inputs.ref || github.sha }}'
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
+
+      - name: 'Restore runner-local Java tool cache'
+        if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
+        run: |-
+          if [ -f .github/scripts/restore-java-tool-cache.sh ]; then
+            bash .github/scripts/restore-java-tool-cache.sh
+          else
+            echo '::warning::this ref predates restore-java-tool-cache.sh; the runner-local Java cache is left as provisioned'
+          fi
+
       - name: 'Set up Java'
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
         with:
@@ -1366,13 +1389,84 @@ jobs:
             packages/sdk-java/**/pom.xml
             packages/managed-agent-server/**/pom.xml
           settings-path: '${{ runner.temp }}/setup-java-m2'
-      - name: 'Set up Node.js'
+
+      - name: 'Point Maven at the pool mirror'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/configure-maven-mirror.sh'
+
+      - *sdk_java_setup_pool_maven
+
+      - name: 'Set up Node.js 22 (hosted)'
+        if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: 'Enable Corepack'
-        run: 'corepack enable'
+
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - &sdk_java_seed_hosted_maven_cache
+        name: 'Seed the job-local Maven repository (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -o pipefail
+          repo="${RUNNER_TEMP}/m2-repo"
+          seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          if [ ! -f "${seed_helper}" ]; then
+            # The helper must follow this workflow revision. Older immutable
+            # release checkouts may predate it; acquire that same revision
+            # rather than falling back to the unsafe host repository.
+            seed_helper="$(mktemp "${RUNNER_TEMP}/maven-cache-seed.XXXXXX")" || exit 1
+            # Remove only the downloaded copy. Isolate warning output so a
+            # closed log pipe cannot replace the saved step status.
+            trap 'seed_helper_status=$?; rm -f -- "${seed_helper}" || (echo "::warning::Maven cache seed helper cleanup failed; leaving ${seed_helper} in place") || true; exit "${seed_helper_status}"' EXIT
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/maven-cache-seed.sh" \
+              -o "${seed_helper}" || {
+              echo "::error::Maven cache seed helper is unavailable at workflow revision ${GITHUB_SHA}"
+              exit 1
+            }
+          fi
+          source "${seed_helper}"
+
+      # A shared pool host has one fs.aio-nr budget; disable native AIO and
+      # keep the disposable database, host port and datadir private to this job.
+      - name: 'Start MySQL without native AIO'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          docker run --detach --name "${MYSQL_CONTAINER}" \
+            --publish '127.0.0.1::3306' \
+            --mount type=tmpfs,destination=/var/lib/mysql \
+            --env MYSQL_DATABASE='hosted_harness_test' \
+            --env MYSQL_ROOT_PASSWORD='hosted-fixture' \
+            mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
+          for attempt in {1..60}; do
+            if probe="$(docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root --database=hosted_harness_test -e 'SELECT 1' 2>&1)"; then
+              break
+            fi
+            if [[ "${attempt}" == '60' ]] || ! docker inspect --format '{{.State.Running}}' "${MYSQL_CONTAINER}" | grep -qx true; then
+              printf '%s\n' "${probe}" >&2
+              docker logs "${MYSQL_CONTAINER}" || true
+              exit 1
+            fi
+            sleep 2
+          done
+          MYSQL_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}' "${MYSQL_CONTAINER}")"
+          echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"
+      - &sdk_java_enable_hosted_corepack
+        name: 'Enable Corepack'
+        run: |-
+          if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
+            tools="$(mktemp -d "${RUNNER_TEMP}/hosted-java-tools.XXXXXX")"
+            echo "HOSTED_JAVA_TOOLS=${tools}" >> "${GITHUB_ENV}"
+            corepack enable --install-directory "${tools}"
+            echo "${tools}" >> "${GITHUB_PATH}"
+          else
+            corepack enable
+          fi
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do
@@ -1390,7 +1484,7 @@ jobs:
       - name: 'Install Managed Agent dependencies'
         id: 'managed_dependencies'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: |-
           mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
       # The drivers' proxy header filter only shows up in the gates below as
@@ -1410,23 +1504,23 @@ jobs:
       # moves itself in through the privileged write this step smoke-tests.
       - name: 'Delegate a cgroup v2 root for the process gates'
         run: |-
-          sudo mkdir -p /sys/fs/cgroup/fg8
-          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/fg8
-          test -f /sys/fs/cgroup/fg8/cgroup.kill
+          sudo mkdir -p "${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
+          sudo chown -R "$(id -u):$(id -g)" "${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
+          test -f "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.kill"
           # Smoke-test admission the way the gates exercise it: this shell
           # enters the delegated root through the privileged move, then a
           # child joins a unit by a non-root write — cgroup.kill existing
           # alone proves nothing about migration. The sleep's fds point at
           # /dev/null so a failing line below never leaves it holding the
           # step's stdout open for the rest of its 600 s.
-          echo $$ | sudo tee /sys/fs/cgroup/fg8/cgroup.procs
-          mkdir /sys/fs/cgroup/fg8/smoke
+          echo $$ | sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs"
+          mkdir "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke"
           sleep 600 </dev/null >/dev/null 2>&1 & smoke=$!
-          echo "$smoke" > /sys/fs/cgroup/fg8/smoke/cgroup.procs
-          grep -q "^$smoke\$" /sys/fs/cgroup/fg8/smoke/cgroup.procs
-          echo 1 > /sys/fs/cgroup/fg8/smoke/cgroup.kill
+          echo "$smoke" > "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke/cgroup.procs"
+          grep -q "^$smoke\$" "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke/cgroup.procs"
+          echo 1 > "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke/cgroup.kill"
           wait "$smoke" || true
-          rmdir /sys/fs/cgroup/fg8/smoke
+          rmdir "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke"
       - name: 'Verify Hosted Java, Spring and MySQL processes'
         # Must outlive the hosted-harness-mysql failsafe fork timeout
         # (3600 s — 900→1200 for the FG7 channel classes, 1200→1800 for the
@@ -1442,11 +1536,9 @@ jobs:
         # reservations for the pool fixture and Action parking slice cases.
         timeout-minutes: 216
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
-          MYSQL_PORT: "${{ job.services.mysql.ports['3306'] }}"
-          QWEN_MANAGED_HOOK_CGROUP_ROOT: '/sys/fs/cgroup/fg8'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
-          echo $$ | sudo tee /sys/fs/cgroup/fg8/cgroup.procs &&
+          echo $$ | sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs" &&
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -Phosted-harness-mysql
           -Dnode.executable="$(command -v node)"
@@ -1469,7 +1561,7 @@ jobs:
         # Outlive the 600 s surefire fork plus compilation and report teardown.
         timeout-minutes: 20
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -Pfault-gates -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" test
@@ -1510,11 +1602,10 @@ jobs:
         if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}"
         timeout-minutes: 50
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
-          MYSQL_PORT: "${{ job.services.mysql.ports['3306'] }}"
-          MYSQL_PWD: 'hosted-fixture'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
+        shell: 'bash'
         run: |-
-          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port="${MYSQL_PORT}" --user=root -e 'CREATE DATABASE qwen_admission_ci'
+          docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_admission_ci'
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
             -Phosted-harness-gates \
             -Dnode.executable="$(command -v node)" \
@@ -1537,12 +1628,11 @@ jobs:
         # lines (#13684). hosted-process-ci.test.js pins this ordering.
         timeout-minutes: 20
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
-          MYSQL_PORT: "${{ job.services.mysql.ports['3306'] }}"
-          MYSQL_PWD: 'hosted-fixture'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           QWEN_O4_MYSQL_PASSWORD: 'hosted-fixture'
+        shell: 'bash'
         run: |-
-          mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port="${MYSQL_PORT}" --user=root -e 'CREATE DATABASE qwen_o4_ci'
+          docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_o4_ci'
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
             -Po4-mysql-gates \
             -Dqwen.o4.mysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT}/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false" \
@@ -1557,26 +1647,83 @@ jobs:
           path: 'packages/managed-agent-server/verification/target/failsafe-reports/'
           retention-days: 7
 
+      - name: 'Clean up Hosted process resources'
+        if: '${{ always() }}'
+        env:
+          HOSTED_CGROUP_ROOT: '${{ env.QWEN_MANAGED_HOOK_CGROUP_ROOT }}'
+        run: &sdk_java_cleanup_hosted_resources |-
+          if [ -f "${HOSTED_CGROUP_ROOT}/cgroup.kill" ]; then
+            echo 1 | sudo -n tee "${HOSTED_CGROUP_ROOT}/cgroup.kill" >/dev/null &&
+              timeout 10 bash -c 'until grep -qx "populated 0" "$1/cgroup.events"; do sleep 1; done' _ "${HOSTED_CGROUP_ROOT}" ||
+              echo "::warning::could not drain ${HOSTED_CGROUP_ROOT}"
+          fi
+          if [ -d "${HOSTED_CGROUP_ROOT}" ]; then
+            sudo -n find "${HOSTED_CGROUP_ROOT}" -depth -type d -exec rmdir -- {} + ||
+              echo "::warning::could not remove ${HOSTED_CGROUP_ROOT}"
+          fi
+          case "${HOSTED_JAVA_TOOLS:-}" in
+            "${RUNNER_TEMP}"/hosted-java-tools.*) rm -rf -- "${HOSTED_JAVA_TOOLS}" ;;
+          esac
+
+      - name: 'Remove the MySQL container'
+        if: '${{ always() }}'
+        shell: 'bash'
+        run: |-
+          set -uo pipefail
+          if docker inspect "${MYSQL_CONTAINER}" >/dev/null 2>&1; then
+            docker rm --force "${MYSQL_CONTAINER}" ||
+              echo "::warning::could not remove ${MYSQL_CONTAINER}; the host cleanup service reaps it within ~48h"
+          fi
+
   hosted-failover-e2e:
     name: 'Hosted failover E2E / Java 21'
     if: "${{ inputs.tier != 'fast' }}"
-    runs-on: 'ubuntu-latest'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The packaged-stack deterministic E2E arms, apart from the Hosted MySQL
     # job so that a failing integration test there no longer skips them: they
     # need only the bundled CLI, the server jar and a runner-private mysqld,
     # not its MySQL service. The rewritten-command arm delegates its own
     # cgroup root below. Each arm also runs when an earlier one failed.
     # Ceilings: 30 arms × 10 + the capped cgroup delegation × 10 + the
-    # PR-watch bound-session rig × 10 = 320 plus ~13 minutes for the uncapped
-    # setup steps (Checkout.. Install MySQL binaries): 333 + 2.
-    timeout-minutes: 335
+    # PR-watch bound-session rig × 10 + MySQL setup × 10 = 330, plus
+    # 15 minutes for the remaining setup steps.
+    timeout-minutes: 345
     env:
+      DISK_FLOOR_MIN_FREE_KB: '8388608'
+      QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}'
       QWEN_E2E_REGISTER_STORAGE: '1'
     steps:
+      - *sdk_java_restore_workspace
+
+      # ci.yml's pre-checkout sweep, byte-identical to the ci.yml copies
+      # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
+      # review/autofix jobs on the shared ECS pool fails actions/checkout's
+      # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
+      - *sdk_java_clean_stale_qwen
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ inputs.ref || github.sha }}'
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
+
+      - name: 'Restore runner-local Java tool cache'
+        if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
+        run: |-
+          if [ -f .github/scripts/restore-java-tool-cache.sh ]; then
+            bash .github/scripts/restore-java-tool-cache.sh
+          else
+            echo '::warning::this ref predates restore-java-tool-cache.sh; the runner-local Java cache is left as provisioned'
+          fi
+
       - name: 'Set up Java'
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
         with:
@@ -1587,13 +1734,26 @@ jobs:
             packages/sdk-java/**/pom.xml
             packages/managed-agent-server/**/pom.xml
           settings-path: '${{ runner.temp }}/setup-java-m2'
-      - name: 'Set up Node.js'
+
+      - name: 'Point Maven at the pool mirror'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/configure-maven-mirror.sh'
+
+      - *sdk_java_setup_pool_maven
+
+      - name: 'Set up Node.js 22 (hosted)'
+        if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: 'Enable Corepack'
-        run: 'corepack enable'
+
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - *sdk_java_seed_hosted_maven_cache
+      - *sdk_java_enable_hosted_corepack
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do
@@ -1610,22 +1770,103 @@ jobs:
           done
       - name: 'Install Managed Agent dependencies'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: |-
           mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
       - name: 'Package the Managed Agent server'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -DskipTests package
+      # The arms need a server and its share tree. The hosted leg installs
+      # them; a pool host stages the pinned image's binaries instead, never
+      # its libc (#14416 and the fs.aio-nr budget), and passes the staged
+      # basedir and messages directory through the mysqld wrapper. The image
+      # also bakes in absolute defaults the pool host has no directory for:
+      # secure-file-priv aborts every server start, and the mandatory
+      # reference-cache component is looked up under plugin-dir.
       - name: 'Install MySQL binaries for the failover E2E'
         id: 'failover_prerequisites'
+        timeout-minutes: 10
         run: |-
-          if ! command -v mysqld >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends mysql-server mysql-client
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT}" = 'github-hosted' ]; then
+            if ! command -v mysqld >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install --yes --no-install-recommends mysql-server mysql-client
+            fi
+            exit 0
           fi
+          container="qwen-code-failover-mysql-bin-${{ github.run_id }}-${{ github.run_attempt }}"
+          root="${HOSTED_JAVA_TOOLS}/mysql"
+          smoke_data="${root}/smoke"
+          cleanup() {
+            docker rm --force "${container}" >/dev/null 2>&1 || true
+            if [ -n "${smoke_pid:-}" ]; then
+              kill "${smoke_pid}" >/dev/null 2>&1 || true
+            fi
+            rm -rf -- "${smoke_data}"
+          }
+          trap cleanup EXIT
+          docker create --name "${container}" mysql:8.4.6 >/dev/null
+          mkdir -p "${root}/usr/bin" "${root}/usr/sbin" "${root}/usr/share" "${root}/usr/lib64/mysql" "${root}/lib"
+          docker cp -L "${container}:/usr/bin/mysql" "${root}/usr/bin/mysql"
+          docker cp -L "${container}:/usr/bin/mysqladmin" "${root}/usr/bin/mysqladmin"
+          docker cp -L "${container}:/usr/sbin/mysqld" "${root}/usr/sbin/mysqld"
+          docker cp "${container}:/usr/share/mysql-8.4" "${root}/usr/share/"
+          docker cp "${container}:/usr/lib64/mysql/private" "${root}/usr/lib64/mysql/"
+          # mysqld names this component in a built-in URN, so every start
+          # loads it. Stage just that object, not the 20 MiB plugin tree.
+          mkdir -p "${root}/usr/lib64/mysql/plugin"
+          docker cp -L "${container}:/usr/lib64/mysql/plugin/component_reference_cache.so" \
+            "${root}/usr/lib64/mysql/plugin/component_reference_cache.so"
+          docker cp -L "${container}:/usr/lib64/libaio.so.1" "${root}/lib/libaio.so.1"
+          test -f "${root}/usr/share/mysql-8.4/english/errmsg.sys"
+          test -d "${root}/usr/share/mysql-8.4/charsets"
+          cat > "${root}/usr/bin/mysqld" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+          export LD_LIBRARY_PATH="${root}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          exec "${root}/usr/sbin/mysqld" "$@" \
+            --basedir="${root}/usr" \
+            --lc-messages-dir="${root}/usr/share/mysql-8.4" \
+            --plugin-dir="${root}/usr/lib64/mysql/plugin" \
+            --secure-file-priv=NULL \
+            --innodb-use-native-aio=0
+          EOF
+          chmod +x "${root}/usr/bin/mysqld"
+          "${root}/usr/bin/mysql" --no-defaults --version
+          "${root}/usr/bin/mysqladmin" --no-defaults --version
+          smoke_user=()
+          if [ "$(id -u)" = '0' ]; then
+            smoke_user+=(--user=root)
+          fi
+          "${root}/usr/bin/mysqld" --no-defaults ${smoke_user[@]+"${smoke_user[@]}"} \
+            --initialize-insecure --datadir="${smoke_data}"
+          # Initialization skips the secure-file-priv check, so only a real
+          # start proves the arms' server can come up on this host.
+          "${root}/usr/bin/mysqld" --no-defaults ${smoke_user[@]+"${smoke_user[@]}"} \
+            --datadir="${smoke_data}" --socket="${root}/smoke.sock" \
+            --skip-networking --mysqlx=0 \
+            --pid-file="${root}/smoke.pid" --log-error="${root}/smoke.err" &
+          smoke_pid=$!
+          for attempt in {1..60}; do
+            if "${root}/usr/bin/mysqladmin" --no-defaults \
+              --socket="${root}/smoke.sock" --user=root ping >/dev/null 2>&1; then
+              break
+            fi
+            if [[ "${attempt}" == '60' ]] || ! kill -0 "${smoke_pid}" 2>/dev/null; then
+              cat "${root}/smoke.err" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          "${root}/usr/bin/mysqladmin" --no-defaults \
+            --socket="${root}/smoke.sock" --user=root shutdown
+          wait "${smoke_pid}"
+          echo "${root}/usr/bin" >> "${GITHUB_PATH}"
       - name: 'Run managed PR-watch bound-session E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
@@ -1751,24 +1992,22 @@ jobs:
         # delegation cannot spend the whole job ceiling uncapped.
         timeout-minutes: 10
         run: |-
-          sudo mkdir -p /sys/fs/cgroup/a3-command-rewrite
-          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/a3-command-rewrite
-          test -f /sys/fs/cgroup/a3-command-rewrite/cgroup.kill
-          echo $$ | sudo tee /sys/fs/cgroup/a3-command-rewrite/cgroup.procs
-          mkdir /sys/fs/cgroup/a3-command-rewrite/smoke
+          sudo mkdir -p "${QWEN_E2E_EXTENSION_CGROUP_ROOT}"
+          sudo chown -R "$(id -u):$(id -g)" "${QWEN_E2E_EXTENSION_CGROUP_ROOT}"
+          test -f "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.kill"
+          echo $$ | sudo tee "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.procs"
+          mkdir "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke"
           sleep 600 </dev/null >/dev/null 2>&1 & smoke=$!
-          echo "$smoke" > /sys/fs/cgroup/a3-command-rewrite/smoke/cgroup.procs
-          grep -q "^$smoke\$" /sys/fs/cgroup/a3-command-rewrite/smoke/cgroup.procs
-          echo 1 > /sys/fs/cgroup/a3-command-rewrite/smoke/cgroup.kill
+          echo "$smoke" > "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke/cgroup.procs"
+          grep -q "^$smoke\$" "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke/cgroup.procs"
+          echo 1 > "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke/cgroup.kill"
           wait "$smoke" || true
-          rmdir /sys/fs/cgroup/a3-command-rewrite/smoke
+          rmdir "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke"
       - name: 'Run rewritten-command Hook recovery E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
-        env:
-          QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite'
         run: >-
-          echo $$ | sudo tee /sys/fs/cgroup/a3-command-rewrite/cgroup.procs &&
+          echo $$ | sudo tee "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.procs" &&
           npm run test:e2e:managed-harness-restart-approval-command-rewrite
       - name: 'Run after-earlier-tools crash E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
@@ -1832,6 +2071,12 @@ jobs:
           # upload-artifact skips hidden paths such as .qwen/ unless asked.
           include-hidden-files: true
           retention-days: 7
+
+      - name: 'Clean up Hosted failover resources'
+        if: '${{ always() }}'
+        env:
+          HOSTED_CGROUP_ROOT: '${{ env.QWEN_E2E_EXTENSION_CGROUP_ROOT }}'
+        run: *sdk_java_cleanup_hosted_resources
 
   event-transport-broker:
     name: 'EventTransport broker gates / RocketMQ 5.5.1 / Java 21'

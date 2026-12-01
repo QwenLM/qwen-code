@@ -5,7 +5,10 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
@@ -20,12 +23,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -150,18 +155,32 @@ class HarnessWorkPollTest {
             byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
                     .getBytes(StandardCharsets.UTF_8);
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
+            byte[] sideQuery = ("{\"queryId\":\"q\",\"claim\":{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                    + "\"generation\":1},\"store\":{\"tenantId\":\"t\"}}").getBytes(StandardCharsets.UTF_8);
+            byte[] register = "{\"action\":\"register\",\"serverId\":\"local-files\",\"tokenNonce\":\"n\"}"
+                    .getBytes(StandardCharsets.UTF_8);
             when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(
                     new Request("t", "held", "load", 7, 99, new Exchange("POST", "/session/held/load", Map.of(), stored)),
-                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision))));
+                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision)),
+                    new Request("t", "held", "query", 7, 99, new Exchange("POST", "/side-queries", Map.of(), sideQuery)),
+                    new Request("t", "held", "files", 7, 99,
+                            new Exchange("POST", "/session/held/client-files", Map.of(), register))));
             when(placements.get("t", "held")).thenReturn(new Placement("t", "held", "ws", "pod-b", "boot-b", 7, "ACTIVE"));
 
             var items = bound.poll("test-token", holderPoll(0)).get(5, TimeUnit.SECONDS).requests();
 
+            var policy = new WriterCredentialPolicy(properties);
             var load = new ObjectMapper().readTree(items.get(0).body());
             assertThat(load.path("managedSessionStore").path("writerToken").asText()).isEqualTo(
-                    new WriterCredentialPolicy(properties).issue("t", "ws", "held", "pod-b", "boot-b", 7));
+                    policy.issue("t", "ws", "held", "pod-b", "boot-b", 7));
             assertThat(load.path("sessionId").asText()).isEqualTo("held");
             assertThat(items.get(1).body()).isSameAs(decision);
+            var query = new ObjectMapper().readTree(items.get(2).body());
+            assertThat(query.path("claim").path("token").asText())
+                    .isEqualTo(policy.sideQueryClaim("t", "q", "pod-b", "boot-b", 1));
+            assertThat(query.path("store").path("token").asText()).isEqualTo("test-token");
+            assertThat(new ObjectMapper().readTree(items.get(3).body()).path("token").asText())
+                    .isEqualTo(policy.clientFilesToken("t", "held", "local-files", "n"));
         } finally {
             bound.shutdown();
         }
@@ -192,6 +211,27 @@ class HarnessWorkPollTest {
         assertThat(answer.getValue().status()).isEqualTo(200);
         assertThat(answer.getValue().headers()).isEmpty();
         assertThat(answer.getValue().body()).containsExactly(1);
+        // Only the recorded reply wakes a caller waiting for it on this instance.
+        verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
+    void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
+        var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
+        for (Runnable refused : List.<Runnable>of(
+                () -> work.abandon("wrong-token", refusal),
+                () -> work.abandon(null, refusal),
+                () -> work.abandon("test-token", new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", null)))) {
+            assertThatThrownBy(refused::run).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+        verify(placements, never()).abandonClaim(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        // A refusal of a claim already consumed or superseded is answered the same way.
+        work.abandon("test-token", refusal);
+        when(placements.abandonClaim("t", "s", "pod-b", "boot-b", 3)).thenReturn(true);
+        work.abandon("test-token", refusal);
+        verify(placements, times(2)).abandonClaim("t", "s", "pod-b", "boot-b", 3);
     }
 
     @Test
@@ -297,8 +337,135 @@ class HarnessWorkPollTest {
 
             assertThat(reply.claims()).extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("released");
             verify(harness).recordHolderPoller("pod-b", "boot-b",
-                    "{\"v\":1,\"features\":[\"x\"]}".getBytes(StandardCharsets.UTF_8));
+                    "{\"v\":1,\"features\":[\"x\"]}".getBytes(StandardCharsets.UTF_8), false);
             verify(placements).claim("t", "released", released, "pod-b", "boot-b", true);
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aFirstPlacementPollerClaimsANeverPlacedSessionWithoutALoad() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            var unplaced = new Placement("t", "fresh", "ws", null, null, 0, "UNASSIGNED");
+            when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+            when(placements.findFirstPlacementCandidates(100, false)).thenReturn(List.of(new Candidate(unplaced, false)));
+            when(placements.claim("t", "fresh", unplaced, "pod-b", "boot-b", true)).thenReturn(
+                    new Claim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false));
+
+            var reply = ingesting.poll("test-token", firstPlacementPoll(0)).get(5, TimeUnit.SECONDS);
+
+            assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "fresh", 1, 99, null));
+            verify(harness, never()).claimLoad(any(), any(), any());
+            verify(placements, never()).findClaimCandidates(anyInt());
+            verify(harness).recordHolderPoller(eq("pod-b"), eq("boot-b"), any(), eq(true));
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aPullOnlyPollerClaimsASessionPendingCloseWithoutALoadAndSkipsAFencedOne() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            when(harness.pullOnly()).thenReturn(true);
+            var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+            var fenced = candidate("fenced", 2);
+            var closing = candidate("closing", 2);
+            when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+            when(placements.findFirstPlacementCandidates(100, true)).thenReturn(List.of(
+                    new Candidate(fenced, false, lifecycle), new Candidate(closing, false, lifecycle)));
+            when(placements.claimForLifecycle(fenced, lifecycle, "pod-b", "boot-b")).thenThrow(
+                    new ManagedAgentException(409, "workspace_lifecycle_claim_fenced", "The claim moved."));
+            when(placements.claimForLifecycle(closing, lifecycle, "pod-b", "boot-b")).thenReturn(
+                    new Claim(new Placement("t", "closing", "ws", "pod-b", "boot-b", 3, "ACTIVE"), 99, false));
+
+            var reply = ingesting.poll("test-token", firstPlacementPoll(0)).get(5, TimeUnit.SECONDS);
+
+            assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "closing", 3, 99, null));
+            verify(harness, never()).claimLoad(any(), any(), any());
+            verify(placements, never()).claim(any(), any(), any(), any(), any(), anyBoolean());
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aChangedDemandMarkWakesAWaitingPollAndAnUnchangedOneNeverAgain() throws Exception {
+        var woken = candidate("woken", 2);
+        var attempts = new AtomicInteger();
+        var claimable = new AtomicBoolean();
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(placements.findClaimCandidates(100)).thenAnswer(call -> {
+            attempts.incrementAndGet();
+            return claimable.get() ? List.of(woken) : List.of();
+        });
+        when(placements.claim("t", "woken", woken, "pod-b", "boot-b", false)).thenReturn(claim("woken", 3));
+        when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
+        // Demand that no claim can satisfy keeps the mark, so it costs the waiting poll nothing after one look.
+        var mark = new AtomicReference<>(new DemandMark(1, 10));
+        when(placements.unreservedDemand()).thenAnswer(call -> mark.get());
+
+        var pending = work.poll("test-token", poll(1, 20_000));
+        Thread.sleep(300);
+        int settled = attempts.get();
+        Thread.sleep(500);
+        assertThat(attempts).hasValue(settled);
+        assertThat(pending).isNotDone();
+
+        // Demand recorded on another instance changes the mark.
+        claimable.set(true);
+        mark.set(new DemandMark(2, 20));
+        assertThat(pending.get(1, TimeUnit.SECONDS).claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("woken");
+    }
+
+    @Test
+    void aPlacementOnlyReofferWaitsForTheCallersCreate() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            var placed = new Claim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false);
+            when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(placed));
+            when(placements.findFirstPlacementCandidates(100, false)).thenReturn(List.of());
+            var create = new Request("t", "fresh", "request-1", 1, 99,
+                    new Exchange("POST", "/session", Map.of("Content-Type", "application/json"), new byte[3]));
+            var arrived = new AtomicBoolean();
+            when(requests.deliver("boot-b", 32, 16L << 20))
+                    .thenAnswer(call -> arrived.get() ? List.of(create) : List.of());
+            // The caller queued the create on another instance, so only the tick finds it here.
+            when(requests.findPendingBoots(Set.of("boot-b")))
+                    .thenAnswer(call -> arrived.get() ? Set.of("boot-b") : Set.of());
+
+            var pending = ingesting.poll("test-token", firstPlacementPoll(20_000));
+            Thread.sleep(700);
+            assertThat(pending).isNotDone();
+            arrived.set(true);
+
+            var reply = pending.get(1, TimeUnit.SECONDS);
+            assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "fresh", 1, 99, null));
+            assertThat(reply.requests()).extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+            verify(harness, never()).claimLoad(any(), any(), any());
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aPollerWithoutFirstPlacementGetsNoPlacementOnlyClaim() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            var placed = new Claim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false);
+            when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(placed));
+            when(placements.findClaimCandidates(100)).thenReturn(List.of());
+
+            var reply = ingesting.poll("test-token", channelPoll(new ObjectMapper().readTree("{\"v\":1}")))
+                    .get(5, TimeUnit.SECONDS);
+
+            assertThat(reply.claims()).isEmpty();
+            verify(placements, never()).findFirstPlacementCandidates(anyInt(), anyBoolean());
+            verify(harness, never()).claimLoad(any(), any(), any());
+            verify(harness).recordHolderPoller(eq("pod-b"), eq("boot-b"), any(), eq(false));
         } finally {
             ingesting.shutdown();
         }
@@ -316,7 +483,7 @@ class HarnessWorkPollTest {
         work.poll("test-token", channelPoll(new ObjectMapper().readTree("{\"v\":1}"))).get(5, TimeUnit.SECONDS);
 
         verify(placements).claim("t", "released", released, "pod-b", "boot-b", false);
-        verify(harness, never()).recordHolderPoller(any(), any(), any());
+        verify(harness, never()).recordHolderPoller(any(), any(), any(), anyBoolean());
     }
 
     @Test
@@ -428,7 +595,7 @@ class HarnessWorkPollTest {
                 throw new IllegalStateException("claim release timed out");
             }
             return new Claim(new Placement("t", call.getArgument(1), "ws", call.getArgument(3), call.getArgument(4),
-                    3, "ACTIVE"), 99);
+                    3, "ACTIVE"), 99, true);
         });
         List<CompletableFuture<HarnessWorkPoll.Reply>> blockedPolls = new ArrayList<>();
         for (int process = 0; process < 5; process++) {
@@ -479,19 +646,21 @@ class HarnessWorkPollTest {
     }
 
     @Test
-    void aWakeRacingAPeriodicAttemptDoesNotRunConcurrentOffers() throws Exception {
+    void aWakeRacingATickAttemptDoesNotRunConcurrentOffers() throws Exception {
         when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        // The first tick that reads the demand mark wakes the waiting poll.
+        when(placements.unreservedDemand()).thenReturn(new DemandMark(1, 1));
         var woken = candidate("woken", 2);
         var queries = new AtomicInteger();
-        var periodicEntered = new CountDownLatch(1);
-        var releasePeriodic = new CountDownLatch(1);
+        var tickEntered = new CountDownLatch(1);
+        var releaseTick = new CountDownLatch(1);
         var wakeQuery = new CountDownLatch(1);
         when(placements.findClaimCandidates(100)).thenAnswer(call -> {
             int query = queries.incrementAndGet();
             if (query == 2) {
-                periodicEntered.countDown();
-                if (!releasePeriodic.await(2, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("periodic attempt release timed out");
+                tickEntered.countDown();
+                if (!releaseTick.await(2, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("tick attempt release timed out");
                 }
             } else if (query == 3) {
                 wakeQuery.countDown();
@@ -501,14 +670,14 @@ class HarnessWorkPollTest {
         when(placements.claim("t", "woken", woken, "pod-b", "boot-b", false)).thenReturn(claim("woken", 3));
         when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
         var pending = work.poll("test-token", poll(1, 20_000));
-        assertThat(periodicEntered.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(tickEntered.await(2, TimeUnit.SECONDS)).isTrue();
 
         demand.run();
         try {
             assertThat(wakeQuery.await(200, TimeUnit.MILLISECONDS))
-                    .as("the wake waits for the periodic process attempt").isFalse();
+                    .as("the wake waits for the tick's process attempt").isFalse();
         } finally {
-            releasePeriodic.countDown();
+            releaseTick.countDown();
         }
 
         assertThat(pending.get(2, TimeUnit.SECONDS).claims())
@@ -629,6 +798,20 @@ class HarnessWorkPollTest {
         return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, features, 1, 0, capabilities);
     }
 
+    private HarnessWorkPoll ingestingWork() {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setToken("test-token");
+        properties.getHarness().setCapabilityDigest(DIGEST);
+        return new HarnessWorkPoll(placements, requests, harness, properties, true, true);
+    }
+
+    private static HarnessWorkPoll.Poll firstPlacementPoll(long waitMillis) throws Exception {
+        var features = new ArrayList<>(FEATURES);
+        features.addAll(List.of("holder-channel/1", "event-ingest/1", "first-placement/1"));
+        return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, features, 1, waitMillis,
+                new ObjectMapper().readTree("{\"v\":1}"));
+    }
+
     private static HarnessWorkPoll.Poll poll(int freeSlots, long waitMillis) {
         return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, freeSlots, waitMillis);
     }
@@ -638,6 +821,6 @@ class HarnessWorkPollTest {
     }
 
     private static Claim claim(String session, long epoch) {
-        return new Claim(new Placement("t", session, "ws", "pod-b", "boot-b", epoch, "ACTIVE"), 99);
+        return new Claim(new Placement("t", session, "ws", "pod-b", "boot-b", epoch, "ACTIVE"), 99, true);
     }
 }

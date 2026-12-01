@@ -147,6 +147,23 @@ describe('readGhConfiguredHosts', () => {
     expect(read(env)).toEqual(['ghe.example.com']);
   });
 
+  it('keeps non-default ports when keepPort is requested while normalizing default :443', () => {
+    const env = configWith(
+      [
+        'ghe.example.com:8443:',
+        '  user: someone',
+        'ghe.default.example:443:',
+        '  user: someone',
+        '',
+      ].join('\n'),
+    );
+    expect(
+      [
+        ...readGhConfiguredHosts(env, (m) => logs.push(m), { keepPort: true }),
+      ].sort(),
+    ).toEqual(['ghe.default.example', 'ghe.example.com:8443']);
+  });
+
   it('skips keys that are not hostnames', () => {
     const env = configWith(
       [

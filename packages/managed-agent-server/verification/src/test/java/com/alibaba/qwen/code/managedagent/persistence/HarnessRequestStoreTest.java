@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Key;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
@@ -61,6 +62,35 @@ public class HarnessRequestStoreTest {
         requests = new JdbcHarnessRequestStore(jdbc);
         otherReplica = new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(source));
         session(SESSION);
+    }
+
+    @Test
+    void oneReadFindsTheWaitedItemsStillOpenAndAnotherTheBootsWithPendingItems() throws Exception {
+        session("other");
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        var other = assign("other", "pod-b", "boot-b");
+        tx.execute(status -> requests.enqueue(owner, "delivered", exchange("/session/session/a"), 60_000));
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "pending", exchange("/session/session/b"), 60_000));
+        tx.execute(status -> requests.enqueue(owner, "closed", exchange("/session/session/c"), 60_000));
+        close("closed");
+        tx.execute(status -> requests.enqueue(other, "answered", exchange("/session/other/d"), 60_000));
+        assertThat(deliver(requests, "boot-b")).hasSize(1);
+        assertThat(reply(requests, "answered", "boot-b", new Reply(200, Map.of(), null))).isTrue();
+
+        assertThat(requests.findOpen(List.of(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
+                new Key(TENANT, "closed"), new Key(TENANT, "answered"), new Key(TENANT, "missing"),
+                new Key("other-tenant", "pending"))))
+                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
+        assertThat(requests.findOpen(List.of())).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"))).containsExactly("boot-a");
+        assertThat(requests.findPendingBoots(List.of())).isEmpty();
+
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "lapsing", exchange("/session/session/e"), 1));
+        Thread.sleep(20);
+        // Past its deadline, an item is never delivered, so it wakes no poll.
+        assertThat(requests.findPendingBoots(List.of("boot-a"))).isEmpty();
     }
 
     @Test
@@ -224,6 +254,66 @@ public class HarnessRequestStoreTest {
                 TENANT, SESSION);
         assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(owner, "released", exchange("/x"), 60_000)))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+    }
+
+    @Test
+    void enqueueRefusesALapsedOrAbandonedClaimReservationAndAdmitsALiveOrConsumedOne() {
+        var first = assign(SESSION, "pod-a", "boot-a");
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        tx.executeWithoutResult(status -> requests.enqueue(claim, "live-reservation", exchange("/load"), 60_000));
+        assertThat(requests.find(TENANT, "live-reservation")).isEqualTo(new Outcome(State.PENDING, false, null));
+
+        assertThat(Boolean.TRUE.equals(tx.execute(status -> placements.abandonClaim(TENANT, SESSION,
+                "pod-b", "boot-b", claim.epoch())))).isTrue();
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(claim, "after-abandon", exchange("/load"), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "after-abandon")).isNull();
+
+        var second = tx.execute(status -> placements.claim(TENANT, SESSION, claim, "pod-c", "boot-c", true)).placement();
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(second, "lapsed", exchange("/load"), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "lapsed")).isNull();
+
+        // NULL means writer acquisition consumed the claim, so channel requests are admitted again.
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = NULL WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        tx.executeWithoutResult(status -> requests.enqueue(second, "consumed", exchange("/prompt"), 60_000));
+        assertThat(requests.find(TENANT, "consumed")).isEqualTo(new Outcome(State.PENDING, false, null));
+    }
+
+    @Test
+    void anEnqueueRacingAnAbandonWaitsForItAndIsRefused() throws Exception {
+        var first = assign(SESSION, "pod-a", "boot-a");
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        var started = new CountDownLatch(1);
+        var pending = new AtomicReference<Future<String>>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            tx.executeWithoutResult(status -> {
+                assertThat(placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b", claim.epoch())).isTrue();
+                pending.set(executor.submit(() -> {
+                    started.countDown();
+                    try {
+                        tx.executeWithoutResult(inner ->
+                                requests.enqueue(claim, "racing-abandon", exchange("/session/session/load"), 60_000));
+                        return "queued";
+                    } catch (ManagedAgentException refused) {
+                        return refused.getCode();
+                    }
+                }));
+                try {
+                    assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                    Thread.sleep(200);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                assertThat(pending.get().isDone()).isFalse();
+            });
+            assertThat(pending.get().get(10, TimeUnit.SECONDS)).isEqualTo("harness_placement_released");
+        }
+        assertThat(requests.find(TENANT, "racing-abandon")).isNull();
     }
 
     @Test

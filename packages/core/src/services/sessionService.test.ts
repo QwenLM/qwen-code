@@ -95,6 +95,12 @@ vi.mock('./session-archive-write-fence.js', () => ({
     release: vi.fn(async () => {}),
   })),
   advanceSessionArchiveGeneration: vi.fn(),
+  assertSessionArchiveReadIdentity: vi.fn(),
+  readSessionArchiveReadIdentity: vi.fn(() => ({
+    generation: undefined,
+    dev: 0,
+    ino: 0,
+  })),
 }));
 // The archive-transition move runs real filesystem locks this mocked-fs suite
 // cannot host; its semantics (rename, split-pair merge, lock coverage) are
@@ -4108,6 +4114,7 @@ describe('SessionService', () => {
     it('remaps persisted telemetry prompt ids into the fork', async () => {
       seedSession([
         sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          rootAgentPromptId: `${oldId}########2`,
           uiEvent: {
             'event.name': 'api_response',
             prompt_id: `${oldId}#Explore#0`,
@@ -4123,6 +4130,35 @@ describe('SessionService', () => {
       expect(telemetry.systemPayload.uiEvent.prompt_id).toBe(
         `${newId}#Explore#0`,
       );
+      expect(telemetry.systemPayload.rootAgentPromptId).toBe(
+        `${newId}########2`,
+      );
+    });
+
+    it('remaps a late tool timing correction into the fork', async () => {
+      seedSession([
+        sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          uiEvent: {
+            'event.name': 'api_response',
+            prompt_id: 'prompt_hook',
+            tool_api_overlap_adjustment: {
+              promptId: `${oldId}########2`,
+              callId: 'shell-call',
+            },
+          },
+        }),
+      ]);
+      const result = await fork();
+      const telemetry = readJsonl(result.filePath).find(
+        (record) => record.subtype === 'ui_telemetry',
+      );
+      expect(telemetry.systemPayload.uiEvent).toMatchObject({
+        prompt_id: 'prompt_hook',
+        tool_api_overlap_adjustment: {
+          promptId: `${newId}########2`,
+          callId: 'shell-call',
+        },
+      });
     });
 
     it.each(['request_lifecycle', 'hook_lifecycle'])(
