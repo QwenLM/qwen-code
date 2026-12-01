@@ -358,43 +358,33 @@ At this point every model stream and `MessageDisplay` has finished, the tool loo
 has no pending call, message rewriting has drained, and the Stop-hook/todo-stop
 loop has reached its terminal decision.
 
-Use one final history snapshot for Extract:
+Delegate the boundary work to the client instead of re-implementing it:
 
 ```ts
-const memoryManager = this.config.getMemoryManager();
-const projectRoot = this.config.getProjectRoot();
-const sessionId = this.config.getSessionId();
-const history = this.#getCurrentChat().getHistoryShallow();
-
-void memoryManager
-  .scheduleExtract({ projectRoot, sessionId, history, config: this.config })
-  .catch((error: unknown) => {
-    debugLogger.warn(
-      'Failed to schedule ACP managed auto-memory extraction.',
-      error,
-    );
-  });
-
-void memoryManager
-  .scheduleDream({ projectRoot, sessionId, config: this.config })
-  .catch((error: unknown) => {
-    debugLogger.warn(
-      'Failed to schedule ACP managed auto-memory dream.',
-      error,
-    );
-  });
+const llmClient = this.config.getLlmClient();
+llmClient.captureCacheSafeParams();
+llmClient.runManagedAutoMemoryBackgroundTasks(SendMessageType.UserQuery, {
+  skipMemoryExtraction: channelTurn,
+});
+void llmClient.consumePendingMemoryTaskPromises();
 ```
 
-Do not await either task. `MemoryManager` already tracks the work. The two
-rejection handlers are required to prevent unhandled background rejections, not
-to add a fallback path.
+The gate, Extract and Dream are all scheduled inside that one call, so the
+per-scope migration, the threshold counters and the channel-turn skip stay in
+one place. On the experimental shared agent loop the same call is made only
+when the client did not already run the tasks for the turn's last round.
 
-The skill review queued by `runManagedAutoSkillReview()` is the one exception
-that does go through `LlmClient.pendingMemoryTaskPromises`: it is queued by the
-same client, so the ACP branch consumes and awaits that queue immediately after
-scheduling. Leaving it there would retain a promise for the life of a
-long-running `qwen serve` process, and ACP has no TUI `memory_saved` item to
-consume it.
+Do not await the drained promises. `MemoryManager` already tracks the work, and
+awaiting them would hold `session/prompt` on a background agent, not add a
+fallback path.
+
+The skill review queued by `runManagedAutoSkillReview()` is the one task that
+goes through `LlmClient.pendingMemoryTaskPromises`: it is queued by the same
+client. The ACP branch drains that queue immediately after scheduling and does
+not await it — like Extract and Dream, the review is fire-and-forget, and no
+ACP consumer reads its result, so awaiting it would only hold `session/prompt`
+open on a background agent. Draining still matters: leaving the promises queued
+would retain them for the life of a long-running `qwen serve` process.
 
 There is no new "once" field. The scheduling code has exactly one reachable
 callsite, after the one `#handleStopHookLoop()` that terminates a fresh logical

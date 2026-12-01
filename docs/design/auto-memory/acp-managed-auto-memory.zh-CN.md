@@ -233,36 +233,22 @@ channel prompt 仍会运行召回与结构化召回的元数据迁移；只跳�
 
 此时，每个模型流与 `MessageDisplay` 都已结束，工具循环没有待处理的调用，消息改写已排空，Stop hook/todo-stop 循环也已做出最终决定。
 
-提取使用一份最终的历史快照：
+把边界上的工作交给 client，而不是在这里重写一遍：
 
 ```ts
-const memoryManager = this.config.getMemoryManager();
-const projectRoot = this.config.getProjectRoot();
-const sessionId = this.config.getSessionId();
-const history = this.#getCurrentChat().getHistoryShallow();
-
-void memoryManager
-  .scheduleExtract({ projectRoot, sessionId, history, config: this.config })
-  .catch((error: unknown) => {
-    debugLogger.warn(
-      'Failed to schedule ACP managed auto-memory extraction.',
-      error,
-    );
-  });
-
-void memoryManager
-  .scheduleDream({ projectRoot, sessionId, config: this.config })
-  .catch((error: unknown) => {
-    debugLogger.warn(
-      'Failed to schedule ACP managed auto-memory dream.',
-      error,
-    );
-  });
+const llmClient = this.config.getLlmClient();
+llmClient.captureCacheSafeParams();
+llmClient.runManagedAutoMemoryBackgroundTasks(SendMessageType.UserQuery, {
+  skipMemoryExtraction: channelTurn,
+});
+void llmClient.consumePendingMemoryTaskPromises();
 ```
 
-两个任务都不要 await。`MemoryManager` 已经跟踪这些工作。这两个 rejection 处理器是必需的，用于防止出现未处理的后台 rejection，而不是为了增加回退路径。
+门槛判断、提取与 Dream 都在这一次调用里一起调度，因此按 scope 的迁移、阈值计数器与 channel 轮次的跳过都集中在同一处。在实验性的共享 agent loop 上，只有 client 还没为该轮次最后一个模型轮运行这些任务时，会话才会做这一次调用。
 
-`runManagedAutoSkillReview()` 入队的 skill 评审是唯一会经过 `LlmClient.pendingMemoryTaskPromises` 的例外：它由同一个 client 入队，ACP 分支在调度之后立即消费并 await 这个队列。留在队列里会让 promise 在长期运行的 `qwen serve` 进程里一直驻留，而 ACP 没有 TUI 的 `memory_saved` 条目来消费它。
+不要 await 取走的 promise。`MemoryManager` 已经跟踪这些工作；await 它们只会让 `session/prompt` 停在后台 agent 上，而不是增加回退路径。
+
+`runManagedAutoSkillReview()` 入队的 skill 评审同样会经过 `LlmClient.pendingMemoryTaskPromises`：它由同一个 client 入队。ACP 分支在调度之后立即取走这个队列，但不 await——与 Extract 和 Dream 一样，评审保持 fire-and-forget，没有 ACP 消费者读取其结果，await 它只会让 `session/prompt` 在后台 agent 上保持打开。取走仍然必要：留在队列里会让 promise 在长期运行的 `qwen serve` 进程里一直驻留。
 
 不新增 "once" 字段。调度代码恰好只有一个可达的调用点，位于结束全新逻辑轮次的那一次 `#handleStopHookLoop()` 之后。工具续发与 Stop hook 续发从不会独立经过这个调用点。
 

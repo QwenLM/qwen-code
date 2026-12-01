@@ -11663,9 +11663,9 @@ export class Session implements SessionContext {
   #runManagedAutoSkillReview(): void {
     const llmClient = this.config.getLlmClient();
     llmClient.runManagedAutoSkillReview();
-    // Extract and Dream are fire-and-forget (design doc §6) — draining the
-    // whole queue here would hold the turn open on those background agents,
-    // which can run for minutes.
+    // Drain so the queued review does not pile up over the session; do not
+    // await the drained promises, or `session/prompt` would stay open on a
+    // background agent that can run for minutes.
     void llmClient.consumePendingMemoryTaskPromises();
   }
 
@@ -11729,8 +11729,8 @@ export class Session implements SessionContext {
     }
     const llmClient = this.config.getLlmClient();
     llmClient.captureCacheSafeParams();
-    // Capture the review promise from the same call that schedules the rest
-    // of the background work. Calling the gate separately first would make
+    // The gate runs inside the same call that schedules the rest of the
+    // background work. Calling it separately first would make
     // runManagedAutoMemoryBackgroundTasks evaluate it a second time on flags
     // the first call just reset (skillsModifiedInSession is always cleared),
     // dispatching a review the `skills_modified_in_session` gate declined.
