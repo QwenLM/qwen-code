@@ -80,7 +80,7 @@ import {
 
 const OID = /^[0-9a-f]{40}$/;
 const REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
-const EXECUTION_MODES = ['container', 'vm', 'host'];
+const EXECUTION_MODES = ['container', 'microvm', 'vm', 'host'];
 const PERMISSIONS = ['admin', 'maintain', 'write'];
 const APPROVAL_PERMALINK =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/(\d+)#issuecomment-(\d+)$/;
@@ -98,6 +98,7 @@ const FIELDS = [
 ].join(',');
 
 const HELP = `Usage: node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> [--execution container] [--context-out <path>] [--local-owner] [--sponsored]
+       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution microvm --context-out <path> [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution vm|host --round <n> --reason <text> --context-out <path> (--trust-pr-head | --approval <permalink> --state-root <trusted-dir>) [--attestation <text>] [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs --require-isolation [--artifact-dir <round-dir>]
 
@@ -699,7 +700,7 @@ export function parseArgs(argv) {
     } else if (arg === '--execution') {
       options.execution = argv[(index += 1)] ?? null;
       if (!options.execution) {
-        return { error: '--execution needs container | vm | host' };
+        return { error: '--execution needs container | microvm | vm | host' };
       }
     } else if (arg === '--trust-pr-head') {
       options.trustPrHead = true;
@@ -765,7 +766,7 @@ export function parseArgs(argv) {
   }
   options.execution ??= 'container';
   if (!EXECUTION_MODES.includes(options.execution)) {
-    return { error: '--execution must be container | vm | host' };
+    return { error: '--execution must be container | microvm | vm | host' };
   }
   const approvalOptions =
     options.trustPrHead ||
@@ -779,6 +780,16 @@ export function parseArgs(argv) {
       return {
         error: '--execution container does not take approval options',
       };
+    }
+  } else if (options.execution === 'microvm') {
+    if (approvalOptions) {
+      return {
+        error:
+          '--execution microvm does not take approval options (hardware-isolated microVMs are certified by host execution-record.json, not waivers)',
+      };
+    }
+    if (!options.contextOut) {
+      return { error: '--execution microvm needs --context-out' };
     }
   } else {
     if (options.trustPrHead === (options.approval !== null)) {
@@ -2158,7 +2169,7 @@ function main(argv) {
   if (initialTreeError) return fail(3, initialTreeError);
 
   let executionApproval = null;
-  if (options.execution !== 'container') {
+  if (options.execution === 'vm' || options.execution === 'host') {
     const approved = resolveExecutionApproval(
       options,
       snapshot,
@@ -2602,6 +2613,17 @@ function main(argv) {
       'Never hand-write a host/VM declaration after the battery. The container',
       'gate writes boundary-gate.json into the artifact directory; the checker',
       'requires that record alongside the container declaration.',
+    ]);
+  } else if (options.execution === 'microvm') {
+    report([
+      '',
+      'Next: launch the hardware-isolated microVM round from the trusted checkout',
+      'using the host snapshot above (no --require-isolation gate and no waiver):',
+      '',
+      `  node <trusted-clone>/scripts/verify-pr-vm-local.mjs ${context.pr} --repo ${slug} --pr-clone "${root}" --skip-prepare --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --model <model-id> --upstream-url <url>`,
+      '',
+      'The host launcher writes execution-record.json and boundary.json',
+      '(mode:"microvm") only after VM teardown and runs verify-pr-check.mjs.',
     ]);
   } else if (options.execution === 'vm') {
     report([
