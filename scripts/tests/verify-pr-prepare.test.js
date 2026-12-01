@@ -1353,7 +1353,36 @@ describe('parseArgs', () => {
     });
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'other']).error,
-    ).toMatch(/--execution must be container \| vm \| host/);
+    ).toMatch(/--execution must be container \| microvm \| vm \| host/);
+    expect(
+      parseArgs(['42', '--repo', REPO, '--execution', 'microvm']).error,
+    ).toMatch(/--execution microvm needs --context-out/);
+    expect(
+      parseArgs([
+        '42',
+        '--repo',
+        REPO,
+        '--execution',
+        'microvm',
+        '--context-out',
+        '/tmp/ctx.json',
+        '--trust-pr-head',
+      ]).error,
+    ).toMatch(/--execution microvm does not take approval options/);
+    expect(
+      parseArgs([
+        '42',
+        '--repo',
+        REPO,
+        '--execution',
+        'microvm',
+        '--context-out',
+        '/tmp/ctx.json',
+      ]),
+    ).toMatchObject({
+      execution: 'microvm',
+      contextOut: '/tmp/ctx.json',
+    });
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'host']).error,
     ).toMatch(/exactly one of --trust-pr-head and --approval/);
@@ -2251,10 +2280,11 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
-    it('accepts explicit local trust for an own fork and a same-repository PR', () => {
+    it('accepts explicit local trust for an own fork, a same-repository PR, and an external fork PR', () => {
       for (const fixture of [
         { author: 'maintainer', cross: true, basis: 'own-pr' },
         { author: 'colleague', cross: false, basis: 'same-repository' },
+        { author: 'someone-else', cross: true, basis: 'external-fork' },
       ]) {
         const { dir, base, head } = makeRepo();
         const snapshot = {
@@ -2302,6 +2332,14 @@ describe.skipIf(process.platform === 'win32')(
         expect(prCall[prCall.indexOf('--json') + 1].split(',')).toContain(
           'isCrossRepository',
         );
+        const { checked, noContext, noDigest } = checkPrepared(
+          result,
+          head,
+          artifactArgs,
+        );
+        expect(checked.status, checked.stdout).toBe(0);
+        expect(noContext.status).toBe(1);
+        expect(noDigest.status).toBe(1);
       }
     });
 
@@ -2349,7 +2387,83 @@ describe.skipIf(process.platform === 'win32')(
       expect(noDigest.status).toBe(1);
     });
 
-    it('refuses local trust for another fork before creating artifacts', () => {
+    it('refuses local trust for an external fork when the current user lacks target write permission', () => {
+      const { dir, base, head } = makeRepo();
+      const env = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          author: { login: 'someone-else' },
+          isCrossRepository: true,
+        },
+        reviewPages(),
+        {
+          user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'read' } },
+        },
+      );
+      const { artifactArgs, hostDir } = command();
+      const result = runPrepare(dir, artifactArgs, env);
+      expect(result.status).toBe(3);
+      expect(result.stderr).toMatch(/not admin \| maintain \| write/);
+      expect(existsSync(join(dir, 'tmp'))).toBe(false);
+      expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
+    });
+
+    it('refuses local trust when a non-author snapshot omits boolean isCrossRepository', () => {
+      const { dir, base, head } = makeRepo();
+      const snapshot = snapshotFor({ base, head });
+      delete snapshot.isCrossRepository;
+      const env = installFakeGh(
+        {
+          ...snapshot,
+          author: { login: 'someone-else' },
+        },
+        reviewPages(),
+        {
+          user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'admin' } },
+        },
+      );
+      const { artifactArgs, hostDir } = command();
+      const result = runPrepare(dir, artifactArgs, env);
+      expect(result.status).toBe(3);
+      expect(result.stderr).toMatch(/boolean isCrossRepository/);
+      expect(existsSync(join(dir, 'tmp'))).toBe(false);
+      expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
+    });
+
+    it('refuses external-fork local trust when snapshot has no identified author login', () => {
+      for (const badAuthor of [
+        null,
+        undefined,
+        {},
+        { login: '' },
+        { login: '   ' },
+      ]) {
+        const { dir, base, head } = makeRepo();
+        const snapshot = {
+          ...snapshotFor({ base, head }),
+          isCrossRepository: true,
+        };
+        if (badAuthor === undefined) {
+          delete snapshot.author;
+        } else {
+          snapshot.author = badAuthor;
+        }
+        const env = installFakeGh(snapshot, reviewPages(), {
+          user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'admin' } },
+        });
+        const { artifactArgs, hostDir } = command();
+        const result = runPrepare(dir, artifactArgs, env);
+        expect(result.status).toBe(3);
+        expect(result.stderr).toMatch(/no identified author login/);
+        expect(existsSync(join(dir, 'tmp'))).toBe(false);
+        expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
+      }
+    });
+
+    it('accepts local-trust VM with attestation on an external fork without a public comment', () => {
       const { dir, base, head } = makeRepo();
       const env = installFakeGh(
         {
@@ -2363,13 +2477,31 @@ describe.skipIf(process.platform === 'win32')(
           permissions: { maintainer: { permission: 'admin' } },
         },
       );
-      const { artifactArgs } = command();
+      const { artifactArgs } = command({ execution: 'vm', round: 1 });
       const result = runPrepare(dir, artifactArgs, env);
-      expect(result.status).toBe(3);
-      expect(result.stderr).toMatch(/another fork needs --approval/);
-      expect(existsSync(join(dir, 'tmp'))).toBe(false);
-      const calls = ghApiArgs(env);
-      expect(calls).not.toContain('/collaborators/');
+      expect(result.status).toBe(0);
+      const declaration = JSON.parse(
+        readFileSync(join(artifactsFrom(result), 'boundary.json'), 'utf8'),
+      );
+      expect(declaration).toMatchObject({
+        mode: 'vm',
+        source: 'local-trust',
+        basis: 'external-fork',
+        by: 'maintainer',
+        attestation: 'nothing mounted, no host credentials',
+        head,
+        round: 1,
+      });
+      expect(declaration).not.toHaveProperty('approval');
+      expect(declaration).not.toHaveProperty('registrationNonce');
+      const { checked, noContext, noDigest } = checkPrepared(
+        result,
+        head,
+        artifactArgs,
+      );
+      expect(checked.status, checked.stdout).toBe(0);
+      expect(noContext.status).toBe(1);
+      expect(noDigest.status).toBe(1);
     });
 
     it('refuses local trust when the maintainer lacks target write permission', () => {
@@ -5718,6 +5850,47 @@ describe('trust classification and mandatory escalation (§4)', () => {
         PATH: `${stubBin}:${fullFakeGhEnv.PATH ?? process.env.PATH ?? ''}`,
       });
       expect(fullRes.status).toBe(0);
+    });
+  });
+
+  describe('--execution microvm host preflight (Phase 3B)', () => {
+    it('writes a host snapshot with trustClassification and no executionApproval, omits boundary.json, and prints microVM launch guidance', () => {
+      const { dir, base, head } = makeRepo();
+      const fakeGhEnv = installFakeGh(
+        snapshotFor({ base, head, isCrossRepository: true }),
+      );
+      const outDir = makeTmpDir();
+      const contextOut = join(outDir, 'host-pr42.json');
+
+      const res = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'microvm',
+          '--context-out',
+          contextOut,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toMatch(/\bexecution\s+microvm\b/);
+      expect(res.stdout).toContain('verify-pr-vm-local.mjs 42');
+      expect(res.stdout).toContain('--skip-prepare');
+
+      const written = JSON.parse(readFileSync(contextOut, 'utf8'));
+      expect(written.trustClassification).toMatchObject({
+        prTrust: 'unknown',
+        executionClass: 'hardware-isolated',
+        headRefOid: head,
+      });
+      expect(written.executionApproval).toBeUndefined();
+
+      const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
+      expect(artMatch).not.toBeNull();
+      expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
     });
   });
 });

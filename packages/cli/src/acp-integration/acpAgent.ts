@@ -257,7 +257,10 @@ import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import { readBackgroundShellOutputTail } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import {
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
+} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { sampleProcessTreeRssBytes } from '@qwen-code/qwen-code-core/utils/process-resources.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
@@ -346,6 +349,7 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
+import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -382,6 +386,7 @@ import {
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
   REASONING_SELECTION_PERSISTED_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
@@ -396,6 +401,7 @@ import {
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
+  serializeShellTask,
 } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -6617,7 +6623,11 @@ class QwenAgent implements Agent {
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -7076,7 +7086,11 @@ class QwenAgent implements Agent {
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -7226,11 +7240,29 @@ class QwenAgent implements Agent {
       const sessionPath = config
         .getSessionService()
         .getWorktreeSessionPath(config.getSessionId());
-      const restored = await restoreWorktreeContext(
-        sessionPath,
-        (error) => debugLogger.warn(`ACP worktree restore warning: ${error}`),
-        config.getSessionId(),
-      );
+      const worktreeRoot = config.getWorktreeRoot?.();
+      const onWarn = (error: unknown) => {
+        debugLogger.warn(`ACP worktree restore warning: ${error}`);
+        if (
+          error instanceof Error &&
+          error.name === 'WorktreeRestoreRefusedError'
+        ) {
+          process.stderr.write(`⚠ ${error.message}\n`);
+        }
+      };
+      const restored =
+        worktreeRoot !== undefined
+          ? await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+              worktreeRoot,
+            )
+          : await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+            );
       if (restored.contextMessage) {
         session.pendingWorktreeNotice = restored.contextMessage;
       }
@@ -7264,17 +7296,24 @@ class QwenAgent implements Agent {
     // a multi-workspace daemon it may hold another workspace's
     // advanced.runtimeOutputDir and this listing would scan the wrong runtime
     // root (returning an empty/foreign list for this cwd).
-    const result = await this.runWithPinnedRuntimeBaseDirForRequest(cwd, () => {
-      const sessionService = new SessionService(cwd);
-      return sessionService.listSessions({
-        cursor: numericCursor,
-        size,
-        excludeSourceTypes: [
-          AGENT_HOST_SESSION_SOURCE_TYPE,
-          AGENT_SESSION_SOURCE_TYPE,
-        ],
-      });
-    });
+    const result = await this.runWithPinnedRuntimeBaseDirForRequest(
+      cwd,
+      (requestSettings) => {
+        const worktreeRoot = requestSettings?.merged?.worktree?.root;
+        const sessionService =
+          worktreeRoot !== undefined
+            ? new SessionService(cwd, { worktreeRoot })
+            : new SessionService(cwd);
+        return sessionService.listSessions({
+          cursor: numericCursor,
+          size,
+          excludeSourceTypes: [
+            AGENT_HOST_SESSION_SOURCE_TYPE,
+            AGENT_SESSION_SOURCE_TYPE,
+          ],
+        });
+      },
+    );
 
     const sessions: SessionInfo[] = result.items.map((item) => ({
       _meta: {
@@ -7372,7 +7411,9 @@ class QwenAgent implements Agent {
             );
           }
           if (
-            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !== undefined
+            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !==
+              undefined ||
+            params._meta?.[SEED_REASONING_DEFAULT_META_KEY] !== undefined
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -7505,9 +7546,14 @@ class QwenAgent implements Agent {
             session.setSessionReasoningSelection(
               persist ? undefined : selected,
             );
+            const persisted =
+              persist ||
+              (tierSelected &&
+                params._meta?.[SEED_REASONING_DEFAULT_META_KEY] === true &&
+                session.seedReasoningDefault(selected));
             return {
               configOptions,
-              ...(persist
+              ...(persisted
                 ? { _meta: { [REASONING_SELECTION_PERSISTED_META_KEY]: true } }
                 : {}),
             };
@@ -7835,6 +7881,46 @@ class QwenAgent implements Agent {
       // The path does not exist (yet); compare the resolved spelling.
       return resolved;
     }
+  }
+
+  private reloadWorkspaceModelPreferences(): {
+    sessionsRefreshed: string[];
+    sessionsSkipped: string[];
+  } {
+    const sessionsRefreshed: string[] = [];
+    const sessionsSkipped: string[] = [];
+    const workspaceModels = new Map<
+      string,
+      LoadedSettings['merged']['model']
+    >();
+    for (const [id, session] of this.sessions) {
+      const config = session.getConfig();
+      if (!config.usesWorkspaceModelPreferences?.()) continue;
+      const workspace = this.sessionWorkspaceRoot(config);
+      try {
+        if (!workspaceModels.has(workspace)) {
+          workspaceModels.set(
+            workspace,
+            this.loadRequestSettings(workspace).merged.model,
+          );
+        }
+        if (
+          session.reloadWorkspaceModelPreferences(
+            workspaceModels.get(workspace),
+          )
+        ) {
+          sessionsRefreshed.push(id);
+        } else {
+          sessionsSkipped.push(id);
+        }
+      } catch (error) {
+        debugLogger.warn(
+          `Model preferences reload failed for session ${id}: ${error}`,
+        );
+        sessionsSkipped.push(id);
+      }
+    }
+    return { sessionsRefreshed, sessionsSkipped };
   }
 
   /**
@@ -9808,7 +9894,19 @@ class QwenAgent implements Agent {
     taskId: string,
   ): Promise<ServeSessionTaskRuntimeStatus> {
     const session = this.sessionOrThrow(sessionId);
-    const entry = session.getConfig().getBackgroundShellRegistry().get(taskId);
+    const config = session.getConfig();
+    const liveEntry = config.getBackgroundShellRegistry().get(taskId);
+    const evictedEntry = liveEntry
+      ? null
+      : readEvictedShellTaskFromDisk(
+          path.join(
+            config.storage.getProjectTempDir(),
+            'background-shells',
+            config.getSessionId(),
+          ),
+          taskId,
+        );
+    const entry = liveEntry ?? evictedEntry;
     if (!entry) {
       return {
         v: STATUS_SCHEMA_VERSION,
@@ -9819,8 +9917,12 @@ class QwenAgent implements Agent {
     }
 
     const runtime: ServeSessionShellTaskRuntime = {};
-    if (entry.status === 'running' && entry.pid !== undefined) {
-      const memoryBytes = await sampleProcessTreeRssBytes(entry.pid);
+    if (
+      liveEntry &&
+      liveEntry.status === 'running' &&
+      liveEntry.pid !== undefined
+    ) {
+      const memoryBytes = await sampleProcessTreeRssBytes(liveEntry.pid);
       if (memoryBytes !== undefined) runtime.memoryBytes = memoryBytes;
     }
 
@@ -9854,6 +9956,9 @@ class QwenAgent implements Agent {
       sessionId,
       taskId,
       runtime,
+      ...(evictedEntry
+        ? { task: serializeShellTask(evictedEntry, Date.now()) }
+        : {}),
     };
   }
 
@@ -15459,8 +15564,12 @@ class QwenAgent implements Agent {
         // same-id copy under the wrong root.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.removeSession(sessionId);
           },
         );
@@ -15509,8 +15618,12 @@ class QwenAgent implements Agent {
         // Per-request settings for the same reason as deleteSession above.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.renameSession(sessionId, title);
           },
         );
@@ -15802,8 +15915,12 @@ class QwenAgent implements Agent {
         } else {
           sessionData = await this.runWithPinnedRuntimeBaseDirForRequest(
             cwd,
-            async () => {
-              const sessionService = new SessionService(cwd);
+            async (requestSettings) => {
+              const worktreeRoot = requestSettings?.merged?.worktree?.root;
+              const sessionService =
+                worktreeRoot !== undefined
+                  ? new SessionService(cwd, { worktreeRoot })
+                  : new SessionService(cwd);
               return sessionService.loadSession(sessionId);
             },
           );
@@ -16495,6 +16612,9 @@ class QwenAgent implements Agent {
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
+        if (params['modelPreferencesOnly'] === true) {
+          return this.reloadWorkspaceModelPreferences();
+        }
         const oldMerged = structuredClone(this.settings.merged);
 
         this.settings.reloadScopeFromDisk(SettingScope.User);
@@ -16504,6 +16624,17 @@ class QwenAgent implements Agent {
         const envResult = reloadEnvironment(newMerged, cwd);
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
+        if (
+          !isDeepStrictEqual(
+            oldMerged.model?.preferences,
+            newMerged.model?.preferences,
+          )
+        ) {
+          this.reloadWorkspaceModelPreferences();
+          const { preferences: _old, ...oldModel } = oldMerged.model ?? {};
+          const { preferences: _new, ...newModel } = newMerged.model ?? {};
+          if (isDeepStrictEqual(oldModel, newModel)) changed.delete('model');
+        }
         const envChanged =
           envResult.updatedKeys.length > 0 || envResult.removedKeys.length > 0;
         const providersChanged =
@@ -17390,6 +17521,14 @@ class QwenAgent implements Agent {
     );
     const agentHostReadOnly =
       sessionSource?.sourceType === AGENT_HOST_SESSION_SOURCE_TYPE;
+    const useModelPreferences =
+      this.isTrustedManagedParent() &&
+      !this.conversationsRuntimeProvenance &&
+      settings.isTrusted &&
+      !provisionalWorkspace &&
+      !agentHostReadOnly &&
+      executionEngine !== 'managed' &&
+      this.hostExecutionEngine !== 'managed';
     // ACP/IDE-injected servers are session-level: they must outrank a project
     // `.mcp.json` and stay un-gated. Collect them separately and pass them as
     // `sessionMcpServers` (top precedence tier) rather than merging into
@@ -17553,8 +17692,17 @@ class QwenAgent implements Agent {
         provisionalWorkspace ||
         agentHostReadOnly ||
         executionEngine ||
-        workflowAncestorTrustProvider
+        workflowAncestorTrustProvider ||
+        useModelPreferences
         ? {
+            ...(useModelPreferences
+              ? {
+                  workspaceModelPreferences: true,
+                  modelPreferences: copyModelPreferences(
+                    settings.merged.model?.preferences,
+                  ),
+                }
+              : {}),
             ...(workflowAncestorTrustProvider
               ? { workflowAncestorTrustProvider }
               : {}),
@@ -17580,13 +17728,16 @@ class QwenAgent implements Agent {
             ...(restoreOptions && sessionId
               ? {
                   sessionRestore: {
-                    projectionSource: (restoreSessionId) =>
-                      new SessionService(cwd, {
+                    projectionSource: (restoreSessionId) => {
+                      const worktreeRoot = settings?.merged?.worktree?.root;
+                      return new SessionService(cwd, {
                         runtimeBaseDir: Storage.getRuntimeBaseDir(),
+                        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
                       }).readRestoreProjection(
                         restoreSessionId,
                         restoreOptions,
-                      ),
+                      );
+                    },
                   },
                 }
               : {}),
@@ -17985,7 +18136,9 @@ class QwenAgent implements Agent {
     }
     const selection =
       sessionSelection ??
-      parseReasoningSelection(settings.merged.model?.reasoningEffort);
+      (config.hasWorkspaceModelReasoningPreference?.()
+        ? undefined
+        : parseReasoningSelection(settings.merged.model?.reasoningEffort));
     if (!selection || selection === REASONING_EFFORT_DEFAULT) {
       return;
     }
@@ -18491,7 +18644,7 @@ class QwenAgent implements Agent {
     options.signal?.throwIfAborted();
     this.assertManagedSessionAdmission(this.hostExecutionEngine);
     this.assertHostedSessionIdAvailable(sessionId);
-    const session = new Session(
+    const session: Session = new Session(
       sessionId,
       config,
       this.connection,
@@ -18502,6 +18655,24 @@ class QwenAgent implements Agent {
       (runId) => this.isWorkflowRunLiveOutsideSession(sessionId, runId),
       (deliveries) => this.expireHostedPeerDeliveries(deliveries),
       acpModRowSites(this.clientCapabilities),
+      process.env[QWEN_CODE_SERVE_ENV] === '1'
+        ? async (effort) => {
+            if (this.sessions.get(sessionId) !== session) {
+              throw RequestError.invalidParams(undefined, 'Session changed');
+            }
+            const { configOptions, _meta } = await this.setSessionConfigOption({
+              sessionId,
+              configId: 'reasoning_effort',
+              value: effort,
+              _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+            });
+            await session.sendUpdate({
+              sessionUpdate: 'config_option_update',
+              configOptions,
+              ...(_meta ? { _meta } : {}),
+            });
+          }
+        : undefined,
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
@@ -18653,6 +18824,12 @@ class QwenAgent implements Agent {
         config.setSessionWorkflowEnabledProvider?.(
           () => this.sessionWorkflowEnabledOverride === true,
         );
+      }
+      if (config.usesWorkspaceModelPreferences?.()) {
+        const model = this.loadRequestSettings(
+          this.sessionWorkspaceRoot(config),
+        ).merged.model;
+        session.reloadWorkspaceModelPreferences(model);
       }
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);

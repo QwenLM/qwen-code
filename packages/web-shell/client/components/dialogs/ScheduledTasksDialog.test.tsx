@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonChannelDelivery } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { createScheduledTaskCancellation } from '../../utils/scheduledTaskManualRun';
+import {
+  createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+} from '../../utils/scheduledTaskManualRun';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -84,6 +87,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 const { ScheduledTasksDialog } = await import('./ScheduledTasksDialog');
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
+const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
+const { indexAutofixPrWatches } = await import('../../utils/autofixPrWatches');
 
 let container: HTMLDivElement | null = null;
 let portalRoot: HTMLDivElement | null = null;
@@ -3290,12 +3295,19 @@ describe('ScheduledTasksDialog autofix-pr watches', () => {
     {
       label: 'structured cancellation',
       error: createScheduledTaskCancellation('Bound run target was replaced'),
-      expectError: false,
+      expectError: true,
     },
     {
       label: 'plain AbortError',
       error: new DOMException('Session cleared', 'AbortError'),
       expectError: false,
+    },
+    {
+      // A dropped stop never delivered `/autofix-pr stop`, so the watch keeps
+      // firing. Silence here would leave the user believing it stopped.
+      label: 'deliberate drop of the waiting stop',
+      error: createScheduledTaskDrop('superseded by another run'),
+      expectError: true,
     },
     {
       label: 'transport error',
@@ -4463,5 +4475,78 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     expect(actions.updateScheduledTask.mock.calls[0]?.[1]).not.toHaveProperty(
       'delivery',
     );
+  });
+
+  it('reuses shared AutofixPrContext without issuing a duplicate listAutofixPrWatches poll', async () => {
+    const sharedWatch = {
+      pr: 12,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/12',
+      headRefName: 'feat/shared',
+      headSha: 'a'.repeat(40),
+      pushes: 2,
+      maxPushes: 10,
+      session: 'sess-shared',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: true,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee12' },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const lists = new Map([['', { available: true, watches: [sharedWatch] }]]);
+    const reload = vi.fn().mockResolvedValue(undefined);
+    actions.listScheduledTasks.mockResolvedValue([
+      baseTask({
+        prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12',
+        sessionId: 'sess-shared',
+      }),
+    ]);
+    actions.listAutofixPrWatches.mockClear();
+
+    container = document.createElement('div');
+    portalRoot = document.createElement('div');
+    document.body.appendChild(container);
+    document.body.appendChild(portalRoot);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <I18nProvider language="en">
+            <AutofixPrContext.Provider
+              value={{
+                watchIndex: indexAutofixPrWatches(lists),
+                lists,
+                error: null,
+                loaded: true,
+                reload,
+                canStartInWorkspace: () => true,
+                startInNewSession: vi.fn().mockResolvedValue(undefined),
+                startInSession: vi.fn().mockResolvedValue(undefined),
+                openWatch: vi.fn().mockResolvedValue(undefined),
+              }}
+            >
+              <ScheduledTasksDialog
+                onRunPrompt={vi.fn()}
+                onCreateViaChat={vi.fn()}
+                autofixPrWatchesAvailable
+                onError={vi.fn()}
+              />
+            </AutofixPrContext.Provider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flush();
+
+    expect(actions.listAutofixPrWatches).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalled();
+    expect(container.textContent).toContain('Watching');
+    expect(container.textContent).toContain('Pushes 2/10');
   });
 });

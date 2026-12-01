@@ -1149,6 +1149,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.advancedMode': '切換至高階模式',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
+  'composerMobile.collapseComposer': '收起輸入框',
+  'composerMobile.expandComposer': '展開輸入框',
+  'composerMobile.expandComposerWithDraft': '展開輸入框（有未傳送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -2091,6 +2094,63 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPrWatches.stopFailed': '停止監視失敗',
   'autofixPrWatches.noOwner': (v) =>
     `本 Web Shell 中沒有會話在執行它。在該工作區的會話裡，/autofix-pr stop ${v?.pr ?? ''} 可清理它，/autofix-pr resume ${v?.pr ?? ''} 可重新開始。`,
+  'autofixPrWatches.addWatch': '新增 PR 監視',
+  'autofixPrWatches.resume': '恢復監視',
+  'autofixPrWatches.resumeHint': (v) =>
+    `執行 /autofix-pr resume ${v?.pr ?? ''} 以恢復此監視`,
+  'autofixPrWatches.restart': '重新開始',
+  'autofixPrWatches.restartHint': (v) =>
+    `在新會話中執行 /autofix-pr ${v?.pr ?? ''} 以重新開始監視`,
+  'autofixPrWatches.cleanUp': '清理監視',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `在該監視所屬的會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以清理此監視`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以清理此監視`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
+  'autofixPrWatches.resumeFailed': '恢復監視失敗',
+  'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
+  'autofixPr.action.start': '自動修復',
+  'autofixPr.action.startHint': (v) =>
+    `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+  'autofixPr.action.resume': '恢復監視',
+  'autofixPr.action.resumeHint': (v) =>
+    `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
+  'autofixPr.action.watching': '監視中',
+  'autofixPr.action.fixing': '修復中',
+  'autofixPr.action.retrying': '將重試',
+  'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
+  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': '新增 PR 監視',
+  'autofixPr.dialog.workspace': '工作區',
+  'autofixPr.dialog.prLabel': '拉取請求',
+  'autofixPr.dialog.prPlaceholder': '輸入 PR 連結或 #編號',
+  'autofixPr.dialog.prInvalid': '請輸入有效的 GitHub PR 連結或正整數 PR 編號。',
+  'autofixPr.dialog.openPrs': '開放的拉取請求',
+  'autofixPr.dialog.loadingPrs': '正在載入開放的拉取請求…',
+  'autofixPr.dialog.watchedBadge': '監視中',
+  'autofixPr.dialog.mode': '執行模式',
+  'autofixPr.dialog.modeWatch': '持續監視',
+  'autofixPr.dialog.modeOnce': '僅修一輪（--once）',
+  'autofixPr.dialog.every': '檢查間隔（分鐘）',
+  'autofixPr.dialog.everyInvalid':
+    '請選擇以下分鐘數之一：1、2、5、10、15、30、60。',
+  'autofixPr.dialog.reply': '在 PR 上發表回覆評論',
+  'autofixPr.dialog.instructions': '附加指令（可選）',
+  'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
+  'autofixPr.dialog.cancel': '取消',
+  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.openWatch': '檢視監視',
+  'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
+  'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
+  'autofixPr.menu.start': (v) => `在本會話中自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,
+  'sidebar.prWatchesActive': (v) => `PR 監視 · ${v?.count ?? 0} 個活躍`,
+  'sidebar.prWatchesNeedsHuman': (v) => `PR 監視 · ${v?.count ?? 0} 項待決定`,
   'scheduledTasks.gate.notRunYet': '閘門尚未執行',
   'scheduledTasks.gate.neverDelivered': '從未',
   'scheduledTasks.gate.lastFailed': '上次執行失敗',
@@ -2762,6 +2822,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
   'background.source': '來源',
   'background.pending': '等待處理',
+  'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} 輪後臺監視任務`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} 輪後臺智慧體任務`,
+  'background.rounds.workflow': (v) => `${v?.count ?? 0} 輪後臺工作流任務`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} 輪後臺任務`,
+  'background.rounds.expand': '展開後臺輪次',
+  'background.rounds.collapse': '摺疊後臺輪次',
   'system.taskCompleted': '後臺任務執行完成',
   'system.taskFailed': '後臺任務執行失敗',
   'system.taskCancelled': '後臺任務已取消',
@@ -2889,18 +2956,38 @@ export const ZH_TW: Record<string, MessageValue> = {
   'slash.category.system': '系統',
   'language.changed': (v) => `UI 語言已切換為 ${v?.language ?? ''}`,
   'language.current': (v) => `當前 UI 語言：${v?.language ?? ''}`,
-  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
+  'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru, ar',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
+  'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
+  'language.outputGoalBlocked':
+    'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
-    '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
+    '用法：/language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
   'localCommand.noSession':
     '當前還沒有會話。請先傳送第一條訊息，再使用這個命令。',
   'localCommand.diffNoWorkspace': '當前還沒有可用於檢視變更的工作區。',
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
+  'prCommand.usage': '用法：/pr <編號 | url>',
+  'prCommand.noneBound': '本會話尚未綁定 PR。',
+  'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
+  'prCommand.invalidRef': '無效的 PR 引用。用法：/pr <編號 | url>',
+  'prCommand.resolveFailed': (v) =>
+    `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) 不可用或逾時。請改用完整 PR URL 直接綁定。',
+  'prCommand.bound': (v) =>
+    `已將 PR #${v?.number ?? ''} 綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} 已綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `綁定 PR #${v?.number ?? ''} 失敗。`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
+  'prCommand.readFailed': '無法讀取本會話的 PR 綁定。',
+  'prCommand.attachmentsUnsupported': '使用 /pr 前請先移除附件。',
   'local.agents': '管理智慧體',
   'local.bug': '提交錯誤報告',
   'local.compress': '將上下文壓縮為摘要',
@@ -5377,6 +5464,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.reopenNotice':
     '重新開啟將從原始內容開始，此前互動不會恢復。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
   'mcpApp.generatedUi.unavailable': '此會話未開啟互動檢視，僅顯示摘要。',
+  'mcpApp.generatedUi.replaced': '此檢視已被新版本取代。',
+  'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
@@ -5823,7 +5912,33 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.experimental.generatedUi':
     '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。重新建立所屬會話後生效。',
 
-  'settings.models.editWindow': '配置視窗大小',
+  'settings.models.editWindow': '供應商視窗上限',
+  'settings.modelPreferences.title': '模型預設設定',
+  'settings.modelPreferences.name': '模型名稱',
+  'settings.modelPreferences.contextWindow': '上下文視窗',
+  'settings.modelPreferences.tokens': 'tokens',
+  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `請輸入 1 至 ${v?.tokens ?? ''} 之間的整數。`,
+  'settings.modelPreferences.alwaysOn': '一律開啟',
+  'settings.modelPreferences.providerDefault': '模型預設',
+  'settings.modelPreferences.providerSettings': '供應商設定',
+  'settings.modelPreferences.inherit': '恢復繼承',
+  'settings.modelPreferences.source.model': '模型預設',
+  'settings.modelPreferences.source.system': '管理政策',
+  'settings.modelPreferences.source.user': '使用者設定',
+  'settings.modelPreferences.source.workspace': '工作區設定',
+  'settings.modelPreferences.appliesNextTurn':
+    '這些設定從下一輪起對所有跟隨預設值的任務生效，包括既有任務。',
+  'settings.modelPreferences.save': '儲存設定',
+  'settings.modelPreferences.saveFailed': '無法儲存模型偏好',
+  'settings.modelPreferences.retry': '重試',
+  'settings.modelPreferences.catalogChanged':
+    '模型清單已變更，請重新載入模型並檢查你的修改。',
+  'settings.modelPreferences.reload': '重新載入模型',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `${v?.model ?? ''} 已無法使用。請放棄對該模型的修改後繼續。`,
+  'settings.modelPreferences.discardEdits': '放棄修改',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
@@ -6023,11 +6138,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.ui.showStatusInTitle':
     '在終端視窗標題中顯示 Qwen Code 會話名稱和狀態。',
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '啟用載入文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '顯示輪換載入文案。關閉後隱藏內建及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
+  'settings.label.ui.sidebar.showPrWatches': '顯示 PR 監視入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 側欄列出 PR 監視入口。關閉只隱藏按鈕——監視繼續執行，/autofix-pr 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showGoals': '顯示目標入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 側欄列出目標入口。關閉只隱藏按鈕——目標繼續執行，/goal 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -6148,7 +6269,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時它們都用各自的 loop，headless、ACP 會話、兩個 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話和 Ink TUI 執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless 和 Ink TUI 也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless、Ink TUI 和子代理也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台賬',
   'settings.description.experimental.modelAvailabilityTracking':
     '在會話內跨請求記住模型健康狀態（實驗性）。當某個 fallback 模型在容量錯誤（429/503/529）上耗盡重試後，模型 fallback 鏈在本輪剩餘請求中跳過它，並在下一輪重新探測一次；顯式重試也會重新探測被跳過的模型。primary 模型仍每個請求都會被嘗試。永久配額耗盡仍快速失敗，不視為瞬時容量跳過。關閉時 fallback 鏈行為與之前完全一致。',
@@ -6169,6 +6290,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.omni.enabled': '啟用 Omni 媒體投遞',
   'settings.description.omni.enabled':
     '啟用 omni 媒體管線。用 @ 引用的媒體檔案（影片、圖片、音訊）以及 @https:// URL 提供的媒體會被識別（ffprobe）、以內容定址儲存在 .qwen/omni/objects/ 下，經 DashScope 臨時上傳通道上傳，並以 oss:// URL 投遞，而不是內聯 base64。僅對 DashScope 相容端點生效。也可透過 QWEN_CODE_ENABLE_OMNI=1 啟用。',
+  'settings.label.worktree.root': 'Worktree 根目錄',
+  'settings.description.worktree.root':
+    '建立通用 CLI worktree 與 Web Shell 會話 worktree 的倉庫內相對目錄（預設 .qwen/worktrees）。必須位於倉庫內部，拒絕絕對路徑、.. 穿越、.git 以及直接設為 .qwen。不影響 Arena worktree（agents.arena.worktreeBaseDir）。',
   'settings.label.worktree.maxRetained': '保留的會話 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每個歸屬唯一的管理根保留最近相應數量的合規會話 worktree，預設 15。活躍及置頂會話不佔刪除候選配額。設為 0 只關閉自動清掃，不禁止明確復原快照。歸屬不明、根重疊或設定不可讀時保留；不順帶刪除孤立快照。不影響工具/agent worktree。',

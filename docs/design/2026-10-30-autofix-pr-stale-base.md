@@ -158,7 +158,7 @@ Verified against `origin/main` at `38337f7257` (2026-10-30):
   verification round). The round path has no read budget to exceed; the
   gate's 15 s budget is untouched.
 - A false positive adds one merge commit and consumes one of the watch's
-  `MAX_PUSHES` (10). Accepted: the merge is what a behind branch needs to
+  `MAX_PUSHES` (20). Accepted: the merge is what a behind branch needs to
   become mergeable anyway.
 - The merge commit moves the head, so every `synchronize`-triggered
   workflow re-runs — the same cost profile as any fix push.

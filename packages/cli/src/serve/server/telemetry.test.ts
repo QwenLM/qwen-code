@@ -1217,17 +1217,17 @@ describe('legacy session telemetry route catalog', () => {
   // restart recovery snapshots, shell runtime, worktree, message group, and
   // Generated UI state and retirement routes resolve ownership in the handler,
   // preserving the two pre-resolved routes.
-  it('contains 99 unique routes with the audited 97/2 attribution split', () => {
+  it('contains 100 unique routes with the audited 98/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(99);
-    expect(new Set(keys).size).toBe(99);
+    expect(keys).toHaveLength(100);
+    expect(new Set(keys).size).toBe(100);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(97);
+    ).toHaveLength(98);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

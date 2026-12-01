@@ -6,6 +6,7 @@
 
 import {
   HookEventName,
+  HookType,
   DefaultHookOutput,
   PreToolUseHookOutput,
   PostToolUseHookOutput,
@@ -76,6 +77,9 @@ export class HookAggregator {
     const allOutputs: HookOutput[] = [];
     const errors: Error[] = [];
     let totalDuration = 0;
+    const isStopEvent =
+      eventName === HookEventName.Stop ||
+      eventName === HookEventName.SubagentStop;
     const isToolEvent =
       eventName === HookEventName.PreToolUse ||
       eventName === HookEventName.PostToolUse ||
@@ -91,13 +95,13 @@ export class HookAggregator {
 
       if (result.output) {
         if (
-          isToolEvent &&
+          (isToolEvent || eventName === HookEventName.PreCompact) &&
           result.exitCode !== undefined &&
           result.exitCode !== 0 &&
           result.exitCode !== 2
         ) {
-          // Keep diagnostics and context, without letting a failed command
-          // stop the turn or override another hook's decision.
+          // Keep diagnostics and context without applying a failed command's
+          // control decisions.
           const output = { ...result.output };
           delete output.continue;
           delete output.stopReason;
@@ -113,6 +117,15 @@ export class HookAggregator {
             delete output.hookSpecificOutput['updatedInput'];
           }
           allOutputs.push(output);
+        } else if (
+          isStopEvent &&
+          result.hookConfig.type === HookType.Command &&
+          result.outcome === 'non_blocking_error' &&
+          result.output.hookSpecificOutput?.['additionalContext'] !== undefined
+        ) {
+          const specific = { ...result.output.hookSpecificOutput };
+          delete specific['additionalContext'];
+          allOutputs.push({ ...result.output, hookSpecificOutput: specific });
         } else if (
           !result.success &&
           (eventName === HookEventName.SessionStart ||
@@ -180,6 +193,7 @@ export class HookAggregator {
       case HookEventName.SubagentStop:
       case HookEventName.TodoCreated:
       case HookEventName.TodoCompleted:
+      case HookEventName.PreCompact:
         merged = this.mergeWithOrLogic(outputs, eventName);
         break;
       case HookEventName.PermissionRequest:
@@ -208,6 +222,7 @@ export class HookAggregator {
   ): HookOutput {
     const merged: HookOutput = {};
     const reasons: string[] = [];
+    const preCompactVetoReasons: string[] = [];
     const additionalContexts: string[] = [];
     const artifacts: unknown[] = [];
     let hasBlock = false;
@@ -215,6 +230,7 @@ export class HookAggregator {
     let stopReason: string | undefined;
     const otherHookSpecificFields: Record<string, unknown> = {};
     const isPreToolUse = eventName === HookEventName.PreToolUse;
+    const isPreCompact = eventName === HookEventName.PreCompact;
     let winningPermissionDecision: 'allow' | 'ask' | 'deny' | undefined;
     let winningPermissionRank = 0;
     const winningPermissionReasons: string[] = [];
@@ -224,6 +240,12 @@ export class HookAggregator {
       // Check for blocking decisions
       if (output.decision === 'block' || output.decision === 'deny') {
         hasBlock = true;
+        if (isPreCompact) {
+          const reason = [output.stopReason, output.reason].find(
+            (value) => typeof value === 'string' && value.trim(),
+          );
+          if (reason) preCompactVetoReasons.push(reason);
+        }
       }
 
       // Collect reasons
@@ -243,7 +265,10 @@ export class HookAggregator {
       this.extractAdditionalContext(output, additionalContexts);
 
       // Collect other hookSpecificOutput fields (later values win)
-      if (output.hookSpecificOutput) {
+      if (
+        output.hookSpecificOutput &&
+        typeof output.hookSpecificOutput === 'object'
+      ) {
         // PreToolUse permission decisions aggregate most-restrictive-first
         // (deny > ask > allow), independent of hook completion/config order.
         if (isPreToolUse) {
@@ -319,14 +344,16 @@ export class HookAggregator {
     }
 
     // Set merged reason
-    if (reasons.length > 0) {
-      merged.reason = reasons.join('\n');
+    const useVetoReasons = isPreCompact && hasBlock;
+    const mergedReasons = useVetoReasons ? preCompactVetoReasons : reasons;
+    if (mergedReasons.length > 0) {
+      merged.reason = mergedReasons.join('\n');
     }
 
     // Set continue flag
     if (hasContinueFalse) {
       merged.continue = false;
-      if (stopReason) {
+      if (stopReason && !useVetoReasons) {
         merged.stopReason = stopReason;
       }
     }
@@ -552,17 +579,9 @@ export class HookAggregator {
     output: HookOutput,
     contexts: string[],
   ): void {
-    const specific = output.hookSpecificOutput;
-    if (!specific) {
-      return;
-    }
-
-    // Extract additionalContext from various hook types
-    if (
-      'additionalContext' in specific &&
-      typeof specific['additionalContext'] === 'string'
-    ) {
-      contexts.push(specific['additionalContext']);
+    const context = output.hookSpecificOutput?.['additionalContext'];
+    if (typeof context === 'string') {
+      contexts.push(context);
     }
   }
 }

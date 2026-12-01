@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  DEFAULT_WORKTREE_ROOT,
+  validateWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -112,6 +116,8 @@ export interface SettingDefinition {
   maximum?: number;
   /** Values rejected even when they fall within the declared range. */
   excludedValues?: ReadonlyArray<string | number>;
+  /** Optional custom value validator returning an error message when invalid. */
+  validate?: (value: unknown) => string | undefined;
   /**
    * Primitive shapes a field accepted before it was expanded to its current
    * type. The exported JSON Schema wraps the field in `anyOf` so values from
@@ -1111,6 +1117,48 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      sidebar: {
+        type: 'object',
+        label: 'Web Shell Sidebar',
+        category: 'UI',
+        requiresRestart: false,
+        default: {},
+        description:
+          'Which entries the Web Shell sidebar lists. Each switch hides only the sidebar button; the feature keeps running and its own commands and links still open the page.',
+        showInDialog: false,
+        properties: {
+          showPrWatches: {
+            type: 'boolean',
+            label: 'Show PR Watches Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the PR watches entry in the Web Shell sidebar. Turning it off hides the button only — the watches keep running and /autofix-pr still opens the page.',
+            showInDialog: true,
+          },
+          showGoals: {
+            type: 'boolean',
+            label: 'Show Goals Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the Goals entry in the Web Shell sidebar. Turning it off hides the button only — goals keep running and /goal still opens the page.',
+            showInDialog: true,
+          },
+          showArtifacts: {
+            type: 'boolean',
+            label: 'Show Artifacts Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
+            showInDialog: true,
+          },
+        },
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
@@ -1269,11 +1317,12 @@ const SETTINGS_SCHEMA = {
       },
       customWittyPhrases: {
         type: 'array',
-        label: 'Custom Witty Phrases',
+        label: 'Custom Witty Phrases (deprecated)',
         category: 'UI',
         requiresRestart: false,
         default: [] as string[],
-        description: 'Custom witty phrases to display during loading.',
+        description:
+          'Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.',
         showInDialog: false,
       },
       showResponseTokensPerSecond: {
@@ -1347,12 +1396,13 @@ const SETTINGS_SCHEMA = {
         properties: {
           enableLoadingPhrases: {
             type: 'boolean',
-            label: 'Enable Loading Phrases',
+            label: 'Enable Loading Phrases (deprecated)',
             category: 'UI',
-            requiresRestart: true,
-            default: true,
-            description: 'Enable loading phrases (disable for accessibility)',
-            showInDialog: true,
+            requiresRestart: false,
+            default: false,
+            description:
+              'Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.',
+            showInDialog: false,
           },
           screenReader: {
             type: 'boolean',
@@ -1946,6 +1996,7 @@ const SETTINGS_SCHEMA = {
               reasoning: {
                 type: 'object',
                 properties: {
+                  enabled: { type: 'boolean' },
                   effort: { type: 'string', enum: REASONING_EFFORT_TIERS },
                 },
               },
@@ -4699,7 +4750,7 @@ const SETTINGS_SCHEMA = {
         default: undefined as boolean | undefined,
         unsetToggleValue: true,
         description:
-          'Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions and the Ink TUI run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for headless and the Ink TUI. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
+          'Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those three. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
         showInDialog: true,
       },
       modelAvailabilityTracking: {
@@ -4937,6 +4988,21 @@ const SETTINGS_SCHEMA = {
           'explicit mode selection and the daemon API are unchanged.',
         showInDialog: false,
       },
+      root: {
+        type: 'string',
+        label: 'Worktree Root Directory',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: DEFAULT_WORKTREE_ROOT,
+        validate: validateWorktreeRoot,
+        description:
+          'Repository-relative directory where general-purpose CLI worktrees ' +
+          'and Web Shell session worktrees are created (default: ' +
+          '`.qwen/worktrees`). Must stay inside the repository: absolute ' +
+          'paths, `..` traversal, `.git`, and `.qwen` directly are rejected. ' +
+          'Does NOT affect Agent Arena worktrees (`agents.arena.worktreeBaseDir`).',
+        showInDialog: true,
+      },
       symlinkDirectories: {
         type: 'array',
         label: 'Symlink Directories Into Worktrees',
@@ -4949,11 +5015,10 @@ const SETTINGS_SCHEMA = {
           'large opt-in dirs like `node_modules` so the model can run ' +
           'tests / builds inside the worktree without a fresh install. ' +
           'Paths must be relative to the repo root; absolute paths, ' +
-          'anything containing `..`, and any path inside `.git` or ' +
-          '`.qwen` (the CLI-managed metadata tree, which contains ' +
-          'the worktrees directory itself) are rejected. Missing ' +
-          'source dirs and existing destination paths are silently ' +
-          'skipped (no overwrite, no failure).',
+          'anything containing `..`, any path inside `.git` or `.qwen`, ' +
+          'and any path overlapping the configured `worktree.root` are ' +
+          'rejected. Missing source dirs and existing destination paths ' +
+          'are silently skipped (no overwrite, no failure).',
         showInDialog: false,
       },
       maxRetained: {

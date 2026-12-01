@@ -107,6 +107,10 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
@@ -1181,6 +1185,71 @@ export function ChatPane({
           return true;
         }
       }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
+        const owner = sessionOwnerGuard.capture();
+        void dispatchDirectPrCommand({
+          inputText: text,
+          rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          t,
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: message,
+                clearActiveText: false,
+              },
+            ]);
+          },
+        });
+        return true;
+      }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
         // that cannot reach the daemon must leave the text in the composer
@@ -1452,6 +1521,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
@@ -1546,26 +1617,29 @@ export function ChatPane({
       .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
   }, [blocks, connection.sessionId, failedPrompt]);
 
-  // Carries the specific host diagnostic across ChatSurface's generic
-  // approval-rejection error sink so transport errors and mode-lock refusals
-  // preserve their cause without double-reporting.
-  const pendingPermissionFailureRef = useRef<{
-    error: unknown;
-    fallback: string;
-  } | null>(null);
+  // Carries host-specific diagnostics across ChatSurface's generic approval
+  // and stop failure sinks in FIFO settlement order so concurrent attempts
+  // preserve exact 1:1 cause pairing without double-reporting.
+  const pendingSurfaceFailuresRef = useRef<{
+    permission: Array<{ error: unknown; fallback: string }>;
+    cancel: Array<{ error: unknown; fallback: string }>;
+  }>({ permission: [], cancel: [] });
   useEffect(() => {
-    pendingPermissionFailureRef.current = null;
+    pendingSurfaceFailuresRef.current.permission = [];
+    pendingSurfaceFailuresRef.current.cancel = [];
   }, [connection.sessionId]);
 
   const handleSurfaceError = useCallback(
     (error: unknown, fallback: string) => {
-      const pending = pendingPermissionFailureRef.current;
-      if (
-        pending &&
-        (fallback === t('chat.approvalNotAccepted') ||
-          fallback === t('askUser.submitFailed'))
-      ) {
-        pendingPermissionFailureRef.current = null;
+      const bucket =
+        fallback === t('chat.approvalNotAccepted') ||
+        fallback === t('askUser.submitFailed')
+          ? pendingSurfaceFailuresRef.current.permission
+          : fallback === t('chat.stopNotConfirmed')
+            ? pendingSurfaceFailuresRef.current.cancel
+            : undefined;
+      const pending = bucket?.shift();
+      if (pending) {
         reportError(pending.error, pending.fallback);
         return;
       }
@@ -1576,14 +1650,13 @@ export function ChatPane({
 
   const submitPanePermission = useCallback(
     async (id: string, selectedOption: string): Promise<Admission> => {
-      pendingPermissionFailureRef.current = null;
       const request = pendingToolApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
       if (isPlan && modeTransitionRef.current?.owner.isCurrent()) {
-        pendingPermissionFailureRef.current = {
+        pendingSurfaceFailuresRef.current.permission.push({
           error: new Error(t('mode.changePending')),
           fallback: 'Failed to submit permission choice',
-        };
+        });
         return 'rejected';
       }
       const owner = sessionOwnerGuard.capture();
@@ -1626,10 +1699,10 @@ export function ChatPane({
       } catch (error) {
         if (transition) releaseModeTransition(transition);
         if (owner.isCurrent()) {
-          pendingPermissionFailureRef.current = {
+          pendingSurfaceFailuresRef.current.permission.push({
             error,
             fallback: 'Failed to submit permission choice',
-          };
+          });
         }
         return 'unknown';
       }
@@ -1643,13 +1716,21 @@ export function ChatPane({
     ],
   );
 
-  const handleCancel = useCallback(() => {
-    actions
-      .cancel()
-      .catch((error: unknown) =>
-        reportError(error, 'Failed to cancel request'),
-      );
-  }, [actions, reportError]);
+  const cancelPanePrompt = useCallback(async (): Promise<Admission> => {
+    const owner = sessionOwnerGuard.capture();
+    try {
+      await actions.cancel();
+      return 'accepted';
+    } catch (error) {
+      if (owner.isCurrent()) {
+        pendingSurfaceFailuresRef.current.cancel.push({
+          error,
+          fallback: 'Failed to cancel request',
+        });
+      }
+      return 'unknown';
+    }
+  }, [actions, sessionOwnerGuard]);
 
   const pendingApprovals = useMemo<readonly PendingApproval[]>(
     () =>
@@ -1685,6 +1766,8 @@ export function ChatPane({
     pendingQuestions,
     pendingSignature,
     transcriptState: connection.loadingTranscript ? 'loading' : 'ready',
+    responding: isResponding,
+    cancelPrompt: cancelPanePrompt,
     submitPermission: submitPanePermission,
   });
 
@@ -1965,7 +2048,7 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persist: connection.sessionContext?.kind !== 'standalone',
+          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -2100,6 +2183,7 @@ export function ChatPane({
               time={sessionStamp ? formatDateTime(sessionStamp) : ''}
               completedUnread={false}
               workspaceLabel={workspaceLabel}
+              readOnly={connection.sessionContext?.kind === 'standalone'}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>
@@ -2251,7 +2335,6 @@ export function ChatPane({
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
                         : undefined,
-                      isResponding,
                       workspaceCwd: connection.workspaceCwd || '',
                       hideSessionTimeline: true,
                       turnFileChanges: visibleTurnOutputKinds.has('file')
@@ -2337,15 +2420,11 @@ export function ChatPane({
                             )}
                           </div>
                         )}
-                        {/* Panes keep the composer status compact: spinner + elapsed
-                          time + token count + cancel hint, but no rotating "witty"
-                          loading phrase. */}
                         <StreamingStatus
                           showResponseTokensPerSecond={
                             showResponseTokensPerSecond && !approvalActive
                           }
                           startedAt={activeTurnStartedAt}
-                          showPhrase={false}
                           hasActivePrompt={sessionHasActivePrompt}
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
@@ -2396,7 +2475,6 @@ export function ChatPane({
                     }
                     composerEditorVisible={!readOnly}
                     composerRef={editorRef}
-                    onComposerCancel={handleCancel}
                     onComposerSubmit={handleSubmit}
                     composerProps={{
                       sessionId: connection.sessionId,

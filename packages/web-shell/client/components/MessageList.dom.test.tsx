@@ -19,7 +19,7 @@ import {
   WebShellCustomizationProvider,
   type WebShellCustomization,
 } from '../customization';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
@@ -310,10 +310,10 @@ const standaloneToolMsg = (id: string, toolName: string): ToolGroupMessage => ({
   role: 'tool_group',
   tools: [{ callId: `call-${id}`, toolName, status: 'completed' }],
 });
-const asstMsg = (id: string): AssistantMessage => ({
+const asstMsg = (id: string, content = 'answer'): AssistantMessage => ({
   id,
   role: 'assistant',
-  content: 'answer',
+  content,
 });
 const systemMsg = (id: string): SystemMessage => ({
   id,
@@ -417,6 +417,7 @@ function mount(
     failedPromptStatus?: 'failed' | 'uncertain';
     onRetryFailedPrompt?: () => void;
     onEditUserMessage?: (turnIndex: number, content: string) => void;
+    language?: WebShellLanguage;
   } = {},
 ): HTMLElement {
   const container = document.createElement('div');
@@ -424,7 +425,7 @@ function mount(
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={opts.language ?? 'en'}>
         <WebShellCustomizationProvider value={opts.customization ?? {}}>
           <CompactModeContext.Provider value={opts.compactMode ?? false}>
             <TranscriptRenderModeProvider
@@ -821,6 +822,78 @@ it('keeps Edit on the latest ordinary prompt when send records follow it', () =>
 });
 
 describe('MessageList — compact mode', () => {
+  it('opens the folded revision target when navigating from a replaced card', async () => {
+    messageItemTestState.renderActualToolGroup = true;
+    const originalCardId = `gc_${'a'.repeat(22)}`;
+    const card = (
+      callId: string,
+      cardId: string,
+      revises?: string,
+    ): ToolGroupMessage => ({
+      id: callId,
+      role: 'tool_group',
+      tools: [
+        {
+          callId,
+          toolName: 'mcp__generated-ui__generated_ui_show',
+          status: 'completed',
+          rawOutput: {
+            type: 'mcp_app',
+            requiredFeature: 'generated-ui',
+            serverName: 'generated-ui',
+            resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+            html: '<main>Plans</main>',
+            toolResult: {
+              structuredContent: { title: 'Plans', summary: 'Three plans.' },
+              _meta: { 'qwen/generated-ui': { cardId, revises } },
+            },
+            toolArguments: {},
+            fallbackText: 'Plans',
+          },
+        },
+      ],
+    });
+    const container = mount(
+      [
+        userMsg('first'),
+        card('original', originalCardId),
+        userMsg('follow-up'),
+        card('revision', `gc_${'b'.repeat(22)}`, originalCardId),
+      ],
+      undefined,
+      {
+        compactMode: true,
+        customization: { collapseCompletedTurns: false },
+      },
+    );
+    const replaced = container.querySelector(
+      '[data-generated-ui-replaced-by="revision"]',
+    );
+    expect(replaced?.querySelector('iframe')).toBeNull();
+    const target = container.querySelector(
+      '[data-transcript-tool-call-id="revision"]',
+    )!;
+    const disclosure = target
+      .closest('[data-index]')!
+      .querySelector('button[aria-expanded]')!;
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    const disclosureStatesAtScroll: Array<string | null> = [];
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {
+      disclosureStatesAtScroll.push(disclosure.getAttribute('aria-expanded'));
+    });
+    const jump = replaced!.querySelector('button')!;
+    act(() => jump.focus());
+    click(jump);
+    await nextFrame();
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(disclosure);
+    expect(target.closest(`.${flashStyles.flash}`)).not.toBeNull();
+    expect(disclosureStatesAtScroll).toEqual(['false', 'true']);
+  });
+
   it('keeps MCP Apps standalone', async () => {
     const scrollIntoView = vi
       .spyOn(Element.prototype, 'scrollIntoView')
@@ -5137,6 +5210,62 @@ describe('MessageList — turn collapse (DOM)', () => {
     }
   });
 
+  it('anchors timeline details from the right edge in Arabic', async () => {
+    const rect = (
+      width: number,
+      height: number,
+      top: number,
+      left = 0,
+    ): DOMRect => ({
+      width,
+      height,
+      top,
+      right: left + width,
+      bottom: top + height,
+      left,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    // The RTL panel sits flush to the window's right edge, so the hovered
+    // button's tick is at its right (rect.right), not its left.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('data-testid') === 'session-timeline-detail') {
+          return rect(350, 50, 28, 626);
+        }
+        const item = this.closest('[data-testid="session-timeline-entry"]');
+        if (item) return rect(58, 16, 20, 954);
+        if (this.hasAttribute('data-web-shell-message-row')) {
+          return rect(1072, 600, 0, 64);
+        }
+        return rect(1200, 600, 0);
+      });
+    const c = mount(simpleTurns(4), undefined, { language: 'ar' });
+    await nextFrame();
+
+    try {
+      const firstEntryButton = c.querySelector<HTMLButtonElement>(
+        '[data-turn-id="u1"] button',
+      );
+      expect(firstEntryButton).not.toBeNull();
+      focusIn(firstEntryButton!);
+
+      const detail = document.querySelector<HTMLElement>(
+        '[data-testid="session-timeline-detail"]',
+      );
+      expect(detail).not.toBeNull();
+      // right = innerWidth - (rect.right - 28 - 8) = 1024 - (1012 - 36) = 48,
+      // so the card's right edge lands at 976px, fully inside the viewport.
+      expect(detail?.style.right).toBe('48px');
+      expect(detail?.style.left).toBe('');
+      expect(detail?.style.top).toBe('28px');
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
   it('keeps timeline details during current-turn centering but hides them on user scroll', async () => {
     const rectSpy = mockMessageListWidth(1200);
     const offsetTopSpy = vi
@@ -7867,5 +7996,891 @@ describe('MessageList — turn collapse (DOM)', () => {
       vi.advanceTimersByTime(2_000);
     });
     expect(parallelAgentsSummary(c)).toBeNull();
+  });
+
+  it('collapses 3+ consecutive background shell rounds into a toggleable summary row and auto-expands on Source locate', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Capture review-pr completion (stage ${n})`;
+      return [
+        {
+          id: `bg-start-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_stage_${n - 1}` : 'call_stage_0',
+            startedAt,
+          },
+          data: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_stage_${n - 1}` : 'call_stage_0',
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `tool-stage-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `call_stage_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_${n + 1} started (pid 900${n}).`,
+            },
+          ],
+        },
+        asstMsg(`asst-stage-${n}`, `Stage ${n} waiting`),
+      ];
+    }
+
+    const messages: Message[] = [
+      userMsg('u1'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+    ];
+
+    const listRef = createRef<MessageListHandle>();
+    const container = mount(messages, listRef);
+
+    const summaryRow = container.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(summaryRow).not.toBeNull();
+    expect(summaryRow?.getAttribute('aria-expanded')).toBe('false');
+    expect(summaryRow?.textContent).toContain('3 background shell rounds');
+    expect(summaryRow?.textContent).toContain(
+      'Capture review-pr completion (stage 3)',
+    );
+    // Earlier rounds are hidden; latest round (stage 4) stays visible.
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-3"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-bg-start-4"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-4"]'),
+    ).not.toBeNull();
+
+    // Locating call_stage_3 inside the collapsed group (e.g. via stage 4's
+    // Source button) auto-expands the group so the launching tool mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('', 'call_stage_3')).toBe(true);
+    });
+
+    const expandedSummary = container.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(expandedSummary?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-tool-stage-3"]'),
+    ).not.toBeNull();
+
+    // Clicking the summary row collapses the group back.
+    act(() => expandedSummary!.click());
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).toBeNull();
+
+    // Locating by messageId alone (e.g. transcript search / timeline jump)
+    // also auto-expands the collapsed group so the hidden assistant row mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('asst-stage-2')).toBe(true);
+    });
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-2"]'),
+    ).not.toBeNull();
+  });
+
+  it('auto-expands both a collapsed turn and its nested background-round group on deferred scrollToMessage', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Watch CI (stage ${n})`;
+      return [
+        {
+          id: `nested-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `nested-turn-${n}`,
+            taskId: `bg_n_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `nested-turn-${n}`,
+            taskId: `bg_n_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `nested-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `nested_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `ok stage ${n}`,
+            },
+          ],
+        },
+        asstMsg(`nested-asst-${n}`, `Stage ${n} done`),
+      ];
+    }
+
+    // Completed turn 1 (collapsed by applyTurnCollapse) followed by turn 2.
+    const messages: Message[] = [
+      userMsg('u-collapsed'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+      userMsg('u-next'),
+      asstMsg('u-next-reply', 'next turn'),
+    ];
+    const listRef = createRef<MessageListHandle>();
+    const container = mount(messages, listRef);
+
+    // Initially turn 1 is collapsed, so neither nested-tool-1 nor the nested
+    // background-round collapse row is visible.
+    expect(
+      container.querySelector('[data-testid="msg-nested-tool-1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+
+    // Locating nested_call_1 expands turn 1 first, then the deferred effect
+    // expands the nested background-round group so nested-tool-1 mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('', 'nested_call_1')).toBe(true);
+    });
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-nested-tool-1"]'),
+    ).not.toBeNull();
+  });
+
+  it('forwards collapseCompletedTurns=false and pendingApproval to background-round folding', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Poll (stage ${n})`;
+      return [
+        {
+          id: `opt-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `opt-turn-${n}`,
+            taskId: `bg_opt_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `opt-turn-${n}`,
+            taskId: `bg_opt_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `opt-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `opt_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_opt_${n + 1} started (pid 700${n}).`,
+            },
+          ],
+        },
+        asstMsg(`opt-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    const messages: Message[] = [
+      userMsg('u-opt'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+    ];
+
+    const disabledContainer = mount(messages, undefined, {
+      customization: { collapseCompletedTurns: false },
+    });
+    expect(
+      disabledContainer.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+    expect(
+      disabledContainer.querySelector('[data-testid="msg-opt-asst-1"]'),
+    ).not.toBeNull();
+
+    const approvalContainer = mount(messages, undefined, {
+      pendingApproval: {
+        id: 'req-1',
+        toolCallId: 'opt_call_2',
+        toolName: 'run_shell_command',
+        title: 'Approve stage 2',
+        content: [],
+        options: [],
+      },
+    });
+    expect(
+      approvalContainer.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+    expect(
+      approvalContainer.querySelector('[data-testid="msg-opt-tool-2"]'),
+    ).not.toBeNull();
+  });
+
+  it('clears stale member overrides when collapsing after a prepend so a second prepend stays collapsed', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Stale check (stage ${n})`;
+      return [
+        {
+          id: `stale-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `stale-turn-${n}`,
+            taskId: `bg_stale_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `stale-turn-${n}`,
+            taskId: `bg_stale_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `stale-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `stale_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_stale_${n + 1} started (pid 800${n}).`,
+            },
+          ],
+        },
+        asstMsg(`stale-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    const initial: Message[] = [
+      ...makeRound(3),
+      ...makeRound(4),
+      ...makeRound(5),
+      ...makeRound(6),
+    ];
+    const c = mount(initial);
+
+    // 1. Expand group keyed on stale-bg-3.
+    const row1 = c.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(row1?.getAttribute('data-background-round-collapse')).toBe(
+      'stale-bg-3',
+    );
+    act(() => row1!.click());
+    expect(row1?.getAttribute('aria-expanded')).toBe('true');
+
+    // 2. First prepend: round 2 prepends and re-keys the group to stale-bg-2;
+    // the group must remain expanded via member stale-bg-3.
+    const afterFirstPrepend: Message[] = [...makeRound(2), ...initial];
+    rerenderMessages(c, afterFirstPrepend);
+    const row2 = c.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(row2?.getAttribute('data-background-round-collapse')).toBe(
+      'stale-bg-2',
+    );
+    expect(row2?.getAttribute('aria-expanded')).toBe('true');
+
+    // 3. User collapses the re-keyed group (must delete stale-bg-3 and write
+    // stale-bg-2=false).
+    act(() => row2!.click());
+    expect(
+      c
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+
+    // 4. Second prepend: round 1 prepends and re-keys the group to stale-bg-1.
+    // Because stale-bg-3 was cleared on collapse, the group stays collapsed.
+    const afterSecondPrepend: Message[] = [
+      ...makeRound(1),
+      ...afterFirstPrepend,
+    ];
+    rerenderMessages(c, afterSecondPrepend);
+    const row3 = c.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(row3?.getAttribute('data-background-round-collapse')).toBe(
+      'stale-bg-1',
+    );
+    expect(row3?.getAttribute('aria-expanded')).toBe('false');
+    expect(c.querySelector('[data-testid="msg-stale-asst-3"]')).toBeNull();
+  });
+
+  it('re-expands a newly-folded background-round group when older history hides the captured anchor row and preserves viewport offset', async () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Anchor watch (stage ${n})`;
+      return [
+        {
+          id: `anc-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `anc-turn-${n}`,
+            taskId: `bg_anc_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `anc-turn-${n}`,
+            taskId: `bg_anc_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `anc-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `anc_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_anc_${n + 1} started (pid 810${n}).`,
+            },
+          ],
+        },
+        asstMsg(`anc-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    let scrollHeight = 1200;
+    let scrollTop = 40;
+    let prepended = false;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      value: 600,
+    });
+    const rect = (
+      width: number,
+      height: number,
+      top: number,
+      left = 0,
+    ): DOMRect => ({
+      width,
+      height,
+      top,
+      right: left + width,
+      bottom: top + height,
+      left,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rowKey = this.getAttribute('data-message-row-key');
+        if (rowKey === 'msg:anc-bg-3') {
+          return rect(800, 50, prepended ? 420 : 120);
+        }
+        if (this.hasAttribute('data-web-shell-message-list')) {
+          return rect(800, 600, 100);
+        }
+        return rect(800, 50, 0);
+      });
+
+    let resolveLoad!: () => void;
+    const onLoadOlderHistory = vi.fn(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    );
+    // Start with 2 routine rounds (below MIN_FOLDED_BACKGROUND_ROUNDS), so
+    // anc-bg-3 is the topmost visible msg: anchor row.
+    const initial: Message[] = [...makeRound(3), ...makeRound(4)];
+    const c = mount(initial, undefined, {
+      hasOlderHistory: true,
+      onLoadOlderHistory,
+    });
+    const list = c.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    scrollTop = 40;
+
+    try {
+      await act(async () => {
+        list.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+
+      // Older page prepends rounds 1 and 2, growing the run to 4 rounds so
+      // rounds 1..3 fold and hide msg:anc-bg-3.
+      prepended = true;
+      scrollHeight = 1800;
+      rerenderMessages(c, [...makeRound(1), ...makeRound(2), ...initial], {
+        hasOlderHistory: false,
+        onLoadOlderHistory,
+      });
+
+      await act(async () => {
+        resolveLoad();
+        await Promise.resolve();
+      });
+      await nextFrame();
+
+      // Vanish recovery re-expanded the newly-folded group so msg:anc-bg-3
+      // stays mounted and scrollTop compensated by 420 - 120 = +300 (40 -> 340).
+      expect(
+        c
+          .querySelector('[data-background-round-collapse]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('true');
+      expect(c.querySelector('[data-testid="msg-anc-bg-3"]')).not.toBeNull();
+      expect(scrollTop).toBe(340);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('skips a leading collapsed bgr: row when capturing the virtual pagination anchor so prepending preserves scroll offset', async () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Virtual watch (stage ${n})`;
+      return [
+        {
+          id: `vb-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `vb-turn-${n}`,
+            taskId: `bg_vb_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `vb-turn-${n}`,
+            taskId: `bg_vb_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `vb-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `vb_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_vb_${n + 1} started (pid 820${n}).`,
+            },
+          ],
+        },
+        asstMsg(`vb-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    let scrollTop = 40;
+    let prepended = false;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      value: 1600,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      value: 600,
+    });
+    const rect = (
+      width: number,
+      height: number,
+      top: number,
+      left = 0,
+    ): DOMRect => ({
+      width,
+      height,
+      top,
+      right: left + width,
+      bottom: top + height,
+      left,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rowKey = this.getAttribute('data-message-row-key');
+        if (rowKey === 'msg:vb-bg-6') {
+          return rect(800, 50, prepended ? 340 : 140);
+        }
+        if (this.hasAttribute('data-web-shell-message-list')) {
+          return rect(800, 600, 100);
+        }
+        return rect(800, 50, 80);
+      });
+
+    let resolveLoad!: () => void;
+    const onLoadOlderHistory = vi.fn(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({
+      root,
+      container,
+      transcriptRenderMode: 'interactive',
+      compactMode: false,
+    });
+    const renderVirtual = (messages: Message[], hasOlder: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <MessageList
+              messages={messages}
+              pendingApproval={null}
+              virtualScrollThreshold={2}
+              hasOlderHistory={hasOlder}
+              onLoadOlderHistory={onLoadOlderHistory}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    // Leading bgr:vb-bg-3 (hiding rounds 3..5) followed by visible msg:vb-bg-6.
+    const initial: Message[] = [
+      ...makeRound(3),
+      ...makeRound(4),
+      ...makeRound(5),
+      ...makeRound(6),
+    ];
+    renderVirtual(initial, true);
+
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    // Let initial follow-bottom settle, then scroll upward like a reader.
+    await nextFrame();
+    scrollTop = 40;
+    await act(async () => {
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      list.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+    try {
+      // Advance frames so waitForTopRange captures msg:vb-bg-6.
+      await nextFrame();
+      await nextFrame();
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+
+      // Prepend rounds 1 and 2: bgr:vb-bg-3 re-keys to bgr:vb-bg-1, while
+      // msg:vb-bg-6 stays mounted and shifts from top 140 to top 340.
+      prepended = true;
+      renderVirtual([...makeRound(1), ...makeRound(2), ...initial], false);
+
+      await act(async () => {
+        resolveLoad();
+        await Promise.resolve();
+      });
+      await nextFrame();
+
+      // Anchor captured msg:vb-bg-6 (skipping bgr:vb-bg-3) and compensated
+      // scrollTop by 340 - 140 = +200 (40 -> 240).
+      expect(scrollTop).toBe(240);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('drops the pagination anchor instead of re-expanding when the user explicitly collapsed the anchored background-round group mid-load', async () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Explicit collapse watch (stage ${n})`;
+      return [
+        {
+          id: `u-drop-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `u-drop-turn-${n}`,
+            taskId: `bg_udrop_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `u-drop-turn-${n}`,
+            taskId: `bg_udrop_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `u-drop-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `u_drop_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_udrop_${n + 1} started (pid 830${n}).`,
+            },
+          ],
+        },
+        asstMsg(`u-drop-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    let scrollTop = 40;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      value: 1400,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      value: 600,
+    });
+    const rect = (
+      width: number,
+      height: number,
+      top: number,
+      left = 0,
+    ): DOMRect => ({
+      width,
+      height,
+      top,
+      right: left + width,
+      bottom: top + height,
+      left,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    // Give the viewport and msg:u-drop-bg-3 real geometry so capture picks up
+    // rowKey='msg:u-drop-bg-3' (bottom 170 > viewportTop 100) and vanish
+    // recovery genuinely exercises the `!== false` explicit-collapse guard.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rowKey = this.getAttribute('data-message-row-key');
+        if (rowKey === 'msg:u-drop-bg-3') {
+          return rect(800, 50, 120);
+        }
+        if (this.hasAttribute('data-web-shell-message-list')) {
+          return rect(800, 600, 100);
+        }
+        return rect(800, 50, 0);
+      });
+
+    let resolveLoad!: () => void;
+    const onLoadOlderHistory = vi.fn(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    );
+    const initial: Message[] = [
+      ...makeRound(3),
+      ...makeRound(4),
+      ...makeRound(5),
+      ...makeRound(6),
+    ];
+    const c = mount(initial, undefined, {
+      hasOlderHistory: true,
+      onLoadOlderHistory,
+    });
+    const list = c.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    try {
+      // 1. Expand the background-round group so msg:u-drop-bg-3 becomes the
+      // topmost msg: anchor row.
+      const foldRow = c.querySelector<HTMLElement>(
+        '[data-background-round-collapse="u-drop-bg-3"]',
+      );
+      expect(foldRow).not.toBeNull();
+      act(() => foldRow!.click());
+      expect(foldRow?.getAttribute('aria-expanded')).toBe('true');
+      expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).not.toBeNull();
+
+      // 2. Start older-history load, capturing msg:u-drop-bg-3 as the anchor.
+      scrollTop = 40;
+      await act(async () => {
+        list.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+
+      // 3. While the load is in flight, the user explicitly collapses the group.
+      act(() => {
+        c.querySelector<HTMLElement>(
+          '[data-background-round-collapse="u-drop-bg-3"]',
+        )?.click();
+      });
+      expect(
+        c
+          .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
+
+      // 4. Commit an older page that keeps the same groupId (u-drop-bg-3) and
+      // resolve the load. Vanish recovery must respect the explicit user
+      // collapse and drop the anchor instead of re-expanding or stalling.
+      rerenderMessages(c, [userMsg('u-drop-prompt'), ...initial], {
+        hasOlderHistory: true,
+        onLoadOlderHistory,
+      });
+      await act(async () => {
+        resolveLoad();
+        await Promise.resolve();
+      });
+      await nextFrame();
+      await nextFrame();
+
+      expect(
+        c
+          .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
+      expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).toBeNull();
+
+      // 5. Confirm pagination is not stuck: scrolling back to top triggers a
+      // second older-history load.
+      scrollTop = 0;
+      await act(async () => {
+        list.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(2);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

@@ -36,18 +36,21 @@ export function ghConfigDir(
  * watch's allowed-host comparison. Only the mapping's KEYS are read: the
  * values carry oauth tokens and must never be returned or logged.
  *
- * A port is dropped because the watch identity comes from `pullRequestKey`,
- * which drops it too — keeping it here would make an enterprise host with a
- * port never match. An absent file yields an empty set silently (gh is simply
- * not logged in anywhere); an unreadable, non-regular or unparseable one yields
- * an empty set with a log line. A YAML warning still yields the host names, with
- * a sanitized log line. The caller composes the final allowed set and always
- * includes `github.com`, so a failure here can never silently disable every
- * view.
+ * By default a port is dropped because the watch identity comes from
+ * `pullRequestKey`, which drops it too — keeping it here would make an
+ * enterprise host with a port never match. Pass `{ keepPort: true }` when a
+ * caller matches exact `host` (hostname plus non-default port, with `:443`
+ * normalized away) such as `/github/prs/resolve` allowlisting. An absent file
+ * yields an empty set silently (gh is simply not logged in anywhere); an
+ * unreadable, non-regular or unparseable one yields an empty set with a log
+ * line. A YAML warning still yields the host names, with a sanitized log line.
+ * The caller composes the final allowed set and always includes `github.com`,
+ * so a failure here can never silently disable every view.
  */
 export function readGhConfiguredHosts(
   env: Readonly<Record<string, string | undefined>>,
   log: (message: string) => void = () => {},
+  options?: { keepPort?: boolean },
 ): ReadonlySet<string> {
   const dir = ghConfigDir(env);
   if (!dir) return new Set();
@@ -116,8 +119,16 @@ export function readGhConfiguredHosts(
   const hosts = new Set<string>();
   for (const key of Object.keys(parsed)) {
     if (!HOSTNAME_RE.test(key)) continue;
-    const withoutPort = key.replace(/:\d+$/, '');
-    hosts.add(normalizeWatchHost(withoutPort));
+    if (options?.keepPort) {
+      try {
+        hosts.add(normalizeWatchHost(new URL(`https://${key}`).host));
+      } catch {
+        hosts.add(normalizeWatchHost(key));
+      }
+    } else {
+      const withoutPort = key.replace(/:\d+$/, '');
+      hosts.add(normalizeWatchHost(withoutPort));
+    }
   }
   return hosts;
 }
