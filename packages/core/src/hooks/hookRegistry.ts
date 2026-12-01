@@ -12,6 +12,7 @@ import {
   HookType,
   HOOKS_CONFIG_FIELDS,
   isCommandHookArgs,
+  isNonBlankHookCommand,
 } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
@@ -500,16 +501,18 @@ export class HookRegistry {
       );
       return false;
     }
-    if (
-      config.type === HookType.Command &&
-      config.args !== undefined &&
-      typeof config.command === 'string' &&
-      /\s/.test(config.command) &&
-      !/[\\/]/.test(config.command)
-    ) {
-      this.warn(
-        `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
-      );
+    if (config.type === HookType.Command && config.args !== undefined) {
+      if (!isNonBlankHookCommand(config.command)) {
+        this.warn(
+          `${where} has a non-string or blank "command" for exec form and was skipped.`,
+        );
+        return false;
+      }
+      if (/\s/.test(config.command) && !/[\\/]/.test(config.command)) {
+        this.warn(
+          `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
+        );
+      }
     }
 
     const ignored = Object.entries({

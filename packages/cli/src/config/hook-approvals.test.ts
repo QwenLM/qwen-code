@@ -506,6 +506,26 @@ describe('summarizeProjectHooks', () => {
     ).toEqual(['Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict']);
   });
 
+  it('skips malformed exec commands without hiding valid siblings', () => {
+    expect(
+      summarizeProjectHooks({
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: { toString: null },
+                args: ['bad.js'],
+              },
+              { type: 'command', command: '   ', args: [] },
+              { type: 'command', command: 'node', args: ['check.js'] },
+            ],
+          },
+        ],
+      }),
+    ).toEqual(['PreToolUse  node check.js']);
+  });
+
   it('identifies variables beyond the truncated command display', () => {
     const command = `printf '${'x'.repeat(200)}' "${'$'}{ARG_FROM_ENV}"`;
     expect(

@@ -52,6 +52,7 @@ import {
 import {
   HookEventName,
   HookType,
+  isNonBlankHookCommand,
   type HookDefinition,
   type CommandHookConfig,
   type HttpHookConfig,
@@ -963,9 +964,16 @@ export class SkillManager {
           );
           continue;
         }
+        const command = hook['command'];
+        if (hook['args'] !== undefined && !isNonBlankHookCommand(command)) {
+          debugLogger.warn(
+            'Exec-form hook requires a non-empty string "command", skipping',
+          );
+          continue;
+        }
         const commandHook: CommandHookConfig = {
           type: HookType.Command,
-          command: hook['command'] as string,
+          command: command as string,
           ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,

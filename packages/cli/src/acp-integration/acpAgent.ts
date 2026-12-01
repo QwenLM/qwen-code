@@ -592,6 +592,7 @@ import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import {
   formatCommandHook,
   isCommandHookArgs,
+  isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
@@ -2746,10 +2747,7 @@ function normalizeHookConfig(
   if (type === 'command') {
     const command = input['command'];
     const args = input['args'];
-    if (
-      typeof command !== 'string' ||
-      !(args === undefined ? command.trim() : command)
-    ) {
+    if (!isNonBlankHookCommand(command)) {
       throw RequestError.invalidParams(
         undefined,
         'Command hooks require a command',

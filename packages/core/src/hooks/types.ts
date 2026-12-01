@@ -243,6 +243,10 @@ export enum HookType {
   Prompt = 'prompt',
 }
 
+export function isNonBlankHookCommand(command: unknown): command is string {
+  return typeof command === 'string' && command.trim().length > 0;
+}
+
 /**
  * What a command hook runs, exactly: the command, plus its `args` in exec
  * form, so two exec-form hooks with the same executable stay distinct.

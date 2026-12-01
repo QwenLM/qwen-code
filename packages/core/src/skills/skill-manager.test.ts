@@ -1803,7 +1803,7 @@ describe('SkillManager', () => {
       expect(config.hooks?.PreToolUse?.[1]?.matcher).toBe('Write');
     });
 
-    it('keeps exec-form args and skips a command hook whose args is not a list of strings', () => {
+    it('keeps exec-form args and skips malformed exec hooks', () => {
       const config = parseHooks(
         'name: exec-hook-skill\ndescription: Skill with exec-form hooks',
         `  PreToolUse:
@@ -1814,7 +1814,10 @@ describe('SkillManager', () => {
           args: ['check.js', '--strict']
         - type: command
           command: node
-          args: check.js`,
+          args: check.js
+        - type: command
+          command: [node]
+          args: ['check.js']`,
       );
 
       expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([

@@ -24113,6 +24113,24 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings/setHook rejects a blank exec command', async () => {
+    const settings = makeCoreSettings();
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          scope: 'user',
+          event: 'PreToolUse',
+          hook: { hooks: [{ type: 'command', command: '   ', args: [] }] },
+        }),
+      ).rejects.toThrow(/Command hooks require a command/);
+      expect(settings.setValue).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/getCore reports invalid args without hiding other hooks in the group', async () => {
     const settings = makeCoreSettings();
     const valid = { type: 'command', command: 'node', args: ['check.js'] };

@@ -9,12 +9,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
-import { hasInvalidCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   formatCommandHook,
   HookEventName,
   isCommandHookArgs,
+  isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -223,8 +223,7 @@ function hasExecFormHook(hooks: Record<string, unknown>): boolean {
           definition['hooks'].some(
             (hook) =>
               isRecord(hook) &&
-              typeof hook['command'] === 'string' &&
-              hook['command'] !== '' &&
+              isNonBlankHookCommand(hook['command']) &&
               isCommandHookArgs(hook['args']) &&
               typeof hook['type'] === 'string' &&
               // Hash the raw block so startup and reload agree even when they
@@ -335,12 +334,13 @@ const REQUIRED_FIELD: Record<string, string> = {
 /** Mirrors the registry's checks: anything it would skip never runs. */
 function isRunnableHook(hook: unknown): hook is Record<string, unknown> {
   if (!isRecord(hook) || typeof hook['type'] !== 'string') return false;
+  if (hook['type'] === 'command' && hook['args'] !== undefined) {
+    return (
+      isNonBlankHookCommand(hook['command']) && isCommandHookArgs(hook['args'])
+    );
+  }
   const field = REQUIRED_FIELD[hook['type']];
-  return (
-    field !== undefined &&
-    Boolean(hook[field]) &&
-    !hasInvalidCommandHookArgs(hook)
-  );
+  return field !== undefined && Boolean(hook[field]);
 }
 
 function entry(value: unknown, key: string | number): unknown {

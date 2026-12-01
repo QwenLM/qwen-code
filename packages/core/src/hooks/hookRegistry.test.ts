@@ -477,6 +477,21 @@ describe('HookRegistry', () => {
         ]);
       });
 
+      it('skips non-string and blank exec commands with a warning', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: ['node'], args: ['check.js'] },
+          { type: HookType.Command, command: '   ', args: [] },
+          { type: HookType.Command, command: 'node', args: ['check.js'] },
+        ]);
+        expect(
+          registry.getAllHooks().map((entry) => entry.config),
+        ).toMatchObject([{ command: 'node', args: ['check.js'] }]);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has a non-string or blank "command" for exec form and was skipped.',
+          'Hook #2 in entry #1 for PreToolUse from user config has a non-string or blank "command" for exec form and was skipped.',
+        ]);
+      });
+
       it('keeps a hook whose unsupported fields are ignored, with a warning', async () => {
         const registry = await register([
           {
