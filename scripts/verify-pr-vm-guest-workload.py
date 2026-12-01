@@ -41,6 +41,7 @@ import sys
 import tarfile
 import time
 import urllib.parse
+from xml.sax.saxutils import escape as xml_escape
 import zlib
 
 SCHEMA_VERSION = "verify-pr-guest-workload-v1"
@@ -308,6 +309,93 @@ def write_agent_settings(agent_home, *, model, base_url):
     settings_path = qwen_home / "settings.json"
     settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return qwen_home, settings_path
+
+
+def write_maven_settings(agent_home, *, maven_mirror_url):
+    """Writes isolated `$HOME/.m2/settings.xml` routing Maven through port 55."""
+    m2_dir = Path(agent_home) / ".m2"
+    m2_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    escaped_url = xml_escape(maven_mirror_url, {'"': "&quot;", "'": "&apos;"})
+    xml = (
+        '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"\n'
+        '          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
+        '          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0'
+        ' https://maven.apache.org/xsd/settings-1.0.0.xsd">\n'
+        "  <mirrors>\n"
+        "    <mirror>\n"
+        "      <id>qwen-dep-gateway</id>\n"
+        "      <name>Qwen Verify Host Dependency Gateway</name>\n"
+        f"      <url>{escaped_url}</url>\n"
+        "      <mirrorOf>*</mirrorOf>\n"
+        "    </mirror>\n"
+        "  </mirrors>\n"
+        "</settings>\n"
+    )
+    settings_path = m2_dir / "settings.xml"
+    settings_path.write_text(xml, encoding="utf-8")
+    os.chmod(settings_path, 0o600)
+    return settings_path
+
+
+def prepare_playwright_cache(agent_home, *, prebaked_dir="/opt/ms-playwright"):
+    """Creates a per-round writable Playwright cache linking read-only pre-baked entries."""
+    src = Path(prebaked_dir)
+    if not src.is_dir():
+        return None
+    cache_dir = Path(agent_home) / ".cache" / "ms-playwright"
+    cache_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for entry in sorted(src.iterdir(), key=lambda p: p.name):
+        if entry.name in ("__dirlock", ".links"):
+            continue
+        link_path = cache_dir / entry.name
+        if not link_path.exists() and not link_path.is_symlink():
+            os.symlink(str(entry), str(link_path))
+    return cache_dir
+
+
+def configure_runtime_toolchain_env(
+    agent_env,
+    agent_home,
+    *,
+    maven_mirror_configured=False,
+    playwright_cache_dir=None,
+    java_home_dir="/opt/java/openjdk",
+    maven_home_dir="/opt/maven",
+):
+    """Configures PATH, JAVA_HOME, MAVEN_HOME, MAVEN_OPTS, and PLAYWRIGHT_BROWSERS_PATH."""
+    path_entries = [
+        p for p in (agent_env.get("PATH") or "").split(os.pathsep) if p
+    ]
+    prepend_dirs = []
+    java_bin = os.path.join(java_home_dir, "bin", "java")
+    if os.path.isfile(java_bin) and os.access(java_bin, os.X_OK):
+        agent_env["JAVA_HOME"] = java_home_dir
+        java_bin_dir = os.path.join(java_home_dir, "bin")
+        if java_bin_dir not in path_entries:
+            prepend_dirs.append(java_bin_dir)
+    mvn_bin = os.path.join(maven_home_dir, "bin", "mvn")
+    if os.path.isfile(mvn_bin) and os.access(mvn_bin, os.X_OK):
+        agent_env["MAVEN_HOME"] = maven_home_dir
+        mvn_bin_dir = os.path.join(maven_home_dir, "bin")
+        if mvn_bin_dir not in path_entries:
+            prepend_dirs.append(mvn_bin_dir)
+    if prepend_dirs:
+        agent_env["PATH"] = os.pathsep.join(prepend_dirs + path_entries)
+
+    maven_on_path = shutil.which("mvn", path=agent_env.get("PATH") or "")
+    if (
+        "MAVEN_HOME" in agent_env
+        or maven_on_path is not None
+        or maven_mirror_configured
+    ) and " " not in str(agent_home):
+        # JVM reads user.home from /etc/passwd rather than $HOME; point Maven
+        # at the writable per-round agent_home so it loads .m2/settings.xml
+        # and creates .m2/repository there when running as non-root `node`.
+        agent_env["MAVEN_OPTS"] = f"-Duser.home={agent_home}"
+
+    if playwright_cache_dir is not None:
+        agent_env["PLAYWRIGHT_BROWSERS_PATH"] = str(playwright_cache_dir)
+    return agent_env
 
 
 def _chown_tree(root_path, uid, gid, *, skip_paths=()):
@@ -1064,7 +1152,7 @@ def build_agent_prompts(
     ]
     if dep_gateway_routes:
         guidance_parts.append(
-            f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
+            f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / $HOME/.m2/settings.xml / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
         )
     if prev_report_path is not None:
         guidance_parts.append(
@@ -1197,6 +1285,7 @@ def run_workload():
         "baseQwenPinned": False,
         "skillSha256": None,
         "droppedRootToUser": None,
+        "mavenMirrorConfigured": False,
         "agentExitCode": None,
         "agentTimedOut": False,
         "elapsedSec": 0.0,
@@ -1270,8 +1359,22 @@ def run_workload():
     summary["baseQwenPinned"] = pin_info["pinned"]
     summary["skillSha256"] = pin_info["skillSha256"]
 
-    # 3. Write clean agent-home settings.json and drop guest root when available
+    # 3. Write clean agent-home settings.json (+ Maven mirror when enabled) and drop guest root
     qwen_home, _ = write_agent_settings(agent_home, model=model, base_url=base_url)
+    dep_gw_url = (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
+    dep_gw_routes = [
+        r.strip()
+        for r in (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_ROUTES") or "").split(",")
+        if r.strip()
+    ]
+    dep_gw_active = dep_gw_url.startswith("http://127.0.0.1:")
+    if dep_gw_active and "maven" in dep_gw_routes:
+        write_maven_settings(
+            agent_home,
+            maven_mirror_url=f"{dep_gw_url.rstrip('/')}/maven",
+        )
+        summary["mavenMirrorConfigured"] = True
+    playwright_cache_dir = prepare_playwright_cache(agent_home)
     drop_user = resolve_drop_user()
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
@@ -1322,13 +1425,13 @@ def run_workload():
     }
     if manifest.get("prNumber") is not None:
         agent_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
-    dep_gw_url = (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
-    dep_gw_routes = [
-        r.strip()
-        for r in (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_ROUTES") or "").split(",")
-        if r.strip()
-    ]
-    if dep_gw_url.startswith("http://127.0.0.1:"):
+    configure_runtime_toolchain_env(
+        agent_env,
+        agent_home,
+        maven_mirror_configured=summary["mavenMirrorConfigured"],
+        playwright_cache_dir=playwright_cache_dir,
+    )
+    if dep_gw_active:
         base_dep = dep_gw_url.rstrip("/")
         agent_env["QWEN_VERIFY_DEP_GATEWAY_URL"] = base_dep
         agent_env["QWEN_VERIFY_DEP_GATEWAY_ROUTES"] = ",".join(dep_gw_routes)
@@ -1354,7 +1457,7 @@ def run_workload():
         scratch_dir=scratch_dir,
         output_dir=output_dir,
         prev_report_path=prev_report_path,
-        dep_gateway_routes=dep_gw_routes if dep_gw_url.startswith("http://127.0.0.1:") else None,
+        dep_gateway_routes=dep_gw_routes if dep_gw_active else None,
     )
     cmd = [
         cli_bin,
