@@ -21,7 +21,7 @@ import { Spinner } from '../ui/spinner';
 
 function describeHookConfig(config: DaemonHookConfig): string {
   if ('command' in config && typeof config.command === 'string') {
-    return config.command;
+    return config.commandText ?? config.command;
   }
   if ('url' in config && typeof config.url === 'string') {
     return config.url;
