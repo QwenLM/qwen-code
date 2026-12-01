@@ -6019,7 +6019,7 @@ export const MessageList = memo(
                 workspaceCwd={workspaceCwd}
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
-                onOpenArtifact={onOpenArtifact ?? noopTurnOutputAction}
+                onOpenArtifact={onOpenArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
