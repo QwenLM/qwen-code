@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { WebShellNavigationBoundary } from '../../navigation';
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -86,24 +87,40 @@ const capabilities = (features: string[]) => ({
 let root: Root;
 let container: HTMLDivElement;
 
-function renderSidebar(): void {
+function renderSidebar(
+  props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+  withNavigation = false,
+): void {
+  const sidebar = (
+    <I18nProvider language="en">
+      <WebShellSidebar
+        collapsed={false}
+        onCollapsedChange={() => {}}
+        onOpenSettings={() => {}}
+        onOpenDaemonStatus={() => {}}
+        onOpenScheduledTasks={() => {}}
+        onOpenGoals={() => {}}
+        onOpenSessions={() => {}}
+        onOpenSplitView={() => {}}
+        onNewSession={() => false}
+        onLoadSession={loadSession}
+        onError={() => {}}
+        {...props}
+      />
+    </I18nProvider>
+  );
   act(() => {
     root.render(
-      <I18nProvider language="en">
-        <WebShellSidebar
-          collapsed={false}
-          onCollapsedChange={() => {}}
-          onOpenSettings={() => {}}
-          onOpenDaemonStatus={() => {}}
-          onOpenScheduledTasks={() => {}}
-          onOpenGoals={() => {}}
-          onOpenSessions={() => {}}
-          onOpenSplitView={() => {}}
-          onNewSession={() => false}
-          onLoadSession={loadSession}
-          onError={() => {}}
-        />
-      </I18nProvider>,
+      withNavigation ? (
+        <WebShellNavigationBoundary
+          options={{}}
+          externalTarget={{ sessionId: 's1' }}
+        >
+          {() => sidebar}
+        </WebShellNavigationBoundary>
+      ) : (
+        sidebar
+      ),
     );
   });
 }
@@ -134,6 +151,20 @@ function targetButton(label: string): HTMLButtonElement | undefined {
   ).find((button) => button.textContent?.includes(label));
 }
 
+async function startPendingMove(): Promise<() => void> {
+  const response = Promise.withResolvers<{
+    sessionId: string;
+    workspaceCwd: string;
+  }>();
+  workspace.client.moveSession.mockReturnValue(response.promise);
+  const menu = await openSessionMenu();
+  act(() => click(menuItem(menu, 'Move to workspace…')!));
+  await flushSidebar();
+  await act(async () => click(targetButton(OTHER_CWD)!));
+  expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
+  return () => response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   container = document.createElement('div');
@@ -161,6 +192,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.localStorage.clear();
+  window.history.replaceState(null, '', '/');
 });
 
 describe('WebShellSidebar move session', () => {
@@ -182,29 +214,51 @@ describe('WebShellSidebar move session', () => {
     expect(refreshWorkspace).toHaveBeenCalledWith('/tmp/project');
     expect(refreshWorkspace).toHaveBeenCalledWith(OTHER_CWD);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(loadSession).not.toHaveBeenCalled();
   });
 
-  it('follows the open session into the target workspace', async () => {
+  it('follows the open session after the daemon closes its source attachment', async () => {
     connection.sessionId = 's1';
-    const opened = vi.fn();
-    window.addEventListener('qwen:open-session', opened);
-    try {
-      renderSidebar();
-      await flushSidebar();
-      const menu = await openSessionMenu();
-      act(() => click(menuItem(menu, 'Move to workspace…')!));
-      await flushSidebar();
-      await act(async () => click(targetButton(OTHER_CWD)!));
-      await flushSidebar();
-    } finally {
-      window.removeEventListener('qwen:open-session', opened);
-    }
+    renderSidebar();
+    await flushSidebar();
+    const completeMove = await startPendingMove();
 
-    expect(opened).toHaveBeenCalledTimes(1);
-    expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({
-      sessionId: 's1',
-      workspaceCwd: OTHER_CWD,
+    connection.sessionId = null;
+    renderSidebar();
+    await act(async () => completeMove());
+
+    expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
+  });
+
+  it('leaves a newer open session selected after a pending move completes', async () => {
+    connection.sessionId = 's1';
+    renderSidebar();
+    await flushSidebar();
+    const completeMove = await startPendingMove();
+
+    connection.sessionId = 's2';
+    renderSidebar();
+    await act(async () => completeMove());
+
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(refreshWorkspace).toHaveBeenCalledWith('/tmp/project');
+    expect(refreshWorkspace).toHaveBeenCalledWith(OTHER_CWD);
+  });
+
+  it('does not follow the move while browser history navigation is still loading', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, true);
+    await flushSidebar();
+    const completeMove = await startPendingMove();
+
+    await act(async () => {
+      window.history.replaceState(null, '', '/session/s2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      completeMove();
     });
+
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/session/s2');
   });
 
   it('keeps the dialog open with the daemon reason when the move fails', async () => {
@@ -251,5 +305,59 @@ describe('WebShellSidebar move session', () => {
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+  });
+
+  it('hides the action when the host locks the workspace', async () => {
+    renderSidebar({ lockedWorkspaceCwd: '/tmp/project' });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+  });
+
+  it('hides the action for an SSH source workspace', async () => {
+    const options = capabilities(['session_move_v1']);
+    connection.capabilities = {
+      ...options,
+      workspaces: options.workspaces.map((entry) =>
+        entry.primary
+          ? {
+              ...entry,
+              ssh: { host: 'example.test', directory: '/tmp/project' },
+            }
+          : entry,
+      ),
+    };
+    workspace.capabilities = connection.capabilities;
+    renderSidebar();
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+  });
+
+  it('shows the desktop menu when move is the only configured action', async () => {
+    renderSidebar({ sessionActions: { items: ['move'] } });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeDefined();
+  });
+
+  it('shows the touch action sheet when move is the only configured action', async () => {
+    renderSidebar({ mobileOpen: true, sessionActions: { items: ['move'] } });
+    await flushSidebar();
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    );
+    expect(trigger).not.toBeNull();
+    act(() => click(trigger!));
+    await flushSidebar();
+
+    const sheet = document.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    );
+    expect(sheet?.textContent).toContain('Move to workspace…');
   });
 });
