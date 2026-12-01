@@ -2129,6 +2129,7 @@ const SESSION_ATTACHMENT_LIST_FEATURE = 'session_attachment_list';
 const BOTTOM_PANEL_GAP_PX = 6;
 const BOTTOM_PANEL_FALLBACK_INSET_PX = 40;
 const COLLAPSED_COMPOSER_INSET_PX = 56;
+const COLLAPSED_SCROLL_CLEARANCE_PX = 42;
 
 // One preview tab per image, keyed by its content, so opening several images
 // keeps a tab each while re-clicking the same image just focuses its tab.
@@ -25568,6 +25569,12 @@ export function App({
     if (footerRef.current) observer.observe(footerRef.current);
     return () => observer.disconnect();
   }, [showBottomPanels, collapsedComposerInset, hasBtwMessage]);
+  const collapsedScrollClearance =
+    effectiveComposerCollapsed &&
+    canScrollMessageListToBottom &&
+    !showBottomPanels
+      ? COLLAPSED_SCROLL_CLEARANCE_PX
+      : 0;
   const contentStyle = useMemo(
     () =>
       ({
@@ -25575,8 +25582,14 @@ export function App({
         '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
         '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
         '--web-shell-collapsed-composer-inset': `${collapsedComposerInset}px`,
+        '--web-shell-collapsed-scroll-clearance': `${collapsedScrollClearance}px`,
       }) as CSSProperties,
-    [bottomPanelHeight, bottomPanelInset, collapsedComposerInset],
+    [
+      bottomPanelHeight,
+      bottomPanelInset,
+      collapsedComposerInset,
+      collapsedScrollClearance,
+    ],
   );
   const handleEditQueuedPrompt = useCallback(
     (id: number) => {

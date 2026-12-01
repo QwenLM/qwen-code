@@ -2598,6 +2598,20 @@ describe('mobile textarea height resync', () => {
       });
       expect(el.style.height).toBe('144px');
 
+      // Re-collapsing (width -> 0) and expanding back at the SAME width (360)
+      // after a taller draft arrives must still resync (pins lastWidth = 0).
+      clientWidth = 0;
+      scrollHeight = 0;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      clientWidth = 360;
+      scrollHeight = 168;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('168px');
+
       // Re-collapsing (width -> 0) and expanding at a narrower orientation
       // (width -> 280) recalculates the taller wrapped height.
       clientWidth = 0;

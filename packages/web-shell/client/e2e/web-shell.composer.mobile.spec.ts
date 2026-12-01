@@ -2685,7 +2685,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
 
   await expect
     .poll(async () => (await messageList.boundingBox())!.height)
-    .toBeGreaterThanOrEqual(expandedListHeight + 140);
+    .toBeGreaterThanOrEqual(expandedListHeight + 150);
 
   // Scroll to bottom: the last assistant message clears above the floating button.
   await messageList.evaluate((el) => {
@@ -2838,15 +2838,18 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     320,
   );
 
-  // Scroll back to the bottom and verify the newest message clears above the
-  // floating TodoPanel + collapsed bar (exercises bottomPanelInset measurement).
+  // Scroll back to the bottom and verify the bottom-most transcript block
+  // (after status rows and the emitted todo_write card) clears above the
+  // floating TodoPanel + collapsed bar.
   await messageList.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
-  const newestUserMsg = messageList.getByText('run long analysis').last();
-  await expect(newestUserMsg).toBeVisible();
-  const newestBox = (await newestUserMsg.boundingBox())!;
-  expect(newestBox.y + newestBox.height).toBeLessThanOrEqual(todoBox.y + 1);
+  const bottomMostBlock = messageList.locator(':scope > *').last();
+  await expect(bottomMostBlock).toBeVisible();
+  const bottomMostBox = (await bottomMostBlock.boundingBox())!;
+  expect(bottomMostBox.y + bottomMostBox.height).toBeLessThanOrEqual(
+    todoBox.y + 1,
+  );
 
   await page.screenshot({
     path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
@@ -2880,11 +2883,23 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
     ),
     turnCompleteEvent(`prompt-240-${index + 1}`, { id: index * 3 + 3 }),
   ]).flat();
-  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const scenario = createWebShellDaemonScenario({
+    events: historyEvents,
+    btwAnswer:
+      'Side answer line one\nSide answer line two for 240px clearance.',
+  });
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoSession(page, scenario, daemon);
 
   const textarea = page.locator(COMPOSER_TEXTAREA);
+  // Open an active /btw card first so we verify the stacked scroll-to-bottom
+  // button at <=280px clears both the running Stop cluster below and the
+  // /btw card above.
+  await textarea.fill('/btw Quick side check');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  const btwContent = page.locator('[data-web-shell-btw-content]');
+  await expect(btwContent).toBeVisible();
+
   await textarea.fill('long task at 240px');
   await page.locator('[data-web-shell-composer-submit]').tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
@@ -2917,11 +2932,16 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
   const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
   const scrollBox = (await scrollToBottom.boundingBox())!;
+  const btwCard = page.locator('[class*="btwPanel"] > *').first();
+  await expect(btwCard).toBeVisible();
+  const btwCardBox = (await btwCard.boundingBox())!;
   expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
   expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(btwCardBox, scrollBox)).toBe(false);
   expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(
     Math.min(stopBox.y, expandBox.y) + 1,
   );
+  expect(btwCardBox.y + btwCardBox.height).toBeLessThanOrEqual(scrollBox.y + 1);
 
   // Hit-testing and tapping the center of Scroll to bottom must resolve to the
   // scroll button itself and must never fire /cancel on the Stop button.
@@ -3092,11 +3112,12 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
 
-  // Expanding restores the composer with the pasted image intact.
+  // Expanding restores the composer with the pasted image visible and intact.
   await expandButton.tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
   await expect(
     page.locator('[data-web-shell-composer-images] img'),
-  ).toHaveCount(1);
+  ).toBeVisible();
 
   // Desktop non-touch context must never show the collapse button or FAB.
   const desktopContext = await browser.newContext({

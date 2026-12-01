@@ -72,7 +72,7 @@
 
 - **与 `scrollToBottomButton` 避让**：34px 回到底部按钮继续水平居中；44px 展开按钮（加可选 44px 停止按钮与 8px 间距共 96px）靠右对齐（`right: max(16px, env(safe-area-inset-right))`）。在宽度大于 `280px` 时（例如 320px 下居中按钮占 143px–177px、双按钮组占 208px–304px，水平净距 31px），无 `showBottomPanels` 时 `scrollToBottomLayer` 与悬浮按钮垂直中线对齐；在 `max-width: 280px`（覆盖 240px 等 `<= 258px` 原本会重叠的超窄视口）下，`.scrollToBottomLayerCollapsed` 自动垂直堆叠到悬浮按钮组上方（`bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px)`），确保点击回到底部绝不会误触停止键。
 - **与 `TodoPanel`（`bottomPanels`）垂直避让**：收起态时 `contentStyle` 下发 `--web-shell-collapsed-composer-inset: 56px`（未收起为 `0px`）。`.bottomPanels` 将该变量计入 `bottom` 偏移，`.scrollToBottomLayerWithTodos` 随之继续位于 `bottomPanels` 上方。
-- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 则将 `--web-shell-collapsed-composer-inset` 计入底部内边距。无 `TodoPanel` 的收起态下，仅由紧邻底栏的最末元素独自承担这 `56px` 留白：存在活动 `/btw` 卡片时，`bottomPanelInset` 保持 `0`，由 `.btwPanel` 独自让出 `56px`，不在消息列表与卡片之间产生多余空白带；否则由 `App.tsx` 向 `MessageList` 提供 `56px` inset（底部总留白 64px）。有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
+- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 则将 `--web-shell-collapsed-composer-inset` 计入底部内边距（并在 `max-width: 280px` 且无 `TodoPanel`、出现回到底部按钮时额外叠加 `--web-shell-collapsed-scroll-clearance: 42px`，确保堆叠后的回到底部按钮不会压住 `/btw` 文字）。无 `TodoPanel` 的收起态下，仅由紧邻底栏的最末元素独自承担这 `56px` 留白：存在活动 `/btw` 卡片时，`bottomPanelInset` 保持 `0`，由 `.btwPanel` 独自让出 `56px`，不在消息列表与卡片之间产生多余空白带；否则由 `App.tsx` 向 `MessageList` 提供 `56px` inset（底部总留白 64px）。有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
 - **展开时多行文本框高度重同步**：在不支持 CSS `field-sizing: content` 的浏览器（如 Safari/WebKit 回退路径）上，`useComposerCore` 通过 `ResizeObserver` 监听触控文本框宽度变化，使收起态（`display: none`，`scrollHeight === 0`）期间写入的多行草稿在重新展开时自动恢复到完整内容高度。
 - **底部安全区**：`.app` 已应用 `padding-bottom: env(safe-area-inset-bottom)`，悬浮按钮组天然避开 iOS Home Indicator。
 
@@ -113,7 +113,7 @@
 ## 约束与风险
 
 - **本机 WebKit 运行限制**：本机 Linux 宿主缺少系统依赖库（如 `libx264`）无法直接运行 Playwright WebKit。本地 E2E 在 `mobile-chromium`（Pixel 7 与 320px 窄屏）下实测，WebKit 校验依赖 CI smoke 分片。由于第 6 槽复用严格保持 7 键数量且不改动 `.mobileEditingKeys` 的宽度布局，WebKit 溢出风险已降至最低。
-- **草稿状态同步**：`hasComposerText` 在点击收起时从 `composerTextRef` 同步，且仅在收起期间（`mobileComposerCollapsedRef.current === true`）于 `handleComposerTextChange` 中更新，确保桌面端与移动端展开输入热路径零 `App` 级状态更新与重渲染。已在 `useComposerCore.ts` 核实全路径通知。
+- **草稿状态同步**：`hasComposerText` 在点击收起时从 `composerTextRef` 同步，且仅在收起期间（`mobileComposerCollapsedRef.current === true`）于 `handleComposerTextChange` 中更新，确保桌面端与移动端展开输入热路径零 `App` 级状态更新与重渲染。已在 `useComposerCore.ts` 核实全路径（编辑、会话加载、清空、提交）均回调 `onInputTextChange`。
 
 ## 验证计划与验收标准
 

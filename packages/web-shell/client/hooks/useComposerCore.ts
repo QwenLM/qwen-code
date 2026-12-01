@@ -4313,8 +4313,6 @@ export function useComposerCore(
       CSS.supports?.('field-sizing', 'content')
     ) {
       el.style.height = '';
-      mobileTextareaResizeObserverRef.current?.observer.disconnect();
-      mobileTextareaResizeObserverRef.current = null;
       return;
     }
     const syncHeight = () => {

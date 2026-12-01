@@ -1031,6 +1031,15 @@
   padding: 4px 20px calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
 }
 
+@media (max-width: 280px) {
+  .btwPanel {
+    padding-bottom: calc(
+      4px + var(--web-shell-collapsed-composer-inset, 0px) +
+        var(--web-shell-collapsed-scroll-clearance, 0px)
+    );
+  }
+}
+
 .composer {
   flex-shrink: 0;
   padding: 0;
