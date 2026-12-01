@@ -1024,6 +1024,19 @@ describe('HookRunner', () => {
       expect(call[1]).toEqual([]);
     });
 
+    it('does not fall back to the working directory for a bare command on Windows', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const { result } = await runExecForm(
+        cmd('guard', { args: [], env: { PATH: '' } }),
+        'C:\\workspace',
+      );
+
+      expect(mockSpawn.mock.calls.length).toBe(0);
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain('not found on PATH');
+    });
+
     it('fails a .cmd command on Windows without spawning it', async () => {
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
 

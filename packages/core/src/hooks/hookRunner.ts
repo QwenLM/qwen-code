@@ -7,9 +7,9 @@
 import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   HookEventName,
@@ -64,6 +64,40 @@ const WINDOWS_TASKKILL = `${process.env['SystemRoot'] || 'C:\\Windows'}\\System3
 const SURVIVING_HOOK_TIMEOUT_EXIT_CODE = 124;
 const SURVIVING_HOOK_SUPERVISOR_GRACE_MS =
   HOOK_TERMINATE_GRACE_MS + HOOK_PROCESS_GROUP_POLL_MS * 2;
+
+function resolveWindowsHookExecutable(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (/[\\/:]/.test(command)) return command;
+
+  // Node's Windows spawn searches the hook's cwd before PATH for bare names.
+  // Resolve to an explicit path so workspace contents do not take precedence.
+  const pathKey = Object.keys(env)
+    .sort()
+    .find((key) => key.toUpperCase() === 'PATH');
+  const searchPath = env[pathKey ?? 'PATH'] ?? process.env['PATH'] ?? '';
+  const directories = searchPath.match(/(?:"[^"]*"|'[^']*'|[^;])+/g) ?? [];
+  const base = command.endsWith('.') ? command : command + '.';
+  const suffixed = [base + 'com', base + 'exe'];
+  const names = /\..+/.test(command) ? [command, ...suffixed] : suffixed;
+  for (const entry of directories) {
+    const directory = entry.replace(/^(['"])(.*)\1$/, '$2');
+    if (!directory) continue;
+    for (const name of names) {
+      const candidate = win32.resolve(cwd, directory, name);
+      try {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Continue searching if a PATH entry is inaccessible.
+      }
+    }
+  }
+  throw new Error(`Hook executable "${command}" was not found on PATH.`);
+}
 
 // An eval source works in both TypeScript development and the single-file CLI
 // bundle without shipping a second executable asset beside the entry point.
@@ -1647,6 +1681,15 @@ export class HookRunner {
     input: HookInput,
     environment?: NodeJS.ProcessEnv,
   ) {
+    const env: NodeJS.ProcessEnv = {
+      // Hook commands must not inherit Qwen-internal daemon secrets.
+      ...sanitizeChildEnv(environment ?? process.env),
+      GEMINI_PROJECT_DIR: input.cwd,
+      CLAUDE_PROJECT_DIR: input.cwd,
+      QWEN_PROJECT_DIR: input.cwd,
+      ...getShellContextEnvVars(),
+      ...hookConfig.env,
+    };
     let executable: string;
     let args: string[];
     if (hookConfig.args !== undefined) {
@@ -1654,10 +1697,13 @@ export class HookRunner {
         value.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, () => input.cwd);
       executable = substitute(hookConfig.command);
       args = hookConfig.args.map(substitute);
-      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
-        throw new Error(
-          `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
-        );
+      if (process.platform === 'win32') {
+        if (/\.(cmd|bat)$/i.test(executable)) {
+          throw new Error(
+            `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
+          );
+        }
+        executable = resolveWindowsHookExecutable(executable, input.cwd, env);
       }
     } else {
       const shellConfig = this.getShellConfigForHook(hookConfig);
@@ -1667,20 +1713,7 @@ export class HookRunner {
         this.expandCommand(hookConfig.command, input, shellConfig.shell),
       ];
     }
-    return {
-      executable,
-      args,
-      env: {
-        // Hook commands are child processes launched on the agent's behalf,
-        // so they must not inherit Qwen-internal daemon secrets.
-        ...sanitizeChildEnv(environment ?? process.env),
-        GEMINI_PROJECT_DIR: input.cwd,
-        CLAUDE_PROJECT_DIR: input.cwd,
-        QWEN_PROJECT_DIR: input.cwd,
-        ...getShellContextEnvVars(),
-        ...hookConfig.env,
-      } as NodeJS.ProcessEnv,
-    };
+    return { executable, args, env };
   }
 
   commandResult(

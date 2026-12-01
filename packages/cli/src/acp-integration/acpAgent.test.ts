@@ -6424,25 +6424,28 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       userGeneral.outputLanguage = value as string;
       mergedGeneral.outputLanguage = value as string;
     });
+    const user = {
+      path: '/home/test/.qwen/settings.json',
+      settings: userSettings,
+      originalSettings: userSettings,
+    };
+    const workspace = {
+      path: '/work/.qwen/settings.json',
+      settings: workspaceSettings,
+      originalSettings: workspaceSettings,
+    };
     return {
       merged: mergedSettings,
-      user: {
-        path: '/home/test/.qwen/settings.json',
-        settings: userSettings,
-      },
-      workspace: {
-        path: '/work/.qwen/settings.json',
-        settings: workspaceSettings,
-      },
+      user,
+      workspace,
       isTrusted: true,
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),
       forScope: vi.fn((scope: string) =>
-        scope === 'Workspace'
-          ? { settings: workspaceSettings }
-          : { settings: userSettings },
+        scope === 'Workspace' ? workspace : user,
       ),
+      reloadScopeFromDisk: vi.fn().mockReturnValue(true),
       setValue,
     } as unknown as LoadedSettings;
   }
@@ -24034,6 +24037,80 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('qwen/settings preserves configured exec arguments through a hook edit', async () => {
+    const settings = makeCoreSettings();
+    const args = ['${HOOK_SCRIPT}', ' with spaces ', ''];
+    const command = '${HOOK_INTERPRETER}';
+    const hooks = [
+      { type: 'command', command, args },
+      { type: 'command', command: 'standalone', args: [] },
+    ];
+    const sibling = { type: 'command', command: 'node', args };
+    (settings.user.originalSettings as Record<string, unknown>) = {
+      hooks: { PreToolUse: [{ hooks }, { hooks: [sibling] }] },
+    };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: 'node',
+              args: ['resolved-script.js', ' with spaces ', ''],
+              argsForDisplay: args,
+            },
+            hooks[1],
+          ],
+        },
+        {
+          hooks: [
+            { ...sibling, args: ['resolved-script.js'], argsForDisplay: args },
+          ],
+        },
+      ],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks).toMatchObject(hooks);
+      expect(JSON.stringify(result)).not.toContain('resolved-script.js');
+
+      definition.hooks[0]!['description'] = 'Edited description';
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [
+                { ...hooks[0], description: 'Edited description' },
+                hooks[1],
+              ],
+            },
+            { hooks: [sibling] },
+          ],
+        },
+      );
+      expect(settings.reloadScopeFromDisk).toHaveBeenCalledWith(
+        SettingScope.User,
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('qwen/settings/setMcpServer rejects a missing name and persists a valid one', async () => {

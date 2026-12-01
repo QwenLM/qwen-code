@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -231,6 +232,54 @@ describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
     30_000,
   );
 });
+
+it.skipIf(process.platform !== 'win32')(
+  'resolves Windows exec hooks through PATH or an explicit relative path',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qwen exec path-'));
+    try {
+      const cwd = join(root, 'project');
+      const bin = join(root, 'hook; programs');
+      await Promise.all([mkdir(cwd), mkdir(bin)]);
+      const fixture = 'qwen-test-hook.exe';
+      await Promise.all(
+        [cwd, bin].map((directory) =>
+          copyFile(process.execPath, join(directory, fixture)),
+        ),
+      );
+      const event = HookEventName.PreToolUse;
+      const input: HookInput = {
+        session_id: 'exec-form-test',
+        transcript_path: join(cwd, 'transcript.jsonl'),
+        cwd,
+        hook_event_name: event,
+        timestamp: new Date().toISOString(),
+      };
+      for (const [command, directory] of [
+        ['qwen-test-hook', bin],
+        ['./qwen-test-hook.exe', cwd],
+      ]) {
+        const result = await new HookRunner().executeHook(
+          {
+            type: HookType.Command,
+            command,
+            args: ['-e', 'process.stdout.write(process.execPath)'],
+            env: { PATH: `"${bin}"` },
+          },
+          event,
+          input,
+        );
+        expect(result).toMatchObject({
+          success: true,
+          stdout: join(directory, fixture),
+        });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
 
 describe.skipIf(process.platform === 'win32')(
   'HookRunner process tree cancellation',
