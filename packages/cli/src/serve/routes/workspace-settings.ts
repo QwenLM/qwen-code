@@ -456,6 +456,48 @@ export async function withSessionWorkflowWriteLock<T>(
   }
 }
 
+interface GeneratedUiRuntime {
+  bridge: {
+    invokeWorkspaceCommand<T>(
+      method: string,
+      params?: Record<string, unknown>,
+    ): Promise<T>;
+  };
+  workspaceCwd: string;
+}
+
+/**
+ * Applies a written `experimental.generatedUi` to the live sessions of each
+ * runtime before observers hear of the change, so their re-read sees the new
+ * status. Best-effort: an unreachable runtime is logged. Returns whether a
+ * session must be recreated to turn the feature on.
+ */
+async function reloadLiveGeneratedUi(
+  runtimes: readonly GeneratedUiRuntime[],
+): Promise<boolean> {
+  const restart = await Promise.all(
+    runtimes.map(async ({ bridge, workspaceCwd }) => {
+      try {
+        const result = await bridge.invokeWorkspaceCommand<{
+          restartRequired?: unknown;
+        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: workspaceCwd,
+          generatedUiOnly: true,
+        });
+        return result?.restartRequired === true;
+      } catch (err) {
+        if (!(err instanceof SessionNotFoundError)) {
+          writeStderrLine(
+            `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        return false;
+      }
+    }),
+  );
+  return restart.includes(true);
+}
+
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
@@ -482,6 +524,8 @@ export interface WorkspaceSettingsRouteDeps {
    * implementations must not throw for an unreachable sibling.
    */
   updateSiblingSessionWorkflows?: () => Promise<void>;
+  /** The runtimes a Generated UI setting write reaches. */
+  generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
@@ -806,6 +850,12 @@ export function registerWorkspaceSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      const generatedUiRestart =
+        key === 'experimental.generatedUi' && deps.generatedUiRuntimes
+          ? await reloadLiveGeneratedUi(
+              deps.generatedUiRuntimes(settingScope === SettingScope.User),
+            )
+          : false;
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -842,7 +892,8 @@ export function registerWorkspaceSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          def.requiresRestart || imageSyncFailed || generatedUiRestart,
       });
     },
   );
@@ -1099,6 +1150,14 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      const generatedUiRestart =
+        key === 'experimental.generatedUi'
+          ? await reloadLiveGeneratedUi(
+              settingScope === SettingScope.User
+                ? deps.workspaceRegistry.listAll()
+                : [runtime],
+            )
+          : false;
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.
@@ -1134,7 +1193,8 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          def.requiresRestart || imageSyncFailed || generatedUiRestart,
       });
     },
   );

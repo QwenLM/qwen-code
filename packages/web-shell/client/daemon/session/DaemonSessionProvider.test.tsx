@@ -21968,6 +21968,10 @@ describe('DaemonSessionProvider', () => {
           value: ['generated_ui_show'],
         },
       },
+      {
+        ...policyEvent,
+        data: { key: 'experimental.generatedUi', scope: 'user', value: false },
+      },
       { v: 1, type: 'settings_reloaded', data: {} },
       {
         v: 1,
@@ -22003,7 +22007,7 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.generatedUi'])(
+    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();

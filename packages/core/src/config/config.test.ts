@@ -4080,6 +4080,55 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
+    it('applies a reloaded setting to a session that started with it active', async () => {
+      const config = await ready();
+      const refresh = vi.spyOn(
+        config as unknown as { refreshMcpServers(): Promise<void> },
+        'refreshMcpServers',
+      );
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
+      expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('needs a new session to turn on a feature it started without', async () => {
+      const off = await ready({ bundledGeneratedUi: { enabled: false } });
+      await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(off, 'setting-disabled');
+      await expect(off.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      const unsupported = create({}, false);
+      await unsupported.initialize();
+      await expect(unsupported.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(unsupported, 'unsupported-client');
+    });
+
     it.each([
       ['settings', { mcpServers: { 'generated-ui': { command: 'manual' } } }],
       [

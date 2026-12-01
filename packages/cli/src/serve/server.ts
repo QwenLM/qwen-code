@@ -3597,6 +3597,10 @@ export function createServeApp(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
           { enabled },
         ),
+      generatedUiRuntimes: (userScope) =>
+        userScope
+          ? workspaceRegistry.listAll()
+          : [{ bridge: primaryBridge, workspaceCwd: primaryBoundWorkspace }],
       updateSiblingSessionWorkflows: async () => {
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;
