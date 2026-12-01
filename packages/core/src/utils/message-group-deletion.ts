@@ -46,19 +46,70 @@ export interface DeleteMessageGroupsResult {
   removedApiPromptIds: string[];
 }
 
-export function readDeletedTelemetryPromptIds(record: {
-  type: string;
-  deletedTelemetryPromptIds?: unknown;
-}): string[] | undefined {
-  if (
-    record.type !== 'system' ||
-    !Array.isArray(record.deletedTelemetryPromptIds)
-  ) {
+export const TELEMETRY_DELETION_FIELDS = [
+  'deletedTelemetryPromptIds',
+  'deletedTelemetryAgentLaunchIds',
+] as const;
+
+type TelemetryDeletionField = (typeof TELEMETRY_DELETION_FIELDS)[number];
+export type TelemetryDeletionIds = Partial<
+  Record<TelemetryDeletionField, string[]>
+>;
+
+export function readDeletedTelemetryIds(
+  record: { type: string } & Partial<Record<TelemetryDeletionField, unknown>>,
+  field: TelemetryDeletionField,
+): string[] | undefined {
+  const ids = record[field];
+  if (record.type !== 'system' || !Array.isArray(ids)) {
     return undefined;
   }
-  return record.deletedTelemetryPromptIds.filter(
+  return ids.filter(
     (id: unknown): id is string => typeof id === 'string' && id.length > 0,
   );
+}
+
+export function createAgentLaunchCallResolver(records: readonly ChatRecord[]) {
+  let calls: Map<string, Array<{ uuid: string; time: number }>> | undefined;
+  return (callId: string, createdAt: number): string | undefined => {
+    if (!calls) {
+      calls = new Map();
+      for (const record of records) {
+        const time = Date.parse(record.timestamp);
+        if (!Number.isFinite(time)) continue;
+        for (const { functionCall } of record.message?.parts ?? []) {
+          if (!functionCall?.id) continue;
+          const matches = calls.get(functionCall.id) ?? [];
+          matches.push({ uuid: record.uuid, time });
+          calls.set(functionCall.id, matches);
+        }
+      }
+    }
+    let latestTime = -Infinity;
+    let uuid: string | undefined;
+    for (const call of calls.get(callId) ?? []) {
+      if (call.time < latestTime || call.time > createdAt) continue;
+      uuid =
+        call.time === latestTime && call.uuid !== uuid ? undefined : call.uuid;
+      latestTime = call.time;
+    }
+    return uuid;
+  };
+}
+
+function legacyLaunchTime(
+  legacyLaunchId: string | undefined,
+): number | undefined {
+  if (!legacyLaunchId) return undefined;
+  try {
+    const identity: unknown = JSON.parse(legacyLaunchId);
+    if (!Array.isArray(identity) || typeof identity[1] !== 'string')
+      return undefined;
+    const time = Date.parse(identity[1]);
+    return Number.isFinite(time) ? time : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class MessageGroupDeletionError extends Error {
@@ -166,6 +217,7 @@ export function telemetryRecordIdentity(
 ): {
   promptId?: string;
   callId?: string;
+  legacyLaunchId?: string;
   fallbackToCallId?: true;
 } {
   if (record.subtype !== 'ui_telemetry') return {};
@@ -176,8 +228,23 @@ export function telemetryRecordIdentity(
   if (subagentId) {
     if (typeof payload.rootAgentPromptId === 'string')
       return { promptId: payload.rootAgentPromptId };
-    if (typeof payload.rootAgentToolUseId === 'string')
-      return { callId: payload.rootAgentToolUseId };
+    if (typeof payload.rootAgentToolUseId === 'string') {
+      if (typeof payload.rootAgentLegacyLaunchId === 'string')
+        return {
+          callId: payload.rootAgentToolUseId,
+          legacyLaunchId: payload.rootAgentLegacyLaunchId,
+        };
+      const owner = resolveRootAgentToolOwner?.(subagentId);
+      const legacyTime = legacyLaunchTime(owner?.legacyLaunchId);
+      return {
+        callId: payload.rootAgentToolUseId,
+        ...(owner?.callId === payload.rootAgentToolUseId &&
+        legacyTime !== undefined &&
+        legacyTime <= Date.parse(record.timestamp)
+          ? { legacyLaunchId: owner.legacyLaunchId }
+          : {}),
+      };
+    }
     const rootOwner = resolveRootAgentToolOwner?.(subagentId);
     if (rootOwner) return rootOwner;
   }
@@ -318,9 +385,12 @@ export function getTranscriptMessageGroups(
   }
   const byId = new Map(active.map((record) => [record.uuid, record]));
   const byCall = new Map<string, MessageGroup>();
+  const byRecordId = new Map<string, MessageGroup>();
+  const resolveAgentLaunchCall = createAgentLaunchCallResolver(records);
   for (const item of groups) {
     for (const id of item.recordIds) {
       const record = byId.get(id)!;
+      byRecordId.set(id, item);
       if (record.promptId) groupsByPromptId.set(record.promptId, item);
       if (record.daemonPromptId)
         groupsByPromptId.set(record.daemonPromptId, item);
@@ -330,14 +400,21 @@ export function getTranscriptMessageGroups(
     }
   }
   for (const record of telemetry) {
-    const { promptId, callId, fallbackToCallId } = telemetryRecordIdentity(
-      record,
-      resolveRootAgentToolOwner,
-    );
+    const { promptId, callId, fallbackToCallId, legacyLaunchId } =
+      telemetryRecordIdentity(record, resolveRootAgentToolOwner);
+    const launchTime = legacyLaunchTime(legacyLaunchId);
+    const launchRecordId =
+      callId && launchTime !== undefined
+        ? resolveAgentLaunchCall(callId, launchTime)
+        : undefined;
     const owner =
       (promptId ? groupsByPromptId.get(promptId) : undefined) ??
       ((!promptId || fallbackToCallId) && callId
-        ? byCall.get(callId)
+        ? launchTime === undefined
+          ? byCall.get(callId)
+          : launchRecordId
+            ? byRecordId.get(launchRecordId)
+            : undefined
         : undefined);
     owner?.recordIds.push(record.uuid);
   }
@@ -503,7 +580,11 @@ export function deleteTranscriptMessageGroups(
   groupIds: string[],
   anchor: ChatRecord,
   resolveRootAgentToolOwner?: RootAgentToolOwnerResolver,
-): { records: ChatRecord[]; result: DeleteMessageGroupsResult } {
+): {
+  records: ChatRecord[];
+  result: DeleteMessageGroupsResult;
+  deletionAnchor: ChatRecord;
+} {
   const groups = getTranscriptMessageGroups(records, resolveRootAgentToolOwner);
   const ids = new Set(groupIds);
   const selected = groups.filter((group) => ids.has(group.id));
@@ -682,11 +763,12 @@ export function deleteTranscriptMessageGroups(
   ];
   // Keep the active branch authoritative even when its last/all turns vanish.
   // Commit the telemetry tombstones in the same rewrite as the deleted turns.
-  rewritten.push({
+  const deletionAnchor: ChatRecord = {
     ...anchor,
     parentUuid: survivingParent(active.at(-1)?.uuid ?? null),
     ...(deletedTelemetryPromptIds.length ? { deletedTelemetryPromptIds } : {}),
-  });
+  };
+  rewritten.push(deletionAnchor);
   const activeUuids = active.map((record) => record.uuid);
   const activeSaves = selectActiveGeneratedUiStateRecordUuids(
     records,
@@ -729,6 +811,7 @@ export function deleteTranscriptMessageGroups(
   }
   return {
     records: rewritten,
+    deletionAnchor,
     result: {
       deletedGroupIds: selected.map((group) => group.id),
       deletedPromptIds,

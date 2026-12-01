@@ -374,6 +374,67 @@ describe('recorded message deletion', () => {
     expect(JSON.stringify(records)).not.toContain('old-late-classifier');
   });
 
+  it('retains the deleted legacy launch identity across recorder restart', async () => {
+    const { root, transcriptPath, options, recorder, config } = await fixture();
+    const launch = (writer: ChatRecordingService) =>
+      writer.recordAssistantTurn({
+        model: 'model',
+        message: [{ functionCall: { id: 'same-id', name: 'agent', args: {} } }],
+      });
+    const setLegacyLaunchTime = (createdAt: number) =>
+      writeAgentMeta(getAgentMetaPath(root, 'session', 'agent-same-id'), {
+        agentId: 'agent-same-id',
+        agentType: 'test',
+        description: 'legacy agent',
+        parentSessionId: 'session',
+        parentAgentId: null,
+        toolUseId: 'same-id',
+        createdAt: new Date(createdAt).toISOString(),
+      });
+    launch(recorder);
+    setLegacyLaunchTime(Date.now() + 1_000);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    await recorder.close();
+
+    const records = parseMessageGroupTranscript(
+      await fs.readFile(transcriptPath, 'utf8'),
+    );
+    const deletion = records.at(-1)!;
+    expect(deletion.deletedTelemetryAgentLaunchIds).toHaveLength(1);
+    const lease = await SessionWriterLease.acquire(options);
+    const reopened = new ChatRecordingService(config, undefined, true);
+    reopened.activate(lease, undefined, undefined, {
+      lastCompletedUuid: deletion.uuid,
+      turnParentUuids: [],
+      deletedTelemetryPromptIds: deletion.deletedTelemetryPromptIds,
+      deletedTelemetryAgentLaunchIds: deletion.deletedTelemetryAgentLaunchIds,
+    });
+    cleanups.push(() => reopened.close());
+    const classify = (responseId: string) =>
+      reopened.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(responseId, 'model', 100, 'session#agent#0'),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: 'shell-id',
+        subagent_id: 'agent-same-id',
+      } as UiEvent);
+
+    classify('old-legacy-classifier');
+    reopened.recordUserMessage('keep-me', undefined, undefined, 'api-next');
+    launch(reopened);
+    setLegacyLaunchTime(Date.now() + 2_000);
+    classify('fresh-legacy-classifier');
+    await reopened.flush();
+
+    const saved = await fs.readFile(transcriptPath, 'utf8');
+    expect(saved).not.toContain('old-legacy-classifier');
+    expect(saved).toContain('fresh-legacy-classifier');
+  });
+
   it('groups classifier rows from older workflow sidecars with their launch', async () => {
     const { root, recorder, transcriptPath } = await fixture();
     const agentId = 'workflow-agent-0123456789abcdef-workflow-call';

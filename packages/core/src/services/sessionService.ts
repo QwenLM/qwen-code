@@ -98,7 +98,11 @@ import {
   type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
-import { readDeletedTelemetryPromptIds } from '../utils/message-group-deletion.js';
+import {
+  readDeletedTelemetryIds,
+  TELEMETRY_DELETION_FIELDS,
+  type TelemetryDeletionIds,
+} from '../utils/message-group-deletion.js';
 import {
   acquireSessionArchiveWriteLock,
   advanceSessionArchiveGeneration,
@@ -574,15 +578,15 @@ export interface ConversationRecord {
 /**
  * Data structure for resuming an existing session.
  */
-export interface ResumedSessionData extends SessionSourcesRestoreState {
+export interface ResumedSessionData
+  extends SessionSourcesRestoreState,
+    TelemetryDeletionIds {
   conversation: ConversationRecord;
   filePath: string;
   /** The archive fence observed by the active transcript read. */
   archiveReadIdentity?: SessionArchiveReadIdentity;
   /** UUID of the last completed message - new messages should use this as parentUuid */
   lastCompletedUuid: string | null;
-  /** Session-wide deletions, including anchors left behind by a rewind. */
-  deletedTelemetryPromptIds?: string[];
   /** Deserialized file history snapshots for resume (enables /rewind across sessions) */
   fileHistorySnapshots?: FileHistorySnapshot[];
   /** Persisted session artifact metadata reconstructed from JSONL records. */
@@ -4721,13 +4725,16 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
-    const deletedTelemetryPromptIds = new Set<string>();
-    for (const record of records) {
-      if (record.sessionId !== sessionId) continue;
-      const ids = readDeletedTelemetryPromptIds(record);
-      if (ids) {
-        for (const id of ids) deletedTelemetryPromptIds.add(id);
+    const deletedTelemetry: TelemetryDeletionIds = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const deletedIds = new Set<string>();
+      for (const record of records) {
+        if (record.sessionId !== sessionId) continue;
+        for (const id of readDeletedTelemetryIds(record, field) ?? []) {
+          deletedIds.add(id);
+        }
       }
+      if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
     }
 
     return {
@@ -4735,9 +4742,7 @@ export class SessionService {
       filePath,
       ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
-      ...(deletedTelemetryPromptIds.size > 0
-        ? { deletedTelemetryPromptIds: [...deletedTelemetryPromptIds] }
-        : {}),
+      ...deletedTelemetry,
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -6255,7 +6260,7 @@ export class SessionService {
           },
         };
         // Forks do not carry the source session's deleted background work.
-        delete next.deletedTelemetryPromptIds;
+        for (const field of TELEMETRY_DELETION_FIELDS) delete next[field];
         if (!isSideRecord) {
           prevUuid = record.uuid;
         }

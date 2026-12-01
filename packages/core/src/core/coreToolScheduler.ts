@@ -2114,6 +2114,7 @@ export class CoreToolScheduler {
   private batchHookTimingSink?: (
     calls: CompletedToolCall[],
     range: ToolTimeRange,
+    apiRanges: readonly ToolTimeRange[],
   ) => void;
   private readonly pendingNestedTools = new Map<
     Promise<CodeModeToolResult>,
@@ -2232,12 +2233,13 @@ export class CoreToolScheduler {
         notification,
       );
     };
-    scheduler.batchHookTimingSink = (calls, range) => {
+    scheduler.batchHookTimingSink = (calls, range, apiRanges) => {
       const reported = new Set<CodeModeTiming>();
       for (const { request } of calls) {
         const timing = this.nestedResolvers.get(request.callId)?.timing;
         if (!timing || reported.has(timing)) continue;
         timing.unallocated.push(range);
+        timing.children.recordChild(undefined, apiRanges);
         reported.add(timing);
       }
     };
@@ -8686,19 +8688,33 @@ export class CoreToolScheduler {
           const batchParentSpan = this.postToolBatchSpanCallId
             ? this.toolSpans.get(this.postToolBatchSpanCallId)
             : undefined;
-          const hookTimingSink = this.batchHookTimingSink;
-          const hookStartedAt = hookTimingSink ? Date.now() : undefined;
-          let batchHookResult: Awaited<ReturnType<typeof fireBatchHook>>;
-          try {
-            batchHookResult = await (batchParentSpan
+          const runBatchHook = () =>
+            batchParentSpan
               ? runInToolSpanContext(batchParentSpan, fireBatchHook)
-              : fireBatchHook());
-          } finally {
-            // The child tool durations end before this hook, yet the
-            // waiting exec includes it. Prompt hooks can log their own API calls.
-            if (hookStartedAt !== undefined) {
-              hookTimingSink?.(completedCalls, [hookStartedAt, Date.now()]);
+              : fireBatchHook();
+          const hookTimingSink = this.batchHookTimingSink;
+          const owner = completedCalls[0]?.request;
+          let batchHookResult: Awaited<ReturnType<typeof fireBatchHook>>;
+          if (hookTimingSink && owner) {
+            const hookStartedAt = Date.now();
+            const apiRanges: ToolTimeRange[] = [];
+            try {
+              // Batch finalization can outlive the last child's timing scope.
+              batchHookResult = await runWithToolApiTiming(
+                this.config.getSessionId(),
+                apiRanges,
+                { prompt_id: owner.prompt_id, call_id: owner.callId },
+                runBatchHook,
+              );
+            } finally {
+              hookTimingSink(
+                completedCalls,
+                [hookStartedAt, Date.now()],
+                apiRanges,
+              );
             }
+          } else {
+            batchHookResult = await runBatchHook();
           }
 
           // Order matters: stop replaces the last response, so append

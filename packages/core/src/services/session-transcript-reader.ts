@@ -83,7 +83,11 @@ import {
   type GoalRecoverySelection,
 } from '../goals/goal-persistence.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
-import { readDeletedTelemetryPromptIds } from '../utils/message-group-deletion.js';
+import {
+  readDeletedTelemetryIds,
+  TELEMETRY_DELETION_FIELDS,
+  type TelemetryDeletionIds,
+} from '../utils/message-group-deletion.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
@@ -350,12 +354,11 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   conversationStartTime?: string;
   attributionSnapshot?: AttributionSnapshot;
   historyGaps?: HistoryGap[];
-  recording: {
+  recording: TelemetryDeletionIds & {
     lastCompletedUuid: string;
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
     turnDaemonPromptIds?: Array<string | undefined>;
-    deletedTelemetryPromptIds?: string[];
     customTitle?: string;
     titleSource?: TitleSource;
     parentSessionId?: string;
@@ -638,7 +641,9 @@ interface TranscriptIndex {
   leafUuid: string;
   firstRecordUuid: string;
   physicalRecords: PhysicalRecordHint[];
-  deletedTelemetryPromptIds?: ReadonlySet<string>;
+  deletedTelemetry?: Partial<
+    Record<keyof TelemetryDeletionIds, ReadonlySet<string>>
+  >;
   sourceReadComplete: boolean;
   runtimeUuids: string[];
   replayUuids: string[];
@@ -2218,9 +2223,9 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
   for (const record of index.physicalRecords) {
     total += estimatePhysicalRecordHintBytes(record);
   }
-  if (index.deletedTelemetryPromptIds) {
+  for (const ids of Object.values(index.deletedTelemetry ?? {})) {
     total += INDEX_CONTAINER_BASE_BYTES;
-    for (const id of index.deletedTelemetryPromptIds) {
+    for (const id of ids) {
       total += INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
     }
   }
@@ -3238,9 +3243,13 @@ async function buildIndex(params: {
     const physicalRecords: PhysicalRecordHint[] = usedBase
       ? usedBase.index.physicalRecords.slice()
       : [];
-    let deletedTelemetryPromptIds = usedBase?.index.deletedTelemetryPromptIds
-      ? new Set(usedBase.index.deletedTelemetryPromptIds)
-      : undefined;
+    const deletedTelemetry: Partial<
+      Record<keyof TelemetryDeletionIds, Set<string>>
+    > = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const ids = usedBase?.index.deletedTelemetry?.[field];
+      if (ids) deletedTelemetry[field] = new Set(ids);
+    }
     let sourceReadComplete = usedBase
       ? usedBase.index.sourceReadComplete
       : true;
@@ -3334,20 +3343,21 @@ async function buildIndex(params: {
             estimatedIndexBytes +=
               INDEX_CONTAINER_SLOT_BYTES +
               estimatePhysicalRecordHintBytes(physicalHint);
-            const deletedIds =
-              record.sessionId === sessionId
-                ? readDeletedTelemetryPromptIds(record)
-                : undefined;
-            if (deletedIds?.length) {
-              if (!deletedTelemetryPromptIds) {
-                deletedTelemetryPromptIds = new Set();
-                estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
-              }
-              for (const id of deletedIds) {
-                if (deletedTelemetryPromptIds.has(id)) continue;
-                deletedTelemetryPromptIds.add(id);
-                estimatedIndexBytes +=
-                  INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
+            if (record.type === 'system' && record.sessionId === sessionId) {
+              for (const field of TELEMETRY_DELETION_FIELDS) {
+                const deletedIds = readDeletedTelemetryIds(record, field);
+                if (!deletedIds?.length) continue;
+                if (!deletedTelemetry[field]) {
+                  deletedTelemetry[field] = new Set();
+                  estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
+                }
+                const ids = deletedTelemetry[field];
+                for (const id of deletedIds) {
+                  if (ids.has(id)) continue;
+                  ids.add(id);
+                  estimatedIndexBytes +=
+                    INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
+                }
               }
             }
             const segment = {
@@ -3606,7 +3616,7 @@ async function buildIndex(params: {
       leafUuid,
       firstRecordUuid,
       physicalRecords,
-      deletedTelemetryPromptIds,
+      deletedTelemetry,
       sourceReadComplete,
       runtimeUuids,
       replayUuids,
@@ -6465,6 +6475,11 @@ export class SessionTranscriptReader {
     const restoredFileHistory = fileHistory.finish();
     const artifactSnapshot = artifacts.finish();
     const completedToolCallIds = apiHistory.getCompletedToolCallIds();
+    const deletedTelemetry: TelemetryDeletionIds = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const ids = index.deletedTelemetry?.[field];
+      if (ids) deletedTelemetry[field] = [...ids];
+    }
     const runtime: SessionRuntimeResumeState = {
       apiHistory: apiHistory.finish(),
       ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
@@ -6479,9 +6494,7 @@ export class SessionTranscriptReader {
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,
         turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
-        ...(index.deletedTelemetryPromptIds
-          ? { deletedTelemetryPromptIds: [...index.deletedTelemetryPromptIds] }
-          : {}),
+        ...deletedTelemetry,
         ...(customTitle !== undefined ? { customTitle } : {}),
         ...(titleSource !== undefined ? { titleSource } : {}),
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
@@ -6517,7 +6530,7 @@ export class SessionTranscriptReader {
       initialTurn: Math.max(
         turnStateValue.initialTurn,
         getLatestSessionPromptTurn(
-          index.deletedTelemetryPromptIds ?? [],
+          index.deletedTelemetry?.deletedTelemetryPromptIds ?? [],
           sessionId,
         ) ?? 0,
       ),

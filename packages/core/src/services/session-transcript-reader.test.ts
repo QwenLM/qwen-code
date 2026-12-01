@@ -653,8 +653,9 @@ describe('SessionTranscriptReader', () => {
       service.readRestoreProjection(sessionId, NONE),
     ]);
 
-  it('restores deleted telemetry prompt IDs from outside the active branch', async () => {
+  it('restores deleted telemetry identities from outside the active branch', async () => {
     const deletedPromptId = `${sessionId}########3`;
+    const legacyLaunchId = JSON.stringify(['legacy', T1, 'call-1']);
     const filePath = await writeRecords([
       ...chain('retained', 'answer'),
       {
@@ -663,6 +664,7 @@ describe('SessionTranscriptReader', () => {
         message: undefined,
         promptId: deletedPromptId,
         deletedTelemetryPromptIds: [deletedPromptId, 'daemon-deleted'],
+        deletedTelemetryAgentLaunchIds: [legacyLaunchId],
       },
     ]);
     const service = svc();
@@ -688,6 +690,10 @@ describe('SessionTranscriptReader', () => {
     expect(projection?.runtime.recording.deletedTelemetryPromptIds).toEqual(
       loaded?.deletedTelemetryPromptIds,
     );
+    expect(loaded?.deletedTelemetryAgentLaunchIds).toEqual([legacyLaunchId]);
+    expect(
+      projection?.runtime.recording.deletedTelemetryAgentLaunchIds,
+    ).toEqual(loaded?.deletedTelemetryAgentLaunchIds);
     expect(projection?.runtime.initialTurn).toBe(3);
   });
 

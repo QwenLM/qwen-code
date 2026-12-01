@@ -34,6 +34,10 @@ import type { GoalRuntime } from '../goals/goal-runtime.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import * as toolLoggers from '../telemetry/loggers.js';
+import {
+  PROMPT_HOOK_ID,
+  recordPromptHookTiming,
+} from '../telemetry/tool-duration.js';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
@@ -416,9 +420,14 @@ describe('CodeModeOnly scheduler dispatch', () => {
     expect(fnResponse()?.response?.['output']).toContain('nested output');
   }, 10_000);
 
-  it.each([true, false])(
-    'reports exec time inside the invocation window, excluding nested batch hooks (nested tools: %s)',
-    async (withChildren) => {
+  it.each([
+    { withChildren: false, batchApiMs: 0 },
+    { withChildren: true, batchApiMs: 0 },
+    { withChildren: true, batchApiMs: 15 },
+  ])(
+    'reports exec invocation timing (nested tools: $withChildren, measured batch hook: $batchApiMs ms)',
+    async ({ withChildren, batchApiMs }) => {
+      const sessionId = 'exec-timing-session';
       let now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
       const logged = vi
@@ -460,8 +469,14 @@ describe('CodeModeOnly scheduler dispatch', () => {
               tool_name.startsWith('read_'),
             )
           ) {
-            await Promise.resolve();
+            await new Promise<void>((resolve) => setImmediate(resolve));
             now += 25;
+            if (batchApiMs > 0) {
+              recordPromptHookTiming(sessionId, {
+                prompt_id: PROMPT_HOOK_ID,
+                duration_ms: batchApiMs,
+              });
+            }
           }
           return {
             type: MessageBusType.HOOK_EXECUTION_RESPONSE,
@@ -500,6 +515,7 @@ describe('CodeModeOnly scheduler dispatch', () => {
           exec: false,
           configure: (config) => {
             config.setMessageBus(messageBus as unknown as MessageBus);
+            vi.spyOn(config, 'getSessionId').mockReturnValue(sessionId);
             vi.spyOn(config, 'hasHooksForEvent').mockReturnValue(true);
           },
         },
@@ -513,12 +529,15 @@ describe('CodeModeOnly scheduler dispatch', () => {
         expect(childEvents.map((event) => event.duration_ms)).toEqual(
           withChildren ? [30, 30] : [],
         );
+        expect(
+          childEvents.every((event) => event.duration_overlap_ms === undefined),
+        ).toBe(true);
         expect(events.at(-1)).toMatchObject({
           call_id: 'exec-timing',
           status: 'success',
           duration_ms: withChildren ? 120 : 65,
           duration_attributed_ms: 15,
-          duration_overlap_ms: withChildren ? 30 : 0,
+          duration_overlap_ms: withChildren ? 30 + batchApiMs : 0,
         });
       } finally {
         release.resolve();
