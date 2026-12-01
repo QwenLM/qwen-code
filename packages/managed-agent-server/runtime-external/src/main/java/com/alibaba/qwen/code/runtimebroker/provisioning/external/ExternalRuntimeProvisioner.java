@@ -524,7 +524,8 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         var request = binding.getRequest();
         var seed = binding.getProvisionSeed();
         if (WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(request)
-                && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
+                && (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                        || WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request))) {
             String cwd = request.getScope().getCanonicalCwd();
             if (seed == null || !kind().equals(request.getProvisionerKind())
                     || seed.getEpoch() > 9_007_199_254_740_991L
@@ -624,7 +625,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, Map<String, Object> boot) {
         validateHandleFields(request, seed, handle);
-        if (handle.getValue().size() != 4 || !identity(request, boot).equals(handle.getValue().get("identity"))) {
+        var configuration = handleConfiguration(request);
+        if (handle.getValue().size() != 4 + configuration.size()
+                || !handle.getValue().entrySet().containsAll(configuration.entrySet())
+                || !identity(request, boot).equals(handle.getValue().get("identity"))) {
             throw conflict();
         }
     }
@@ -632,13 +636,11 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private void validateHandleFields(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle) {
         if (!supportsStartupRecovery(handle) || handle.getVersion() != handleVersion(request)
-                || handle.getValue().size() != 4 + handleConfiguration(request).size()
                 || !providerId.equals(handle.getValue().get("providerId"))
                 || !seed.getProvisionRequestId().equals(handle.getValue().get("provisionRequestId"))) {
             throw conflict();
         }
-        if (!Map.of("requestId", seed.getProvisionRequestId()).equals(handle.getValue().get("provider"))
-                || !handle.getValue().entrySet().containsAll(handleConfiguration(request).entrySet())) {
+        if (!Map.of("requestId", seed.getProvisionRequestId()).equals(handle.getValue().get("provider"))) {
             throw conflict();
         }
     }

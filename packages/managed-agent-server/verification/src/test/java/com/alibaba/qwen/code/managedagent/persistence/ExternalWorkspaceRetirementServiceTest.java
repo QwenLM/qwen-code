@@ -141,14 +141,19 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(inspected.proofDigest()).isEqualTo(receipt.proofDigest());
         assertThat(inspected.auditId()).isEqualTo(VALID_CANCELLATION_AUDIT);
         assertThat(inspected.evidenceSha256()).isEqualTo("b".repeat(64));
+        assertThat(inspected.resumed()).isTrue();
 
-        var resumed = service.resume(request, inspected.proofDigest());
-        assertThat(resumed.resumed()).isTrue();
+        assertThat(service.resume(request, inspected.proofDigest())).isEqualTo(inspected);
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
-        // The cancelled original never blocks the successor generation, even after resume.
         var next = bindings.findOrCreate(placement);
         assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(next.getBindingId());
-        assertThat(service.resume(request, inspected.proofDigest())).isEqualTo(resumed);
+        jdbc.update("UPDATE ma_workspace SET state = 'DRAINING'");
+        var draining = durableState();
+        assertThat(service.resume(request, inspected.proofDigest())).isEqualTo(inspected);
+        assertThat(durableState()).isEqualTo(draining);
+        assertBlocked(() -> service.retire(request, ignored -> {
+            throw new AssertionError("A cancellation is not a termination receipt");
+        }));
     }
 
     @Test
@@ -180,6 +185,7 @@ class ExternalWorkspaceRetirementServiceTest {
                 Map.of(field, "null"));
 
         assertCancellationReplayBlocked();
+        assertBlocked(() -> service.inspect(request));
     }
 
     @Test
@@ -205,7 +211,8 @@ class ExternalWorkspaceRetirementServiceTest {
         var plan = new ObjectMapper().readTree((String) operations.find(kind, request.retirementId(), false).get("request_json"));
         // The version 2 read path must still bind the receipt to the exact request it was committed for.
         ((ObjectNode) plan.required("request")).put("bindingId", "another-binding");
-        operations.update(kind, request.retirementId(), Map.of("request_json", plan.toString()));
+        assertThat(jdbc.update("UPDATE ma_operation SET request_json = ? WHERE operation_kind = ? AND operation_id = ?",
+                plan.toString(), kind.name(), request.retirementId())).isEqualTo(1);
 
         assertBlocked(() -> service.inspect(request));
     }

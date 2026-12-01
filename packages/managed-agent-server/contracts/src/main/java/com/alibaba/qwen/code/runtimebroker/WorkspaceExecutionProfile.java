@@ -108,7 +108,7 @@ public final class WorkspaceExecutionProfile {
     /** Saved identity only; this predicate never admits execution or replacement provisioning. */
     public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
         return request != null
-                && com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
                 && request.isManagedContext()
                 && "workspace".equals(request.getScope().getIsolationClass())
                 && request.getIsolationKey() == null

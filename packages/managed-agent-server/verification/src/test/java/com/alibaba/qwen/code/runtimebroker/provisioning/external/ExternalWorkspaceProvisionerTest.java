@@ -190,6 +190,8 @@ class ExternalWorkspaceProvisionerTest {
         assertEquals("workspace", client.boot().get("isolationClass"));
         assertEquals(expected, client.boot().get("managedExtensions"));
         assertEquals(expected, placement.handle().getValue().get("managedExtensions"));
+        assertEquals(placement.handle(), join(provisioner.ensureResource(
+                placement.request(), placement.seed(), placement.handle())));
     }
 
     @Test
@@ -518,7 +520,7 @@ class ExternalWorkspaceProvisionerTest {
         var original = historicalTerminalOriginal();
 
         assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(original.getRequest()));
-        assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(original.getRequest()));
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(original.getRequest()));
         assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original));
         assertDoesNotThrow(() -> provisioner.validateTerminalOriginal(original.withState(
                 RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now())));
@@ -570,7 +572,7 @@ class ExternalWorkspaceProvisionerTest {
     @Test
     void historicalTerminalValidationDoesNotAdmitProvisionReconcileOrAcquisition() throws Exception {
         var subject = provisioner(registration(PROVIDER, 1, MOUNT));
-        var original = historicalTerminalOriginal();
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
         subject.validateTerminalOriginal(original);
 
         failure(subject.ensureResource(original.getRequest(), original.getProvisionSeed(), original.getResourceHandle()));
