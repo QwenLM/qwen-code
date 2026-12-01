@@ -277,6 +277,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | 认领的加载抛异常或超时，或上报丢失                      | 不放弃任何认领；预留在 30 秒后过期                                                         |
 | 调用方在认领预留过期或被放弃后尝试入队请求              | 入队在 Session 行锁下以 `harness_placement_released` 拒绝，不会写入请求项                  |
 | channel 请求在认领者自己的认领加载进行中到达            | poll 客户端先等该 Session 的本地认领加载结束，再把请求发往本地监听器                       |
+| 已送达的请求在等待认领加载时，认领者停止                | 既不执行也不回复：调用方看到结果未知，接替者让该 Turn 恰好结束一次                         |
 | 等待认领的 Turn 被取消                                  | 其 drive 在下一轮结束；下一次 drive 在准入前取消它                                         |
 
 ## 15. 受影响的文件
@@ -347,6 +348,16 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - 在已持有和已释放的 Session 上发起 side query，以及在 query 执行期间 holder 释放 Session。
   - 在已持有和已释放的 Session 上做 client-files 注册，并确认存储的请求体中没有 token。
   - 停顿与排空的 holder（P5.0）；P5.4 之后，接替者以一个终态事件完成下一个 Turn，旧 writer 被拒绝。排空组中，没有预留在拒绝之后继续存在。停顿组中，认领之后没有尝试以 `harness_placement_released` 失败，也没有被认领的 Session 在收到 Turn 之前被挂起。
+- **组合门槛（P5.6）。** 在发布候选上运行一次，使用上面的真实进程测试环境，每个用例使用新建的 MySQL 8.4 schema。它和 P3.0、P5.0 一样通过 `-Dqwen.p5.gate=true` 按需运行，因为共享的 Hosted fork 已没有预算容纳它。除 P5.1 到 P5.3 的用例外，它新增：
+  - 首次放置的认领回复丢失。下一次 poll 无论到达哪个 Java 实例，都会再次拿到相同的 epoch 和截止时间；认领者只获取一次 writer；两个 Turn 各以一个终态事件结束；公共事件流在另一个实例上从第一个 Turn 的游标续传。
+  - create 被扣住，直到认领者的预留过期。另一个 poller 认领下一个 epoch 并完成该 Turn；被扣住的 create 迟到送达后，在获取 writer 时以 `writer_credential_invalid` 被拒绝。
+  - 已离开 holder 留下的、过期的干净挂起，且有待处理的唤醒。唤醒恢复经 gate 记录 demand，另一个 poller 以下一个 epoch 认领该 Session，旧 writer 的授权被拒绝。
+  - 零成员下的 P5.0 停顿组和排空组。下一个 Turn 必须恰好以一个终态事件完成，旧 writer 的提交必须以 403 被拒绝。
+  - holder 在同一 Session 的请求等待其认领加载时停止。该请求既不执行也不回复，调用方看到的是结果未知，该 Turn 在接替者上恰好以一个终态事件结束（§14）。
+  - 每个用例中，Java 到 Harness 的直接 Session 调用为零，Harness 私有事件流为零。
+
+  门槛未覆盖上面四项真实进程验证，在 #18514 中跟踪：archive、生命周期操作期间丢失认领回复或操作 claim 过期、side query 期间 holder 释放 Session，以及启动后立即读取 Session 选项。
+
 - **负载门槛。** 在上线拓扑上按 §11 的指标运行，覆盖稳态和突发负载、新的和已持有的 Session、已满和排空中的 Harness、poll 停顿，以及一段没有空槽的时间。报告 p50 和 p95、错误、超时、gauge、MySQL 查询速率和行锁等待，并据此调整认领截止时间和 30 秒预留。
 - **回滚演练。** 在存在 pull-held Session 和有效预留时以 `Recreate` 重建部署。每个进行中的 Turn 恰好一个终态事件结束，没有 Session 同时有两个有效 writer。
 
