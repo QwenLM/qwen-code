@@ -393,14 +393,16 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 否则仍保留原始 before
 场景。缺失场景的注入规则不变。e2e 差异必须只有目标 spec，staging 也只复制
 该文件；联动 helper 修订仍留在 head，head 删除该场景时保留 base 中的历史场景。
-这是经过 17 个使用独立浅克隆 base 的用例验证的定向兼容修正，
+这是经过 19 个使用独立浅克隆 base 的用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。
 
 before 捕获分别读取 staging 上报的布局与菜单能力签名。具有当前布局但
 尚未接入触控 Action Sheet 的 base 保留 legacy menu，Pin 移入该菜单而不是 inline；缺少当前布局的 base，
 即使缺失此场景而需要注入，也保留旧版宽度和 inline Pin 检查。已接入
 触控的 base 使用当前的 85% 和 Action Sheet 检查。契约检查仍保留截图，Pin
-写入仍只在 after 侧执行。fetch、比较或复制失败会输出 warning，staging 继续
+写入仍只在 after 侧执行。staging 的每次复制先写入同目录临时文件，完成后再重命名替换，
+因此中途复制失败不会截断可用的 base 场景，也不会留下只写了一半的新场景；
+真实 Git 用例已分别覆盖兼容回填与缺失场景注入时的这类失败。fetch、比较或复制失败会输出 warning，staging 继续
 按 best-effort 运行，不会丢弃已生成的 after 预览。
 
 staging helper 从 head 检出执行，而不是从旧 base 检出执行，因此历史

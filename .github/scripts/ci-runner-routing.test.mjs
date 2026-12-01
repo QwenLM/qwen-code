@@ -1430,6 +1430,7 @@ describe('credential-free jobs on the disposable pool', () => {
       hasTouchHook,
       hasProductionDelta,
       e2eSupportChange = false,
+      copyFails = false,
       headDeletesFixture = false,
       runtimeDeltaPath,
       hasBaseFixture = true,
@@ -1469,6 +1470,24 @@ describe('credential-free jobs on the disposable pool', () => {
           );
           return result.stdout.trim();
         };
+        if (copyFails) {
+          const faultBin = join(root, 'fault-bin');
+          const faultLog = join(root, 'cp-was-called');
+          mkdirSync(faultBin);
+          const cp = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v cp'],
+            head,
+          );
+          assert.match(cp, /^\/[\w./-]+$/);
+          env.LC_ALL = 'C';
+          writeFileSync(
+            join(faultBin, 'cp'),
+            `#!/bin/bash\nprintf 'called\\n' >> "${faultLog}"\nulimit -c 0\nulimit -f 1\nexec "${cp}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultBin}:${env.PATH}`;
+        }
         const write = (relative, contents) => {
           const target = join(head, relative);
           mkdirSync(dirname(target), { recursive: true });
@@ -1538,17 +1557,21 @@ describe('credential-free jobs on the disposable pool', () => {
         }
         commit('base');
         const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
-        const scenarioContents = usesRealFixture
-          ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
-          : e2eSupportChange
-            ? [
-                "import { density } from '../utils/sessionListDensityFixture.ts';",
-                "import { dependency } from './sessionListDependency.mjs';",
-                "if (density !== 'updated density helper') throw new Error('stale helper');",
-                "if (dependency !== 'staged') throw new Error('stale dependency');",
-                '',
-              ].join('\n')
-            : 'corrected fixture';
+        const scenarioContents = copyFails
+          ? '// The long source makes the real cp hit its write cap.\n'.repeat(
+              2048,
+            )
+          : usesRealFixture
+            ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+            : e2eSupportChange
+              ? [
+                  "import { density } from '../utils/sessionListDensityFixture.ts';",
+                  "import { dependency } from './sessionListDependency.mjs';",
+                  "if (density !== 'updated density helper') throw new Error('stale helper');",
+                  "if (dependency !== 'staged') throw new Error('stale dependency');",
+                  '',
+                ].join('\n')
+              : 'corrected fixture';
         if (headDeletesFixture) {
           run('git', ['rm', '--quiet', fixture], head);
         } else {
@@ -1669,8 +1692,22 @@ describe('credential-free jobs on the disposable pool', () => {
           ].join('\n'),
           label,
         );
-        const stagedContents = readFileSync(join(base, fixture), 'utf8');
-        if (hasBaseFixture) {
+        const stagedContents = existsSync(join(base, fixture))
+          ? readFileSync(join(base, fixture), 'utf8')
+          : undefined;
+        if (copyFails) {
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? 'historical fixture' : undefined,
+            label,
+          );
+          assert.match(stagingOutput, /could not (?:stage|copy)/, label);
+          assert.match(
+            stagingOutput,
+            /File size limit exceeded/,
+            `${label}: the real copy must reach its injected write limit`,
+          );
+        } else if (hasBaseFixture) {
           assert.equal(
             stagedContents,
             shouldBackport ? scenarioContents : 'historical fixture',
@@ -1828,6 +1865,26 @@ describe('credential-free jobs on the disposable pool', () => {
       fetchFails: true,
       label: 'local head fetch failure preserves the base and preview',
     });
+    // The failure injector uses a POSIX file-size limit.
+    if (process.platform !== 'win32') {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        copyFails: true,
+        label: 'a partial copy preserves the original base fixture',
+      });
+      runStaging({
+        hasActionSheet: false,
+        hasTouchHook: false,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        legacyLayout: true,
+        copyFails: true,
+        label: 'a failed injection does not leave a partial base scenario',
+      });
+    }
     // Both passes write to FIXED paths under runner.temp, which on the
     // persistent fleet outlives the job. Derive the dir set from the captures'
     // own env rather than hardcoding a pair, so a renamed or newly added output

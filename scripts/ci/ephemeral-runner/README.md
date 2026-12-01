@@ -415,9 +415,13 @@ The staging step publishes layout and touch-menu signatures separately. A base
 with the current layout but without the action sheet keeps its legacy menu and
 current width. A base lacking the current layout, including one predating the
 scenario, keeps its legacy width and inline-Pin expectations. Present touch
-integration retains the current 85% and action-sheet assertions. Fetch, comparison and copy failures
-emit warnings, and staging continues best-effort rather than discarding the
-available after-preview.
+integration retains the current 85% and action-sheet assertions. Each copy
+completes in a sibling temporary file before being renamed into place, so a
+mid-copy failure neither truncates a usable base fixture nor leaves a partial
+injected scenario. The real Git regressions cover this failure during both
+compatible backport and missing-scenario injection. Fetch, comparison and copy
+failures emit warnings, and staging continues best-effort rather than discarding
+the available after-preview.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

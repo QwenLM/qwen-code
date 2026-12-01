@@ -20,7 +20,11 @@ for scenario in \
   'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
   'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'; do
   if [ -f "../${scenario}" ] && [ ! -f "${scenario}" ]; then
-    if ! mkdir -p "$(dirname "${scenario}")" || ! cp "../${scenario}" "${scenario}"; then
+    temporary="${scenario}.staging-tmp"
+    if ! mkdir -p "$(dirname "${scenario}")" || \
+      ! cp "../${scenario}" "${temporary}" || \
+      ! mv -- "${temporary}" "${scenario}"; then
+      rm -f -- "${temporary}"
       echo "::warning::could not stage ${scenario}; keeping the available base scenarios."
     fi
   fi
@@ -66,8 +70,11 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
     if [ "${repo_diff_status}" -gt 1 ]; then
       echo "::warning::could not compare the remaining runtime inputs (status ${repo_diff_status}); preserving the base scenario."
     elif [ "${repo_diff_status}" -eq 0 ]; then
+      temporary='packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts.staging-tmp'
       if ! cp '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
+        "${temporary}" || ! mv -- "${temporary}" \
         'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
+        rm -f -- "${temporary}"
         echo '::warning::could not copy the corrected scenario; preserving the available base fixture.'
       fi
     fi

@@ -517,7 +517,7 @@ the original before-side fixture stays untouched, and injection of missing
 scenarios is unchanged. The target spec must be the only e2e change; staging
 copies only that spec, so coupled helper revisions stay out of the base. A
 deleted head scenario leaves the historical base fixture intact. This is a narrow
-compatibility backport verified with 17 real cases using independently
+compatibility backport verified with 19 real cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions.
 
@@ -527,9 +527,13 @@ sheet retains its legacy menu, with Pin moved there rather than rendered inline.
 A base that lacks the current layout, including
 when it lacks this scenario, retains the legacy width and inline-Pin checks.
 The current action-sheet integration uses the 85% and action-sheet checks. These
-contracts keep their screenshots, and Pin writes remain after-only. Fetch,
-comparison and copy failures emit warnings, and staging continues best-effort
-rather than discarding the available after-preview.
+contracts keep their screenshots, and Pin writes remain after-only. Each
+staging copy completes in a sibling temporary file before being renamed into
+place, so a mid-copy failure cannot truncate a usable base fixture or leave a
+partially injected scenario. The real Git cases cover that failure during both
+compatible backport and missing-scenario injection. Fetch, comparison and copy
+failures emit warnings, and staging continues best-effort rather than
+discarding the available after-preview.
 
 The staging helper executes from the head checkout rather than from the older
 base checkout, so a historical base does not need to contain that helper.
