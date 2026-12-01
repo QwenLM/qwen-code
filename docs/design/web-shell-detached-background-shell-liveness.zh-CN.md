@@ -64,7 +64,7 @@ sidecar `.status` 文件是声明，不是事实。它只被当作候选指针�
 
 身份令牌只在 Linux 落地（procfs）。其他平台写不出令牌；没有令牌时，"活着的 pid"无法与"复用的 pid"区分，探测返回 `alive-unverified` → 会话 `unknown`。`ESRCH` 只在本机 pid 表可信时才能判定死亡：无 pid namespace 概念的平台，或记录的 namespace 已确认与本域一致。在 Linux 上读取 `/proc/self/ns/pid` 失败不代表"没有 namespace"——共享运行目录的兄弟容器让本机 pid 表失去意义——这类记录保持 `unknown`。后台 shell 在 POSIX 上以 detached 方式 spawn，macOS 上硬杀 daemon 同样会留下存活的 shell；那里写不出令牌，存活者读作 `unknown`，死亡者由本机 `ESRCH` 证伪（macOS 没有 pid namespace 概念）。补 Windows 与 macOS 身份令牌（进程创建时间）属于后续项。
 
-升级路径：本次改动之前构建的 CLI 写下的 `.status` 文件没有身份字段——注册表只在注册时写入 `procStart` 与 `pidNs`。这类记录仍需核验，而扫描从不改写、也不落定任何文件，所以无法锚定到本机的声明——Linux 上的所有无令牌记录——即使 shell 早已退出，也会在多次刷新后依然显示 `unknown`；删除会话是清除该提示的唯一途径。在本机 pid 表可信的平台上，同一条记录在 `ESRCH` 证伪 pid 后会落定为"无信号"。粘滞的 `unknown` 只是提示，从不阻止删除。
+升级路径：本次改动之前构建的 CLI 写下的 `.status` 文件没有身份字段——注册表只在注册时写入 `procStart` 与 `pidNs`。升级前留下的 `running` 与 `cancelled` 记录仍需核验；只要记录保持原状，即使 shell 早已退出，刷新后仍可能显示 `unknown`（已落定的记录——`completed` 以及没有令牌的 `failed`——会被跳过）。在本机 pid 表可信的平台上，同一条记录在 `ESRCH` 证伪 pid 后会落定为"无信号"。粘滞的 `unknown` 只是提示，从不阻止删除。
 
 ### 接入点
 
