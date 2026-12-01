@@ -18,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13088,8 +13089,8 @@ describe('qwen-triage verify Java toolchain', () => {
 
   it('keeps 8 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('400 leaves 8m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('400');
+    expect(verify).toContain('405 leaves 8m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('405');
   });
 
   it('caps install/build above its measured cost including the retry', () => {
@@ -13138,7 +13139,7 @@ describe('qwen-triage verify Java toolchain', () => {
     );
   });
 
-  it('lets a stalled Java download retry inside its bounded envelope', () => {
+  it('lets a stalled Java download retry inside its bounded envelope', async () => {
     const GNU_TIMEOUT = '/usr/bin/timeout';
     if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
     const source = stepIn('verify', 'Install Java toolchain');
@@ -13146,30 +13147,46 @@ describe('qwen-triage verify Java toolchain', () => {
       /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/,
     )?.[0];
     expect(production).toBeDefined();
-    const dir = mkdtempSync(join(tmpdir(), 'verify-java-retry-'));
-    const attempts = join(dir, 'attempts.log');
-    writeFileSync(
-      join(dir, 'curl'),
-      '#!/usr/bin/env bash\nprintf "attempt\n" >> "$ATTEMPTS_FILE"\nsleep 2 > /dev/null 2>&1 || true\nexit 1\n',
-    );
-    chmodSync(join(dir, 'curl'), 0o755);
-    const wrapper = production
+    let attempts = 0;
+    const server = http.createServer((_request, response) => {
+      attempts += 1;
+      if (attempts === 1) return;
+      response.end('ok\n');
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const wrapper = `${production
       .replace('timeout -k 5 300', 'timeout -k 1 6')
       .replace('--retry-delay 2', '--retry-delay 1')
-      .replace('--max-time 120', '--max-time 1');
-    const args = wrapper
-      .replace('curl ', `${dir}/curl `)
-      .split(' ');
-    spawnSync('timeout', args, {
-      cwd: dir,
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ATTEMPTS_FILE: attempts },
-      encoding: 'utf8',
-      timeout: 15000,
+      .replace('--max-time 120', '--max-time 1')} http://127.0.0.1:${port}/JDK`;
+    const args = wrapper.split(' ');
+    const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
     });
-    const calls = readFileSync(attempts, 'utf8').trim().split('\n').length;
-    // The first attempt stalls through one second; at least one subsequent
-    // attempt must happen inside the same outer timeout, not just in a comment.
-    expect(calls).toBeGreaterThanOrEqual(2);
+    const watchdog = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    try {
+      const result = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      expect(result.signal, stderr).toBeNull();
+      expect(result.code, stderr).toBe(0);
+      expect(attempts, stderr).toBe(2);
+    } finally {
+      clearTimeout(watchdog);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    }
   });
 });
 

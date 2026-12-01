@@ -1045,28 +1045,10 @@ describe('local container recipe pins', () => {
         // coordinates, the reviewed repo, a per-round prefix, and the evidence
         // files as positionals, so the documented call is pinned to that shape.
         return exact(
-          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file> \.\.\.`,
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file.png> \.\.\.`,
         ).test(text);
       }
       if (kind === 'credential-scan') return text === '/work';
-      if (kind === 'assets') {
-        const tokens = text.trim().split(/\s+/);
-        if (tokens.at(-1) === '...') tokens.pop();
-        return (
-          tokens.length >= 8 &&
-          tokens[0] === '--assets-repo' &&
-          tokens[1] === '<resolved-assets-repo>' &&
-          tokens[2] === '--assets-branch' &&
-          tokens[3] === '<resolved-assets-branch>' &&
-          tokens[4] === '--reviewed-repo' &&
-          tokens[5] === '<owner/repo>' &&
-          tokens[6] === '--prefix' &&
-          tokens[7] === 'verify/prN/<unique-round-id>' &&
-          tokens
-            .slice(8)
-            .every((file) => /^<[^<>]+\.png>$/.test(file))
-        );
-      }
       if (kind === 'watch-state') {
         const start = exact(
           String.raw` <n> --start --head ${head} --round ${round} --repo ${repo}(?:${stateRoot})?`,
@@ -7696,7 +7678,22 @@ describe('local container recipe pins', () => {
         'assets publication accepts a non-PNG evidence file',
         skill.replace('<evidence-file.png>', '<secret.txt>'),
       ],
+      [
+        'assets publication accepts zero evidence files',
+        skill.replace('  <evidence-file.png> ...', ''),
+      ],
+      [
+        'assets publication accepts nine evidence files',
+        skill.replace(
+          '<evidence-file.png> ...',
+          Array.from(
+            { length: 9 },
+            (_, index) => `<evidence-${index}.png>`,
+          ).join(' '),
+        ),
+      ],
     ]) {
+      expect(mutated, label).not.toBe(skill);
       expect(await onlyDocumentedPrepareCalls(mutated), label).toBe(false);
     }
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
@@ -7704,7 +7701,7 @@ describe('local container recipe pins', () => {
     for (const [label, mutated] of [
       [
         'assets call with a filename in place of the literal ellipsis',
-        skill.replace('<evidence-file> ...', '<evidence-file> abc'),
+        skill.replace('<evidence-file.png> ...', '<evidence-file.png> abc'),
       ],
       [
         'guard start from untrusted PR clone',

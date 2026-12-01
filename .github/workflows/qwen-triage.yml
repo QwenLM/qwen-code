@@ -3054,9 +3054,10 @@ jobs:
     #                                and the unconditional post-gate reset
     #                                (≤~345s)
     #   resolver/tools, checkout,
-    #   pin, upload, cleanup         ~16m: apt + global npm install are each
-    #                                `timeout -k 30 300` = 330s, plus ~5m for
-    #                                checkout, upload and cleanup
+    #   pin, upload, cleanup         ~26m: the PR resolver install step is
+    #                                capped at 10m; apt + global npm install are
+    #                                each `timeout -k 30 300` = 330s, plus ~5m
+    #                                for checkout, upload and cleanup
     #   deepen history               ≤ 3m: `timeout -k 10 140` on the
     #                                history fetch, `timeout -k 5 25` on
     #                                the previous head; 7-10s measured
@@ -3079,15 +3080,15 @@ jobs:
     #                                = 660s (best-effort; failure degrades to a
     #                                text-only report)
     #   ------------------------------------
-    #   worst case                   ~392m  ⇒ 400 leaves 8m of headroom (each
+    #   worst case                   ~397m  ⇒ 405 leaves 8m of headroom (each
     #                                -k leg is counted at its TERM+KILL ceiling,
     #                                not its TERM deadline; prepare's 30m cap
     #                                covers the install retry, and both registry
     #                                installs are bounded at 330s).
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~6.7h instead of 3.7h.
-    timeout-minutes: 400
+    # verify run now occupies one ECS slot for up to ~6.8h instead of 3.7h.
+    timeout-minutes: 405
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3145,6 +3146,7 @@ jobs:
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
     steps:
       - name: 'Install PR resolver tools'
+        timeout-minutes: 10
         run: |-
           set -euo pipefail
           apt-get update

@@ -148,7 +148,7 @@ Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeo
 install/build 步以 30 分钟硬封顶（2026-11-30 的 23 个 verify job 实测中位约
 14.5 分钟、p90 约 14.8 分钟），留出 install 重试完成所需的时间；apt 与全局
 npm 安装各自封顶 330 秒。按 TERM+KILL 上限计入每条 `-k` 腿，最坏情况现为约
-392 分钟，任务上限为 400。
+397 分钟，任务上限为 405。
 
 ## 设计决定
 
@@ -192,9 +192,10 @@ npm 安装各自封顶 330 秒。按 TERM+KILL 上限计入每条 `-k` 腿，最
 - `scripts/tests/qwen-triage-workflow.test.js` 钉住路径开关、步骤顺序、校验和、
   与 `sdk-java.yml` 及生产者共享的 Maven 钉子、只恢复的缓存（相同的 path、
   key、runner 和容器）、被剥离的 artifact 集合、`runuser` 加 `timeout`、
-  有条件的代理环境，以及任务上限（现为 400 分钟）。
+  有条件的代理环境，以及任务上限（现为 405 分钟）。
 - `.github/scripts/qwen-triage-workflow.test.mjs` 从代理预算、prepare cap 与各行
-  派生 `timeout-minutes > AGENT_BUDGET_M + 132`，而非手算字面量。
+  派生 `timeout-minutes > AGENT_BUDGET_M + 137`，而非手算字面量；并核对公布的
+  最坏情况、任务上限和余量与实际读数一致。
 - 本地 `node:22-bookworm` 演练跑下载、以 `node` 安装同级模块，以及只用代理
   环境变量跑 `mvn test`。
 - 合并之后：对同一个 Java PR 连续两次 `/verify`。第二次的步骤摘要显示

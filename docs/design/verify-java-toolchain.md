@@ -165,7 +165,7 @@ resilience but under an outer `timeout -k 5 300` (305s ceiling per download,
 ~11m row). Install/build is capped at 30m (~14.5m median / ~14.8m p90 across
 23 verify jobs on 2026-11-30) so its install retry can complete; apt and global
 npm installs are capped at 330s each. Counting each `-k` leg at its TERM+KILL
-ceiling, the worst case is now ~392 minutes and the job limit is 400.
+ceiling, the worst case is now ~397 minutes and the job limit is 405.
 
 ## Design decisions
 
@@ -217,10 +217,11 @@ ceiling, the worst case is now ~392 minutes and the job limit is 400.
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the job limit (now 400 minutes).
+  the job limit (now 405 minutes).
 - `.github/scripts/qwen-triage-workflow.test.mjs` derives
-  `timeout-minutes > AGENT_BUDGET_M + 132` from the agent budget, prepare cap,
-  and each budget row, rather than a hand-summed literal.
+  `timeout-minutes > AGENT_BUDGET_M + 137` from the agent budget, prepare cap,
+  and each budget row, rather than a hand-summed literal. It also reconciles
+  the documented worst case, job cap and remaining headroom with those values.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.
 - After merge: two `/verify` runs on the same Java pull request. The second

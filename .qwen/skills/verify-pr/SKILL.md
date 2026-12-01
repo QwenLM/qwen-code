@@ -1451,7 +1451,7 @@ Use the same uploader as CI, from the trusted checkout:
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
   --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
-  <evidence-file> ...
+  <evidence-file.png> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,

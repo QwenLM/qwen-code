@@ -3378,6 +3378,15 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       'timeout-minutes'
     ];
     assert.equal(installMinutes, 30);
+    const resolverInstall = verifyJob.steps.find(
+      (step) => step.name === 'Install PR resolver tools',
+    );
+    assert.equal(
+      resolverInstall?.['timeout-minutes'],
+      10,
+      'the PR resolver network installs must have a bounded step deadline',
+    );
+    assert.equal(rowMinutes('resolver/tools, checkout,'), 26);
     const FIXED_OVERHEAD_M =
       installMinutes +
       rowMinutes('flakiness gate') +
@@ -3386,9 +3395,24 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       rowMinutes('java toolchain + Maven repo') +
       rowMinutes('webkit deps + binary') +
       rowMinutes('chromium deps + binary');
-    assert.ok(
-      verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
-      `timeout-minutes must cover agent + fixed overhead (got ${verifyJob['timeout-minutes']}, agent ${agentMinutes}m)`,
+    const worstCase = workflowText.match(
+      /^ {4}#   worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/m,
+    );
+    assert.ok(worstCase, 'the workflow must publish a complete worst-case row');
+    assert.equal(
+      Number(worstCase[1]),
+      agentMinutes + FIXED_OVERHEAD_M,
+      'the published worst case must equal the parsed agent and overhead rows',
+    );
+    assert.equal(
+      Number(worstCase[2]),
+      verifyJob['timeout-minutes'],
+      'the published job cap must be its actual timeout-minutes',
+    );
+    assert.equal(
+      Number(worstCase[2]) - Number(worstCase[1]),
+      Number(worstCase[3]),
+      'the published headroom must be the cap minus the worst case',
     );
   });
 });
