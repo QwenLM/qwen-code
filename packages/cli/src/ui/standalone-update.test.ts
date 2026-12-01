@@ -2121,7 +2121,9 @@ describe('standalone-update', () => {
       const archive = archiver('zip');
       archive.pipe(output);
       for (const [name, content] of Object.entries(files)) {
-        archive.append(content, { name });
+        // Release zips carry exec bits on the runtime. The extractor keeps
+        // the entry mode, and the Unix layout check needs 0o111 set.
+        archive.append(content, { name, mode: 0o755 });
       }
       const complete = new Promise<void>((resolve, reject) => {
         output.on('end', resolve);
