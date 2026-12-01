@@ -3557,7 +3557,7 @@ describe('Server Config (config.ts)', () => {
           enabled: false,
           reason: 'unsupported-runtime',
         });
-        expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
+        expect(config.getPreparedBundledGeneratedUiSkillsDir()).toBeUndefined();
         expect(HookSystem).not.toHaveBeenCalled();
         expect(maybeRunAutoSkillCurator).not.toHaveBeenCalled();
         expect(refreshExtensions).not.toHaveBeenCalled();
@@ -3987,7 +3987,6 @@ describe('Server Config (config.ts)', () => {
         enabled: false,
         reason,
       });
-      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'bundled' }),
       ).toBe(false);
@@ -3999,6 +3998,7 @@ describe('Server Config (config.ts)', () => {
       expect(pending.getMcpServers()).not.toHaveProperty('generated-ui');
       const config = await ready({ bundledGeneratedUi: undefined });
       expectUnavailable(config, 'setting-disabled');
+      expect(config.getPreparedBundledGeneratedUiSkillsDir()).toBeUndefined();
       config.setMcpServers({ ordinary: { command: 'ordinary' } });
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
       expect(
@@ -4051,7 +4051,9 @@ describe('Server Config (config.ts)', () => {
       });
       expect(config.getMcpServers()?.['generated-ui']).toBe(server);
       expect(config.getSettingsMcpServers()?.['generated-ui']).toBeUndefined();
-      expect(config.getBundledGeneratedUiSkillsDir()).toBe(candidate.skillsDir);
+      expect(config.getPreparedBundledGeneratedUiSkillsDir()).toBe(
+        candidate.skillsDir,
+      );
       await config.reinitializeMcpServers({
         ordinary: { command: 'ordinary' },
       });
@@ -4090,6 +4092,9 @@ describe('Server Config (config.ts)', () => {
         restartRequired: false,
       });
       expectUnavailable(config, 'setting-disabled');
+      expect(config.getPreparedBundledGeneratedUiSkillsDir()).toBe(
+        candidate.skillsDir,
+      );
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
       await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
         changed: false,
@@ -4106,6 +4111,44 @@ describe('Server Config (config.ts)', () => {
       });
       expect(config.getMcpServers()?.['generated-ui']).toBe(server);
       expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('reconciles a disable that lands during progressive MCP discovery', async () => {
+      const finishStartupDiscovery = deferred();
+      const configuredServers: string[][] = [];
+      const getManager = ToolRegistry.prototype.getMcpClientManager;
+      const managerSpy = vi
+        .spyOn(ToolRegistry.prototype, 'getMcpClientManager')
+        .mockImplementationOnce(function (this: ToolRegistry) {
+          const manager = getManager.call(this);
+          let inFlight: Promise<void> | undefined;
+          vi.mocked(manager.discoverAllMcpToolsIncremental).mockImplementation(
+            (config) => {
+              if (inFlight) return inFlight;
+              configuredServers.push(Object.keys(config.getMcpServers() ?? {}));
+              if (configuredServers.length !== 1) return Promise.resolve();
+              inFlight = finishStartupDiscovery.promise.finally(() => {
+                inFlight = undefined;
+              });
+              return inFlight;
+            },
+          );
+          return manager;
+        });
+      try {
+        const config = await ready();
+        expect(configuredServers).toEqual([['generated-ui']]);
+
+        const reload = config.applyGeneratedUiSetting(false);
+        expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
+        finishStartupDiscovery.resolve();
+        await expect(reload).resolves.toMatchObject({ changed: true });
+
+        expect(configuredServers).toEqual([['generated-ui'], []]);
+      } finally {
+        finishStartupDiscovery.resolve();
+        managerSpy.mockRestore();
+      }
     });
 
     it('needs a new session to turn on a feature it started without', async () => {

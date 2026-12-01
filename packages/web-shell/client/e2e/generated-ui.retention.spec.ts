@@ -893,6 +893,88 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
+test('a workspace override keeps its card until the draft disables it @smoke', async ({
+  page,
+}, testInfo) => {
+  const { app, cards, probe, daemon, scenario } = await openCards(
+    page,
+    testInfo,
+  );
+  const generatedUiSetting = {
+    key: 'experimental.generatedUi',
+    type: 'boolean' as const,
+    label: 'Generated UI',
+    category: 'Experimental',
+    requiresRestart: false,
+    default: true,
+    values: { user: false, workspace: true, effective: true },
+  };
+  scenario.settings.settings.push(generatedUiSetting);
+  await page.route('**/workspace/settings', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    const update = route.request().postDataJSON() as {
+      scope: string;
+      key: string;
+      value: boolean;
+    };
+    expect(update).toEqual({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: false,
+    });
+    generatedUiSetting.values = {
+      user: false,
+      workspace: false,
+      effective: false,
+    };
+    scenario.state._meta = { generatedUi: { version: 1, enabled: false } };
+    await route.fulfill({ json: { ...update, requiresRestart: false } });
+  });
+
+  const view = app().frameLocator('#view');
+  await view.locator('#rate').fill('9');
+  const before = await probe.snapshot(app());
+  const reread = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.endsWith('/context') && response.ok(),
+  );
+  await daemon.sendEvent({
+    v: 1,
+    type: 'settings_changed',
+    data: { key: 'experimental.generatedUi', scope: 'user', value: false },
+  });
+  await reread;
+  expect(await probe.snapshot(app())).toEqual(before);
+  await expect(view.locator('#rate')).toHaveValue('9');
+
+  await page
+    .getByRole('button', { name: 'New session', exact: true })
+    .first()
+    .click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toBeHidden();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Settings', exact: true })
+    .first()
+    .click();
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('button', { name: /^Experimental/ })
+    .click();
+  await expect(cards).toHaveCount(1);
+  await page.getByRole('switch', { name: 'Generated UI', exact: true }).click();
+  await expect(cards).toHaveCount(0);
+  await expect
+    .poll(() => probe.workers.filter(({ closed }) => closed).length)
+    .toBe(1);
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
 test('a missing session leaves the previous App parked without host authority @smoke', async ({
   page,
 }, testInfo) => {

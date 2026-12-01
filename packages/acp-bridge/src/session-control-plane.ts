@@ -4263,6 +4263,7 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
+        if (params?.['generatedUiOnly'] === true) return undefined;
         return {
           kind: 'settings',
           tightening: true,
@@ -14782,7 +14783,8 @@ export function createSessionControlPlane(
           getChannelClosedReject(info),
         );
         const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            params?.['generatedUiOnly'] !== true
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,

@@ -5878,6 +5878,43 @@ describe('workspace change propagation', () => {
     }
   });
 
+  it('reloads Generated UI on Legacy without interrupting a paired Managed turn', async () => {
+    const running = deferred<void>();
+    const legacy = engineChannel('legacy', {
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          ? { restartRequired: false }
+          : {},
+    });
+    const managed = engineChannel('managed', {
+      promptImpl: async () => {
+        await running.promise;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: acknowledge,
+    });
+    const p = paired({}, legacy, managed);
+    const session = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await p.bridge.preheat();
+    const turn = p.bridge.sendPrompt(
+      session.sessionId,
+      prompt(session.sessionId, 'running'),
+    );
+    try {
+      await vi.waitFor(() => expect(managed.agent.promptCalls).toHaveLength(1));
+      await expect(
+        p.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: WS_A, generatedUiOnly: true },
+        ),
+      ).resolves.toEqual({ restartRequired: false });
+      expect(changes(managed)).toEqual([]);
+    } finally {
+      running.resolve();
+      await turn;
+    }
+  });
+
   it('never sends the change to a Legacy channel that replaced workspace control', async () => {
     const hung = deferred<void>();
     const exiting = deferred<void>();

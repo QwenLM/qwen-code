@@ -21968,10 +21968,6 @@ describe('DaemonSessionProvider', () => {
           value: ['generated_ui_show'],
         },
       },
-      {
-        ...policyEvent,
-        data: { key: 'experimental.generatedUi', scope: 'user', value: false },
-      },
       { v: 1, type: 'settings_reloaded', data: {} },
       {
         v: 1,
@@ -22004,6 +22000,31 @@ describe('DaemonSessionProvider', () => {
           await flushPromises();
         });
         expect(fixture.capability()?.status.enabled).toBe(false);
+      },
+    );
+
+    it.each([true, false])(
+      'uses the session receipt after a raw Generated UI setting change (effective enabled: %s)',
+      async (enabled) => {
+        const fixture = await setupPolicySession();
+        await act(async () => {
+          fixture.changes[0]!.resolve({
+            ...policyEvent,
+            data: {
+              key: 'experimental.generatedUi',
+              scope: 'user',
+              value: false,
+            },
+          });
+          await flushPromises();
+        });
+        expect(fixture.context).toHaveBeenCalledTimes(3);
+        expect(fixture.capability()?.status.enabled).toBe(true);
+        await act(async () => {
+          fixture.responses[0]!.resolve(reply(enabled));
+          await flushPromises();
+        });
+        expect(fixture.capability()?.status.enabled).toBe(enabled);
       },
     );
 

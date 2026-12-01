@@ -102,6 +102,7 @@ import {
 } from './httpErrors.js';
 import {
   McpAppToolsContext,
+  GENERATED_UI_SETTING_KEY,
   McpAppGeneratedUiContext,
   McpAppGeneratedUiOwnerContext,
   type McpAppGeneratedUiInvalidation,
@@ -862,9 +863,11 @@ const DaemonSessionOwnerGuardContext = createContext<
   DaemonSessionOwnerGuard | undefined
 >(undefined);
 
-type GeneratedUiLifecycle = Pick<
-  McpAppGeneratedUiOwner,
-  'subscribeInvalidation' | 'invalidate'
+type GeneratedUiLifecycle = Required<
+  Pick<
+    McpAppGeneratedUiOwner,
+    'subscribeInvalidation' | 'invalidate' | 'refreshSetting'
+  >
 > & {
   registerScope(scope: GeneratedUiScope): () => void;
   captureSessionDeletion(
@@ -1549,6 +1552,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const ownGeneratedUiLifecycle = useMemo<GeneratedUiLifecycle>(() => {
     const listeners = new Set<(event: McpAppGeneratedUiInvalidation) => void>();
     const scopes = new Set<GeneratedUiScope>();
+    const settingReads = new WeakMap<GeneratedUiScope, object>();
     const invalidate = (event: McpAppGeneratedUiInvalidation) => {
       for (const listener of listeners) listener(event);
     };
@@ -1564,7 +1568,47 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         scopes.add(scope);
         return () => {
           scopes.delete(scope);
+          settingReads.delete(scope);
         };
+      },
+      async refreshSetting({
+        client,
+        baseUrl,
+        token,
+        primaryWorkspaceCwd,
+        workspaceCwd,
+      }) {
+        await Promise.allSettled(
+          [...scopes].map(async (scope) => {
+            const cwd = scope.workspaceCwd;
+            if (
+              !cwd ||
+              scope.baseUrl !== baseUrl ||
+              scope.token !== token ||
+              (workspaceCwd !== undefined && workspaceCwd !== cwd)
+            )
+              return;
+
+            const read = {};
+            settingReads.set(scope, read);
+            const target =
+              cwd === primaryWorkspaceCwd ? client : client.workspaceByCwd(cwd);
+            const status = await withActionTimeout(
+              target.workspaceSettings(),
+              'Refresh Generated UI setting timed out',
+            );
+            const setting = status.settings.find(
+              ({ key }) => key === GENERATED_UI_SETTING_KEY,
+            );
+            if (
+              settingReads.get(scope) === read &&
+              status.v === 1 &&
+              setting?.values.effective === false
+            ) {
+              invalidate({ scopeId: scope.id, reason: 'policy' });
+            }
+          }),
+        );
       },
       captureSessionDeletion(owner, workspaceCwd) {
         const scopeIds = [...scopes]
@@ -3063,7 +3107,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 )
                   return;
                 generatedUiRevocations.current.set(activeSession, revision);
-                invalidateGeneratedUi(activeSession, 'policy', null);
+                invalidateGeneratedUi(activeSession, 'policy');
               });
           }
           if (runnerSession !== activeSession) {
@@ -4420,22 +4464,44 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       item.key === 'mcpServers' ||
                       item.key.startsWith('mcpServers.') ||
                       item.key === 'tools' ||
-                      item.key.startsWith('tools.') ||
-                      item.key === 'experimental.generatedUi')),
+                      item.key.startsWith('tools.'))),
               );
+              const generatedUiSettingChange = uiEvents
+                .filter((item) => item.type === 'workspace.settings.changed')
+                .find((item) => item.key === GENERATED_UI_SETTING_KEY);
               if (
+                generatedUiSettingChange &&
+                activeWorkspaceScoped &&
+                resolvedBaseUrl
+              ) {
+                void generatedUiLifecycle.refreshSetting({
+                  client: activeSession.client,
+                  baseUrl: resolvedBaseUrl,
+                  token: resolvedToken,
+                  primaryWorkspaceCwd:
+                    workspaceCapabilitiesRef.current?.workspaceCwd ??
+                    sessionCapabilitiesRef.current?.workspaceCwd,
+                  workspaceCwd:
+                    generatedUiSettingChange.scope === 'user'
+                      ? undefined
+                      : activeProductSessionContext.cwd,
+                });
+              }
+              const refreshRecovery =
                 generatedUiPolicyChanged ||
                 (recoveryEventCurrent &&
                   (event.type === 'turn_complete' ||
                     event.type === 'turn_error' ||
                     // A rewind can drop the interrupted turn itself.
                     event.type === 'session_rewound' ||
-                    uiEvents.some((item) => item.type === 'prompt.cancelled')))
-              ) {
-                const generation = advanceSessionRecoveryGeneration(
-                  sessionRecoveryGenerationRef.current,
-                  activeSession,
-                );
+                    uiEvents.some((item) => item.type === 'prompt.cancelled')));
+              if (generatedUiSettingChange || refreshRecovery) {
+                const generation = refreshRecovery
+                  ? advanceSessionRecoveryGeneration(
+                      sessionRecoveryGenerationRef.current,
+                      activeSession,
+                    )
+                  : undefined;
                 const policyConfigCurrent = generatedUiPolicyChanged
                   ? beginSessionConfigRead(
                       sessionConfigGenerationRef.current,
@@ -4477,6 +4543,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         : current;
                     return next.context &&
                       updated?.sessionId === activeSession.sessionId &&
+                      generation !== undefined &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {
@@ -6505,6 +6572,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       source: generatedUiOwnerSource,
       subscribeInvalidation: generatedUiLifecycle.subscribeInvalidation,
       invalidate: generatedUiLifecycle.invalidate,
+      refreshSetting: generatedUiLifecycle.refreshSetting,
       captureSessionDeletion: (workspaceCwd) =>
         generatedUiLifecycle.captureSessionDeletion(
           generatedUiScope,
@@ -6520,7 +6588,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       generatedUi?.version === 1 &&
       generatedUi.enabled === false
     ) {
-      invalidateGeneratedUi(appSession, 'policy', null);
+      invalidateGeneratedUi(appSession, 'policy');
     }
   }, [appSession, generatedUi, generatedUiOwnerSource, invalidateGeneratedUi]);
   const generatedUiScopeContext = useMemo(

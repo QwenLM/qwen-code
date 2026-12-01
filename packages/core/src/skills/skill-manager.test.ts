@@ -474,9 +474,10 @@ describe('SkillManager', () => {
   describe('controlled bundled Generated UI writer', () => {
     const skillsDir = path.join('/bundle', 'generated-ui', 'skills');
     const prepareWriter = () => {
-      vi.spyOn(mockConfig, 'getBundledGeneratedUiSkillsDir').mockReturnValue(
-        skillsDir,
-      );
+      vi.spyOn(
+        mockConfig,
+        'getPreparedBundledGeneratedUiSkillsDir',
+      ).mockReturnValue(skillsDir);
       const status = vi
         .spyOn(mockConfig, 'getBundledGeneratedUiStatus')
         .mockReturnValue({ version: 1, enabled: true });
@@ -520,6 +521,27 @@ describe('SkillManager', () => {
       ).toBeNull();
       expect(await manager.listSkills()).toEqual([]);
       expect(manager.getCachedSkills()).toEqual([]);
+    });
+
+    it('restores the writer after rediscovery while Generated UI was off', async () => {
+      const status = prepareWriter();
+      expect(await manager.listSkills()).toEqual([
+        expect.objectContaining({ name: 'generated-ui' }),
+      ]);
+      status.mockReturnValue({
+        version: 1,
+        enabled: false,
+        reason: 'setting-disabled',
+      });
+      await manager.refreshCache();
+      expect(await manager.listSkills()).toEqual([]);
+      expect(await manager.loadSkill('generated-ui', 'bundled')).toBeNull();
+
+      status.mockReturnValue({ version: 1, enabled: true });
+      expect(await manager.listSkills()).toEqual([
+        expect.objectContaining({ name: 'generated-ui' }),
+      ]);
+      expect(await manager.loadSkill('generated-ui', 'bundled')).not.toBeNull();
     });
 
     it('never discovers a writer when the feature is unavailable, including Safe mode', async () => {

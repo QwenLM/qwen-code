@@ -9576,8 +9576,8 @@ export class Config {
     return { changed, restartRequired: false };
   }
 
-  getBundledGeneratedUiSkillsDir(): string | undefined {
-    return this.getBundledGeneratedUiStatus().enabled
+  getPreparedBundledGeneratedUiSkillsDir(): string | undefined {
+    return this.bundledGeneratedUiActive
       ? this.bundledGeneratedUi.skillsDir
       : undefined;
   }
@@ -9939,6 +9939,9 @@ export class Config {
     // Assign before the first await so a coalesced caller can await this pass.
     const runReconcile = (async () => {
       try {
+        // The pooled manager would otherwise reuse the startup pass, which
+        // already captured the old server map outside this reconcile guard.
+        if (this.mcpDiscoveryPromise) await this.mcpDiscoveryPromise;
         this.debugLogger.debug(
           '[mcp-hot-reload] running incremental reconcile (pass 1)',
         );

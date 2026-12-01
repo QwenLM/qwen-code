@@ -7961,6 +7961,56 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('publishes with Generated UI off when it is disabled during session creation', async () => {
+    let generatedUiEnabled = true;
+    const applyGeneratedUiSetting = vi.fn(async (enabled: boolean) => {
+      generatedUiEnabled = enabled;
+      return { changed: true, restartRequired: false };
+    });
+    const innerConfig = Object.assign(
+      await setupSessionMocks('session-generated-ui-disable-during-setup'),
+      {
+        applyGeneratedUiSetting,
+        getBundledGeneratedUiStatus: () => ({
+          version: 1,
+          enabled: generatedUiEnabled,
+        }),
+        getSkillManager: () => null,
+      },
+    );
+    const loaded = (generatedUi: boolean) =>
+      makeSessionSettings({ mcpServers: {}, experimental: { generatedUi } });
+    vi.mocked(loadSettings).mockReturnValue(loaded(true));
+    const { agent, agentPromise } = await bootAcpAgent();
+    let resumeConfigSetup!: () => void;
+    const configSetup = new Promise<void>((resolve) => {
+      resumeConfigSetup = resolve;
+    });
+    vi.mocked(loadCliConfig).mockImplementationOnce(async () => {
+      await configSetup;
+      return innerConfig as unknown as Config;
+    });
+    const pendingSession = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    try {
+      await vi.waitFor(() => expect(loadCliConfig).toHaveBeenCalledOnce());
+      vi.mocked(loadSettings).mockReturnValue(loaded(false));
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp',
+        generatedUiOnly: true,
+      });
+      resumeConfigSetup();
+      await expect(pendingSession).resolves.toMatchObject({
+        _meta: { generatedUi: { version: 1, enabled: false } },
+      });
+      expect(applyGeneratedUiSetting).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      resumeConfigSetup();
+      await pendingSession.catch(() => undefined);
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('applies a reloaded Generated UI setting to live sessions', async () => {
     const innerConfig = Object.assign(
       await setupSessionMocks('session-generated-ui-reload'),

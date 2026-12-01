@@ -1124,7 +1124,9 @@ export class SkillManager {
         'bundled',
         onDiscoveryError,
       );
-      const generatedUiDir = this.config.getBundledGeneratedUiSkillsDir?.();
+      // Keep the prepared skill in the cache across live setting changes.
+      const generatedUiDir =
+        this.config.getPreparedBundledGeneratedUiSkillsDir?.();
       if (generatedUiDir) {
         skills.push(
           ...(await this.loadSkillsFromDir(

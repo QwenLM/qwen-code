@@ -7912,6 +7912,12 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
+  private readGeneratedUiSetting(workspace: string): boolean {
+    return isGeneratedUiSettingEnabled(
+      this.loadRequestSettings(workspace).merged.experimental?.generatedUi,
+    );
+  }
+
   /**
    * Applies each live session's `experimental.generatedUi` from the settings
    * of its own workspace, busy sessions included: the bundled tool refuses
@@ -7931,10 +7937,7 @@ class QwenAgent implements Agent {
         const workspace = this.sessionWorkspaceRoot(config);
         let enabled = settingByWorkspace.get(workspace);
         if (enabled === undefined) {
-          enabled = isGeneratedUiSettingEnabled(
-            this.loadRequestSettings(workspace).merged.experimental
-              ?.generatedUi,
-          );
+          enabled = this.readGeneratedUiSetting(workspace);
           settingByWorkspace.set(workspace, enabled);
         }
         const result = await config.applyGeneratedUiSetting(enabled);
@@ -18761,6 +18764,9 @@ class QwenAgent implements Agent {
       // must be declared before the first prompt can be served.
       await registerCreateSubSessionTool(config);
       options.signal?.throwIfAborted();
+      const startedWithGeneratedUi =
+        config.getBundledGeneratedUiStatus?.().enabled === true;
+      let generatedUiEnabled = startedWithGeneratedUi;
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
         options.configProviderRevision !== this.modelProviderReloadRevision;
@@ -18811,9 +18817,26 @@ class QwenAgent implements Agent {
             await this.ensureAuthenticated(config, settings);
           }
         }
+        if (startedWithGeneratedUi) {
+          // The live reload cannot see a session until it is published. Read
+          // again after each async reconcile and leave the final read and
+          // publication in the same synchronous turn.
+          const workspace = this.sessionWorkspaceRoot(config);
+          let enabled = this.readGeneratedUiSetting(workspace);
+          while (enabled !== generatedUiEnabled) {
+            const result = await config.applyGeneratedUiSetting(enabled);
+            generatedUiEnabled = enabled;
+            if (result.changed) {
+              await config.getLlmClient()?.setTools();
+              await config.getSkillManager()?.notifyConfigChanged();
+            }
+            enabled = this.readGeneratedUiSetting(workspace);
+          }
+        }
         if (providerReloadRevision === this.modelProviderReloadRevision) break;
         forceAuthenticationRefresh = true;
       }
+      options.signal?.throwIfAborted();
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {
