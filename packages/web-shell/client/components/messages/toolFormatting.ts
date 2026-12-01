@@ -400,6 +400,10 @@ export function isMachineToolDescription(
   const decorate = (path: string) => (suffix ? `${path} ${suffix}` : path);
   const path = shortenReadFilePath(produced.text);
   if (matches(decorate(produced.text)) || matches(decorate(path))) return true;
+  // core keeps an absolute path that sits outside the workspace; the browser
+  // display form basenames it, so the raw argument is the comparable text.
+  const rawPath = absoluteToolPath(tool.args);
+  if (rawPath && matches(decorate(rawPath))) return true;
   // A Windows-relative daemon title keeps its native separators.
   if (
     String(tool.args?.file_path ?? '').includes('\\') &&
@@ -923,6 +927,15 @@ function isAbsoluteLikePath(filePath: string): boolean {
 function basename(filePath: string): string {
   const trimmed = filePath.replace(/\/+$/, '');
   return trimmed.split('/').pop() || filePath;
+}
+
+function absoluteToolPath(
+  args: ACPToolCall['args'] | undefined,
+): string | null {
+  const candidate = args?.file_path ?? args?.path;
+  if (typeof candidate !== 'string') return null;
+  const normalized = normalizeSeparators(candidate);
+  return isAbsoluteLikePath(normalized) ? normalized : null;
 }
 
 // ── Shared agent helpers (used by ParallelAgentsGroup & SubAgentPanel) ──

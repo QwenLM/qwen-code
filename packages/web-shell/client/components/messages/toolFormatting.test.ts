@@ -77,6 +77,54 @@ describe('toolFormatting', () => {
     ).toBe(true);
   });
 
+  it('isolates an out-of-workspace path the producer rendered in full', () => {
+    const cwd = '/workspace';
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Writing to /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Writing to /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'read_file',
+          title: 'ReadFile: /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'ReadFile: /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'edit',
+          title: 'Edit: Create /tmp/ملف.ts',
+          args: { file_path: '/tmp/ملف.ts' },
+        }),
+        'Edit: Create /tmp/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Explain /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Explain /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(false);
+  });
+
   it('matches CLI-style user shell command display names', () => {
     expect(formatToolDisplayName('shell')).toBe('Shell Command');
     expect(formatToolDisplayName('run_shell_command')).toBe('Shell');
