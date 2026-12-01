@@ -37,6 +37,7 @@ import type {
   DaemonUserMessage,
 } from './messageTypes.js';
 import {
+  backgroundShellTaskId,
   isActiveToolStatus,
   isSubAgentToolCall,
   projectTerminalBackgroundAgentTool,
@@ -581,6 +582,39 @@ export function transcriptBlocksToDaemonMessages(
   let needsNewContentMessage = false;
   let previousPromptId: string | undefined;
   const backgroundTurns = new Map<string, DaemonBackgroundTurn>();
+  const shellLaunchByTaskId = new Map<
+    string,
+    { toolUseId: string; description?: string; startedAt?: number }
+  >();
+  for (const block of blocks) {
+    if (block.kind !== 'tool' || block.status === 'failed') continue;
+    const resolvedName = resolveToolCallName(block.toolName, block.rawInput);
+    if (!resolvedName) continue;
+    const rawOutText =
+      typeof block.rawOutput === 'string'
+        ? block.rawOutput
+        : typeof getRecord(block.rawOutput)?.['output'] === 'string'
+          ? (getRecord(block.rawOutput)?.['output'] as string)
+          : undefined;
+    const shellTaskId = rawOutText
+      ? backgroundShellTaskId({
+          callId: block.toolCallId,
+          toolName: resolvedName,
+          status: 'completed',
+          rawOutput: rawOutText,
+        })
+      : undefined;
+    if (!shellTaskId) continue;
+    const rawDesc = getString(
+      getToolArgs(block, safeToolProjection),
+      'description',
+    )?.trim();
+    shellLaunchByTaskId.set(shellTaskId, {
+      toolUseId: block.toolCallId,
+      ...(rawDesc ? { description: rawDesc } : {}),
+      startedAt: block.serverTimestamp ?? block.clientReceivedAt,
+    });
+  }
   const loadedToolIds = new Set(
     blocks.flatMap((block) =>
       block.kind === 'tool' ? [block.toolCallId] : [],
@@ -621,19 +655,48 @@ export function transcriptBlocksToDaemonMessages(
       !('parentToolCallId' in block && block.parentToolCallId) &&
       !backgroundTurns.has(backgroundTurn.turnId)
     ) {
-      backgroundTurns.set(backgroundTurn.turnId, backgroundTurn);
+      const backgroundTask = backgroundTasksByExecution.get(
+        backgroundTurn.turnId,
+      );
+      const shellLaunch =
+        backgroundTurn.kind === 'shell'
+          ? shellLaunchByTaskId.get(backgroundTurn.taskId)
+          : undefined;
+      const resolvedLabel =
+        backgroundTurn.label ??
+        shellLaunch?.description ??
+        getString(backgroundTask, 'description') ??
+        getString(backgroundTask, 'commandLabel');
+      const resolvedToolUseId =
+        backgroundTurn.toolUseId ?? shellLaunch?.toolUseId;
+      const effectiveTurn: DaemonBackgroundTurn =
+        resolvedLabel !== backgroundTurn.label ||
+        resolvedToolUseId !== backgroundTurn.toolUseId
+          ? {
+              ...backgroundTurn,
+              ...(resolvedLabel ? { label: resolvedLabel } : {}),
+              ...(resolvedToolUseId ? { toolUseId: resolvedToolUseId } : {}),
+            }
+          : backgroundTurn;
+      const durationMs =
+        shellLaunch?.startedAt !== undefined &&
+        effectiveTurn.startedAt > shellLaunch.startedAt
+          ? effectiveTurn.startedAt - shellLaunch.startedAt
+          : undefined;
+      backgroundTurns.set(effectiveTurn.turnId, effectiveTurn);
       messages.push({
-        id: `background-turn:${backgroundTurn.turnId}`,
+        id: `background-turn:${effectiveTurn.turnId}`,
         role: 'system',
         variant: 'info',
         source: 'background_notification_turn_started',
-        content: backgroundTurn.label ?? backgroundTurn.kind,
+        content: effectiveTurn.label ?? effectiveTurn.kind,
         data: {
-          ...backgroundTurn,
-          backgroundTask: backgroundTasksByExecution.get(backgroundTurn.turnId),
+          ...effectiveTurn,
+          backgroundTask,
+          ...(durationMs !== undefined ? { durationMs } : {}),
         },
-        backgroundTurn,
-        timestamp: backgroundTurn.startedAt,
+        backgroundTurn: effectiveTurn,
+        timestamp: effectiveTurn.startedAt,
         sourceBlockIds: [block.id],
       });
       currentAssistantIdx = null;

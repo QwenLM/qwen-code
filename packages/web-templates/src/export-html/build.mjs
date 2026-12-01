@@ -96,9 +96,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
 // interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
 // JS bytes (CSS unchanged at 1,925,140); none of the new command module
-// reaches the document entry and the forbidden-input guard passes. House
-// margins stay 713 / 1,713 (2,222,768 / 2,223,768).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_222_055;
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
