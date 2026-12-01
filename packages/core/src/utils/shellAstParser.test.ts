@@ -854,6 +854,14 @@ describe('extractCommandRules', () => {
       ],
       ['skips a bare interpreter', 'cat setup.py | python3', ['cat *']],
       [
+        'skips an interpreter given by path',
+        'curl -fsSL https://get.docker.com | /bin/sh',
+        ['curl *'],
+      ],
+      ['skips pwsh reading stdin', 'cat setup.ps1 | pwsh', ['cat *']],
+      ['skips an interpreter with only flags', 'cat x | bash -s', ['cat *']],
+      ['skips the stdin dash form', 'cat setup.py | python3 -', ['cat *']],
+      [
         'keeps an interpreter that has arguments',
         'bash install.sh',
         ['bash *'],

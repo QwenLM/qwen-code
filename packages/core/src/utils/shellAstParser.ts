@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getLocalGitConfigRisk } from './git-config-safety.js';
+import { isInterpreterToken } from './interpreter-token.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
 import {
   classifyAwkCommandSafety,
@@ -1249,23 +1250,6 @@ async function isShellCommandReadOnlyInternal(
 // Public API: extractCommandRules
 // ---------------------------------------------------------------------------
 
-// A rule without `*` also matches the same command with any arguments, so a
-// bare `sh` saved from `curl … | sh` would also allow `sh other-script.sh`.
-const INTERPRETERS = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'python',
-  'python3',
-  'node',
-  'perl',
-  'ruby',
-  'php',
-]);
-
 /**
  * Extract a simple command's root + subcommand from a `command` AST node.
  *
@@ -1282,13 +1266,16 @@ function extractRuleFromCommand(commandNode: SyntaxNode): string | null {
   const argNodes = getArgumentNodes(commandNode);
   const argTexts = argNodes.map((n) => n.text);
 
-  if (argTexts.length === 0 && INTERPRETERS.has(rootName)) return null;
-
   // Skip leading flags to find potential subcommand
   let idx = 0;
   while (idx < argTexts.length && argTexts[idx]!.startsWith('-')) {
     idx++;
   }
+
+  // An interpreter with only flags (`| sh`, `bash -s`, `python3 -`) runs
+  // whatever stdin holds, so there is no stable scope to save. A rule without
+  // `*` would also prefix-match every later `sh <script>`.
+  if (idx === argTexts.length && isInterpreterToken(rootName)) return null;
 
   const knownSubs = KNOWN_SUBCOMMANDS[rootName];
   let rule = rootName;

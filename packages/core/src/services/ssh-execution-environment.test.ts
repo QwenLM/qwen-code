@@ -651,6 +651,13 @@ describe('SshExecutionEnvironment', () => {
     expect(await environment.confirmation(piped.id, signal)).toMatchObject({
       permissionRules: ['Bash(curl *)'],
     });
+    const stdinOnly = await prepare(ToolNames.SHELL, {
+      command: 'python3 -',
+    });
+    expect(await environment.confirmation(stdinOnly.id, signal)).toMatchObject({
+      permissionRules: [],
+      hideAlwaysAllow: true,
+    });
     const substitution = await prepare(ToolNames.SHELL, {
       command: 'echo $(whoami)',
     });

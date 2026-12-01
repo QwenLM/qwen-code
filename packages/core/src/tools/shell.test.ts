@@ -6254,6 +6254,7 @@ describe('ShellTool', () => {
         rootCommand: string;
         permissionRules: string[];
         warnings?: string[];
+        hideAlwaysAllow?: boolean;
       };
 
     it.each([undefined, '/test/dir/subdir', '/test/dir/subdir/..'])(
@@ -6361,6 +6362,13 @@ describe('ShellTool', () => {
 
       expect(details.rootCommand).toBe('npm');
       expect(details.permissionRules).toEqual(['Bash(npm run *)']);
+    });
+
+    it('should hide always-allow when no rule can be saved', async () => {
+      const details = await detailsOf(build('cat setup.py | python3'));
+
+      expect(details.permissionRules).toEqual([]);
+      expect(details.hideAlwaysAllow).toBe(true);
     });
 
     it('should exclude already-allowed sub-commands from confirmation details in compound commands', async () => {
