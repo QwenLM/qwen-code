@@ -2986,25 +2986,32 @@ or contract version too.
   [the database verification recipe](references/database.md) before scoping.
   The CI `node:22-bookworm` verify container ships no database service, so
   real-engine claims go under _Not covered_ there (and `inconclusive` when
-  central). Locally, register the round with
-  `verify-pr-prepare.mjs --execution host|vm --reason '<sidecar image> on <network>; battery <image> on the same --internal network'`
-  **before** running a host-created sidecar/battery topology — a round already
-  registered under the `container` recipe must **not** declare
-  `mode:"container"` for a host-created battery (re-run prepare with
-  `--execution host|vm` and tear down the old round container/proxy first per
-  step 5, keeping prepare's validated `boundary.json` untouched). Inside that
-  approved round, have the host operator start clean vendor database sidecars
-  on a dedicated per-arm `--internal` network while running PR code copied into
-  a credential-free battery container attached to that network (or run a
-  private local server process inside an approved `vm`/`waived` boundary) with
-  a fresh database per arm and separate instances for server-global state such
-  as multi-fork InnoDB deadlock counters. Under the container-battery topology,
-  PR code runs inside the disposable battery container rather than directly on
-  the host, with `--internal` blocking off-subnet `FORWARD` egress (note it
-  does not filter packets aimed at the host bridge gateway `INPUT`, so keep
-  host services and any model proxy off that bridge while the battery runs);
-  record prepare's approved execution mode alongside the sidecar image and
-  network in `**Boundary.**`.
+  central). Locally, before running a host-created seed/sidecar/battery
+  topology, register the round under `--execution host` or `--execution vm`
+  using the full prepare invocation in _Local invocation_ (supplying `--round`,
+  `--context-out`, `--trust-pr-head` or `--approval ... --state-root ...`, plus
+  `--attestation` for `vm`, and a `--reason` naming the seed container and its
+  mirror-egress network alongside the sidecar image, battery image, and
+  `--internal` DB network) — a round already registered under the `container`
+  recipe must **not** declare `mode:"container"` for a host-created battery
+  (re-run prepare with `--execution host|vm` and tear down the old round
+  container/proxy first per step 5, keeping prepare's validated `boundary.json`
+  untouched). Inside that approved round, have the host operator start clean
+  vendor database sidecars on a dedicated per-arm `--internal` network while
+  seeding PR build caches inside a disposable seed container on its dedicated
+  mirror-egress network and running PR tests copied into a separate
+  credential-free battery container attached to the `--internal` network (or
+  run a private local server process inside an approved `vm`/`waived` boundary)
+  with a fresh database per arm and separate instances for server-global state
+  such as multi-fork InnoDB deadlock counters. Under the container-battery
+  topology, PR build code runs in the disposable seed container on its
+  mirror-egress network and PR tests run in the disposable battery container on
+  the `--internal` DB network rather than directly on the host; `--internal`
+  blocks off-subnet `FORWARD` egress for the battery (note it does not filter
+  packets aimed at the host bridge gateway `INPUT`, so keep host services and
+  any model proxy off that bridge while the battery runs); record prepare's
+  approved execution mode alongside the seed container/network, sidecar image,
+  and `--internal` network in `**Boundary.**`.
 - **Java-centred PRs** (`packages/sdk-java/` or
   `packages/managed-agent-server/`) in the CI lane: JDK 21 and Maven are
   provisioned for these diffs, gated on `QWEN_VERIFY_JAVA=1` (see

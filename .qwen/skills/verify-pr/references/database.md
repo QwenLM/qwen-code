@@ -38,13 +38,17 @@ assumptions.
      and attach commands run **on the host outside the boundary container** — a
      round already running inside a `node:22-bookworm` container has no `docker`
      CLI or Docker socket and must record real-engine profiles under _Not
-     covered_. Because the host-created battery container is separate from the
-     step-3 round container and cannot read its container-local nonce, register
-     the round with
-     `verify-pr-prepare.mjs --execution host|vm --reason '<sidecar image> on <network>; battery <image> on the same --internal network'`
-     **before** running the battery (a round already registered `container` must
-     re-register with `--execution host|vm`, tear down the old round
-     container/proxy per SKILL.md step 5, and keep prepare's approved
+     covered_. Because the host-created seed and battery containers are separate
+     from the step-3 round container and cannot read its container-local nonce,
+     register the round under `--execution host` or `--execution vm` using the
+     full prepare invocation in SKILL.md's _Local invocation_ section (supplying
+     `--round`, `--context-out`, `--trust-pr-head` or
+     `--approval ... --state-root ...`, plus `--attestation` for `vm`, and a
+     `--reason` naming the seed container and its mirror-egress network
+     alongside the sidecar image, battery image, and `--internal` DB network)
+     **before** running the seed or battery (a round already registered
+     `container` must re-register with `--execution host|vm`, tear down the old
+     round container/proxy per SKILL.md step 5, and keep prepare's approved
      `boundary.json` — never declare `mode:"container"` for a host-created
      battery). On the host, create a dedicated per-arm internal bridge network
      (`docker network create --internal qwen-verify-db-<n>-<id>-<arm>`) with no
@@ -65,14 +69,19 @@ assumptions.
      PR build tools, `npm ci`, or `pnpm install` directly against a PR tree on
      the host — even `--frozen-lockfile --ignore-scripts` still executes a PR
      tree's `.pnpmfile.mjs` hooks on the host; run JS dependency fetches inside
-     the credential-free seed container, or restrict any pre-containerisation
-     fetch strictly to the trusted base tree when the diff does not touch
+     a credential-free `node:22-bookworm` JS boundary with an allowlisted
+     registry — never inside the Maven seed container, which ships no Node
+     runtime, and widening the Maven seed network for npm requires
+     `credentialFree: false` — or restrict any pre-containerisation install
+     strictly to the trusted base tree when the diff does not touch
      `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`,
      `.pnpmfile.*` or `patches/**`), strip mutable resolver state, reject
      escaping symlinks, write a provenance marker (`seed.json`) recording
      observed checks and the concrete image digest, and mount the seeded
      repository **read-only** into the offline PR test container attached to the
-     `--internal` network.
+     `--internal` network. Record prepare's approved execution mode alongside
+     the seed container/network, sidecar image, battery image, and `--internal`
+     network in `**Boundary.**`.
      Note on host bridge gateway: Docker's `--internal` blocks off-subnet
      `FORWARD` traffic, not packets aimed at the host's own bridge gateway
      (`INPUT`). Keep host services bound to `127.0.0.1` (or block
@@ -280,14 +289,68 @@ if [ ! -f "$SEED_SETTINGS" ] || [ -L "$SEED_SETTINGS" ]; then
   echo "SEED_SETTINGS must be an existing regular file: $SEED_SETTINGS" >&2
   exit 2
 fi
-if ! grep -Eq '<mirrorOf>[[:space:]]*\*[[:space:]]*</mirrorOf>' "$SEED_SETTINGS"; then
-  echo "SEED_SETTINGS must redirect all repositories with <mirrorOf>*</mirrorOf>: $SEED_SETTINGS" >&2
-  exit 2
-fi
-if grep -Eiq '<(server|password|passphrase|privateKey)([[:space:]>]|$)' "$SEED_SETTINGS"; then
-  echo "Refusing SEED_SETTINGS carrying credentials or server blocks: $SEED_SETTINGS" >&2
-  exit 2
-fi
+python3 - "$SEED_SETTINGS" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
+
+path = sys.argv[1]
+with open(path, "rb") as fh:
+    raw = fh.read()
+try:
+    text_xml = raw.decode("utf-8")
+except UnicodeDecodeError:
+    print("Refusing non-UTF-8 SEED_SETTINGS: " + path, file=sys.stderr)
+    sys.exit(2)
+if "<!DOCTYPE" in text_xml.upper() or "<!ENTITY" in text_xml.upper():
+    print("Refusing SEED_SETTINGS with DTD/ENTITY declarations: " + path, file=sys.stderr)
+    sys.exit(2)
+try:
+    root = ET.fromstring(text_xml)
+except ET.ParseError as exc:
+    print("Invalid XML in SEED_SETTINGS (" + path + "): " + str(exc), file=sys.stderr)
+    sys.exit(2)
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1].lower()
+
+if local(root.tag) != "settings":
+    print("SEED_SETTINGS root element must be <settings>: " + path, file=sys.stderr)
+    sys.exit(2)
+
+forbidden = {"server", "servers", "proxy", "proxies", "password", "passphrase", "privatekey", "username"}
+for el in root.iter():
+    name = local(el.tag)
+    if name in forbidden and (name not in {"servers", "proxies"} or len(list(el)) > 0):
+        print("Refusing SEED_SETTINGS carrying credentials, server, or proxy blocks: " + path, file=sys.stderr)
+        sys.exit(2)
+    if name == "url":
+        text = (el.text or "").strip()
+        u = urlsplit(text)
+        if (
+            "${" in text
+            or any(c.isspace() for c in text)
+            or u.scheme not in ("http", "https")
+            or not u.hostname
+            or u.username is not None
+            or u.password is not None
+            or "@" in u.netloc
+            or u.query
+            or u.fragment
+        ):
+            print("Refusing SEED_SETTINGS <url> with embedded credentials, query/fragment, interpolation, or invalid host: " + path, file=sys.stderr)
+            sys.exit(2)
+
+mirrors = [m for ch in root if local(ch.tag) == "mirrors" for m in ch if local(m.tag) == "mirror"]
+if len(mirrors) != 1:
+    print("SEED_SETTINGS must define exactly one active <mirror>: " + path, file=sys.stderr)
+    sys.exit(2)
+mirror_of = [(c.text or "").strip() for c in mirrors[0] if local(c.tag) == "mirrorof"]
+mirror_urls = [(c.text or "").strip() for c in mirrors[0] if local(c.tag) == "url"]
+if mirror_of != ["*"] or len(mirror_urls) != 1:
+    print("SEED_SETTINGS must redirect all repositories with <mirrorOf>*</mirrorOf>: " + path, file=sys.stderr)
+    sys.exit(2)
+PY
 case "$ARM_M2" in
   /*) ;;
   *) echo "ARM_M2 must be an absolute path: $ARM_M2" >&2; exit 2 ;;
@@ -310,12 +373,13 @@ if ! [[ "$SEED_IMAGE_DIGEST" =~ @sha256:[0-9a-f]{64}$ ]]; then
   exit 2
 fi
 
-SEED_CID=""
+SEED_CID="qwen-verify-seed-ctr-${PR}-${ROUND_ID}-${ARM}"
+SEED_CTR_CREATED=0
 SEED_NET_CREATED=0
 seed_cleanup() {
   local status=$?
   local rc=0
-  if [ -n "$SEED_CID" ]; then
+  if [ "$SEED_CTR_CREATED" -eq 1 ] && docker inspect "$SEED_CID" >/dev/null 2>&1; then
     docker rm -f "$SEED_CID" >/dev/null 2>&1 || rc=1
   fi
   if [ "$SEED_NET_CREATED" -eq 1 ] && docker network inspect "$SEED_NET" >/dev/null 2>&1; then
@@ -333,9 +397,18 @@ trap seed_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if docker inspect "$SEED_CID" >/dev/null 2>&1; then
+  echo "Refusing pre-existing seed container: $SEED_CID" >&2
+  exit 2
+fi
+
 if [ "$SEED_NET_PRECREATED" = "1" ]; then
   if ! docker network inspect "$SEED_NET" >/dev/null 2>&1; then
     echo "Pre-created seed network does not exist: $SEED_NET" >&2
+    exit 2
+  fi
+  if [ "$(docker network inspect --format '{{index .Labels "qwen-verify-seed"}}' "$SEED_NET" 2>/dev/null || true)" = "1" ]; then
+    echo "Refusing script-created plain bridge under SEED_NET_PRECREATED=1: $SEED_NET" >&2
     exit 2
   fi
 else
@@ -344,18 +417,19 @@ else
     exit 2
   fi
   # Dedicated mirror-egress seed network (never the --internal DB network);
-  # pass SEED_NET_PRECREATED=1 with a firewall-restricted network and
-  # SEED_EGRESS_ATTESTATION to earn credentialFree:true in seed.json.
-  docker network create "$SEED_NET" >/dev/null
+  # pass SEED_NET_PRECREATED=1 with an operator firewall-restricted network
+  # and SEED_EGRESS_ATTESTATION to earn credentialFree:true in seed.json.
   SEED_NET_CREATED=1
+  docker network create --label qwen-verify-seed=1 "$SEED_NET" >/dev/null
 fi
 
 mkdir -p "$ARM_M2"
-SEED_CID="$(docker create -i --network "$SEED_NET" \
+SEED_CTR_CREATED=1
+docker create --name "$SEED_CID" -i --network "$SEED_NET" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2 \
   -v "${ARM_M2}:/m2" \
   -v "${SEED_SETTINGS}:/seed-settings.xml:ro" \
-  "$SEED_IMAGE_DIGEST" bash -s)"
+  "$SEED_IMAGE_DIGEST" bash -s >/dev/null
 docker cp "$ARM_TREE" "${SEED_CID}:/work"
 docker start -a -i "$SEED_CID" <<'SEED'
 set -euo pipefail
@@ -419,14 +493,17 @@ JSON
 The `hosted-harness-mysql`, `hosted-harness-gates`, and
 `event-transport-multi-node-gates` Maven profiles — and the
 `hosted-failover-e2e` CI job — require a freshly built and bundled `dist/cli.js`
-built inside the credential-free JS container boundary
+built inside a credential-free `node:22-bookworm` JS container boundary
 (`npm run build && npm run bundle`, never running `pnpm install` — even with
 `--frozen-lockfile --ignore-scripts`, which still executes a PR tree's
 `.pnpmfile.mjs` hooks — or PR `prepare`/`postinstall` scripts on the host; run
-the JS dependency fetch inside the credential-free seed container, or restrict
-any pre-containerisation install strictly to the trusted base tree when the diff
-does not touch `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`,
-`.npmrc`, `.pnpmfile.*`, or `patches/**`).
+JS dependency fetches inside the credential-free `node:22-bookworm` JS boundary
+with an allowlisted npm registry — never inside the Maven seed container, which
+ships no Node runtime, and widening `SEED_NET` for npm requires
+`credentialFree: false` — or restrict any pre-containerisation install strictly
+to the trusted base tree when the diff does not touch `package.json`,
+`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.*`, or
+`patches/**`).
 Note that `-Po4-mysql-gates`'s Maven gates do **not** require `dist/cli.js`
 (though its post-run `scripts/check-failsafe-reports.js` completeness guard
 still needs a Node 22 runtime against the copied-out reports). Native CSI
@@ -446,16 +523,18 @@ MariaDB no longer has a CI lane or an ongoing compatibility guarantee). Setup
 and teardown are separate blocks so the sidecars stay alive across the workload
 step and only clean up resources **created by this run** on setup failure or
 interrupt (refusing pre-existing containers, networks, volumes or state files so
-a name collision never tears down another live arm, and using `docker create`
-then recording each container into `CONTAINERS` before `docker start` so a
-failed start still cleans up its created container). Save the setup block as a
-standalone script (for example `setup-db.sh`) and run it as a child process
-(`bash setup-db.sh`) — never `source` it into a caller shell, because its
-`set -euo pipefail` and `trap cleanup_on_error EXIT` would replace the caller's
-`EXIT` teardown trap. Setup creates a dedicated per-arm `--internal` network,
-generates unconditional per-arm random passwords, passes
-`--max-allowed-packet=134217728` as a persistent server startup flag (so it
-survives `docker restart` on named-volume arms), creates the CI-required
+a name collision never tears down another live arm, and recording each
+non-pre-existing network, volume, and container name into its cleanup list
+**before** invoking `docker create` / `docker volume create` /
+`docker network create` — then calling `docker start` — so an interrupt or
+failure mid-create or mid-start still cleans up every resource created by this
+run). Save the setup block as a standalone script (for example `setup-db.sh`)
+and run it as a child process (`bash setup-db.sh`) — never `source` it into a
+caller shell, because its `set -euo pipefail` and `trap cleanup_on_error EXIT`
+would replace the caller's `EXIT` teardown trap. Setup creates a dedicated
+per-arm `--internal` network, generates unconditional per-arm random passwords,
+passes `--max-allowed-packet=134217728` as a persistent server startup flag (so
+it survives `docker restart` on named-volume arms), creates the CI-required
 catalogs (`managed_agent_test`, `hosted_harness_test`, `event_transport_test`,
 `qwen_admission_ci`, `qwen_o4_gate`) and non-root accounts (`qwen` and
 `o4_user`, followed by `ALTER USER` so credentials always match), and persists
@@ -530,12 +609,16 @@ cleanup_on_error() {
   fi
   if [ "${#CONTAINERS[@]}" -gt 0 ]; then
     for c in "${CONTAINERS[@]}"; do
-      docker rm -f "$c" >/dev/null 2>&1 || true
+      if docker inspect "$c" >/dev/null 2>&1; then
+        docker rm -f "$c" >/dev/null 2>&1 || true
+      fi
     done
   fi
   if [ "${#VOLUMES[@]}" -gt 0 ]; then
     for v in "${VOLUMES[@]}"; do
-      docker volume rm "$v" >/dev/null 2>&1 || true
+      if docker volume inspect "$v" >/dev/null 2>&1; then
+        docker volume rm "$v" >/dev/null 2>&1 || true
+      fi
     done
   fi
   if [ "$NET_CREATED" -eq 1 ] && docker network inspect "$NET" >/dev/null 2>&1; then
@@ -547,24 +630,24 @@ trap cleanup_on_error EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker network create --internal "$NET"
 NET_CREATED=1
+docker network create --internal "$NET"
 for fork in $(seq 1 "$FORKS"); do
   c="qwen-verify-mysql-${PR}-${ROUND_ID}-${ARM}-f${fork}"
   if [ "$STORAGE_MODE" = "volume" ]; then
     v="qwen-verify-mysql-vol-${PR}-${ROUND_ID}-${ARM}-f${fork}"
-    docker volume create "$v" >/dev/null
     VOLUMES+=("$v")
+    docker volume create "$v" >/dev/null
     mount_arg="type=volume,src=${v},dst=/var/lib/mysql"
   else
     mount_arg="type=tmpfs,destination=/var/lib/mysql"
   fi
+  CONTAINERS+=("$c")
   docker create --name "$c" --network "$NET" \
     --mount "$mount_arg" \
     --env MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
     mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin \
     --max-allowed-packet=134217728 >/dev/null
-  CONTAINERS+=("$c")
   docker start "$c" >/dev/null
 done
 
@@ -738,29 +821,37 @@ For `-Pmysql-integration` and `-Phosted-harness-mysql`, select the affected
 **Exception for gate profiles** (`-Po4-mysql-gates`, `-Phosted-harness-gates`,
 `-Pevent-transport-multi-node-gates`): preserve the unfiltered three-stage
 copy-in gate contract without `-Dit.test` selectors — (1) run the unfiltered
-Maven gate profile inside `$WORK_CID`, (2) **before** the workload container's
-`EXIT` trap removes `$WORK_CID`, copy `failsafe-reports` out
-(`docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "${ARM_TREE}/packages/managed-agent-server/verification/target/"`)
+Maven gate profile inside `$WORK_CID` capturing its exit code without aborting
+before copy-out, (2) **before** the workload container's `EXIT` trap removes
+`$WORK_CID` (on both passing and failing runs, so a failing gate keeps its
+reports), ensure the target parent exists
+(`mkdir -p "${ARM_TREE}/packages/managed-agent-server/verification/target"`),
+refuse or remove any pre-existing `target/failsafe-reports`, copy
+`failsafe-reports` to its explicit non-trailing-slash directory path
+(`docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "${ARM_TREE}/packages/managed-agent-server/verification/target/failsafe-reports"`),
 and refuse any symlinks inside the copied-out directory, and (3) run
 `node scripts/check-failsafe-reports.js <family> "${ARM_TREE}/packages/managed-agent-server"`
 using a Node 22 runtime (on the host or in a separate read-only Node container);
 any filtered or skipped gate run must be recorded as _Not covered_.
 
-| Profile / Job Command                                                                                                                                                         | What it proves                                                                      | Extra runtime requirements                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-Pmysql-integration`                                                                                                                                                         | SQL, transactions, InnoDB locking, writer leases, schema validation, crash/takeover | Multi-fork (`-Dmysql.integration.forks=2`) requires a distinct MySQL instance per fork (`-Dmysql.url.1="jdbc:mysql://${DB_HOST_1}:3306/..."`, `-Dmysql.url.2="jdbc:mysql://${DB_HOST_2}:3306/..."`) to isolate InnoDB deadlock counters; `max_allowed_packet >= 134217728` on every instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `-Phosted-harness-mysql`                                                                                                                                                      | End-to-end Spring + MySQL + Hosted Harness + native worker fault gates              | Single fork, fresh pre-created catalog `hosted_harness_test` with exclusive DB ownership (clears `ma_` tables between top-level classes; fault-gate ITs write `fg*_fire` tables), bundled `dist/cli.js` + Node 22 inside the Maven container; hook-cancellation and hosted-extension cases that read `QWEN_MANAGED_HOOK_CGROUP_ROOT` (including `HostedHookCancelFaultGatesIT` / FG13d and `HostedExtensionsIT`) hard-assert a Linux delegated cgroup v2 root with `cgroup.kill`, whereas the FG8 `monitor_run` fault gates (`HostedMonitorRunFaultGatesIT`) tolerate a non-cgroup host by settling `start_failed`/`not_started_proven`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `-Phosted-harness-gates`                                                                                                                                                      | Hosted admission witness gates                                                      | Fresh pre-created catalog `qwen_admission_ci` (clean of any leftover `fg*_fire` tables from killed Hosted ITs), `-Dmysql.url="jdbc:mysql://${DB_HOST}:3306/qwen_admission_ci?allowPublicKeyRetrieval=true&useSSL=false"` and `-Dmysql.user` (hard-asserted by `HostedRecoveryWedgeGate`), plus `-Dmysql.password` (defaults to `""` and fails later at MySQL authentication if omitted), bundled `dist/cli.js` + Node 22 inside the Maven container, unfiltered run + `docker cp` of `failsafe-reports` out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js hosted-gates "${ARM_TREE}/packages/managed-agent-server"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `-Po4-mysql-gates`                                                                                                                                                            | O4 filesystem process and capacity gates                                            | Existing dedicated `/qwen_o4_[a-zA-Z0-9_]+` catalog (`qwen_o4_gate` / `qwen_o4_ci`), `-Dqwen.o4.mysql.url` (no `createDatabaseIfNotExist`), `-Dqwen.o4.mysql.user` (`o4_user` with DDL `CREATE`/`DROP DATABASE`, `qwen_o4_%` schema privileges, and `SELECT` on `performance_schema.data_lock_waits`, `data_locks`, `threads`), `QWEN_O4_MYSQL_PASSWORD`, `qwen.o4.required=true` (set by profile), unfiltered run + `docker cp` of `failsafe-reports` out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js o4-mysql "${ARM_TREE}/packages/managed-agent-server"`. The Maven gates do not need `dist/cli.js`, though the post-run completeness guard still requires a Node 22 runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `-Pevent-transport-multi-node-gates`                                                                                                                                          | Multi-node event transport with MySQL + broker                                      | Fresh pre-created catalog `event_transport_test`, MySQL 8.4 **plus** RocketMQ 5.5.1 (locally via `scripts/rocketmq-lite-broker.sh` — note its unauthenticated proxy/HA bind-address warning), `-Dmysql.url="jdbc:mysql://${DB_HOST}:3306/event_transport_test?allowPublicKeyRetrieval=true&useSSL=false"` and `-Dmysql.user` (hard-asserted alongside `qwen.cli.entry` and `qwen.gate.rocketmq.*` in `EventTransportMultiNodeGate` `@BeforeAll` — hard-fails rather than skipping), plus `-Dmysql.password` (not asserted in `@BeforeAll`; fails later at MySQL authentication if omitted), bundled `dist/cli.js` + Node 22 inside the Maven container, `-Dnode.executable`, `-Dqwen.cli.entry`, `-Dqwen.gate.rocketmq.endpoints`, `-Dqwen.gate.rocketmq.topic`, `-Dqwen.gate.rocketmq.work-dir`, `-Dgc.mq.endpoints`, `-Dgc.mq.topic`, `-Dgc.mq.group` (CI also passes `-Dqwen.gate.faketime.library`), unfiltered run + `docker cp` of `failsafe-reports` out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js event-transport-multi-node "${ARM_TREE}/packages/managed-agent-server"`. If RocketMQ is absent locally, record under _Not covered_. |
-| `hosted-failover-e2e` CI job (`npm run test:e2e:managed-session-failover`, `npm run test:e2e:managed-inflight-failover`, `npm run test:e2e:managed-continuation-failover`, …) | Packaged server JAR + bundled CLI + private `mysqld` failover E2E                   | Run concrete script names (`npm run` does not expand globs; check `hosted-failover-e2e` in `.github/workflows/sdk-java.yml` for the full arm list and never report one script as full failover coverage). Requires the arm's server JAR built inside the credential-free container (`mvn -o --batch-mode --no-transfer-progress -Dmaven.repo.local=/m2 -f packages/managed-agent-server/pom.xml -DskipTests package`), bundled `dist/cli.js`, and local `java` (21), `mysqld`, `mysql`, and `mysqladmin` binaries (hard-required at load time by `scripts/run-managed-agent-server-e2e.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Profile / Job Command                                                                                                                                                         | What it proves                                                                      | Extra runtime requirements                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-Pmysql-integration`                                                                                                                                                         | SQL, transactions, InnoDB locking, writer leases, schema validation, crash/takeover | Multi-fork (`-Dmysql.integration.forks=2`) requires a distinct MySQL instance per fork (`-Dmysql.url.1="jdbc:mysql://${DB_HOST_1}:3306/..."`, `-Dmysql.url.2="jdbc:mysql://${DB_HOST_2}:3306/..."`) to isolate InnoDB deadlock counters; `max_allowed_packet >= 134217728` on every instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `-Phosted-harness-mysql`                                                                                                                                                      | End-to-end Spring + MySQL + Hosted Harness + native worker fault gates              | Single fork, fresh pre-created catalog `hosted_harness_test` with exclusive DB ownership (clears `ma_` tables between top-level classes; fault-gate ITs write `fg*_fire` tables), bundled `dist/cli.js` + Node 22 inside the Maven container; hook-cancellation and hosted-extension cases that read `QWEN_MANAGED_HOOK_CGROUP_ROOT` (including `HostedHookCancelFaultGatesIT` / FG13d and `HostedExtensionsIT`) hard-assert a Linux delegated cgroup v2 root with `cgroup.kill`, whereas the FG8 `monitor_run` fault gates (`HostedMonitorRunFaultGatesIT`) tolerate a non-cgroup host by settling `start_failed`/`not_started_proven`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `-Phosted-harness-gates`                                                                                                                                                      | Hosted admission witness gates                                                      | Fresh pre-created catalog `qwen_admission_ci` (clean of any leftover `fg*_fire` tables from killed Hosted ITs), `-Dmysql.url="jdbc:mysql://${DB_HOST}:3306/qwen_admission_ci?allowPublicKeyRetrieval=true&useSSL=false"` and `-Dmysql.user` (hard-asserted by `HostedRecoveryWedgeGate`), plus `-Dmysql.password` (defaults to `""` and fails later at MySQL authentication if omitted), bundled `dist/cli.js` + Node 22 inside the Maven container, unfiltered run + `REPORTS_OUT="${ARM_TREE}/packages/managed-agent-server/verification/target"` copy-out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js hosted-gates "${ARM_TREE}/packages/managed-agent-server"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `-Po4-mysql-gates`                                                                                                                                                            | O4 filesystem process and capacity gates                                            | Existing dedicated `/qwen_o4_[a-zA-Z0-9_]+` catalog (`qwen_o4_gate` / `qwen_o4_ci`), `-Dqwen.o4.mysql.url` (no `createDatabaseIfNotExist`), `-Dqwen.o4.mysql.user` (`o4_user` with DDL `CREATE`/`DROP DATABASE`, `qwen_o4_%` schema privileges, and `SELECT` on `performance_schema.data_lock_waits`, `data_locks`, `threads`), `QWEN_O4_MYSQL_PASSWORD`, `qwen.o4.required=true` (set by profile), unfiltered run + `REPORTS_OUT="${ARM_TREE}/packages/managed-agent-server/verification/target"` copy-out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js o4-mysql "${ARM_TREE}/packages/managed-agent-server"`. The Maven gates do not need `dist/cli.js`, though the post-run completeness guard still requires a Node 22 runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `-Pevent-transport-multi-node-gates`                                                                                                                                          | Multi-node event transport with MySQL + broker                                      | Fresh pre-created catalog `event_transport_test`, MySQL 8.4 **plus** RocketMQ 5.5.1 (locally via `scripts/rocketmq-lite-broker.sh` — note its unauthenticated proxy/HA bind-address warning), `-Dmysql.url="jdbc:mysql://${DB_HOST}:3306/event_transport_test?allowPublicKeyRetrieval=true&useSSL=false"` and `-Dmysql.user` (hard-asserted alongside `qwen.cli.entry` and `qwen.gate.rocketmq.*` in `EventTransportMultiNodeGate` `@BeforeAll` — hard-fails rather than skipping), plus `-Dmysql.password` (not asserted in `@BeforeAll`; fails later at MySQL authentication if omitted), bundled `dist/cli.js` + Node 22 inside the Maven container, `-Dnode.executable`, `-Dqwen.cli.entry`, `-Dqwen.gate.rocketmq.endpoints`, `-Dqwen.gate.rocketmq.topic`, `-Dqwen.gate.rocketmq.work-dir`, `-Dgc.mq.endpoints`, `-Dgc.mq.topic`, `-Dgc.mq.group` (CI also passes `-Dqwen.gate.faketime.library`), unfiltered run + `REPORTS_OUT="${ARM_TREE}/packages/managed-agent-server/verification/target"` copy-out before `$WORK_CID` teardown + `node scripts/check-failsafe-reports.js event-transport-multi-node "${ARM_TREE}/packages/managed-agent-server"`. If RocketMQ is absent locally, record under _Not covered_. |
+| `hosted-failover-e2e` CI job (`npm run test:e2e:managed-session-failover`, `npm run test:e2e:managed-inflight-failover`, `npm run test:e2e:managed-continuation-failover`, …) | Packaged server JAR + bundled CLI + private `mysqld` failover E2E                   | Run concrete script names (`npm run` does not expand globs; check `hosted-failover-e2e` in `.github/workflows/sdk-java.yml` for the full arm list and never report one script as full failover coverage). Requires the arm's server JAR built inside the credential-free container (`mvn -o --batch-mode --no-transfer-progress -Dmaven.repo.local=/m2 -f packages/managed-agent-server/pom.xml -DskipTests package`), bundled `dist/cli.js`, and local `java` (21), `mysqld`, `mysql`, and `mysqladmin` binaries (hard-required at load time by `scripts/run-managed-agent-server-e2e.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Example focused offline workload sourcing `$STATE_FILE`, checking for a
 `credentialFree: true` `seed.json` marker, copying `$ARM_TREE` into a
 credential-free non-root `maven:3.9.11-eclipse-temurin-21` container (no
 writable host bind mount) attached to `$NET` with read-only `$ARM_M2`
-(`/m2:ro`), optionally copying `failsafe-reports` out before `$WORK_CID` is
-deleted when `REPORTS_OUT` is set (for gate completeness checks), and
+(`/m2:ro`), optionally copying `failsafe-reports` out to
+`"${REPORTS_OUT}/failsafe-reports"` before `$WORK_CID` is deleted (on both
+passing and failing runs — for gate completeness checks, set
+`REPORTS_OUT="${ARM_TREE}/packages/managed-agent-server/verification/target"` so
+`scripts/check-failsafe-reports.js` reads the exact directory it expects), and
 forwarding all three generated credentials (`QWEN_DB_PASSWORD` for the `qwen`
 app user, `DB_PASSWORD` for `root`, and `QWEN_O4_MYSQL_PASSWORD` for `o4_user`)
 plus fork hosts (`DB_HOST`, `DB_HOST_1`, and for `FORKS=2` pass
@@ -802,7 +893,7 @@ if [ "$ARM_M2" = "/" ] || [ -L "$ARM_M2" ] || [ ! -f "${ARM_M2}/seed.json" ] || 
   echo "Refusing unseeded ARM_M2 ($ARM_M2): missing seed.json marker" >&2
   exit 2
 fi
-if ! grep -Eq '"credentialFree"[[:space:]]*:[[:space:]]*true' "${ARM_M2}/seed.json"; then
+if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(d, dict) and d.get("credentialFree") is True else 1)' "${ARM_M2}/seed.json" 2>/dev/null; then
   echo "Refusing non-credentialFree seed in ARM_M2 ($ARM_M2): see ${ARM_M2}/seed.json" >&2
   exit 2
 fi
@@ -816,12 +907,19 @@ if [ -n "$REPORTS_OUT" ]; then
   fi
 fi
 
-WORK_CID=""
-trap 'if [ -n "$WORK_CID" ]; then docker rm -f "$WORK_CID" >/dev/null 2>&1 || true; fi' EXIT
+WORK_CID="qwen-verify-work-${NET}-$$"
+WORK_CTR_CREATED=0
+trap 'if [ "$WORK_CTR_CREATED" -eq 1 ] && docker inspect "$WORK_CID" >/dev/null 2>&1; then docker rm -f "$WORK_CID" >/dev/null 2>&1 || true; fi' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-WORK_CID="$(docker create -i --network "$NET" \
+if docker inspect "$WORK_CID" >/dev/null 2>&1; then
+  echo "Refusing pre-existing workload container: $WORK_CID" >&2
+  exit 2
+fi
+
+WORK_CTR_CREATED=1
+docker create --name "$WORK_CID" -i --network "$NET" \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2 \
   -v "${ARM_M2}:/m2:ro" \
   -e DB_HOST="$DB_HOST" \
@@ -829,8 +927,10 @@ WORK_CID="$(docker create -i --network "$NET" \
   -e DB_PASSWORD="$DB_PASSWORD" \
   -e QWEN_DB_PASSWORD="$QWEN_DB_PASSWORD" \
   -e QWEN_O4_MYSQL_PASSWORD="$QWEN_O4_MYSQL_PASSWORD" \
-  maven:3.9.11-eclipse-temurin-21 bash -s)"
+  maven:3.9.11-eclipse-temurin-21 bash -s >/dev/null
 docker cp "$ARM_TREE" "${WORK_CID}:/work"
+
+set +e
 docker start -a -i "$WORK_CID" <<'WORKLOAD'
 set -euo pipefail
 cd /work
@@ -845,15 +945,25 @@ mvn -o --batch-mode --no-transfer-progress \
   -Dmysql.password="$QWEN_DB_PASSWORD" \
   test-compile failsafe:integration-test failsafe:verify checkstyle:check
 WORKLOAD
+wrc=$?
+set -e
 
 if [ -n "$REPORTS_OUT" ]; then
   mkdir -p "$REPORTS_OUT"
-  docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "$REPORTS_OUT"
-  if [ -n "$(find "${REPORTS_OUT}/failsafe-reports" -type l -print -quit)" ]; then
-    echo "Refusing symlinks copied out in failsafe-reports (${REPORTS_OUT}/failsafe-reports)" >&2
-    exit 2
+  if docker cp "${WORK_CID}:/work/packages/managed-agent-server/verification/target/failsafe-reports" "${REPORTS_OUT}/failsafe-reports"; then
+    if [ -n "$(find "${REPORTS_OUT}/failsafe-reports" -type l -print -quit)" ]; then
+      rm -rf "${REPORTS_OUT}/failsafe-reports"
+      echo "Refusing symlinks copied out in failsafe-reports (${REPORTS_OUT}/failsafe-reports)" >&2
+      exit 2
+    fi
+  elif [ "$wrc" -eq 0 ]; then
+    echo "Failed to copy failsafe-reports out of ${WORK_CID}" >&2
+    exit 1
+  else
+    echo "No failsafe-reports produced before workload failed (exit ${wrc})" >&2
   fi
 fi
+exit "$wrc"
 ```
 
 Invoking `test-compile failsafe:integration-test failsafe:verify` on
