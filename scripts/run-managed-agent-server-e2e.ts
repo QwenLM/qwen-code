@@ -14,6 +14,10 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from '../packages/core/src/core/environmentContext.js';
 import { prepareManagedExtensionPackage } from '../packages/core/src/extension/managed-package.js';
 import {
   fakeToolCall,
@@ -2735,6 +2739,44 @@ function assertScheduledFireWitness(
   return { occurrenceKey };
 }
 
+// The text a message carries, whether the wire spelled it as a string or as
+// an array of content parts.
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      const text = (part as { text?: unknown }).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
+}
+
+// The client input for a model round: the newest user message that is not an
+// injected context block. The runtime appends its effective-permission
+// snapshot as a trailing user message, so "the last user message" is no longer
+// the client's turn — reading that made every /loop branch fall through to the
+// fake's default and no cron tool but create was ever driven. Kept a top-level
+// pure declaration so the meta-test can execute it against hostile histories.
+function latestClientUserText(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i] as { role?: string; content?: unknown };
+    if (message.role !== 'user') continue;
+    const text = messageText(message.content);
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    if (
+      trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
+      trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
+    ) {
+      continue;
+    }
+    return text;
+  }
+  return '';
+}
+
 // The classifier side-query answer for a respond_in_schema tool's properties,
 // or undefined when the schema is not the block schema. Other structured side
 // queries (title, tool-use summary, next speaker) also emit respond_in_schema;
@@ -2755,6 +2797,47 @@ function classifierBlockAnswer(
   if ('thinking' in blockProperties) answer['thinking'] = '';
   if ('reason' in blockProperties) answer['reason'] = '';
   return answer;
+}
+
+// The whole classifier side-query decision for one arm: the schema lookup, the
+// narrowing, the gate and the answer site. Returns the fake response for a
+// block-schema side query, or undefined when the request is not one — the
+// caller then falls through to the rest of the fake. Both arms delegate here
+// with their own call id, so a fix cannot reach one arm and miss the other.
+// Kept a top-level pure declaration so the meta-test executes the decision
+// itself against hostile bodies rather than inventorying its shape: an additive
+// fallback, a fabricated schema, a dropped gate or a wrong call id each redden
+// a direction there, and no spelling of the same value can evade it.
+function loopClassifierResponse(
+  body: Record<string, unknown>,
+  callId: string,
+): { toolCalls: ReturnType<typeof fakeToolCall>[] } | undefined {
+  const tools = Array.isArray(body['tools']) ? body['tools'] : [];
+  const schemaTool = tools.find(
+    (tool) =>
+      (tool as { function?: { name?: string } } | null | undefined)?.function
+        ?.name === 'respond_in_schema',
+  ) as
+    | {
+        function?: {
+          parameters?: { properties?: Record<string, unknown> };
+        };
+      }
+    | undefined;
+  // The body is parsed JSON arriving over HTTP, so a malformed entry falls
+  // through instead of throwing: a null element would otherwise lose the allow
+  // for a block schema behind it, and a non-object `properties` would throw in
+  // the narrowing's `in` check.
+  const properties = schemaTool?.function?.parameters?.properties;
+  const blockAnswer = classifierBlockAnswer(
+    typeof properties === 'object' && properties !== null
+      ? properties
+      : undefined,
+  );
+  if (blockAnswer === undefined) return undefined;
+  return {
+    toolCalls: [fakeToolCall('respond_in_schema', blockAnswer, callId)],
+  };
 }
 
 // The minted schedule id printed by the create tool result, matched by
@@ -3093,31 +3176,11 @@ try {
       // query delivered as a respond_in_schema synthetic tool. Answer that
       // query with an allow so cron_create is admitted; without this the
       // classifier reports unavailable and cron_create is denied unreviewed.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      // Match the block schema, not the tool name (classifierBlockAnswer):
-      // other structured side queries (title, tool-use summary, next speaker)
-      // also emit respond_in_schema and must not be mis-answered with a
-      // schema-invalid allow.
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      const blockAnswer = classifierBlockAnswer(blockProperties);
-      if (blockAnswer !== undefined) {
-        return {
-          toolCalls: [
-            fakeToolCall('respond_in_schema', blockAnswer, 'loop-classifier'),
-          ],
-        };
-      }
+      // The whole decision — lookup, narrowing, gate, answer — lives in
+      // loopClassifierResponse, which the meta-test executes against hostile
+      // bodies. Only a block schema is answered; anything else falls through.
+      const classified = loopClassifierResponse(body, 'loop-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       // Confirm only when this turn's own cron call has a tool result in the
@@ -3130,16 +3193,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // Each /loop turn drives one cron tool; only that tool's own call id in
       // the history means it executed (a prior turn's cron id must not confirm
       // this turn). The skill tool result alone never confirms.
@@ -3191,32 +3245,10 @@ try {
     fake = await startFakeOpenAIServer(({ body }) => {
       // Same block-schema match as the skill arm: cron_create's arm-time
       // review arrives as a respond_in_schema side query, and only the block
-      // schema may be answered with an allow.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      const blockAnswer = classifierBlockAnswer(blockProperties);
-      if (blockAnswer !== undefined) {
-        return {
-          toolCalls: [
-            fakeToolCall(
-              'respond_in_schema',
-              blockAnswer,
-              'loop-fire-classifier',
-            ),
-          ],
-        };
-      }
+      // schema may be answered with an allow. One shared decision, this arm's
+      // own call id.
+      const classified = loopClassifierResponse(body, 'loop-fire-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       const hasToolResult = (callId: string) =>
@@ -3224,16 +3256,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // The wake round is the fire's own turn: its latest user text carries
       // the automation framing header, never a client /loop input. The
       // scheduled-trigger discrimination lives in the guard, not here, so a
@@ -3282,8 +3305,8 @@ try {
   const mysqlPort = await freePort();
   dumpPort = mysqlPort;
   const springPort = await freePort();
+  const springUrl = `http://127.0.0.1:${springPort}`;
   const harnessPort = await freePort();
-  const brokerPort = await freePort();
   // C1/C2 replace the Harness's Session Store reply/write after the
   // payable checkpoint, so the store URL the control plane advertises
   // must point at this proxy from the first load onward. Other arms keep
@@ -3292,12 +3315,9 @@ try {
     approvalFault === 'terminal-reply-lost' ||
     approvalFault === 'terminal-write-failed'
   ) {
-    storeFaultProxy = await startStoreFaultProxy(
-      `http://127.0.0.1:${springPort}`,
-    );
+    storeFaultProxy = await startStoreFaultProxy(springUrl);
   }
-  const sessionStoreUrl =
-    storeFaultProxy?.baseUrl ?? `http://127.0.0.1:${springPort}`;
+  const sessionStoreUrl = storeFaultProxy?.baseUrl ?? springUrl;
 
   const initialized = spawnSync(
     mysqld,
@@ -3430,7 +3450,6 @@ try {
               QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
               QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3441,7 +3460,6 @@ try {
             }
           : {
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3459,7 +3477,6 @@ try {
     },
     'Spring Managed Agent Server',
   );
-  const springUrl = `http://127.0.0.1:${springPort}`;
   await waitUntil(
     'Spring Managed Agent Server',
     async () => {
@@ -3525,9 +3542,7 @@ try {
       )
     : undefined;
   if (inflightFailover) {
-    heldStartProxy = await startHeldExecutionStartProxy(
-      `http://127.0.0.1:${brokerPort}`,
-    );
+    heldStartProxy = await startHeldExecutionStartProxy(springUrl);
   }
 
   const harness = start(
@@ -3546,7 +3561,7 @@ try {
       '--workspace',
       workspace,
       '--managed-runtime-broker-url',
-      heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+      heldStartProxy?.baseUrl ?? springUrl,
       // Joined form: a base64url token can start with '-', which argv
       // would otherwise parse as another flag.
       `--managed-runtime-broker-token=${brokerToken}`,
@@ -3570,8 +3585,7 @@ try {
             }
           : {}),
         QWEN_RUNTIME_BROKER_TOKEN: brokerToken,
-        QWEN_RUNTIME_BROKER_URL:
-          heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+        QWEN_RUNTIME_BROKER_URL: heldStartProxy?.baseUrl ?? springUrl,
       },
     },
     hostedHarnessLabel,
@@ -3994,19 +4008,8 @@ try {
       (fake?.requests ?? []).filter(
         (request) => request.body['stream'] === true,
       );
-    const latestUserText = (request: { body: Record<string, unknown> }) => {
-      const messages = Array.isArray(request.body['messages'])
-        ? request.body['messages']
-        : [];
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        return typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content ?? '');
-      }
-      return '';
-    };
+    const latestUserText = (request: { body: Record<string, unknown> }) =>
+      latestClientUserText(request.body['messages']);
     // The create turn's rounds are exactly those whose latest user text is
     // the /loop input (the wake round's latest user text is the framing, so
     // it never joins this set — the negative below is race-free). None of
@@ -4720,13 +4723,13 @@ try {
         approvalFault === 'cleanup-failed'
       ) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${brokerPort}`,
+          springUrl,
           approvalFault !== 'cleanup-failed',
           approvalFault === 'cleanup-failed',
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     } else {
       // Under --freeze the original Spring is dead, but the frozen Harness
       // still holds the session-store URL the original Spring handed it at
@@ -4736,7 +4739,6 @@ try {
       // every post-wake assertion would hold by disconnection, not fencing.
       const replacementSpringPort = freeze ? springPort : await freePort();
       replacementHarnessPort = await freePort();
-      const replacementBrokerPort = await freePort();
       replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
       replacementSpring = start(
         java,
@@ -4790,9 +4792,6 @@ try {
             QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
             QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(
-              replacementBrokerPort,
-            ),
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -4820,13 +4819,12 @@ try {
 
       if (inflightFailover) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${replacementBrokerPort}`,
+          replacementSpringUrl,
           false,
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ??
-        `http://127.0.0.1:${replacementBrokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
     // Every replacement generation answers on the same port with a fresh
@@ -5589,7 +5587,7 @@ try {
           } else {
             await replacementBrokerProxy.close();
             replacementBrokerProxy = undefined;
-            replacementBrokerUrl = `http://127.0.0.1:${brokerPort}`;
+            replacementBrokerUrl = replacementSpringUrl;
           }
         }
         // The crashed generation's disk is scrapped like every replaced
