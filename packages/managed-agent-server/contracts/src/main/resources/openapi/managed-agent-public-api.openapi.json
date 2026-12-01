@@ -18529,7 +18529,7 @@
           "serverRevision": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740990
           },
           "definitionDigest": {
             "type": "string",

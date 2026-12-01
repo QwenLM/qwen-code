@@ -4202,6 +4202,31 @@ class ManagedAgentApiContractTest {
                 aboveSharedCeiling)).isNotEmpty();
     }
 
+    @Test
+    void managedMcpRequestsBoundNewPinsAtTheAdmissionCeiling() {
+        for (String schema : List.of("ManagedMcpManagementCommand",
+                "WebShellMcpManagementSubmit")) {
+            ObjectNode command = objectMapper.createObjectNode()
+                    .put("action", "add")
+                    .put("serverId", "docs")
+                    .put("expectedRevision", 0);
+            if (schema.equals("WebShellMcpManagementSubmit")) {
+                command.put("sessionId", "mcp-contract-session")
+                        .put("idempotencyKey", "mcp-contract-add");
+            }
+            ObjectNode pin = command.putObject("server")
+                    .put("serverId", "docs")
+                    .put("definitionDigest", "a".repeat(64))
+                    .put("serverRevision", 9_007_199_254_740_990L);
+            assertThat(CONTRACT.validate("/components/schemas/" + schema,
+                    command)).isEmpty();
+
+            pin.put("serverRevision", 9_007_199_254_740_991L);
+            assertThat(CONTRACT.validate("/components/schemas/" + schema,
+                    command)).isNotEmpty();
+        }
+    }
+
     private String errorCode(String content) {
         try {
             String code = objectMapper.readTree(content).path("error")
