@@ -98,6 +98,7 @@ import {
   type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
+import { readDeletedTelemetryPromptIds } from '../utils/message-group-deletion.js';
 import {
   acquireSessionArchiveWriteLock,
   advanceSessionArchiveGeneration,
@@ -580,6 +581,8 @@ export interface ResumedSessionData extends SessionSourcesRestoreState {
   archiveReadIdentity?: SessionArchiveReadIdentity;
   /** UUID of the last completed message - new messages should use this as parentUuid */
   lastCompletedUuid: string | null;
+  /** Session-wide deletions, including anchors left behind by a rewind. */
+  deletedTelemetryPromptIds?: string[];
   /** Deserialized file history snapshots for resume (enables /rewind across sessions) */
   fileHistorySnapshots?: FileHistorySnapshot[];
   /** Persisted session artifact metadata reconstructed from JSONL records. */
@@ -4718,12 +4721,23 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
+    const deletedTelemetryPromptIds = new Set<string>();
+    for (const record of records) {
+      if (record.sessionId !== sessionId) continue;
+      const ids = readDeletedTelemetryPromptIds(record);
+      if (ids) {
+        for (const id of ids) deletedTelemetryPromptIds.add(id);
+      }
+    }
 
     return {
       conversation,
       filePath,
       ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
+      ...(deletedTelemetryPromptIds.size > 0
+        ? { deletedTelemetryPromptIds: [...deletedTelemetryPromptIds] }
+        : {}),
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -6240,6 +6254,8 @@ export class SessionService {
             messageUuid: record.uuid,
           },
         };
+        // Forks do not carry the source session's deleted background work.
+        delete next.deletedTelemetryPromptIds;
         if (!isSideRecord) {
           prevUuid = record.uuid;
         }

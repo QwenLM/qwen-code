@@ -215,13 +215,18 @@ for (const { width, language, theme } of [
         const minWidth = Number(await resize.getAttribute('aria-valuemin'));
         await resizePanel(page, resize, minWidth - initialWidth);
         await expect(resize).toHaveAttribute('aria-valuenow', String(minWidth));
-        await expect
-          .poll(() =>
-            summary.evaluate(
-              (element) => element.scrollWidth - element.clientWidth,
-            ),
-          )
-          .toBeLessThanOrEqual(1);
+        const overflow = (element: Locator) =>
+          element.evaluate((node) => node.scrollWidth - node.clientWidth);
+        await expect.poll(() => overflow(summary)).toBeLessThanOrEqual(1);
+        await tools.locator(':scope > summary').click();
+        const fetchCaption = tools.locator(
+          '[title="web_fetch"] [title] + span',
+        );
+        await expect(fetchCaption).toBeVisible();
+        await expect(fetchCaption).toHaveText(
+          'المتوسط 18.0s · الاستدعاءات غير الناجحة 1',
+        );
+        await expect.poll(() => overflow(fetchCaption)).toBeLessThanOrEqual(1);
         return;
       }
       const hero = panel.getByTestId('token-usage-hero');

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 import { spawnDaemon, type SpawnedDaemon } from './_daemon-harness.js';
@@ -33,6 +33,11 @@ describe.skipIf(
       });
       let firstPostStatus: 'pending' | 'finished' | undefined;
       let firstPostStatusAtSecond: typeof firstPostStatus;
+      let notificationStarted = false;
+      let finishNotification!: () => void;
+      const notificationFinished = new Promise<void>((resolve) => {
+        finishNotification = resolve;
+      });
       mkdirSync(workspace);
       mkdirSync(qwenHome);
       writeFileSync(
@@ -49,6 +54,14 @@ describe.skipIf(
           tools: { codeModeOnly: true },
           experimental: { unifiedAgentLoop: shared, eventBusAgentLoop: false },
           hooks: {
+            Notification: [
+              {
+                matcher: 'permission_prompt',
+                hooks: [
+                  { type: 'prompt', prompt: 'usage-timing-notification' },
+                ],
+              },
+            ],
             PreToolUse: [
               {
                 matcher: '^run_shell_command$',
@@ -82,6 +95,11 @@ describe.skipIf(
         const prompt = JSON.stringify(
           messages.findLast(({ role }) => role === 'user')?.content ?? '',
         );
+        if (prompt.includes('usage-timing-notification')) {
+          notificationStarted = true;
+          await notificationFinished;
+          return { model: 'usage-notification', content: '{"ok":true}' };
+        }
         const hook = ['pre', 'post'].find((phase) =>
           prompt.includes(`usage-timing-hook-${phase}`),
         );
@@ -122,9 +140,12 @@ describe.skipIf(
                     tools.run_shell_command({ command: 'printf parallel-first', description: 'First parallel tool' }),
                     tools.run_shell_command({ command: 'sleep 0.25; printf parallel-second', description: 'Second parallel tool' }),
                   ]); text(result);`
-                : prompt.includes('NESTED')
-                  ? 'const result = await tools.run_shell_command({command: "sleep 0.15", description: "Wait briefly"}); text(result.output);'
-                  : 'text("standalone");',
+                : prompt.includes('NESTED_NOTIFICATION')
+                  ? `const result = await tools.run_shell_command({ command: 'touch nested-notification.txt', description: 'Create a test file' });
+                     await new Promise((resolve) => setTimeout(resolve, 1300)); text(result.output);`
+                  : prompt.includes('NESTED')
+                    ? 'const result = await tools.run_shell_command({command: "sleep 0.15", description: "Wait briefly"}); text(result.output);'
+                    : 'text("standalone");',
             }),
           ],
         };
@@ -153,19 +174,58 @@ describe.skipIf(
         const { client } = daemon;
         const prompts = capped
           ? ['PARALLEL']
-          : ['STANDALONE', 'NESTED', ...(shared ? ['PARALLEL'] : [])];
+          : [
+              'STANDALONE',
+              'NESTED',
+              'NESTED_NOTIFICATION',
+              ...(shared ? ['PARALLEL'] : []),
+            ];
         for (const text of prompts) {
+          const lateNotification = text === 'NESTED_NOTIFICATION';
           const { sessionId, clientId } = await client.createOrAttachSession({
             workspaceCwd: workspace,
             sessionScope: 'thread',
           });
-          await client.setSessionApprovalMode(sessionId, 'yolo');
-          const result = await client.prompt(
+          await client.setSessionApprovalMode(
+            sessionId,
+            lateNotification ? 'default' : 'yolo',
+          );
+          const reply = client.prompt(
             sessionId,
             { prompt: [{ type: 'text', text }] },
             AbortSignal.timeout(30_000),
             clientId,
           );
+          if (lateNotification) {
+            void reply.catch(() => {});
+            const pending = await vi.waitFor(
+              async () => {
+                const status = await client.sessionStatus(sessionId, clientId);
+                const interaction = status.pendingInteractions?.find(
+                  (interaction) =>
+                    interaction.options?.some(
+                      ({ kind }) => kind === 'allow_once',
+                    ),
+                );
+                expect(interaction).toBeDefined();
+                expect(notificationStarted).toBe(true);
+                return interaction!;
+              },
+              { timeout: 15_000 },
+            );
+            const allow = pending.options!.find(
+              ({ kind }) => kind === 'allow_once',
+            )!;
+            expect(
+              await client.respondToSessionPermission(
+                sessionId,
+                pending.requestId,
+                { outcome: { outcome: 'selected', optionId: allow.optionId } },
+                clientId,
+              ),
+            ).toBeTruthy();
+          }
+          const result = await reply;
           expect(result.stopReason).toBe('end_turn');
           const { models, tools } = await client.sessionStats(
             sessionId,
@@ -178,7 +238,36 @@ describe.skipIf(
           expect(timing!.attributedMs + timing!.overlapMs).toBeLessThanOrEqual(
             exec!.durationMs,
           );
-          if (text === 'NESTED') {
+          if (lateNotification) {
+            expect(models['usage-notification']).toBeUndefined();
+            expect(tools.byName['run_shell_command']?.success).toBe(1);
+            finishNotification();
+            const settled = await vi.waitFor(
+              async () => {
+                const stats = await client.sessionStats(sessionId, clientId);
+                expect(
+                  stats.models['usage-notification']?.api.totalRequests,
+                ).toBe(1);
+                return stats.tools.byName['exec']!;
+              },
+              { timeout: 15_000 },
+            );
+            const addedOverlap = settled.timing!.overlapMs - timing!.overlapMs;
+            expect(addedOverlap).toBeGreaterThanOrEqual(1_000);
+            expect(settled.timing!.attributedMs).toBe(
+              timing!.attributedMs - addedOverlap,
+            );
+
+            await client.closeSession(sessionId, clientId);
+            const restored = await client.loadSession(sessionId, {
+              workspaceCwd: workspace,
+            });
+            const replay = await client.sessionStats(
+              sessionId,
+              restored.clientId,
+            );
+            expect(replay.tools.byName['exec']).toEqual(settled);
+          } else if (text === 'NESTED') {
             const shell = tools.byName['run_shell_command'];
             expect(shell).toMatchObject({ count: 1, success: 1 });
             const preHook = models['usage-hook-pre']?.api;
@@ -233,6 +322,7 @@ describe.skipIf(
           }
         }
       } finally {
+        finishNotification();
         try {
           await daemon?.dispose();
         } finally {

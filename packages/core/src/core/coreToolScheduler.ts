@@ -95,8 +95,8 @@ import { ToolConfirmationOutcome, Kind } from '../tools/tools.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
 import {
+  CodeModeToolTiming,
   FinalizedToolApiTiming,
-  getToolDurationAttribution,
   getToolApiDurationOverlap,
   PermissionNotificationTiming,
   runWithToolApiTiming,
@@ -486,7 +486,7 @@ interface CodeModeTiming {
   startTime: number;
   endTime?: number;
   pending: number;
-  children: ToolTimeRange[];
+  children: CodeModeToolTiming;
   unallocated: ToolTimeRange[];
 }
 
@@ -2109,6 +2109,7 @@ export class CoreToolScheduler {
   private toolTimingSink?: (
     event: ToolCallEvent,
     apiRanges: readonly ToolTimeRange[],
+    notification?: PermissionNotificationTiming,
   ) => void;
   private batchHookTimingSink?: (
     calls: CompletedToolCall[],
@@ -2216,16 +2217,20 @@ export class CoreToolScheduler {
     scheduler.toolTimingSink = (
       { call_id, started_at_ms, duration_ms },
       apiRanges,
+      notification,
     ) => {
       const timing = call_id
         ? this.nestedResolvers.get(call_id)?.timing
         : undefined;
       if (!timing) return;
       // PreToolUse can run before the child duration starts, inside exec.
-      timing.children.push(...apiRanges);
-      if (started_at_ms !== undefined && duration_ms > 0) {
-        timing.children.push([started_at_ms, started_at_ms + duration_ms]);
-      }
+      timing.children.recordChild(
+        started_at_ms !== undefined && duration_ms > 0
+          ? [started_at_ms, started_at_ms + duration_ms]
+          : undefined,
+        apiRanges,
+        notification,
+      );
     };
     scheduler.batchHookTimingSink = (calls, range) => {
       const reported = new Set<CodeModeTiming>();
@@ -6898,7 +6903,7 @@ export class CoreToolScheduler {
           codeModeTiming = {
             startTime: Date.now(),
             pending: 0,
-            children: [],
+            children: new CodeModeToolTiming(),
             unallocated: [],
           };
           this.codeModeTimings.set(scheduledCall.request, codeModeTiming);
@@ -8887,13 +8892,15 @@ export class CoreToolScheduler {
             ) {
               Object.assign(
                 event,
-                getToolDurationAttribution(
+                timing.children.finish(
+                  event.function_name,
                   [
                     event.started_at_ms,
                     event.started_at_ms + event.duration_ms,
                   ],
                   [timing.startTime, timing.endTime],
-                  [...timing.children, ...apiRanges],
+                  apiRanges,
+                  apiTiming?.notification,
                   timing.unallocated,
                 ),
               );
@@ -8938,7 +8945,7 @@ export class CoreToolScheduler {
               }
             }
             logToolCall(this.config, event);
-            this.toolTimingSink?.(event, apiRanges);
+            this.toolTimingSink?.(event, apiRanges, apiTiming?.notification);
           }
         }
 

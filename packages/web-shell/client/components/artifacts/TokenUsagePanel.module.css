@@ -228,7 +228,8 @@
   display: none;
 }
 
-.toolsSummary {
+.toolsSummary,
+.toolsCaption {
   display: block;
   overflow-wrap: anywhere;
   white-space: normal;

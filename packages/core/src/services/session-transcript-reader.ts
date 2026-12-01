@@ -70,6 +70,7 @@ import {
   type ResumeTokenCounts,
 } from './session-resume-token-counts.js';
 import {
+  getLatestSessionPromptTurn,
   getSessionTurnRecordHint,
   type SessionTurnRecordHint,
   SessionTurnStateAccumulator,
@@ -82,6 +83,7 @@ import {
   type GoalRecoverySelection,
 } from '../goals/goal-persistence.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
+import { readDeletedTelemetryPromptIds } from '../utils/message-group-deletion.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
@@ -353,6 +355,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
     turnDaemonPromptIds?: Array<string | undefined>;
+    deletedTelemetryPromptIds?: string[];
     customTitle?: string;
     titleSource?: TitleSource;
     parentSessionId?: string;
@@ -635,6 +638,7 @@ interface TranscriptIndex {
   leafUuid: string;
   firstRecordUuid: string;
   physicalRecords: PhysicalRecordHint[];
+  deletedTelemetryPromptIds?: ReadonlySet<string>;
   sourceReadComplete: boolean;
   runtimeUuids: string[];
   replayUuids: string[];
@@ -2214,6 +2218,12 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
   for (const record of index.physicalRecords) {
     total += estimatePhysicalRecordHintBytes(record);
   }
+  if (index.deletedTelemetryPromptIds) {
+    total += INDEX_CONTAINER_BASE_BYTES;
+    for (const id of index.deletedTelemetryPromptIds) {
+      total += INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
+    }
+  }
 
   for (const uuid of index.runtimeUuids) {
     total += estimateStringBytes(uuid);
@@ -3228,6 +3238,9 @@ async function buildIndex(params: {
     const physicalRecords: PhysicalRecordHint[] = usedBase
       ? usedBase.index.physicalRecords.slice()
       : [];
+    let deletedTelemetryPromptIds = usedBase?.index.deletedTelemetryPromptIds
+      ? new Set(usedBase.index.deletedTelemetryPromptIds)
+      : undefined;
     let sourceReadComplete = usedBase
       ? usedBase.index.sourceReadComplete
       : true;
@@ -3321,6 +3334,22 @@ async function buildIndex(params: {
             estimatedIndexBytes +=
               INDEX_CONTAINER_SLOT_BYTES +
               estimatePhysicalRecordHintBytes(physicalHint);
+            const deletedIds =
+              record.sessionId === sessionId
+                ? readDeletedTelemetryPromptIds(record)
+                : undefined;
+            if (deletedIds?.length) {
+              if (!deletedTelemetryPromptIds) {
+                deletedTelemetryPromptIds = new Set();
+                estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
+              }
+              for (const id of deletedIds) {
+                if (deletedTelemetryPromptIds.has(id)) continue;
+                deletedTelemetryPromptIds.add(id);
+                estimatedIndexBytes +=
+                  INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
+              }
+            }
             const segment = {
               offset,
               length,
@@ -3577,6 +3606,7 @@ async function buildIndex(params: {
       leafUuid,
       firstRecordUuid,
       physicalRecords,
+      deletedTelemetryPromptIds,
       sourceReadComplete,
       runtimeUuids,
       replayUuids,
@@ -6449,6 +6479,9 @@ export class SessionTranscriptReader {
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,
         turnDaemonPromptIds: turnStateValue.turnDaemonPromptIds,
+        ...(index.deletedTelemetryPromptIds
+          ? { deletedTelemetryPromptIds: [...index.deletedTelemetryPromptIds] }
+          : {}),
         ...(customTitle !== undefined ? { customTitle } : {}),
         ...(titleSource !== undefined ? { titleSource } : {}),
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
@@ -6481,7 +6514,13 @@ export class SessionTranscriptReader {
               goalRecovery.selectedGoalRecovery.sourceUuid,
           }
         : {}),
-      initialTurn: turnStateValue.initialTurn,
+      initialTurn: Math.max(
+        turnStateValue.initialTurn,
+        getLatestSessionPromptTurn(
+          index.deletedTelemetryPromptIds ?? [],
+          sessionId,
+        ) ?? 0,
+      ),
       backgroundNotificationTaskIds:
         turnStateValue.backgroundNotificationTaskIds,
     };

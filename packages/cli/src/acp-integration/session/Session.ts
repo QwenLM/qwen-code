@@ -18,7 +18,7 @@ import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
-  getToolDurationAttribution,
+  CodeModeToolTiming,
   getToolApiDurationOverlap,
   PermissionNotificationTiming,
   runWithToolApiTiming,
@@ -17437,7 +17437,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
-      recordChildTiming: (range: ToolTimeRange) => void;
+      parentTiming: CodeModeToolTiming;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17569,11 +17569,15 @@ export class Session implements SessionContext {
     const apiRanges: ToolTimeRange[] = [];
     let permissionNotificationTiming: PermissionNotificationTiming | undefined;
     let codeModeTiming:
-      | { execution: ToolTimeRange; children: ToolTimeRange[] }
+      | { execution: ToolTimeRange; children: CodeModeToolTiming }
       | undefined;
     const durationFields = (durationMs: number, name: string) => {
       const call: ToolTimeRange = [startTime, startTime + durationMs];
-      if (durationMs > 0) codeModeContext?.recordChildTiming(call);
+      codeModeContext?.parentTiming.recordChild(
+        durationMs > 0 ? call : undefined,
+        apiRanges,
+        permissionNotificationTiming,
+      );
       const attributed = builtInvocation?.getAttributedDurationMs?.();
       const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
       permissionNotificationTiming?.finishTool(
@@ -17589,10 +17593,12 @@ export class Session implements SessionContext {
           ? {}
           : { duration_overlap_ms: apiOverlap }),
         ...(codeModeTiming
-          ? getToolDurationAttribution(
+          ? codeModeTiming.children.finish(
+              name,
               call,
               codeModeTiming.execution,
-              codeModeTiming.children,
+              apiRanges,
+              permissionNotificationTiming,
             )
           : attributed === undefined
             ? {}
@@ -19911,7 +19917,7 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
-                const childTimings: ToolTimeRange[] = [];
+                const childTimings = new CodeModeToolTiming();
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19963,8 +19969,7 @@ export class Session implements SessionContext {
                         {
                           parentCallId: callId,
                           source: 'code_mode',
-                          recordChildTiming: (range) =>
-                            childTimings.push(range),
+                          parentTiming: childTimings,
                         },
                       ),
                     );

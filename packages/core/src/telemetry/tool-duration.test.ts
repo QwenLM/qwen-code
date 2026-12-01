@@ -7,6 +7,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import { describe, expect, it } from 'vitest';
 import {
+  CodeModeToolTiming,
   FinalizedToolApiTiming,
   PROMPT_HOOK_ID,
   PermissionNotificationTiming,
@@ -93,5 +94,48 @@ describe('tool API timing', () => {
       attributedDeltaMs: -15,
     });
     expect(second.recordRange([55, 99], owner)).toBeUndefined();
+  });
+
+  it('includes a child notification recorded before exec finishes', () => {
+    const parent = new CodeModeToolTiming();
+    const notification = new PermissionNotificationTiming();
+    const ranges: ToolTimeRange[] = [];
+    parent.recordChild([20, 55], ranges, notification);
+    ranges.push([45, 95]);
+    notification.close();
+
+    expect(parent.finish(ToolNames.EXEC, [0, 180], [10, 150], [])).toEqual({
+      duration_attributed_ms: 65,
+      duration_overlap_ms: 75,
+    });
+  });
+
+  it('corrects a finished exec using its clipped, previously unallocated intervals', () => {
+    const parent = new CodeModeToolTiming();
+    const notification = new PermissionNotificationTiming();
+    const child: ToolTimeRange = [20, 55];
+    notification.finishTool(ToolNames.SHELL, child, [], undefined);
+    parent.recordChild(child, [], notification);
+
+    expect(
+      parent.finish(ToolNames.EXEC, [0, 180], [10, 150], [], undefined, [
+        [125, 135],
+      ]),
+    ).toEqual({ duration_attributed_ms: 95, duration_overlap_ms: 35 });
+
+    expect(notification.recordRange([45, 130], owner)).toMatchObject({
+      functionName: ToolNames.SHELL,
+      overlapMs: 10,
+      attributedDeltaMs: 25,
+      additional: [
+        { functionName: ToolNames.EXEC, overlapMs: 75, attributedDeltaMs: -70 },
+      ],
+    });
+    expect(notification.recordRange([100, 190], owner)).toMatchObject({
+      functionName: ToolNames.EXEC,
+      overlapMs: 20,
+      attributedDeltaMs: -15,
+    });
+    expect(notification.recordRange([151, 200], owner)).toBeUndefined();
   });
 });

@@ -168,6 +168,10 @@ describe('recorded message deletion', () => {
       await fs.readFile(transcriptPath, 'utf8'),
     );
     expect(records).toHaveLength(2);
+    expect(records[0]?.deletedTelemetryPromptIds).toEqual([
+      'api-first',
+      'daemon-first',
+    ]);
     expect(records[1]?.parentUuid).toBe(records[0]?.uuid);
     expect(prepareTranscriptRecords(records).gaps).toEqual([]);
     await recorder.close();

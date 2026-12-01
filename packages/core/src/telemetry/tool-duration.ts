@@ -97,30 +97,47 @@ export class FinalizedToolApiTiming {
     private readonly call: ToolTimeRange,
     countedRanges: readonly ToolTimeRange[],
     private overlap: number | undefined,
+    private readonly wrapper?: {
+      execution: ToolTimeRange;
+      unallocated: readonly ToolTimeRange[];
+      attributedMs: number;
+    },
   ) {
     this.ranges = [...countedRanges];
   }
 
   recordRange(range: ToolTimeRange): ToolApiOverlapDelta | undefined {
-    const { name, call, ranges, overlap } = this;
+    const { name, call, ranges, overlap, wrapper } = this;
     ranges.push(range);
-    const covered = getToolApiDurationOverlap(name, call, ranges);
+    const attribution = wrapper
+      ? getToolDurationAttribution(
+          call,
+          wrapper.execution,
+          ranges,
+          wrapper.unallocated,
+        )
+      : undefined;
+    const covered = attribution
+      ? attribution.duration_overlap_ms
+      : getToolApiDurationOverlap(name, call, ranges);
     if (covered === undefined || covered <= (overlap ?? 0)) return undefined;
     this.overlap = covered;
     const overlapMs = covered - (overlap ?? 0);
-    return {
-      functionName: name,
-      overlapMs,
-      attributedDeltaMs:
-        overlap === undefined ? call[1] - call[0] - covered : -overlapMs,
-    };
+    let attributedDeltaMs =
+      overlap === undefined ? call[1] - call[0] - covered : -overlapMs;
+    if (wrapper && attribution?.duration_attributed_ms !== undefined) {
+      attributedDeltaMs =
+        attribution.duration_attributed_ms - wrapper.attributedMs;
+      wrapper.attributedMs = attribution.duration_attributed_ms;
+    }
+    return { functionName: name, overlapMs, attributedDeltaMs };
   }
 }
 
 export class PermissionNotificationTiming {
   private tools?: Array<{
     timing: FinalizedToolApiTiming;
-    queuedUntil?: number;
+    endLimit?: number;
   }> = [];
 
   get pending(): boolean {
@@ -148,9 +165,9 @@ export class PermissionNotificationTiming {
     }
   }
 
-  trackTool(timing: FinalizedToolApiTiming, queuedUntil?: number): void {
-    if (queuedUntil === undefined) this.tools?.unshift({ timing });
-    else this.tools?.push({ timing, queuedUntil });
+  trackTool(timing: FinalizedToolApiTiming, endLimit?: number): void {
+    if (endLimit === undefined) this.tools?.unshift({ timing });
+    else this.tools?.push({ timing, endLimit });
   }
 
   recordRange(
@@ -159,8 +176,8 @@ export class PermissionNotificationTiming {
   ): ToolApiOverlapAdjustment | undefined {
     const [start, end] = range;
     const deltas: ToolApiOverlapDelta[] = [];
-    for (const { timing, queuedUntil } of this.tools ?? []) {
-      const clippedEnd = Math.min(end, queuedUntil ?? end);
+    for (const { timing, endLimit } of this.tools ?? []) {
+      const clippedEnd = Math.min(end, endLimit ?? end);
       if (clippedEnd <= start) continue;
       const delta = timing.recordRange([start, clippedEnd]);
       if (delta) deltas.push(delta);
@@ -175,6 +192,68 @@ export class PermissionNotificationTiming {
       callId: owner.call_id,
       ...(additional.length ? { additional } : {}),
     };
+  }
+}
+
+export class CodeModeToolTiming {
+  private readonly children: ToolTimeRange[] = [];
+  private readonly childApiRanges: Array<readonly ToolTimeRange[]> = [];
+  private readonly notifications = new Set<PermissionNotificationTiming>();
+
+  recordChild(
+    call: ToolTimeRange | undefined,
+    apiRanges: readonly ToolTimeRange[],
+    notification?: PermissionNotificationTiming,
+  ): void {
+    if (call) this.children.push(call);
+    if (notification?.pending) this.notifications.add(notification);
+    // A detached notification may append another API range before exec ends.
+    if (apiRanges.length || notification?.pending)
+      this.childApiRanges.push(apiRanges);
+  }
+
+  finish(
+    name: string,
+    call: ToolTimeRange,
+    execution: ToolTimeRange,
+    apiRanges: readonly ToolTimeRange[],
+    notification?: PermissionNotificationTiming,
+    unallocated: readonly ToolTimeRange[] = [],
+  ): ReturnType<typeof getToolDurationAttribution> {
+    const accounted = [
+      ...this.children,
+      ...this.childApiRanges.flat(),
+      ...apiRanges,
+    ];
+    const attribution = getToolDurationAttribution(
+      call,
+      execution,
+      accounted,
+      unallocated,
+    );
+    const {
+      duration_attributed_ms: attributedMs,
+      duration_overlap_ms: overlap,
+    } = attribution;
+    if (attributedMs === undefined || overlap === undefined) return attribution;
+
+    if (notification?.pending) this.notifications.add(notification);
+    const pending = [...this.notifications].filter((item) => item.pending);
+    if (pending.length) {
+      const finalized = new FinalizedToolApiTiming(
+        name,
+        call,
+        accounted,
+        overlap,
+        {
+          execution,
+          unallocated,
+          attributedMs,
+        },
+      );
+      for (const item of pending) item.trackTool(finalized, execution[1]);
+    }
+    return attribution;
   }
 }
 

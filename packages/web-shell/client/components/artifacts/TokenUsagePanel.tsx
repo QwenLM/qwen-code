@@ -1013,7 +1013,7 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
             name={localizeToolDisplayName(name, t)}
             title={name}
             caption={
-              <>
+              <span className={styles.toolsCaption}>
                 {t('tokenUsage.toolAverage', {
                   duration: formatDuration(tool.durationMs / tool.count),
                 })}
@@ -1025,7 +1025,7 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
                     })}
                   </span>
                 )}
-              </>
+              </span>
             }
             value={t('tokenUsage.calls', { count: formatCount(tool.count) })}
             share={percentOf(tool.count, totalCalls)}

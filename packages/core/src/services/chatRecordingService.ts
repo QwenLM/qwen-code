@@ -130,6 +130,7 @@ import { getRecordRewindId } from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
+  getLatestSessionPromptTurn,
 } from './session-turn-state.js';
 import {
   deleteTranscriptMessageGroups,
@@ -464,6 +465,8 @@ export class ManagedSessionRecordRefusedError extends Error {
 export interface ChatRecord {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
+  /** Prompt identities removed by an atomic message-group deletion. */
+  deletedTelemetryPromptIds?: string[];
   /** Unique identifier for this logical message */
   uuid: string;
   /** UUID of the parent message; null for root (first message in session) */
@@ -1277,6 +1280,7 @@ export interface ChatRecordingRestoreState {
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
   turnDaemonPromptIds?: Array<string | undefined>;
+  deletedTelemetryPromptIds?: string[];
   customTitle?: string;
   titleSource?: TitleSource;
   parentSessionId?: string;
@@ -1378,7 +1382,7 @@ export class ChatRecordingService {
   private handoffRequested = false;
   /** Prevents asynchronous metadata writers from becoming checkpoint siblings. */
   private topologyFence: TranscriptTopologyFence | undefined;
-  private readonly deletedTelemetryPromptIds = new Set<string>();
+  private deletedTelemetryPromptIds = new Set<string>();
   private readonly deletedTelemetryCallIds = new Set<string>();
   private readonly invalidatedHookExecutions = new Set<string>();
   private readonly pendingHookTurnParents = new Map<string, string | null>();
@@ -1522,6 +1526,7 @@ export class ChatRecordingService {
             ? {
                 conversation: resumed.conversation ?? { messages: [] },
                 lastCompletedUuid: resumed.lastCompletedUuid,
+                deletedTelemetryPromptIds: resumed.deletedTelemetryPromptIds,
               }
             : undefined,
           resumed ? this.readPersistedTitleInfo() : undefined,
@@ -2533,11 +2538,15 @@ export class ChatRecordingService {
     sessionData?: {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
+      deletedTelemetryPromptIds?: string[];
     },
     persistedTitleInfo?: { title?: string; source?: TitleSource },
   ): void {
     this.lastRecordUuid = sessionData?.lastCompletedUuid ?? null;
     this.lastPersistedRecordUuid = this.lastRecordUuid;
+    this.deletedTelemetryPromptIds = new Set(
+      sessionData?.deletedTelemetryPromptIds,
+    );
     this.resetExternalRecordIndex();
     this.currentCustomTitle = undefined;
     this.currentTitleSource = undefined;
@@ -2651,6 +2660,7 @@ export class ChatRecordingService {
     this.clearPrefixUuidBloom();
     this.lastRecordUuid = state.lastCompletedUuid;
     this.lastPersistedRecordUuid = state.lastCompletedUuid;
+    this.deletedTelemetryPromptIds = new Set(state.deletedTelemetryPromptIds);
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.turnParentUuids = [...state.turnParentUuids];
@@ -2690,6 +2700,7 @@ export class ChatRecordingService {
     sessionData?: {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
+      deletedTelemetryPromptIds?: string[];
     },
     persistedTitleInfo?: { title?: string; source?: TitleSource },
     restoreState?: ChatRecordingRestoreState,
@@ -5046,11 +5057,21 @@ export class ChatRecordingService {
       // post-rewind identical snapshot would be skipped and the rewound
       // session would lose all attribution state on restore.
       this.lastAttributionSnapshotJson = undefined;
+      // A rewind can leave a deletion anchor off the active branch. A later
+      // resume must still allocate new prompt IDs above the deleted turns.
+      const sessionId = this.getSessionId();
+      const deletedTurn = getLatestSessionPromptTurn(
+        this.deletedTelemetryPromptIds,
+        sessionId,
+      );
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'rewind',
         systemPayload: payload,
+        ...(deletedTurn !== undefined
+          ? { promptId: `${sessionId}########${deletedTurn}` }
+          : {}),
       };
 
       this.appendRecord(record);

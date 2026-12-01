@@ -46,6 +46,21 @@ export interface DeleteMessageGroupsResult {
   removedApiPromptIds: string[];
 }
 
+export function readDeletedTelemetryPromptIds(record: {
+  type: string;
+  deletedTelemetryPromptIds?: unknown;
+}): string[] | undefined {
+  if (
+    record.type !== 'system' ||
+    !Array.isArray(record.deletedTelemetryPromptIds)
+  ) {
+    return undefined;
+  }
+  return record.deletedTelemetryPromptIds.filter(
+    (id: unknown): id is string => typeof id === 'string' && id.length > 0,
+  );
+}
+
 export class MessageGroupDeletionError extends Error {
   constructor(
     readonly code:
@@ -654,10 +669,23 @@ export function deleteTranscriptMessageGroups(
       }
       return { ...rewritten, parentUuid: survivingParent(record.parentUuid) };
     });
+  const deletedPromptIds = [
+    ...new Set(
+      records
+        .filter((record) => removed.has(record.uuid))
+        .map((record) => record.daemonPromptId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ];
+  const deletedTelemetryPromptIds = [
+    ...new Set([...removedPromptIds, ...deletedPromptIds]),
+  ];
   // Keep the active branch authoritative even when its last/all turns vanish.
+  // Commit the telemetry tombstones in the same rewrite as the deleted turns.
   rewritten.push({
     ...anchor,
     parentUuid: survivingParent(active.at(-1)?.uuid ?? null),
+    ...(deletedTelemetryPromptIds.length ? { deletedTelemetryPromptIds } : {}),
   });
   const activeUuids = active.map((record) => record.uuid);
   const activeSaves = selectActiveGeneratedUiStateRecordUuids(
@@ -703,16 +731,7 @@ export function deleteTranscriptMessageGroups(
     records: rewritten,
     result: {
       deletedGroupIds: selected.map((group) => group.id),
-      deletedPromptIds: [
-        ...new Set(
-          records
-            .filter((record) => removed.has(record.uuid))
-            .map((record) => record.daemonPromptId)
-            .filter(
-              (id): id is string => typeof id === 'string' && id.length > 0,
-            ),
-        ),
-      ],
+      deletedPromptIds,
       removedApiPromptIds: [...removedPromptIds],
     },
   };
