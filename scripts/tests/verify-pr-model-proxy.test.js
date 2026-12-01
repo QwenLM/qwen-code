@@ -7323,7 +7323,6 @@ describe('local container recipe pins', () => {
             }
             if (name === 'gh') {
               valid =
-                values.join(' ') === 'api --input -' ||
                 values.join(' ') === 'api user --jq .login' ||
                 (values.length === 4 &&
                   values[0] === 'api' &&
@@ -7691,6 +7690,10 @@ describe('local container recipe pins', () => {
             (_, index) => `<evidence-${index}.png>`,
           ).join(' '),
         ),
+      ],
+      [
+        'standalone endpoint-less gh api --input - block is rejected',
+        `${skill}\n\n\`\`\`bash\ngh api --input -\n\`\`\`\n`,
       ],
     ]) {
       expect(mutated, label).not.toBe(skill);

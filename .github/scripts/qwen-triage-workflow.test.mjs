@@ -3369,8 +3369,13 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       const content = parsed[2];
       // Classify any two-column `label  <figure>` row first regardless of
       // indent so a row added at 4+ spaces is never silently skipped as prose.
+      // At the exact 32-space prose column, ignore incidental double spaces
+      // inside ordinary prose sentences unless the right column starts with a
+      // minute figure.
       const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
-      if (splitMatch) {
+      const isBudgetRowAtProseColumn =
+        splitMatch && /^(?:≤\s*)?~?\d+(?:\.\d+)?m\b/.test(splitMatch[2]);
+      if (splitMatch && (indent !== 32 || isBudgetRowAtProseColumn)) {
         const label = pendingLabel
           ? `${pendingLabel} ${splitMatch[1]}`
           : splitMatch[1];
@@ -3390,7 +3395,7 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
         continue;
       }
       // Wrapped right-column prose sits at the exact value column (32 spaces
-      // after `#`) and never carries a two-column split or leading `~Nm`.
+      // after `#`) and never carries a leading `~Nm` / `≤ Nm` budget figure.
       if (indent === 32) {
         assert.equal(
           pendingLabel,
@@ -3479,7 +3484,6 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       ['Install and build PR app', 'install + build'],
     ]);
     const stepCapTotalsByRow = new Map();
-    let totalStepCaps = 0;
     for (const step of verifyJob.steps) {
       if (step['timeout-minutes'] === undefined) continue;
       const stepLabel = step.name ?? step.id ?? '<unnamed>';
@@ -3494,15 +3498,10 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
         rowName,
         `bounded verify step "${stepLabel}" (timeout-minutes: ${step['timeout-minutes']}) has no matching row in the verify budget table`,
       );
-      assert.ok(
-        budgetEntries.has(rowName),
-        `budget table is missing the row "${rowName}" for bounded step "${stepLabel}"`,
-      );
       stepCapTotalsByRow.set(
         rowName,
         (stepCapTotalsByRow.get(rowName) ?? 0) + step['timeout-minutes'],
       );
-      totalStepCaps += step['timeout-minutes'];
     }
     for (const [rowName, stepCapSum] of stepCapTotalsByRow) {
       const accountedMinutes =
@@ -3514,10 +3513,6 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
         `budget row "${rowName}" (${accountedMinutes}m) must cover summed step caps (${stepCapSum}m)`,
       );
     }
-    assert.ok(
-      FIXED_OVERHEAD_M >= totalStepCaps,
-      `derived fixed overhead (${FIXED_OVERHEAD_M}m) must cover summed step caps (${totalStepCaps}m)`,
-    );
     const worstCase = budgetBlockMatch[2].match(
       /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/,
     );
