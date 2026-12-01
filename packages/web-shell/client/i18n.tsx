@@ -2900,6 +2900,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
+  'sidebar.moveToWorkspace': 'Move to workspace…',
+  'sidebar.moveToWorkspaceHint':
+    "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  'sidebar.moveToWorkspaceFailed': 'Could not move the session',
+  'sidebar.moveRunningDisabled':
+    'Wait for the session to finish before moving it',
   'sidebar.groupFilter': 'Session group',
   'sidebar.groupAll': 'All',
   'sidebar.groupPinned': 'Pinned',

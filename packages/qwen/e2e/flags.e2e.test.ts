@@ -65,46 +65,35 @@ describe('approval mode', () => {
     expect(shellRan(r)).toBe(false);
   });
 
-  for (const mode of ['default', 'plan', 'auto-edit', 'auto', 'yolo']) {
-    pending(
-      `[H-ARG-approval-mode] --approval-mode ${mode} is accepted`,
-      [/unknown option '--approval-mode'/],
-      async () => {
-        const r = await runQwen({
-          args: ['--approval-mode', mode, '-p', 'say hi'],
-          model: [reply('hi')],
-        });
-        expect(r.exitCode, 'exit code').toBe(0);
-        expect(r.stdout).toBe('hi\n');
-      },
-    );
-  }
-
-  pending(
-    '[H-ARG-approval-mode] --approval-mode yolo runs the shell',
-    [/unknown option '--approval-mode'/],
-    async () => {
+  it.each(['default', 'plan', 'auto-edit', 'auto', 'yolo'])(
+    '[H-ARG-approval-mode] --approval-mode %s is accepted',
+    async (mode) => {
       const r = await runQwen({
-        args: ['--approval-mode', 'yolo', '-p', 'go'],
-        model: SHELL_SCRIPT,
+        args: ['--approval-mode', mode, '-p', 'say hi'],
+        model: [reply('hi')],
       });
       expect(r.exitCode, 'exit code').toBe(0);
-      expect(shellRan(r), 'shell ran').toBe(true);
+      expect(r.stdout).toBe('hi\n');
     },
   );
 
-  pending(
-    '[H-ARG-approval-mode] --approval-mode plan does not run the shell',
-    [/unknown option '--approval-mode'/],
-    async () => {
-      const r = await runQwen({
-        args: ['--approval-mode', 'plan', '-p', 'go'],
-        model: SHELL_SCRIPT,
-      });
-      expect(r.exitCode, 'exit code').toBe(0);
-      expect(shellRan(r), 'shell ran').toBe(false);
-    },
-  );
+  it('[H-ARG-approval-mode] --approval-mode yolo runs the shell', async () => {
+    const r = await runQwen({
+      args: ['--approval-mode', 'yolo', '-p', 'go'],
+      model: SHELL_SCRIPT,
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    expect(shellRan(r), 'shell ran').toBe(true);
+  });
+
+  it('[H-ARG-approval-mode] --approval-mode plan does not run the shell', async () => {
+    const r = await runQwen({
+      args: ['--approval-mode', 'plan', '-p', 'go'],
+      model: SHELL_SCRIPT,
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    expect(shellRan(r), 'shell ran').toBe(false);
+  });
 
   it('[H-ARG-yolo] --yolo runs the shell', async () => {
     const r = await runQwen({
@@ -115,43 +104,29 @@ describe('approval mode', () => {
     expect(shellRan(r)).toBe(true);
   });
 
-  pending(
-    '[H-ARG-yolo] -y runs the shell and stays out of the prompt',
-    [/shell ran: expected false to be true/],
-    async () => {
-      const r = await runQwen({
-        args: ['-y', '-p', 'go'],
-        model: SHELL_SCRIPT,
-      });
-      expect(r.exitCode, 'exit code').toBe(0);
-      expect(shellRan(r), 'shell ran').toBe(true);
-      expect(userText(r.model.requests[0]!)).not.toContain('-y');
-    },
-  );
+  it('[H-ARG-yolo] -y runs the shell and stays out of the prompt', async () => {
+    const r = await runQwen({
+      args: ['-y', '-p', 'go'],
+      model: SHELL_SCRIPT,
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    expect(shellRan(r), 'shell ran').toBe(true);
+    expect(userText(r.model.requests[0]!)).not.toContain('-y');
+  });
 });
 
 describe('channel', () => {
-  for (const channel of [
-    'CI',
-    'VSCode',
-    'ACP',
-    'desktop',
-    'daemon',
-    'managed',
-  ]) {
-    pending(
-      `[H-ARG-channel] --channel=${channel} is accepted and ignored`,
-      [/unknown option '--channel'/],
-      async () => {
-        const r = await runQwen({
-          args: [`--channel=${channel}`, '-p', 'say hi'],
-          model: [reply('hi')],
-        });
-        expect(r.exitCode, 'exit code').toBe(0);
-        expect(r.stdout).toBe('hi\n');
-      },
-    );
-  }
+  it.each(['CI', 'VSCode', 'ACP', 'desktop', 'daemon', 'managed'])(
+    '[H-ARG-channel] --channel=%s is accepted and ignored',
+    async (channel) => {
+      const r = await runQwen({
+        args: [`--channel=${channel}`, '-p', 'say hi'],
+        model: [reply('hi')],
+      });
+      expect(r.exitCode, 'exit code').toBe(0);
+      expect(r.stdout).toBe('hi\n');
+    },
+  );
 });
 
 // The kernel puts a fixed mandate before a replacement system prompt
@@ -184,23 +159,19 @@ describe('system prompt', () => {
 });
 
 describe('workspace', () => {
-  pending(
-    '[H-ARG-include-directories] --include-directories adds a directory',
-    [/unknown option '--include-directories'/],
-    async () => {
-      const sandbox = await newSandbox();
-      const extra = path.join(sandbox.root, 'extra-dir');
-      await fs.mkdir(extra);
-      const r = await runQwen({
-        sandbox,
-        args: ['--include-directories', extra, '-p', 'say hi'],
-        model: [reply('hi')],
-      });
-      expect(r.exitCode, 'exit code').toBe(0);
-      const request = r.model.requests[0]!;
-      expect(`${systemText(request)}\n${userText(request)}`).toContain(extra);
-    },
-  );
+  it('[H-ARG-include-directories] --include-directories adds a directory', async () => {
+    const sandbox = await newSandbox();
+    const extra = path.join(sandbox.root, 'extra-dir');
+    await fs.mkdir(extra);
+    const r = await runQwen({
+      sandbox,
+      args: ['--include-directories', extra, '-p', 'say hi'],
+      model: [reply('hi')],
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    const request = r.model.requests[0]!;
+    expect(`${systemText(request)}\n${userText(request)}`).toContain(extra);
+  });
 });
 
 describe('version', () => {
