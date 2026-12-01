@@ -26,16 +26,22 @@
 }
 
 .cancelHint {
+  position: relative;
   appearance: none;
   background: none;
   border: none;
-  /* Enlarge the touch hit box past the text glyph (~24px+ target) without
-     shifting the surrounding status-line layout. */
-  padding: 4px 6px;
-  margin: -4px -6px;
+  padding: 0;
   font: inherit;
   color: inherit;
   cursor: pointer;
+}
+
+/* Enlarge the touch hit box past the text glyph without stealing the
+   separator's layout box or overlapping it with negative margins. */
+.cancelHint::after {
+  content: '';
+  position: absolute;
+  inset: -4px -6px;
 }
 
 .cancelHint:hover:not(:disabled) {

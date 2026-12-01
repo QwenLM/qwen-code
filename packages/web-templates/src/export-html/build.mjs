@@ -90,10 +90,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
 // 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
 // unchanged at 1,911,270 bytes). The Web Shell streaming-status slice (#18703)
-// adds stream.duration and stream.tokensEstimate across the EN/ZH-CN/ZH-TW/RU
-// catalogs; same-toolchain A/B builds measure 2,166,492 bytes without and
-// 2,167,154 bytes with those entries (+662 bytes; component CSS 1,915,646
-// bytes), so the merged tree re-tracks the measurement to 2,167,154. Retain the
+// adds stream.duration and stream.tokensEstimate across EN/ZH-CN/ZH-TW/RU.
+// Same-toolchain builds on base 69ecc3ab314 measure 2,166,492 bytes and on the
+// merged d972609dfbc measure 2,167,154 bytes: +662 from that diff (component
+// CSS is byte-identical at 1,915,646 on both trees). The older measurement
+// used to anchor this budget is 2,008 below the current one when other,
+// already-merged catalog changes are included; do not attribute the full
+// 2,008 to this slice. Re-track the measurement to 2,167,154 and retain the
 // house warning and hard-ceiling margins of 713 and 1,713 bytes
 // (2,167,867 / 2,168,867).
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_154;

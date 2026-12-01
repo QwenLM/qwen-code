@@ -49,6 +49,10 @@ export function StreamingStatus({
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
+  // A finger emits touchstart before the compatibility mousedown, which tells
+  // us not to dismiss the software keyboard mid-tap: the viewport resize
+  // would move this button before its click arrives (#12462).
+  const pressWasTouchRef = useRef(false);
   const isActive = streamingState !== 'idle' || hasActivePrompt === true;
   // Tracks whether the previous effect run was active, so a silent gap (active
   // via hasActivePrompt while the host's startedAt goes undefined) keeps the
@@ -136,6 +140,15 @@ export function StreamingStatus({
             type="button"
             className={styles.cancelHint}
             data-web-shell-streaming-cancel
+            onTouchStart={() => {
+              pressWasTouchRef.current = true;
+            }}
+            onPointerDown={(event) => {
+              pressWasTouchRef.current = event.pointerType !== 'mouse';
+            }}
+            onMouseDown={(event) => {
+              if (pressWasTouchRef.current) event.preventDefault();
+            }}
             onClick={onCancel}
             disabled={!onCancel}
           >

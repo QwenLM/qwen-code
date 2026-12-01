@@ -456,6 +456,7 @@ test('cancels the pending BTW stream with Escape without cancelling the main tas
   await cancelled;
   await expect(page.locator('[data-web-shell-btw-content]')).toHaveCount(0);
   await expect(mainCancel).toBeVisible();
+  await expect(mainCancel).toHaveAccessibleName('esc to cancel');
   expect(daemon.promptRequests()).toHaveLength(1);
   expect(
     daemon.requests.filter(
