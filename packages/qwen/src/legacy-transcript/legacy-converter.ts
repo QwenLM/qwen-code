@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isSafeAbsolutePath } from './legacy-paths.js';
@@ -28,6 +29,15 @@ const ATTACHMENT_SYSTEM_SUBTYPES = new Set([
   'permission_context_snapshot',
   'omni_recall',
 ]);
+
+function firstString(...values: unknown[]): string {
+  for (const v of values) {
+    if (typeof v === 'string') {
+      return v;
+    }
+  }
+  return '';
+}
 
 function normalizeIsoTimestamp(
   candidate: string | undefined,
@@ -592,12 +602,10 @@ export function convertLegacySession(
         const phase = rec.systemPayload?.['phase'];
         const hiddenInvocation =
           rec.systemPayload?.['hiddenInvocation'] === true;
-        const rawCommand =
-          typeof rec.systemPayload?.['rawCommand'] === 'string'
-            ? rec.systemPayload['rawCommand']
-            : typeof rec.systemPayload?.['command'] === 'string'
-              ? rec.systemPayload['command']
-              : '';
+        const rawCommand = firstString(
+          rec.systemPayload?.['rawCommand'],
+          rec.systemPayload?.['command'],
+        );
 
         if (phase === 'invocation') {
           if (!hiddenInvocation && rawCommand) {
@@ -679,12 +687,10 @@ export function convertLegacySession(
       }
 
       if (rec.subtype === 'session_approval_mode') {
-        const mode =
-          typeof rec.systemPayload?.['approvalMode'] === 'string'
-            ? rec.systemPayload['approvalMode']
-            : typeof rec.systemPayload?.['mode'] === 'string'
-              ? rec.systemPayload['mode']
-              : '';
+        const mode = firstString(
+          rec.systemPayload?.['approvalMode'],
+          rec.systemPayload?.['mode'],
+        );
         if (mode) {
           const base = buildEntryBase(
             rec,
@@ -863,7 +869,7 @@ function writeEntriesAtomically(
   const baseName = path.basename(dstPath, '.jsonl');
   const tmpPath = path.join(
     dstDir,
-    `.${baseName}.migrating.${process.pid}.tmp`,
+    `.${baseName}.migrating.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
   );
 
   try {

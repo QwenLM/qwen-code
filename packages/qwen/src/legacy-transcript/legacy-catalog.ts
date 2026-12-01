@@ -428,6 +428,14 @@ export function listMergedSessions(
       try {
         const stat = fs.statSync(filePath);
         if (stat.size === 0) continue;
+        const probe = probeFirstRecordCwd(filePath);
+        if (probe.kind === 'unreadable') continue;
+        if (
+          probe.kind === 'cwd' &&
+          !belongsToCurrentProject(probe.cwd, cwd, platform)
+        ) {
+          continue;
+        }
         const meta = readHarnessMetadata(filePath, stat.size);
         byId.set(sessionId, {
           sessionId,

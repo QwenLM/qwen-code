@@ -412,4 +412,57 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       fs.existsSync(path.join(dirs.harnessProjectDir, `${ownLegacyId}.jsonl`)),
     ).toBe(true);
   });
+
+  it('does not double-apply relative --cwd when materializeLegacySessionByTarget receives post-chdir cwd', () => {
+    const targetDir = path.join(tmpDir, 'subproj');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTargetDir = fs.realpathSync(targetDir).normalize('NFC');
+    const dirs = resolveProjectTranscriptDirs(configHome, realTargetDir);
+    const id = '78787878-7878-7878-7878-787878787878';
+    writeSampleLegacySession(
+      path.join(dirs.legacyChatsDir, `${id}.jsonl`),
+      id,
+      realTargetDir,
+      'post-chdir target',
+      new Date('2026-11-29T10:00:00Z'),
+    );
+
+    const res = materializeLegacySessionByTarget(id, {
+      argv: ['--cwd', './subproj'],
+      cwd: realTargetDir,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(res).toEqual({ sessionId: id, migrated: true });
+    expect(
+      fs.existsSync(path.join(dirs.harnessProjectDir, `${id}.jsonl`)),
+    ).toBe(true);
+  });
+
+  it('excludes colliding foreign project Harness sessions from listMergedSessions', () => {
+    const ownCwd = path.join(tmpDir, 'proj-a');
+    const foreignCwd = path.join(tmpDir, 'proj_a');
+    fs.mkdirSync(ownCwd, { recursive: true });
+    fs.mkdirSync(foreignCwd, { recursive: true });
+    const dirs = resolveProjectTranscriptDirs(configHome, ownCwd);
+    fs.mkdirSync(dirs.harnessProjectDir, { recursive: true });
+
+    const ownHarnessId = '90909090-9090-9090-9090-909090909090';
+    const foreignHarnessId = '91919191-9191-9191-9191-919191919191';
+    fs.writeFileSync(
+      path.join(dirs.harnessProjectDir, `${ownHarnessId}.jsonl`),
+      `${JSON.stringify({ type: 'user', cwd: ownCwd, message: { role: 'user', content: 'own prompt' } })}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dirs.harnessProjectDir, `${foreignHarnessId}.jsonl`),
+      `${JSON.stringify({ type: 'user', cwd: foreignCwd, message: { role: 'user', content: 'foreign prompt' } })}\n`,
+      'utf8',
+    );
+
+    const items = listMergedSessions({
+      cwd: ownCwd,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(items.map((i) => i.sessionId)).toEqual([ownHarnessId]);
+  });
 });

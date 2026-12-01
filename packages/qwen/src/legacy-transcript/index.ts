@@ -235,7 +235,10 @@ export function materializeLegacySessionByTarget(
 
   const argv = options.argv ?? process.argv.slice(2);
   const env = options.env ?? process.env;
-  const cwd = resolveEffectiveCwd(options.cwd ?? process.cwd(), argv, env);
+  // Callers like in-TUI `/resume <target>` run after Harness has already
+  // executed `chdirOrExit`, so do not re-apply relative `--cwd` flags when an
+  // explicit post-chdir `cwd` is supplied.
+  const cwd = options.cwd ?? resolveEffectiveCwd(process.cwd(), argv, env);
   const platform = options.platform ?? process.platform;
   const noticeBytes =
     options.largeSessionNoticeBytes ?? DEFAULT_LARGE_SESSION_NOTICE_BYTES;
