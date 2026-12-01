@@ -9,6 +9,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterLostError,
@@ -20,6 +21,7 @@ interface ArchiveWriteLock {
 }
 
 const ARCHIVE_LOCK_STALE_MS = 60_000;
+const debugLogger = createDebugLogger('SESSION_ARCHIVE_WRITE_FENCE');
 
 function generationPath(activeTranscript: string): string {
   return `${activeTranscript}.archive-generation`;
@@ -110,11 +112,19 @@ export interface SessionArchiveReadIdentity {
 export function readSessionArchiveReadIdentity(
   activeTranscript: string,
 ): SessionArchiveReadIdentity | undefined {
-  const generation = readSessionArchiveGeneration(activeTranscript);
-  const stats = fs.statSync(activeTranscript, { throwIfNoEntry: false });
-  return stats?.isFile()
-    ? { generation, dev: stats.dev, ino: stats.ino }
-    : undefined;
+  let stats: fs.Stats | undefined;
+  try {
+    stats = fs.statSync(activeTranscript, { throwIfNoEntry: false });
+  } catch (error) {
+    debugLogger.error('Error reading session file:', error);
+    return undefined;
+  }
+  if (!stats?.isFile()) return undefined;
+  return {
+    generation: readSessionArchiveGeneration(activeTranscript),
+    dev: stats.dev,
+    ino: stats.ino,
+  };
 }
 
 export function assertSessionArchiveReadIdentity(
