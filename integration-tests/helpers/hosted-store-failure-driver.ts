@@ -370,7 +370,11 @@ try {
       async () => !(await json(`${route}/status`)).hasActivePrompt,
     );
     if (current.fault.endsWith('-reply')) {
-      assert.equal(current.faults, 3, `${current.fault}: replies not exhausted`);
+      assert.equal(
+        current.faults,
+        3,
+        `${current.fault}: replies not exhausted`,
+      );
     } else {
       assert(
         current.absentProofs > 0 && current.faults > 3,
