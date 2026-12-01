@@ -710,7 +710,7 @@ class HostedWorkspaceToolTurnIT {
                 + " session_state, execution_storage_id, is_rewind_pending FROM ma_runtime_session"
                 + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ?",
                 tenant, session.get("sessionId"), report.path("promptId").asText());
-        boolean released = storeFaults ? fault.equals("turn-reply")
+        boolean released = storeFaults ? fault.endsWith("-reply")
                 : List.of("prepare", "start", "release", "release-before-forward").contains(fault);
         // #13800: a turn that recovery-blocks no longer parks its mount
         // forever — its handback clears membership once nothing is
@@ -885,7 +885,9 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND tenant_id = ? AND session_id = ?", byte[].class,
                 tenant, sessionId, checkpointId, tenant, sessionId);
         String phase = mapper.readTree(checkpoint).path("continuation").path("phase").asText();
-        if (fault.startsWith("result-")) {
+        if (applied) {
+            assertThat(phase).isEqualTo("turn_settled");
+        } else if (fault.startsWith("result-")) {
             assertThat(phase).isEqualTo("await_runtime");
         } else {
             assertThat(phase).isNotEqualTo("await_runtime");
@@ -893,7 +895,7 @@ class HostedWorkspaceToolTurnIT {
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("input.accepted")
                 && event.path("payload").path("turnId").asText().equals(report.path("promptId").asText())).count()).isEqualTo(1);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("turn.settled")))
-                .hasSize(fault.equals("turn-reply") ? 1 : 0);
+                .hasSize(applied ? 1 : 0);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("tool.intent")))
                 .hasSize(List.of("arguments", "intent").contains(fault) ? 0 : 1);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("message.committed")

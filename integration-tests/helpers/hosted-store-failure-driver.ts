@@ -41,6 +41,7 @@ type Transaction = {
 };
 type Event = { kind: string; payload: Record<string, unknown> };
 type Receipt = { journalRevision: number; replayed: boolean };
+const attemptsPerAppend = 3;
 const reports = config.sessions.map((session) => ({
   ...session,
   promptId: '',
@@ -49,7 +50,7 @@ const reports = config.sessions.map((session) => ({
   idempotencyKey: '',
   modelCalls: 0,
   faults: 0,
-  attemptsSinceProof: 0,
+  landedProofs: 0,
   absentProofs: 0,
   retryWriterGeneration: undefined as number | undefined,
   operations: [] as string[],
@@ -157,10 +158,9 @@ const proxy = createServer(async (req, res) => {
     const target = commit && !restoring && selected(fields, report.fault);
     if (target) {
       assert(
-        report.attemptsSinceProof < 3,
-        'Harness retried the commit without a fresh absent-head proof',
+        report.faults < attemptsPerAppend * (1 + report.absentProofs),
+        `${report.fault}: commit exceeds one append per absent-head proof`,
       );
-      report.attemptsSinceProof++;
       report.faults++;
       if (report.target) {
         assert.deepEqual(fields, {
@@ -207,14 +207,35 @@ const proxy = createServer(async (req, res) => {
       store &&
       req.method === 'GET' &&
       url.pathname.endsWith('/restore') &&
-      report.attemptsSinceProof === 3 &&
+      report.target &&
       !report.fault.endsWith('-reply') &&
-      json.journalRevision === report.target?.expectedJournalRevision
+      json.journalRevision === report.target.expectedJournalRevision
     ) {
+      // A logical append exhausts three HTTP attempts. Later callers can
+      // resume the pending append, but each needs its own fresh proof.
+      assert.equal(
+        report.faults,
+        attemptsPerAppend * (1 + report.absentProofs),
+        `${report.fault}: incomplete append before the next absent-head proof`,
+      );
       report.absentProofs++;
-      report.attemptsSinceProof = 0;
       // An expired writer can reacquire its lease before proving the rollback.
       report.retryWriterGeneration = json.writerGeneration;
+    }
+    if (
+      !restoring &&
+      store &&
+      req.method === 'GET' &&
+      url.pathname.endsWith('/transactions') &&
+      report.receipt &&
+      url.searchParams.get('afterRevision') ===
+        String(report.target!.expectedJournalRevision) &&
+      url.searchParams.get('limit') === '1'
+    ) {
+      const [landed] = json.transactions;
+      assert.equal(landed.transactionId, report.target!.transactionId);
+      assert.equal(landed.recordBytesBase64, report.target!.recordBytesBase64);
+      report.landedProofs++;
     }
     if (restoring && store && url.pathname.endsWith('/transactions'))
       report.restoreTransactions.push(...json.transactions);
@@ -366,47 +387,34 @@ try {
     current.promptId = command.promptId;
     const route = `/session/${current.sessionId}`;
     await json(`${route}/prompt`, command, 202);
-    await waitUntil(
-      async () => !(await json(`${route}/status`)).hasActivePrompt,
-    );
-    if (current.fault.endsWith('-reply')) {
+    const settled = current.fault.endsWith('-reply');
+    await waitUntil(async () => {
+      const status = await json(`${route}/status`);
+      if (status.hasActivePrompt) return false;
+      // Recovery and release can continue after the initial prompt stops.
+      if (settled) {
+        return (
+          !status.recoveryBlocked && current.operations.includes('release')
+        );
+      }
+      return status.recoveryBlocked && current.faults >= 2 * attemptsPerAppend;
+    }, 30_000);
+    if (settled) {
       assert.equal(
         current.faults,
-        3,
+        attemptsPerAppend,
         `${current.fault}: replies not exhausted`,
       );
+      assert.equal(current.landedProofs, 1, `${current.fault}: landed proof`);
     } else {
       assert(
-        current.absentProofs > 0 && current.faults > 3,
-        `${current.fault}: the Harness did not resubmit after proving rollback`,
+        current.faults >= 2 * attemptsPerAppend,
+        `${current.fault}: expected a full resubmission after proving rollback`,
       );
     }
-    // A reply-lost commit landed durably before its answer was dropped. The
-    // settle (#14570) applies it once, on its own retry rather than before
-    // the fault loop returns: a result reply becomes the one committed
-    // tool_result while the Turn stays blocked, and a turn reply settles the
-    // Turn itself, so it completes without a cold load. Wait for either
-    // shape instead of pinning the settle's timing.
-    const settles = [
-      'result-checkpoint',
-      'result-reply',
-      'turn-reply',
-    ].includes(current.fault);
-    const settled = current.fault === 'turn-reply';
-    if (settles)
-      // 30 s keeps the three marked faults (at most 90 s) inside the
-      // method's @Timeout(180) with room for the harness boots either side.
-      await waitUntil(async () => {
-        const status = await json(`${route}/status`);
-        const applied = await transcript();
-        return (
-          !status.hasActivePrompt &&
-          applied.filter((event) => event.data.record?.type === 'tool_result')
-            .length === 1 &&
-          terminalsOf(applied).length === (settled ? 1 : 0) &&
-          (settled ? !status.recoveryBlocked : status.recoveryBlocked)
-        );
-      }, 30_000);
+    // A readable landed result resumes the same turn with its one tool
+    // response. A landed terminal resumes cleanup. Both finish live.
+    const resultCommitted = settled || current.fault === 'result-checkpoint';
     assert.equal((await json(`${route}/status`)).recoveryBlocked, !settled);
     assert.equal(current.modelCalls, settled ? 2 : 1);
     const records = await transcript();
@@ -419,14 +427,14 @@ try {
     assert.equal(
       records.filter((event) => event.data.record?.type === 'tool_result')
         .length,
-      settles ? 1 : 0,
+      resultCommitted ? 1 : 0,
     );
     const started = current.fault.startsWith('result-') || settled;
     for (const [operation, count] of [
       ['acquire', 1],
       ['prepare', current.fault === 'arguments' ? 0 : 1],
       ['start', started ? 1 : 0],
-      ['release', 0],
+      ['release', settled ? 1 : 0],
     ] as const)
       assert.equal(
         current.operations.filter((item) => item === operation).length,
@@ -456,7 +464,7 @@ try {
   for (current of reports) {
     const operations = current.operations.length;
     const calls = current.modelCalls;
-    const completed = current.fault === 'turn-reply';
+    const completed = current.fault.endsWith('-reply');
     const loaded = await json(
       `/session/${current.sessionId}/load`,
       connection(),
@@ -491,8 +499,8 @@ try {
       );
     assert.deepEqual(
       current.operations.slice(operations),
-      completed ? ['release'] : [],
-      'Cold load may only release a durably settled Turn',
+      [],
+      'Cold load must not repeat live Runtime operations',
     );
     assert.equal(
       current.modelCalls,
