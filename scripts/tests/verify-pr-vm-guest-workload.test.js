@@ -915,4 +915,150 @@ print(json.dumps({
       expect(res.tailHasPlaceholder).toBe(true);
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'wires /opt-only Java/Maven PATH (R2-8), system-PATH-only Maven MAVEN_OPTS without gateway (R2-6, R2-17), and writable per-round Playwright cache over read-only pre-baked dir (R2-7, R2-17)',
+    () => {
+      const root = makeTempDir('gwl-toolchain-');
+      const agentHome1 = join(root, 'home-opt');
+      const agentHome2 = join(root, 'home-sysmvn');
+      const optJavaBin = join(root, 'opt-java', 'bin');
+      const optMvnBin = join(root, 'opt-maven', 'bin');
+      const sysBin = join(root, 'sys-bin');
+      const prebakedPw = join(root, 'opt-ms-playwright');
+      const revADir = join(prebakedPw, 'chromium-1228');
+      const prebakedLinks = join(prebakedPw, '.links');
+      const prebakedDirlock = join(prebakedPw, '__dirlock');
+      mkdirSync(agentHome1, { recursive: true });
+      mkdirSync(agentHome2, { recursive: true });
+      mkdirSync(optJavaBin, { recursive: true });
+      mkdirSync(optMvnBin, { recursive: true });
+      mkdirSync(sysBin, { recursive: true });
+      mkdirSync(revADir, { recursive: true });
+      mkdirSync(prebakedLinks, { recursive: true });
+      mkdirSync(prebakedDirlock, { recursive: true });
+
+      writeFileSync(join(optJavaBin, 'java'), '#!/bin/sh\necho OPT_JAVA_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(optMvnBin, 'mvn'), '#!/bin/sh\necho OPT_MVN_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(sysBin, 'mvn'), '#!/bin/sh\necho SYS_MVN_OK\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(revADir, 'INSTALLATION_COMPLETE'), 'revA\n', {
+        mode: 0o444,
+      });
+      writeFileSync(join(prebakedLinks, 'prebaked-sha1'), '/opt/pw\n', {
+        mode: 0o444,
+      });
+      // Lock pre-baked dir, .links, and __dirlock read-only (0555) to verify R2-7 & M24 never write into /opt
+      chmodSync(revADir, 0o555);
+      chmodSync(prebakedLinks, 0o555);
+      chmodSync(prebakedDirlock, 0o555);
+      chmodSync(prebakedPw, 0o555);
+
+      try {
+        const pyOut = execFileSync(
+          'python3',
+          [
+            '-c',
+            `import importlib.util, json, os, subprocess
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Case 1 (R2-8 + R2-7 + M24 + R2-17): /opt-only Java & Maven, no gateway, read-only pre-baked Playwright cache with .links and __dirlock
+pw_cache = mod.prepare_playwright_cache(${JSON.stringify(agentHome1)}, prebaked_dir=${JSON.stringify(prebakedPw)})
+env1 = {"PATH": "/opt/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+mod.configure_runtime_toolchain_env(
+    env1,
+    ${JSON.stringify(agentHome1)},
+    maven_mirror_configured=False,
+    playwright_cache_dir=pw_cache,
+    java_home_dir=${JSON.stringify(join(root, 'opt-java'))},
+    maven_home_dir=${JSON.stringify(join(root, 'opt-maven'))},
+)
+java_out = subprocess.check_output(["java"], env=env1, text=True).strip()
+mvn_out = subprocess.check_output(["mvn"], env=env1, text=True).strip()
+# Simulate Playwright registry.install(): create __dirlock, mkdir .links, write .links/<sha1>, and install rev B
+pw_path = Path(env1["PLAYWRIGHT_BROWSERS_PATH"])
+links_is_symlink = (pw_path / ".links").is_symlink()
+dirlock_is_symlink = (pw_path / "__dirlock").is_symlink()
+(pw_path / "__dirlock").mkdir()
+round_links = pw_path / ".links"
+round_links.mkdir(exist_ok=True)
+(round_links / "workspace-pkg-sha1").write_text("/work/repo/node_modules/playwright-core\\n")
+rev_b = pw_path / "chromium-1200"
+rev_b.mkdir()
+(rev_b / "INSTALLATION_COMPLETE").write_text("revB\\n")
+rev_a_readable = (pw_path / "chromium-1228" / "INSTALLATION_COMPLETE").read_text().strip()
+
+# Case 2 (R2-6): system-PATH-only mvn (no /opt/maven, no gateway) still sets MAVEN_OPTS
+env2 = {"PATH": ${JSON.stringify(sysBin)} + ":/usr/bin:/bin"}
+mod.configure_runtime_toolchain_env(
+    env2,
+    ${JSON.stringify(agentHome2)},
+    maven_mirror_configured=False,
+    playwright_cache_dir=None,
+    java_home_dir=${JSON.stringify(join(root, 'no-such-java'))},
+    maven_home_dir=${JSON.stringify(join(root, 'no-such-maven'))},
+)
+
+print(json.dumps({
+    "env1Path": env1["PATH"],
+    "env1JavaHome": env1.get("JAVA_HOME"),
+    "env1MavenHome": env1.get("MAVEN_HOME"),
+    "env1MavenOpts": env1.get("MAVEN_OPTS"),
+    "env1PwPath": env1.get("PLAYWRIGHT_BROWSERS_PATH"),
+    "javaOut": java_out,
+    "mvnOut": mvn_out,
+    "linksIsSymlink": links_is_symlink,
+    "dirlockIsSymlink": dirlock_is_symlink,
+    "roundLinksWritable": (round_links / "workspace-pkg-sha1").is_file(),
+    "prebakedLinksEntries": sorted(os.listdir(${JSON.stringify(prebakedLinks)})),
+    "revAReadable": rev_a_readable,
+    "revBInstalledInRoundCache": (rev_b / "INSTALLATION_COMPLETE").is_file(),
+    "prebakedEntries": sorted(os.listdir(${JSON.stringify(prebakedPw)})),
+    "env2MavenHome": env2.get("MAVEN_HOME"),
+    "env2MavenOpts": env2.get("MAVEN_OPTS"),
+}))`,
+          ],
+          { encoding: 'utf8' },
+        );
+        const res = JSON.parse(pyOut);
+        expect(res.env1JavaHome).toBe(join(root, 'opt-java'));
+        expect(res.env1MavenHome).toBe(join(root, 'opt-maven'));
+        expect(res.env1MavenOpts).toBe(`-Duser.home=${agentHome1}`);
+        expect(res.env1Path).toContain(
+          '/opt/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+        );
+        expect(res.javaOut).toBe('OPT_JAVA_OK');
+        expect(res.mvnOut).toBe('OPT_MVN_OK');
+        expect(res.env1PwPath).toBe(
+          join(agentHome1, '.cache', 'ms-playwright'),
+        );
+        expect(res.linksIsSymlink).toBe(false);
+        expect(res.dirlockIsSymlink).toBe(false);
+        expect(res.roundLinksWritable).toBe(true);
+        expect(res.prebakedLinksEntries).toEqual(['prebaked-sha1']);
+        expect(res.revAReadable).toBe('revA');
+        expect(res.revBInstalledInRoundCache).toBe(true);
+        expect(res.prebakedEntries).toEqual([
+          '.links',
+          '__dirlock',
+          'chromium-1228',
+        ]);
+        expect(res.env2MavenHome).toBeNull();
+        expect(res.env2MavenOpts).toBe(`-Duser.home=${agentHome2}`);
+      } finally {
+        chmodSync(prebakedPw, 0o755);
+        chmodSync(prebakedLinks, 0o755);
+        chmodSync(prebakedDirlock, 0o755);
+        chmodSync(revADir, 0o755);
+      }
+    },
+  );
 });
