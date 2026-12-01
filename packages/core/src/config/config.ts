@@ -413,6 +413,7 @@ import {
   localManagedSessionKey,
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
+import { hasVerifiableInode } from '../utils/file-identity.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterError,
@@ -2952,6 +2953,15 @@ export function deriveConfig(
   return derived;
 }
 
+export function isEmptyRegularTranscriptFile(stats: fs.Stats): boolean {
+  return (
+    stats.isFile() &&
+    !stats.isSymbolicLink() &&
+    stats.size === 0 &&
+    hasVerifiableInode(stats.ino)
+  );
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
@@ -5227,7 +5237,14 @@ export class Config {
     | 'unknown' {
     const transcriptPath = this.getTranscriptPath();
     try {
-      if (fs.statSync(transcriptPath).size === 0) return 'absent';
+      const stats = fs.lstatSync(transcriptPath);
+      // Only a regular, non-symlink, zero-byte file with a provable inode is a
+      // new session. A FIFO, device node, symlink-to-empty, or inode-0 entry
+      // must reach the evidence reader's refusal instead of bypassing the
+      // pre-lease gate.
+      if (isEmptyRegularTranscriptFile(stats)) {
+        return 'absent';
+      }
     } catch (error) {
       // Only a missing transcript is a new session; one that exists but
       // cannot be stated (EACCES, ELOOP, transient EIO) is unverifiable, and

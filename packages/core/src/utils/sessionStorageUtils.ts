@@ -20,6 +20,7 @@ import {
   parseLineTolerantWithIntegrity,
 } from './jsonl-utils.js';
 import { openSyncNoFollow } from './no-follow-open.js';
+import { hasVerifiableInode } from './file-identity.js';
 import {
   readLocalJournalBytes,
   readLocalJournalHeader,
@@ -975,21 +976,28 @@ export function readManagedExecutionEvidenceSync(
   // the fstat below rejects it. The fd's identity is also compared against
   // the lstat, so a regular-file replacement is classified as unverifiable
   // rather than silently classified from the wrong inode.
-  let before: fs.Stats;
+  let before: fs.BigIntStats;
   try {
-    before = fs.lstatSync(filePath);
+    before = fs.lstatSync(filePath, { bigint: true });
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
       ? false
       : undefined;
   }
-  if (!before.isFile() || before.isSymbolicLink()) return undefined;
+  if (
+    !before.isFile() ||
+    before.isSymbolicLink() ||
+    !hasVerifiableInode(before.ino)
+  ) {
+    return undefined;
+  }
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    const stats = fs.fstatSync(fd);
+    const stats = fs.fstatSync(fd, { bigint: true });
     if (
       !stats.isFile() ||
+      !hasVerifiableInode(stats.ino) ||
       stats.dev !== before.dev ||
       stats.ino !== before.ino
     ) {
@@ -998,7 +1006,7 @@ export function readManagedExecutionEvidenceSync(
     // A zero-length transcript has no ownership evidence: `false`, matching
     // the documented contract, so `Config.finishManagedWriter` can release
     // the lease of a failed Managed activation against an empty transcript.
-    if (stats.size === 0) return false;
+    if (stats.size === 0n) return false;
     return readManagedExecutionEvidenceFromFdSync(fd, filePath);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -1027,25 +1035,43 @@ function readManagedExecutionEvidenceFromFdSync(
   filePath: string,
 ): boolean | undefined {
   let head: string;
+  let fileSize: number;
   try {
+    fileSize = fs.fstatSync(fd).size;
     head = readTranscriptHeadFromFdSync(fd);
   } catch {
     return undefined;
   }
-  const found = head.split('\n').some((line) => {
+  const headLines = head.split('\n');
+  let unverifiable = false;
+  for (let index = 0; index < headLines.length; index++) {
+    const line = headLines[index];
     if (
       !line.includes(MANAGED_HEADER_MARKER) &&
       !line.includes(EXECUTION_ENGINE_SUBTYPE) &&
       !line.includes('\\u')
     ) {
-      return false;
+      continue;
     }
-    const { records } = parseLineTolerantWithIntegrity(line, filePath);
-    return (
-      records.some(isManagedHeaderRecord) || records.some(isManagedOwnerRecord)
+    const { records, complete } = parseLineTolerantWithIntegrity(
+      line,
+      filePath,
     );
-  });
-  if (found) return true;
+    if (
+      records.some(isManagedHeaderRecord) ||
+      records.some(isManagedOwnerRecord)
+    ) {
+      return true;
+    }
+    // Only a newline-terminated line (or the actual EOF line) can be
+    // classified as torn here. The final element of a truncated head window
+    // may simply continue beyond the window and is handled by the bounded
+    // first-line read below.
+    const terminated =
+      index < headLines.length - 1 || fileSize <= LITE_READ_BUF_SIZE;
+    if (terminated && !complete) unverifiable = true;
+  }
+  if (unverifiable) return undefined;
 
   try {
     for (const line of readLocalJournalPrefixLinesFromFdSync(fd)) {
@@ -1072,6 +1098,12 @@ function readManagedExecutionEvidenceFromFdSync(
         // line that does not fully parse — a torn owner, a trailing
         // fragment — leaves ownership unverifiable: `undefined`.
         return complete ? false : undefined;
+      }
+      if (!complete && text.trim().length > 0) {
+        // A crash can tear the first line before or after the tolerant parser
+        // recovers an ordinary record. Neither case proves Legacy ownership;
+        // keep the lease held until the transcript can be verified.
+        return undefined;
       }
       return false;
     }

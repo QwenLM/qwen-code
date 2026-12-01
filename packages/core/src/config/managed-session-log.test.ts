@@ -5,6 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import type { Stats } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -13,13 +15,19 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from './approval-mode.js';
-import { Config, deriveConfig, type ConfigParameters } from './config.js';
+import {
+  Config,
+  deriveConfig,
+  isEmptyRegularTranscriptFile,
+  type ConfigParameters,
+} from './config.js';
 import { Storage } from './storage.js';
 import { MCPServerConfig } from './mcp-server-config.js';
 import { DiscoveredTool, ToolRegistry } from '../tools/tool-registry.js';
@@ -1365,6 +1373,63 @@ describe('Managed Session log recording', () => {
       }
     },
   );
+
+  it.runIf(process.platform !== 'win32')(
+    'treats a FIFO at the transcript path as unverifiable before taking the lease',
+    async () => {
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      await mkdir(path.dirname(transcriptPath), { recursive: true });
+      execFileSync('mkfifo', [transcriptPath]);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+
+      await expect(config.initialize()).rejects.toThrow(
+        'ownership could not be verified',
+      );
+      await expect(
+        stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'treats a symlink to an empty file as unverifiable before taking the lease',
+    async () => {
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      await mkdir(path.dirname(transcriptPath), { recursive: true });
+      const target = path.join(projectDir, 'empty-target');
+      await writeFile(target, '');
+      await symlink(target, transcriptPath);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+
+      await expect(config.initialize()).rejects.toThrow(
+        'ownership could not be verified',
+      );
+      await expect(
+        stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('does not treat a zero-length inode-0 transcript as absent', () => {
+    const stats = {
+      size: 0,
+      ino: 0,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+    } as Stats;
+    expect(isEmptyRegularTranscriptFile(stats)).toBe(false);
+    expect(isEmptyRegularTranscriptFile({ ...stats, ino: 1 })).toBe(true);
+  });
 
   it('derives navigation turns from the Managed log with the physical builder semantics', async () => {
     const config = await start(managedConfig());

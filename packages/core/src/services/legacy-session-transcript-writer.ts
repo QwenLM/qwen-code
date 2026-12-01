@@ -47,7 +47,23 @@ const APPEND_CREATE =
 const OWNERSHIP_HEAD_BYTES = 64 * 1024;
 // Full-line JSON inspection allocates several copies; refuse lines over 32 MiB
 // rather than infer ownership from a prefix or allow unbounded memory use.
-const MAX_INSPECTED_LINE_BYTES = 32 * 1024 * 1024;
+export const SESSION_TRANSCRIPT_MAX_RECORD_BYTES = 32 * 1024 * 1024;
+const MAX_INSPECTED_LINE_BYTES = SESSION_TRANSCRIPT_MAX_RECORD_BYTES;
+
+/** True when a record cannot be re-verified on a later append. */
+export function isSessionTranscriptRecordTooLarge(value: unknown): boolean {
+  try {
+    const serialized = JSON.stringify(value);
+    return (
+      serialized !== undefined &&
+      Buffer.byteLength(serialized, 'utf8') >
+        SESSION_TRANSCRIPT_MAX_RECORD_BYTES
+    );
+  } catch {
+    // Serialization failures belong to the writer's normal error path.
+    return false;
+  }
+}
 // One read for the boundary line: a chunk, not the file's remaining bytes.
 const BOUNDARY_READ_CHUNK_BYTES = 64 * 1024;
 const OPEN_CREATE_ATTEMPTS = 8;
@@ -171,11 +187,8 @@ const OWNER_SUBTYPES = new Set([
   MANAGED_HEADER_SUBTYPE,
 ]);
 
-/** Reads a JSON string starting at `start` (its opening quote). */
-function readJsonStringAt(
-  text: string,
-  start: number,
-): { value: string; next: number } | undefined {
+/** Returns the index just past a JSON string token, even when it is invalid. */
+function skipJsonStringToken(text: string, start: number): number | undefined {
   let escaped = false;
   for (let i = start + 1; i < text.length; i++) {
     const char = text[i];
@@ -187,17 +200,26 @@ function readJsonStringAt(
       escaped = true;
       continue;
     }
-    if (char !== '"') continue;
-    try {
-      return {
-        value: JSON.parse(text.slice(start, i + 1)) as string,
-        next: i + 1,
-      };
-    } catch {
-      return undefined;
-    }
+    if (char === '"') return i + 1;
   }
   return undefined;
+}
+
+/** Reads a JSON string starting at `start` (its opening quote). */
+function readJsonStringAt(
+  text: string,
+  start: number,
+): { value: string; next: number } | undefined {
+  const next = skipJsonStringToken(text, start);
+  if (next === undefined) return undefined;
+  try {
+    return {
+      value: JSON.parse(text.slice(start, next)) as string,
+      next,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Returns the index just past a JSON value, or undefined when truncated. */
@@ -205,7 +227,7 @@ function skipJsonValue(text: string, start: number): number | undefined {
   const first = text[start];
   if (first === '"') return readJsonStringAt(text, start)?.next;
   if (first === '{' || first === '[') {
-    let depth = 0;
+    const stack: string[] = [];
     let inString = false;
     let escaped = false;
     for (let i = start; i < text.length; i++) {
@@ -220,10 +242,11 @@ function skipJsonValue(text: string, start: number): number | undefined {
         continue;
       }
       if (char === '"') inString = true;
-      else if (char === '{' || char === '[') depth++;
+      else if (char === '{') stack.push('}');
+      else if (char === '[') stack.push(']');
       else if (char === '}' || char === ']') {
-        depth--;
-        if (depth === 0) return i + 1;
+        if (stack.pop() !== char) return undefined;
+        if (stack.length === 0) return i + 1;
       }
     }
     return undefined;
@@ -255,6 +278,16 @@ function classifyLine(line: string): LineShape {
   const keys = new Set<string>();
   for (;;) {
     index = skipJsonWhitespace(line, index);
+    if (index >= line.length) {
+      // The write ended between members (including immediately after a
+      // comma). A complete non-system type still rules out ownership.
+      return sawType &&
+        nonSystem &&
+        !hasDuplicateOwnerFields(line) &&
+        isJsonPrefix(line)
+        ? 'torn-user'
+        : 'unknown';
+    }
     if (line[index] === '}' && index === firstKey) {
       return skipJsonWhitespace(line, index + 1) === line.length
         ? 'ordinary'
@@ -291,12 +324,9 @@ function classifyLine(line: string): LineShape {
         // a non-system `type` can never become an ownership record (an owner
         // is always `type: "system"`), whatever the unwritten tail would have
         // added, so any well-formed truncation of it is safe to continue
-        // past: the tear may land inside a payload string, a plain string
-        // field such as `cwd`, or mid-key — none of those bytes can hide an
-        // owner subtype or a duplicate owner field that `type`'s position
-        // does not already rule out. A truncated structural token (a key or
-        // scalar cut mid-token) still stays refused, and an owner subtype
-        // read in full above already returned 'owner'.
+        // past: the tear may land inside a payload string or a plain string
+        // field such as `cwd`. A cut inside a key or scalar remains refused,
+        // and an owner subtype read in full above already returned 'owner'.
         return sawType &&
           nonSystem &&
           !hasDuplicateOwnerFields(line) &&
@@ -313,7 +343,10 @@ function classifyLine(line: string): LineShape {
       // and no ownership field, so whatever the unwritten tail would have
       // added, it cannot turn this into an owner record — the record is safe
       // to continue past; anything else stays refused.
-      return sawType && nonSystem && !hasDuplicateOwnerFields(line)
+      return sawType &&
+        nonSystem &&
+        !hasDuplicateOwnerFields(line) &&
+        isJsonPrefix(line)
         ? 'torn-user'
         : 'unknown';
     }
@@ -328,17 +361,157 @@ function classifyLine(line: string): LineShape {
 
 function isValidTornValuePrefix(line: string, valueStart: number): boolean {
   try {
-    // Splice in a placeholder value and close the outer object: the torn
-    // prefix must itself be well-formed JSON up to the cut (a complete key,
-    // colon, and any number of complete earlier members). A cut inside an
-    // unfinished string or inside a nested container — where every crash
-    // tear lands — still satisfies this; a malformed byte sequence or a cut
-    // inside a bare token does not.
+    // The bytes before the value must form a valid object prefix. The value
+    // itself must then be a valid JSON prefix too: an invalid escape such as
+    // `\q` or a mismatched `}` closing a `[` is malformed data, not a crash
+    // tear, and must not be accepted merely because `type` is non-system.
     JSON.parse(`${line.slice(0, valueStart)}null}`);
-    return true;
+    return isJsonPrefix(line.slice(valueStart));
   } catch {
     return false;
   }
+}
+
+function isJsonPrefix(value: string): boolean {
+  let index = 0;
+
+  function skipWhitespace(): void {
+    while (index < value.length && /\s/.test(value[index])) index++;
+  }
+
+  function parseString(): boolean {
+    if (value[index] !== '"') return false;
+    index++;
+    while (index < value.length) {
+      const char = value[index++];
+      if (char === '"') return true;
+      if (char !== '\\') continue;
+      if (index >= value.length) return true;
+      const escape = value[index++];
+      if (escape === 'u') {
+        for (let digit = 0; digit < 4; digit++) {
+          if (index >= value.length) return true;
+          if (!/[0-9a-fA-F]/.test(value[index])) return false;
+          index++;
+        }
+      } else if (!'"\\/bfnrt'.includes(escape)) {
+        return false;
+      }
+    }
+    // EOF inside the string (including inside an escape) is a valid tear.
+    return true;
+  }
+
+  function parseObject(): boolean {
+    index++; // {
+    skipWhitespace();
+    if (index >= value.length) return true;
+    if (value[index] === '}') {
+      index++;
+      return true;
+    }
+    for (;;) {
+      if (index >= value.length) return true;
+      if (!parseString()) return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      if (value[index++] !== ':') return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      if (!parseValue()) return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      if (value[index] === '}') {
+        index++;
+        return true;
+      }
+      if (value[index++] !== ',') return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      // A trailing comma cannot be repaired by completing the write.
+      if (value[index] === '}') return false;
+    }
+  }
+
+  function parseArray(): boolean {
+    index++; // [
+    skipWhitespace();
+    if (index >= value.length) return true;
+    if (value[index] === ']') {
+      index++;
+      return true;
+    }
+    for (;;) {
+      if (index >= value.length) return true;
+      if (!parseValue()) return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      if (value[index] === ']') {
+        index++;
+        return true;
+      }
+      if (value[index++] !== ',') return false;
+      skipWhitespace();
+      if (index >= value.length) return true;
+      if (value[index] === ']') return false;
+    }
+  }
+
+  function parseLiteral(literal: string): boolean {
+    for (let offset = 0; offset < literal.length; offset++) {
+      if (index >= value.length) return true;
+      if (value[index++] !== literal[offset]) return false;
+    }
+    return true;
+  }
+
+  function parseNumber(): boolean {
+    if (value[index] === '-') {
+      index++;
+      if (index >= value.length) return true;
+    }
+    if (value[index] === '0') {
+      index++;
+      if (/[0-9]/.test(value[index] ?? '')) return false;
+    } else if (/[1-9]/.test(value[index] ?? '')) {
+      while (/[0-9]/.test(value[index] ?? '')) index++;
+    } else {
+      return false;
+    }
+    if (value[index] === '.') {
+      index++;
+      if (index >= value.length) return true;
+      if (!/[0-9]/.test(value[index])) return false;
+      while (/[0-9]/.test(value[index] ?? '')) index++;
+    }
+    if (value[index] === 'e' || value[index] === 'E') {
+      index++;
+      if (value[index] === '+' || value[index] === '-') index++;
+      if (index >= value.length) return true;
+      if (!/[0-9]/.test(value[index])) return false;
+      while (/[0-9]/.test(value[index] ?? '')) index++;
+    }
+    return true;
+  }
+
+  function parseValue(): boolean {
+    skipWhitespace();
+    if (index >= value.length) return true;
+    if (value[index] === '"') return parseString();
+    if (value[index] === '{') return parseObject();
+    if (value[index] === '[') return parseArray();
+    if (value[index] === 't') return parseLiteral('true');
+    if (value[index] === 'f') return parseLiteral('false');
+    if (value[index] === 'n') return parseLiteral('null');
+    if (value[index] === '-' || /[0-9]/.test(value[index])) {
+      return parseNumber();
+    }
+    return false;
+  }
+
+  if (!parseValue()) return false;
+  skipWhitespace();
+  return index === value.length;
 }
 
 function hasDuplicateOwnerFields(line: string): boolean {
@@ -355,18 +528,26 @@ function hasDuplicateOwnerFields(line: string): boolean {
     else if (line[i] === '[') scopes.push(undefined);
     else if (line[i] === '}' || line[i] === ']') scopes.pop();
     else if (line[i] === '"') {
-      const token = readJsonStringAt(line, i);
-      if (!token) break;
-      i = token.next - 1;
+      const next = skipJsonStringToken(line, i);
+      if (next === undefined) break;
+      let tokenValue: string | undefined;
+      try {
+        tokenValue = JSON.parse(line.slice(i, next)) as string;
+      } catch {
+        // A closed but invalid string cannot be a key, but later keys in the
+        // same physical line may still carry ownership evidence.
+      }
+      i = next - 1;
+      if (tokenValue === undefined) continue;
       const keys = scopes[scopes.length - 1];
       if (
         !keys ||
-        line[skipJsonWhitespace(line, token.next)] !== ':' ||
-        !ownerFields.has(token.value)
+        line[skipJsonWhitespace(line, next)] !== ':' ||
+        !ownerFields.has(tokenValue)
       )
         continue;
-      if (keys.has(token.value)) return true;
-      keys.add(token.value);
+      if (keys.has(tokenValue)) return true;
+      keys.add(tokenValue);
     }
   }
   return false;

@@ -4238,7 +4238,11 @@ export class SessionService {
     await guards.assertStorageUnchanged();
     guards.assertCanMutate();
     this.assertMaintainableSessionUnchanged(sessionId, state.physical);
-    jsonl.writeLineSync(state.identity.filePath, record);
+    await appendLegacySessionTranscriptLine(
+      state.identity.filePath,
+      sessionId,
+      record,
+    );
     // Keep the derived list cache in step with the journal edit (this path
     // bypasses the recording service). Best-effort, like every sidecar
     // write. Count the restorable survivors — the same set the load seed

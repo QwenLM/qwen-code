@@ -617,8 +617,11 @@ describe('writeLine / writeLineSync / write', () => {
     await Promise.resolve(append(file, { first: true }));
 
     // The four creation points pass 0600 explicitly: the recovery path of
-    // a transcript deleted mid-session must not fall back to umask.
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    // a transcript deleted mid-session must not fall back to umask. Windows
+    // synthesizes writable permission bits, so only POSIX can observe 0600.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
     expect(fs.readFileSync(file, 'utf8')).toBe('{"first":true}\n');
   });
 

@@ -1646,6 +1646,25 @@ describe('ChatRecordingService', () => {
       });
     });
 
+    it('rejects an oversized Legacy record without advancing the strict tail', async () => {
+      const service = legacyRecorder();
+      await service.recordExternalAgentRecordStrict(mention('before'));
+      const first = legacyWriteMock().mock.calls[0][2] as ChatRecord;
+      legacyWriteMock().mockClear();
+
+      await expect(
+        service.recordExternalAgentRecordStrict({
+          ...mention('huge'),
+          modelText: 'x'.repeat(32 * 1024 * 1024),
+        }),
+      ).rejects.toBeInstanceOf(SessionTranscriptRecordTooLargeError);
+      expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+
+      await service.recordExternalAgentRecordStrict(mention('after'));
+      const next = legacyWriteMock().mock.calls[0][2] as ChatRecord;
+      expect(next.parentUuid).toBe(first.uuid);
+    });
+
     it('returns the first record for a repeated key without writing', async () => {
       const first = await svc.recordExternalAgentRecordStrict(mention());
       legacyWriteMock().mockClear();
@@ -3348,27 +3367,31 @@ describe('ChatRecordingService', () => {
       await expect(service.flush()).rejects.toThrow('append failure');
     });
 
-    it('drops an oversized record and keeps recording instead of latching', async () => {
+    it('drops an oversized record before advancing the chain tip and keeps recording', async () => {
       const service = legacyRecorder();
       await service.recordUserMessage([{ text: 'create transcript' }]);
       await service.flush();
-      const bound = 32 * 1024 * 1024;
-      legacyWriteMock().mockRejectedValueOnce(
-        new SessionTranscriptRecordTooLargeError('test-session-id', bound),
-      );
-
-      // The oversized record is refused by the writer before any byte lands;
-      // the recorder drops it (like a record its Managed log cannot carry)
-      // instead of entering the write failure that would stop the session.
-      service.recordUserMessage([{ text: 'x'.repeat(bound) }]);
-      await service.flush();
-
-      // The session still records: a normal record after the drop reaches the
-      // transcript, and no failure latched.
+      const first = legacyWriteMock().mock.calls[0][2] as ChatRecord;
+      const turnsBefore = service.getUserTurnCount();
+      const titleTextsBefore = service.getUserDisplayTextsForTitle();
       legacyWriteMock().mockClear();
+
+      // The oversized record is refused before the tail advances, so it never
+      // becomes the parent of the next record and no afterWrite bookkeeping
+      // observes it.
+      service.recordUserMessage([{ text: 'x'.repeat(32 * 1024 * 1024) }]);
+      await service.flush();
+      expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+      expect(service.getUserTurnCount()).toBe(turnsBefore);
+      expect(service.getUserDisplayTextsForTitle()).toEqual(titleTextsBefore);
+
+      // The session still records, and the next record parents on the last
+      // record that actually reached the transcript.
       await service.recordUserMessage([{ text: 'after the drop' }]);
       await service.flush();
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(1);
+      const next = legacyWriteMock().mock.calls[0][2] as ChatRecord;
+      expect(next.parentUuid).toBe(first.uuid);
     });
 
     it('refuses a same-value request after writer ownership is lost', async () => {

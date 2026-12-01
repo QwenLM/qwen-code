@@ -104,45 +104,94 @@ describe('readManagedExecutionEvidenceSync', () => {
   });
 
   it.runIf(process.platform !== 'win32')(
-    'reports unverifiable, without blocking, for a FIFO at the transcript path',
+    'reports unverifiable, without blocking, for a FIFO swapped in after lstat',
     () => {
       const p = file('fifo');
-      let created = false;
       try {
         execFileSync('mkfifo', [p]);
-        created = true;
       } catch {
         return; // mkfifo unavailable on this runner
       }
-      expect(created).toBe(true);
+      const regular = file('fifo-regular', '');
+      const regularStats = fs.lstatSync(regular, { bigint: true });
+      const realLstatSync = fs.lstatSync.bind(fs);
+      // The lstat gate sees a regular file; the path is then a FIFO at open.
+      // This is the race O_NONBLOCK defends.
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === p) return regularStats;
+        return realLstatSync(...(args as Parameters<typeof fs.lstatSync>));
+      }) as typeof fs.lstatSync);
       const realOpenSync = fs.openSync.bind(fs);
-      // A plain O_RDONLY open on a FIFO would block forever; the reader must
-      // pass O_NONBLOCK and get "not a regular file" from its fstat check.
-      vi.spyOn(fs, 'openSync').mockImplementation(((...args: unknown[]) => {
-        const started = Date.now();
-        const fd = realOpenSync(...(args as Parameters<typeof fs.openSync>));
-        if (Date.now() - started > 5000) {
-          throw new Error('openSync blocked on the FIFO: O_NONBLOCK missing');
+      const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
+        ...args: Parameters<typeof fs.openSync>
+      ) => {
+        const flags = args[1] as number;
+        if ((flags & (fs.constants.O_NONBLOCK ?? 0)) === 0) {
+          throw new Error('openSync reached the FIFO without O_NONBLOCK');
         }
-        return fd;
+        return realOpenSync(...args);
       }) as typeof fs.openSync);
+
+      expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      const flags = openSpy.mock.calls[0][1] as number;
+      expect(flags & (fs.constants.O_NONBLOCK ?? 0)).not.toBe(0);
+    },
+  );
+
+  it.each(['dev', 'ino'] as const)(
+    'reports unverifiable when the opened fd changes only %s',
+    (field) => {
+      const p = file(`swapped-${field}`);
+      fs.writeFileSync(p, `${owner('legacy', 1)}\n`);
+      const realFstatSync = fs.fstatSync.bind(fs);
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((...args: unknown[]) => {
+        const stats = realFstatSync(
+          ...(args as Parameters<typeof fs.fstatSync>),
+        );
+        const mismatched = Object.create(stats) as fs.BigIntStats;
+        mismatched[field] = BigInt(stats[field]) + 1n;
+        return mismatched;
+      }) as typeof fs.fstatSync);
 
       expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
     },
   );
 
-  it('reports unverifiable when the opened fd no longer names the stated inode', () => {
-    const p = file('swapped');
+  it('reports unverifiable when the filesystem cannot prove inode identity', () => {
+    const p = file('inode-zero');
     fs.writeFileSync(p, `${owner('legacy', 1)}\n`);
-    const realFstatSync = fs.fstatSync.bind(fs);
-    vi.spyOn(fs, 'fstatSync').mockImplementation(((...args: unknown[]) => {
-      const stats = realFstatSync(...(args as Parameters<typeof fs.fstatSync>));
-      const mismatched = Object.create(stats) as fs.Stats;
-      mismatched.dev = Number(stats.dev) + 1;
-      return mismatched;
-    }) as typeof fs.fstatSync);
+    const stats = fs.lstatSync(p, { bigint: true });
+    const zeroInode = Object.create(stats) as fs.BigIntStats;
+    zeroInode.ino = 0n;
+    vi.spyOn(fs, 'lstatSync').mockReturnValue(zeroInode);
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(zeroInode);
 
     expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
+  });
+
+  it('reports unverifiable when the first line is torn inside an owner record', () => {
+    const torn = owner('managed', 1).slice(0, -2);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-owner', torn)),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'an ordinary record glued to a torn owner',
+      () =>
+        `${JSON.stringify({ type: 'user', message: 'ok' })}${owner('managed', 1).slice(0, -2)}`,
+    ],
+    [
+      'a torn owner on a later line',
+      () =>
+        `${JSON.stringify({ type: 'user', message: 'ok' })}\n${owner('managed', 1).slice(0, -2)}`,
+    ],
+  ])('reports unverifiable for %s', (_name, content) => {
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-owner-shape', content())),
+    ).toBeUndefined();
   });
 
   it('finds positive managed evidence anywhere in the head and in a long first record', () => {

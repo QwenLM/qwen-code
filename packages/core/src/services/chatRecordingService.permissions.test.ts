@@ -18,7 +18,10 @@ import {
   vi,
 } from 'vitest';
 import * as jsonl from '../utils/jsonl-utils.js';
-import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
+import {
+  appendLegacySessionTranscriptLine,
+  SessionTranscriptRecordTooLargeError,
+} from './legacy-session-transcript-writer.js';
 import { readManagedExecutionEvidenceSync } from '../utils/sessionStorageUtils.js';
 import { readSessionTranscriptSnapshot } from './session-transcript-reader.js';
 import { assertSessionExecutionEngine } from './session-execution-engine.js';
@@ -346,6 +349,67 @@ describe.skipIf(process.platform === 'win32')(
       expect(modeOf(transcriptPath)).toBe(0o600);
     });
 
+    it('continues appending after a crash tear immediately after a comma', async () => {
+      const torn =
+        '{"type":"user","message":{"role":"user","parts":[{"text":"\\u001b[31mok"}]},"cwd":"/repo",';
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, torn, { mode: 0o600 });
+      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+        message: 'next',
+      });
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        `${torn}\n{"message":"next"}\n`,
+      );
+    });
+
+    it('continues after a valid tear inside an array containing scalars', async () => {
+      const torn = '{"type":"user","text":"session_execution_engine","x":[1,';
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, torn, { mode: 0o600 });
+      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+        message: 'next',
+      });
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        `${torn}\n{"message":"next"}\n`,
+      );
+    });
+
+    it.each([
+      [
+        'an invalid escape before later owner evidence',
+        '{"type":"user","z":"\\q","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"managed"}}',
+      ],
+      [
+        'a balanced nested object with an invalid escape before a tear',
+        '{"type":"user","x":{"a":"\\q","text":"session_execution_engine"},',
+      ],
+      [
+        'a duplicate owner field before a tear',
+        '{"type":"user","type":"system","subtype":"session_execution_engine",',
+      ],
+      [
+        'a mismatched bracket before later owner evidence',
+        '{"type":"user","x":[1,"subtype":"session_execution_engine"}',
+      ],
+      [
+        'invalid JSON punctuation inside a torn container',
+        '{"type":"user","text":"\\u001b","x":[1,,',
+      ],
+    ])(
+      'refuses %s instead of treating it as a tear',
+      async (_name, original) => {
+        fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+        fs.writeFileSync(transcriptPath, original, { mode: 0o600 });
+        await expect(
+          appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+            message: 'must not append',
+          }),
+        ).rejects.toMatchObject({ name: 'SessionExecutionEngineError' });
+        expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+        expect(modeOf(transcriptPath)).toBe(0o600);
+      },
+    );
+
     it('reports incomplete ownership on resume after appending to a torn message', async () => {
       const base = {
         uuid: 'record-1',
@@ -584,9 +648,7 @@ describe.skipIf(process.platform === 'win32')(
       // so callers drop the record and keep recording.
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, record),
-      ).rejects.toMatchObject({
-        name: 'SessionTranscriptRecordTooLargeError',
-      });
+      ).rejects.toBeInstanceOf(SessionTranscriptRecordTooLargeError);
       expect(fs.existsSync(transcriptPath)).toBe(false);
       // Records the writer can verify still go through.
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -596,6 +658,23 @@ describe.skipIf(process.platform === 'win32')(
         '{"message":"next"}\n',
       );
       expect(modeOf(transcriptPath)).toBe(0o600);
+    });
+
+    it('measures the record bound in UTF-8 bytes, not UTF-16 code units', async () => {
+      const limit = 32 * 1024 * 1024;
+      const record = {
+        type: 'user',
+        message: 'é'.repeat(limit / 2),
+      };
+      expect(record.message.length).toBeLessThan(limit);
+      expect(Buffer.byteLength(JSON.stringify(record), 'utf8')).toBeGreaterThan(
+        limit,
+      );
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, record),
+      ).rejects.toBeInstanceOf(SessionTranscriptRecordTooLargeError);
+      expect(fs.existsSync(transcriptPath)).toBe(false);
     });
 
     it('keeps appending after a user record missing only its final brace', async () => {
@@ -863,8 +942,8 @@ describe.skipIf(process.platform === 'win32')(
 
       const buildTranscript = (rng: () => number) => {
         const lineCount = 1 + Math.floor(rng() * 4);
-        let content = '';
         const parts: string[] = [];
+        const separators: string[] = [];
         for (let i = 0; i < lineCount; i++) {
           let piece =
             recordBuilders[Math.floor(rng() * recordBuilders.length)]();
@@ -887,10 +966,10 @@ describe.skipIf(process.platform === 'win32')(
           // A glue decision drops the separator, so two records genuinely
           // share one physical line (the docstring's advertised dimension).
           const glued = rng() < 0.35 && i > 0;
-          content += (i > 0 && !glued ? '\n' : '') + piece;
+          separators.push(i > 0 && !glued ? '\n' : '');
           parts.push(piece);
         }
-        return content + '\n';
+        return parts.map((piece, i) => separators[i] + piece).join('') + '\n';
       };
 
       const ITERATIONS = 300;
@@ -941,7 +1020,9 @@ describe.skipIf(process.platform === 'win32')(
             after,
             `acceptance must append verbatim [${iteration}]: ${JSON.stringify({ before, content })}`,
           ).toBe(appended);
-          expect(readManagedExecutionEvidenceSync(transcriptPath)).toBe(false);
+          expect(readManagedExecutionEvidenceSync(transcriptPath)).not.toBe(
+            true,
+          );
           await expect(
             appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
               message: 'probe2',

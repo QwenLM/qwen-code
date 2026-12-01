@@ -38,6 +38,8 @@ import {
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import {
   appendLegacySessionTranscriptLine,
+  isSessionTranscriptRecordTooLarge,
+  SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
   SessionTranscriptRecordTooLargeError,
 } from './legacy-session-transcript-writer.js';
 import {
@@ -2885,6 +2887,25 @@ export class ChatRecordingService {
     return this.managedSink !== undefined && !this.managedSink.canCarry(record);
   }
 
+  private refusesOversizedLegacyRecord(record: ChatRecord): boolean {
+    return (
+      !this.writerLeaseRequired &&
+      this.managedSink === undefined &&
+      this.binding?.lease === undefined &&
+      isSessionTranscriptRecordTooLarge(record)
+    );
+  }
+
+  private dropOversizedLegacyRecord(record: ChatRecord): boolean {
+    if (!this.refusesOversizedLegacyRecord(record)) return false;
+    debugLogger.warn(
+      `Legacy session ${record.sessionId} dropped a ${record.type} record${
+        record.subtype ? ` with subtype ${record.subtype}` : ''
+      } larger than the transcript verification bound`,
+    );
+    return true;
+  }
+
   private enqueueRecordWrite(
     record: ChatRecord,
     legacyConversationFile?: string,
@@ -2951,21 +2972,6 @@ export class ChatRecordingService {
               lock.assertHeld();
             }
             afterWrite?.(legacyConversationFile);
-          } catch (error) {
-            // An oversized record is a property of the record, not of the
-            // transcript: the writer refused it before any byte landed, so
-            // dropping it — like `refusesManagedRecord` does — keeps the
-            // session recording instead of latching the writer. The bound
-            // removal is tracked as a follow-up.
-            if (error instanceof SessionTranscriptRecordTooLargeError) {
-              debugLogger.warn(
-                `Legacy session ${record.sessionId} dropped a ${record.type} record` +
-                  `${record.subtype ? ` with subtype ${record.subtype}` : ''} ` +
-                  'larger than the transcript verification bound',
-              );
-              return;
-            }
-            throw error;
           } finally {
             await lock.release();
           }
@@ -3020,6 +3026,7 @@ export class ChatRecordingService {
       );
       return;
     }
+    if (this.dropOversizedLegacyRecord(record)) return;
     if (this.topologyFence) {
       this.topologyFence.buffered.push({ record, options });
       return;
@@ -3059,6 +3066,12 @@ export class ChatRecordingService {
       );
     if (this.refusesManagedRecord(record)) {
       throw new ManagedSessionRecordRefusedError(record);
+    }
+    if (this.refusesOversizedLegacyRecord(record)) {
+      throw new SessionTranscriptRecordTooLargeError(
+        record.sessionId,
+        SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
+      );
     }
     if (this.topologyFence) {
       await new Promise<void>((resolve, reject) => {
@@ -3889,6 +3902,9 @@ export class ChatRecordingService {
         ...(promptPayload ? { systemPayload: promptPayload } : {}),
         ...(promptId ? { promptId } : {}),
       };
+      // Refuse before title/rewind bookkeeping: a dropped record must not
+      // advance user-turn counts, prompt IDs, or title inputs.
+      if (this.dropOversizedLegacyRecord(record)) return;
       // Advance rewind associations only after the record is built, so a
       // rejected message cannot skew the projection.
       this.trackTitleText(record);
