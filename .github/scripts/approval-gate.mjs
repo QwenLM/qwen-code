@@ -5,12 +5,18 @@
 // dependency sync, as classified by ci/classify-profile.mjs).
 //
 // Usage: approval-gate.mjs <owner/repo> <pr-number>
+// GH_TOKEN posts the status; PERMISSION_TOKEN reads collaborator
+// permissions, which the workflow token cannot.
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CONTEXT = 'Approval gate';
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
+// Review events reach the gate only through this workflow, and a PR runs its
+// own copy of it, so a PR that changes it could suppress the re-check a
+// dismissal needs.
+export const SIGNAL_WORKFLOW = '.github/workflows/approval-gate-signal.yml';
 
 export function requiredApprovals(profile) {
   return profile === 'harness_only' ? 1 : 2;
@@ -34,11 +40,41 @@ export function approvers(reviews, headSha) {
     .map((review) => review.user.login);
 }
 
-function gh(args) {
+export function changesSignal(files) {
+  return files.some(
+    (file) =>
+      file.filename === SIGNAL_WORKFLOW ||
+      file.previous_filename === SIGNAL_WORKFLOW,
+  );
+}
+
+function gh(args, token = process.env.GH_TOKEN) {
   return execFileSync('gh', args, {
     encoding: 'utf8',
     maxBuffer: 1 << 26,
+    env: { ...process.env, GH_TOKEN: token },
   }).trim();
+}
+
+// A transient API failure would otherwise strand an approved PR until the
+// next event re-runs the gate.
+function permission(repo, login) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return gh(
+        [
+          'api',
+          `repos/${repo}/collaborators/${login}/permission`,
+          '--jq',
+          '.permission',
+        ],
+        process.env.PERMISSION_TOKEN,
+      );
+    } catch (err) {
+      if (attempt === 3) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+    }
+  }
 }
 
 function main() {
@@ -69,22 +105,23 @@ function main() {
   }
   const required = requiredApprovals(profile);
 
+  const files = JSON.parse(
+    gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/files`]),
+  ).flat();
+  // An incomplete listing (the API caps at 3,000) cannot rule the change out.
+  const blocked = files.length !== pull.changed_files || changesSignal(files);
+
   const reviews = JSON.parse(
     gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/reviews`]),
   ).flat();
   const counted = approvers(reviews, headSha).filter((login) =>
-    WRITE_PERMISSIONS.has(
-      gh([
-        'api',
-        `repos/${repo}/collaborators/${login}/permission`,
-        '--jq',
-        '.permission',
-      ]),
-    ),
+    WRITE_PERMISSIONS.has(permission(repo, login)),
   );
 
-  const state = counted.length >= required ? 'success' : 'pending';
-  const description = `${counted.length}/${required} approvals (${profile} profile)`;
+  const state = !blocked && counted.length >= required ? 'success' : 'pending';
+  const description = blocked
+    ? 'PR changes the approval-gate signal; needs an admin merge'
+    : `${counted.length}/${required} approvals (${profile} profile)`;
   gh([
     'api',
     `repos/${repo}/statuses/${headSha}`,

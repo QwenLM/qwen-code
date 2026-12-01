@@ -323,10 +323,11 @@ jobs:
                   [ "$file_count" -lt 3000 ]; then
                   pr_paths="$(jq -sr '.[][] | .filename, (.previous_filename // empty)' <<< "$pr_files_raw" 2>/dev/null || true)"
                   if [ -n "$pr_paths" ]; then
-                    # Harness PRs (ci.yml's harness_only profile) run Harness CI
-                    # instead; /verify still reaches them on request.
+                    # Harness PRs run Harness CI instead; /verify still reaches
+                    # them on request. A subset of ci.yml's harness_only
+                    # profile, pinned by harness-skip-parity.test.mjs.
                     if grep -q '^packages/\(harness\|qwen\)/' <<< "$pr_paths" &&
-                      [ -z "$(grep -vE '^(packages/(harness|qwen)/|docs/|pnpm-lock\.yaml$|\.pnpmfile\.mjs$)' <<< "$pr_paths")" ]; then
+                      [ -z "$(grep -vE '^(packages/(harness|qwen)/|pnpm-lock\.yaml$|\.pnpmfile\.mjs$)' <<< "$pr_paths")" ]; then
                       echo "Automatic verify skipped: PR #${PR_NUMBER} changes packages/harness or packages/qwen only (${file_count} file(s))." >> "$GITHUB_STEP_SUMMARY"
                       exit 0
                     fi

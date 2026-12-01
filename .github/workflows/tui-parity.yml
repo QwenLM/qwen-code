@@ -112,11 +112,13 @@ jobs:
                 // the TUI never imports; a lockfile or .pnpmfile.mjs moved
                 // alongside them is a Harness dependency sync (ci.yml's
                 // harness_only profile), so it does not select the broad lanes.
+                // A subset of that profile, pinned by harness-skip-parity.test.mjs.
                 const harnessTree = /^packages\/(harness|qwen)\//;
+                const harnessDependency = /^(pnpm-lock\.yaml|\.pnpmfile\.mjs)$/;
                 const harnessSync = [...paths].some((path) => harnessTree.test(path)) &&
-                  [...paths].every((path) => harnessTree.test(path) || /^(docs\/|pnpm-lock\.yaml$|\.pnpmfile\.mjs$)/.test(path));
+                  [...paths].every((path) => harnessTree.test(path) || harnessDependency.test(path));
                 for (const path of paths) {
-                  if (harnessTree.test(path) || (harnessSync && /^(pnpm-lock\.yaml|\.pnpmfile\.mjs)$/.test(path))) {
+                  if (harnessTree.test(path) || (harnessSync && harnessDependency.test(path))) {
                     reasons.add('Outside the TUI build/test closure');
                     continue;
                   }

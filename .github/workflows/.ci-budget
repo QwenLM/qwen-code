@@ -1,6 +1,6 @@
 # PR-stage limits: jobs, declared timeout-minutes, jobs without fixed timeout, file.
 # Update the corresponding entry when intentionally increasing a budget.
-1 5 0 approval-gate.yml
+2 10 0 approval-gate.yml
 1 5 0 assign-pr-owner.yml
 13 330 3 ci.yml
 1 20 0 harness-ci.yml

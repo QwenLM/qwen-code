@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { approvers, requiredApprovals } from './approval-gate.mjs';
+import {
+  SIGNAL_WORKFLOW,
+  approvers,
+  changesSignal,
+  requiredApprovals,
+} from './approval-gate.mjs';
 
 const review = (login, state, commit_id = 'head') => ({
   user: { login },
@@ -53,5 +58,25 @@ test('ignores dismissed approvals and approvals of an older head', () => {
       'head',
     ),
     [],
+  );
+});
+
+test('blocks success when a PR changes, deletes or renames the signal workflow', () => {
+  assert.equal(changesSignal([{ filename: SIGNAL_WORKFLOW }]), true);
+  assert.equal(
+    changesSignal([
+      {
+        filename: '.github/workflows/other.yml',
+        previous_filename: SIGNAL_WORKFLOW,
+      },
+    ]),
+    true,
+  );
+  assert.equal(
+    changesSignal([
+      { filename: 'packages/qwen/src/main.ts' },
+      { filename: '.github/workflows/approval-gate.yml' },
+    ]),
+    false,
   );
 });
