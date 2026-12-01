@@ -19919,6 +19919,7 @@ export function App({
       sessionContext?: DaemonProductSessionContext,
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
+      historyMode?: 'replace',
     ) => {
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
@@ -19971,6 +19972,7 @@ export function App({
           ? selectedWorkspace.id
           : undefined,
         targetContext,
+        historyMode,
       );
       const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
       if (targetContext?.kind !== 'workspace') {
@@ -27736,13 +27738,20 @@ export function App({
                     createNewSession({ kind: 'global' })
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
-                  onLoadSession={(sessionId, workspaceCwd, artifactCount) => {
+                  onLoadSession={(
+                    sessionId,
+                    workspaceCwd,
+                    artifactCount,
+                    historyMode,
+                  ) => {
                     showChat();
                     return loadSidebarSession(
                       sessionId,
                       workspaceCwd,
                       undefined,
                       artifactCount,
+                      undefined,
+                      historyMode,
                     );
                   }}
                   onOpenHostSession={handleOpenHostSession}

@@ -2716,6 +2716,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.selectedSessions': (v) => `已選擇 ${v?.count ?? 0} 個對話`,
   'sidebar.unpin': '取消置頂',
   'sidebar.sessionGroup': '分組',
+  'sidebar.moveToWorkspace': '移動到 workspace…',
+  'sidebar.moveToWorkspaceHint':
+    '對話會在所選 workspace 中繼續，工具也在那裡執行；會話會離開目前 workspace 的分組。',
+  'sidebar.moveToWorkspaceFailed': '無法移動會話',
+  'sidebar.moveRunningDisabled': '請等會話執行結束後再移動',
   'sidebar.groupFilter': '會話分組',
   'sidebar.groupAll': '全部',
   'sidebar.groupPinned': '已置頂',
