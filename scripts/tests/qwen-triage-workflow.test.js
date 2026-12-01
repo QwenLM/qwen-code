@@ -12441,7 +12441,7 @@ describe('qwen-triage tmux lane parity', () => {
   // flag does not override script-shell or hooks.
   it('runs the tmux global install away from the checked-out tree', () => {
     expect(stepIn('tmux-testing', 'Install tmux runner tools')).toContain(
-      '(cd "${RUNNER_TEMP:?}" && npm install -g',
+      '(cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g',
     );
   });
 
@@ -13086,17 +13086,18 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps 1 minute of headroom above the bounded-overhead worst case', () => {
+  it('keeps 8 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('365 leaves 1m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('365');
+    expect(verify).toContain('400 leaves 8m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('400');
   });
 
-  it('caps install/build above its measured cost', () => {
+  it('caps install/build above its measured cost including the retry', () => {
     const doc = parse(workflow);
     const prepare = doc.jobs.verify.steps.find((s) => s.id === 'prepare');
-    expect(prepare['timeout-minutes']).toBe(18);
+    expect(prepare['timeout-minutes']).toBe(30);
     expect(job('verify')).toContain('~14.5m median / ~14.8m p90 measured');
+    expect(job('verify')).toContain('prepare cap is');
   });
 
   // The published worst case is only a real bound if each browser/Java prepare
@@ -13110,7 +13111,7 @@ describe('qwen-triage verify Java toolchain', () => {
     // Both downloads: the outer timeout binds the whole retry loop (305s).
     expect(
       toolchain.match(
-        /timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300/g,
+        /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/g,
       ),
     ).toHaveLength(2);
     const tools = stepIn('verify', 'Install verify runner tools');
@@ -13129,6 +13130,46 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(browser).toMatch(
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
+    expect(tools).toContain(
+      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+    );
+    expect(tools).toContain(
+      "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
+    );
+  });
+
+  it('lets a stalled Java download retry inside its bounded envelope', () => {
+    const GNU_TIMEOUT = '/usr/bin/timeout';
+    if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
+    const source = stepIn('verify', 'Install Java toolchain');
+    const production = source.match(
+      /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/,
+    )?.[0];
+    expect(production).toBeDefined();
+    const dir = mkdtempSync(join(tmpdir(), 'verify-java-retry-'));
+    const attempts = join(dir, 'attempts.log');
+    writeFileSync(
+      join(dir, 'curl'),
+      '#!/usr/bin/env bash\nprintf "attempt\n" >> "$ATTEMPTS_FILE"\nsleep 2 > /dev/null 2>&1 || true\nexit 1\n',
+    );
+    chmodSync(join(dir, 'curl'), 0o755);
+    const wrapper = production
+      .replace('timeout -k 5 300', 'timeout -k 1 6')
+      .replace('--retry-delay 2', '--retry-delay 1')
+      .replace('--max-time 120', '--max-time 1');
+    const args = wrapper
+      .replace('curl ', `${dir}/curl `)
+      .split(' ');
+    spawnSync('timeout', args, {
+      cwd: dir,
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ATTEMPTS_FILE: attempts },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    const calls = readFileSync(attempts, 'utf8').trim().split('\n').length;
+    // The first attempt stalls through one second; at least one subsequent
+    // attempt must happen inside the same outer timeout, not just in a comment.
+    expect(calls).toBeGreaterThanOrEqual(2);
   });
 });
 

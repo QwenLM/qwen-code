@@ -2082,7 +2082,7 @@ jobs:
           # reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install. Same fix as the verify lane.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
           tmux -V
 
@@ -3041,8 +3041,10 @@ jobs:
     #
     #   agent budget                 260m
     #   install + build              ~14.5m median / ~14.8m p90 measured across 23
-    #                                verify jobs on 2026-11-30, hard-capped at
-    #                                18m by timeout-minutes on the prepare step
+    #                                verify jobs on 2026-11-30. The prepare cap is
+    #                                30m so the install retry can complete before
+    #                                the build; an 18m cap would kill that retry
+    #                                before it can emit a verdict.
     #   flakiness gate               ~40m worst case: the 15m round budget
     #                                is checked BEFORE each reset, so the
     #                                last invocation drags its reset (≤~345s:
@@ -3052,19 +3054,22 @@ jobs:
     #                                and the unconditional post-gate reset
     #                                (≤~345s)
     #   resolver/tools, checkout,
-    #   pin, upload, cleanup         ~5m
+    #   pin, upload, cleanup         ~16m: apt + global npm install are each
+    #                                `timeout -k 30 300` = 330s, plus ~5m for
+    #                                checkout, upload and cleanup
     #   deepen history               ≤ 3m: `timeout -k 10 140` on the
     #                                history fetch, `timeout -k 5 25` on
     #                                the previous head; 7-10s measured
     #   java toolchain + Maven repo
     #   + sibling modules            ≤ ~16m, and only when the diff touches
     #                                a Java module. Each download is
-    #                                `timeout -k 5 300 curl --retry 3
-    #                                --retry-delay 2 --max-time 300`: the outer
+    #                                `timeout -k 5 300 curl --retry 2
+    #                                --retry-delay 2 --max-time 120`: the outer
     #                                timeout binds the whole retry loop to 305s
-    #                                (keeping resilience without letting --retry
-    #                                multiply the per-attempt cap); the run_mvn
-    #                                sibling install is `timeout -k 30 300` = 330s
+    #                                (two attempts fit inside the envelope, so a
+    #                                stalled first attempt can actually be
+    #                                retried); the run_mvn sibling install is
+    #                                `timeout -k 30 300` = 330s
     #   webkit deps + binary         ≤ ~11m, and only when the diff touches
     #                                packages/web-shell/. Each leg is
     #                                `timeout -k 30 300` = 330s (TERM at 300s,
@@ -3074,14 +3079,15 @@ jobs:
     #                                = 660s (best-effort; failure degrades to a
     #                                text-only report)
     #   ------------------------------------
-    #   worst case                   ~364m  ⇒ 365 leaves 1m of headroom (each
+    #   worst case                   ~392m  ⇒ 400 leaves 8m of headroom (each
     #                                -k leg is counted at its TERM+KILL ceiling,
-    #                                not its TERM deadline; install/build is
-    #                                hard-capped at 18m, ~3.2m above its p90).
+    #                                not its TERM deadline; prepare's 30m cap
+    #                                covers the install retry, and both registry
+    #                                installs are bounded at 330s).
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~6.1h instead of 3.7h.
-    timeout-minutes: 365
+    # verify run now occupies one ECS slot for up to ~6.7h instead of 3.7h.
+    timeout-minutes: 400
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3695,14 +3701,14 @@ jobs:
           # suite runs instead of throwing at collection: its CI-host guard
           # hard-fails when CI=true and either binary is missing, and
           # node:22-bookworm ships unzip but not zip.
-          apt-get install -y --no-install-recommends util-linux zip
+          timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip
 
           # Run the global install from RUNNER_TEMP: the persistent workspace
           # still holds the PREVIOUS run's checked-out tree at this point, and
           # npm reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
 
           # Chromium system dependencies (apt packages) for evidence
@@ -3770,9 +3776,9 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url" \
+          if timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/jdk.tar.gz" "$temurin_url" \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
-            && timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
+            && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
             && tar -xzf "$work/jdk.tar.gz" -C "$work" \
             && tar -xzf "$work/maven.tar.gz" -C "$work" \
@@ -4378,7 +4384,7 @@ jobs:
       - name: 'Install and build PR app'
         id: 'prepare'
         if: "steps.pr.outputs.decision == 'run'"
-        timeout-minutes: 18
+        timeout-minutes: 30
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''

@@ -3353,25 +3353,39 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
     const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
     const workflowText = readFileSync(workflowPath, 'utf8');
+    const nextBudgetRow =
+      'agent budget|install \\+ build|flakiness gate|resolver/tools, checkout,|deepen history|java toolchain \\+ Maven repo|webkit deps \\+ binary|chromium deps \\+ binary|worst case';
     const rowMinutes = (name) => {
-      const match = workflowText.match(
-        new RegExp(`#   ${name}[\\s\\S]*?~?(\\d+(?:\\.\\d+)?)m\\b`),
-      );
-      assert.ok(match, `missing budget row: ${name}`);
+      const label = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rowText = workflowText.match(
+        new RegExp(
+          `^ {4}#   ${label}[\\s\\S]*?(?=^ {4}# {3}(?:${nextBudgetRow})|(?![\\s\\S]))`,
+          'm',
+        ),
+      )?.[0];
+      assert.ok(rowText, `missing budget row: ${name}`);
+      // resolver/tools has a declared row total AND an explanatory "~5m"
+      // tail. Read only its declared total so deleting that figure cannot
+      // silently substitute the prose estimate for the next row.
+      const match =
+        name === 'resolver/tools, checkout,'
+          ? rowText.match(/# {3}pin, upload, cleanup\s+~(\d+(?:\.\d+)?)m\b/)
+          : rowText.match(/[≤~]\s*(\d+(?:\.\d+)?)m\b/);
+      assert.ok(match, `missing budget figure for row: ${name}`);
       return Number(match[1]);
     };
     const installMinutes = verifyJob.steps.find((s) => s.id === 'prepare')[
       'timeout-minutes'
     ];
-    assert.equal(installMinutes, 18);
+    assert.equal(installMinutes, 30);
     const FIXED_OVERHEAD_M =
       installMinutes +
       rowMinutes('flakiness gate') +
       rowMinutes('resolver/tools, checkout,') +
       rowMinutes('deepen history') +
-      rowMinutes('java toolchain \\+ Maven repo') +
-      rowMinutes('webkit deps \\+ binary') +
-      rowMinutes('chromium deps \\+ binary');
+      rowMinutes('java toolchain + Maven repo') +
+      rowMinutes('webkit deps + binary') +
+      rowMinutes('chromium deps + binary');
     assert.ok(
       verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
       `timeout-minutes must cover agent + fixed overhead (got ${verifyJob['timeout-minutes']}, agent ${agentMinutes}m)`,

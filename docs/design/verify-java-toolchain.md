@@ -162,9 +162,10 @@ apt deps + 5 minutes capped for binary download), so the worst case reached
 to 260 minutes (skill soft budget ≈250); the Java downloads kept `--retry` for
 resilience but under an outer `timeout -k 5 300` (305s ceiling per download,
 ~16m row), and both Chromium legs gained `timeout -k 30 300` (330s per leg,
-~11m row). Install/build is hard-capped at 18m (~14.5m median / ~14.8m p90
-measured across 23 verify jobs on 2026-11-30). Counting each `-k` leg at its
-TERM+KILL ceiling, the worst case is now ~364 minutes and the job limit is 365.
+~11m row). Install/build is capped at 30m (~14.5m median / ~14.8m p90 across
+23 verify jobs on 2026-11-30) so its install retry can complete; apt and global
+npm installs are capped at 330s each. Counting each `-k` leg at its TERM+KILL
+ceiling, the worst case is now ~392 minutes and the job limit is 400.
 
 ## Design decisions
 
@@ -216,10 +217,10 @@ TERM+KILL ceiling, the worst case is now ~364 minutes and the job limit is 365.
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the job limit (now 365 minutes).
-- `.github/scripts/qwen-triage-workflow.test.mjs` requires
-  `timeout-minutes > AGENT_BUDGET_M + 104`, deriving the bound from the agent
-  budget rather than a hand-summed literal.
+  the job limit (now 400 minutes).
+- `.github/scripts/qwen-triage-workflow.test.mjs` derives
+  `timeout-minutes > AGENT_BUDGET_M + 132` from the agent budget, prepare cap,
+  and each budget row, rather than a hand-summed literal.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.
 - After merge: two `/verify` runs on the same Java pull request. The second

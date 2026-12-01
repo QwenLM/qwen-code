@@ -1039,6 +1039,24 @@ describe('local container recipe pins', () => {
         return exact(String.raw` --listen ${value}`).test(text);
       }
       if (kind === 'credential-scan') return text === '/work';
+      if (kind === 'assets') {
+        const tokens = text.trim().split(/\s+/);
+        if (tokens.at(-1) === '...') tokens.pop();
+        return (
+          tokens.length >= 8 &&
+          tokens[0] === '--assets-repo' &&
+          tokens[1] === '<resolved-assets-repo>' &&
+          tokens[2] === '--assets-branch' &&
+          tokens[3] === '<resolved-assets-branch>' &&
+          tokens[4] === '--reviewed-repo' &&
+          tokens[5] === '<owner/repo>' &&
+          tokens[6] === '--prefix' &&
+          tokens[7] === 'verify/prN/<unique-round-id>' &&
+          tokens
+            .slice(8)
+            .every((file) => /^<[^<>]+\.png>$/.test(file))
+        );
+      }
       if (kind === 'watch-state') {
         const start = exact(
           String.raw` <n> --start --head ${head} --round ${round} --repo ${repo}(?:${stateRoot})?`,
@@ -6803,6 +6821,16 @@ describe('local container recipe pins', () => {
             const helper = (family) =>
               typeof modulePath === 'string' &&
               modulePath.endsWith(`verify-pr-${family}.mjs`);
+            if (
+              [
+                '<owner/repo',
+                '> --prefix verify/pr<n>/<unique-round-id>',
+                '<evidence-file.png',
+                '> ...',
+              ].includes(raw) &&
+              helper('assets')
+            )
+              return true;
             if (raw === '2>/dev/null') {
               return name === 'kill' || modulePath === '-e';
             }
@@ -7303,6 +7331,7 @@ describe('local container recipe pins', () => {
             }
             if (name === 'gh') {
               valid =
+                values.join(' ') === 'api --input -' ||
                 values.join(' ') === 'api user --jq .login' ||
                 (values.length === 4 &&
                   values[0] === 'api' &&
@@ -7629,7 +7658,8 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 29 &&
+        calls.length === 30 &&
+        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
@@ -7644,6 +7674,21 @@ describe('local container recipe pins', () => {
       );
     };
     expect(await onlyDocumentedPrepareCalls(skill)).toBe(true);
+    for (const [label, mutated] of [
+      [
+        'assets publication escapes its per-round prefix',
+        skill.replace(
+          '--prefix verify/pr<n>/<unique-round-id>',
+          '--prefix ../escape',
+        ),
+      ],
+      [
+        'assets publication accepts a non-PNG evidence file',
+        skill.replace('<evidence-file.png>', '<secret.txt>'),
+      ],
+    ]) {
+      expect(await onlyDocumentedPrepareCalls(mutated), label).toBe(false);
+    }
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
