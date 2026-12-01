@@ -1045,7 +1045,7 @@ describe('local container recipe pins', () => {
         // coordinates, the reviewed repo, a per-round prefix, and the evidence
         // files as positionals, so the documented call is pinned to that shape.
         return exact(
-          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file> ...`,
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file> \.\.\.`,
         ).test(text);
       }
       if (kind === 'credential-scan') return text === '/work';
@@ -7658,6 +7658,10 @@ describe('local container recipe pins', () => {
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'assets call with a filename in place of the literal ellipsis',
+        skill.replace('<evidence-file> ...', '<evidence-file> abc'),
+      ],
       [
         'guard start from untrusted PR clone',
         skill.replace(
