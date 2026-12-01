@@ -1450,12 +1450,12 @@ Use the same uploader as CI, from the trusted checkout:
 ```bash
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
-  --reviewed-repo <owner/repo> --prefix verify/pr<n>/<unique-round-id> \
-  <evidence-file.png> ...
+  --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
+  <evidence-file> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,
-uploads at most eight validated PNGs (2 MiB each) through `gh api --input -`,
+uploads at most eight validated PNGs (2 MiB each) through the REST upload endpoint with `--input -`,
 and prints the commit-pinned raw URL prefix. Append each file's basename to
 that prefix for the comment. Keep the assets branch and its history after
 the PR closes. Upload failures must be disclosed in the report, with the

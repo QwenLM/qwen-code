@@ -1038,6 +1038,16 @@ describe('local container recipe pins', () => {
       if (kind === 'model-proxy') {
         return exact(String.raw` --listen ${value}`).test(text);
       }
+      if (kind === 'assets') {
+        // `node <trusted-clone>/scripts/verify-pr-assets.mjs` — the local
+        // publish entry point added with #18778 (publish verify screenshots to
+        // the bot assets repository). Its parseArgs takes exactly these two
+        // coordinates, the reviewed repo, a per-round prefix, and the evidence
+        // files as positionals, so the documented call is pinned to that shape.
+        return exact(
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file> \.\.\.`,
+        ).test(text);
+      }
       if (kind === 'credential-scan') return text === '/work';
       if (kind === 'assets') {
         const tokens = text.trim().split(/\s+/);
@@ -7659,13 +7669,13 @@ describe('local container recipe pins', () => {
       const actions = calls.map((call) => call.action);
       return (
         calls.length === 30 &&
-        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
         families.filter((family) => family === 'watch-state').length === 12 &&
         families.filter((family) => family === 'watch-gate').length === 3 &&
         families.filter((family) => family === 'model-proxy').length === 1 &&
+        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'credential-scan').length ===
           1 &&
         actions.filter((action) => action === 'start').length === 5 &&
@@ -7692,6 +7702,10 @@ describe('local container recipe pins', () => {
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'assets call with a filename in place of the literal ellipsis',
+        skill.replace('<evidence-file> ...', '<evidence-file> abc'),
+      ],
       [
         'guard start from untrusted PR clone',
         skill.replace(

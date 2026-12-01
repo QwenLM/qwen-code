@@ -326,7 +326,7 @@ export function registerManagedContextRoutes(
   remotePublishers?: ManagedShellPublisherRegistry,
   mount = new ManagedContextMount(bootDocument.mountRoot),
   ledger?: ManagedRuntimeLedger,
-  sshForegroundOnly = false,
+  transport?: 'ssh' | 'external',
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
   if (isCsiFilesCapability(boot.capabilityDigest))
@@ -380,7 +380,8 @@ export function registerManagedContextRoutes(
         directory: processDirectory,
       })
     : undefined;
-  const foregroundOnly = sshForegroundOnly && !extensionConfiguration;
+  const foregroundOnly = transport !== undefined && !extensionConfiguration;
+  const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const activations = new WorkspaceActivations();
   const publisherMode = resolveManagedShellPublisherMode({
     capabilityDigest: boot.capabilityDigest,
@@ -614,9 +615,9 @@ export function registerManagedContextRoutes(
     backgroundSupervisor,
     backgroundRegistry,
     monitorRegistry,
-    { ledger, sshForegroundOnly },
+    { ledger, sshForegroundOnly: shellForegroundOnly },
   );
-  if (!sshForegroundOnly) {
+  if (!shellForegroundOnly) {
     registerManagedShellRoutes(
       app,
       boot,
@@ -680,7 +681,7 @@ export function registerManagedContextRoutes(
             isActive,
           };
     },
-    sshForegroundOnly,
+    shellForegroundOnly,
   );
 
   if (extensionConfiguration && mcp && hooks && extensionProcesses) {
@@ -711,6 +712,9 @@ export function registerManagedContextRoutes(
       ReturnType<typeof stageManagedExtensionManifests>
     >();
     extensionRuntime = new ManagedExtensionRuntime({
+      agentsEnabled:
+        transport !== 'external' ||
+        extensionConfiguration.mode !== 'developer-process-group',
       directory: configurationDirectory,
       executionMode: extensionConfiguration.mode,
       ownerJournalId: extensionProcesses.journalId,
