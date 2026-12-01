@@ -70,9 +70,9 @@
 
 ### 3. 与悬浮面板及消息列表的布局协同
 
-- **与 `scrollToBottomButton` 水平错开**：34px 回到底部按钮继续水平居中；44px 展开按钮（加可选 44px 停止按钮与 8px 间距共 96px）靠右对齐（`right: 16px`）。即使在 320px 视口下（居中按钮占 143px–177px，双按钮组占 208px–304px），两者仍保留至少 31px 水平净距。无 `showBottomPanels` 时，`scrollToBottomLayer` 与右下角悬浮按钮垂直中线对齐。
+- **与 `scrollToBottomButton` 避让**：34px 回到底部按钮继续水平居中；44px 展开按钮（加可选 44px 停止按钮与 8px 间距共 96px）靠右对齐（`right: max(16px, env(safe-area-inset-right))`）。在宽度大于 `280px` 时（例如 320px 下居中按钮占 143px–177px、双按钮组占 208px–304px，水平净距 31px），无 `showBottomPanels` 时 `scrollToBottomLayer` 与悬浮按钮垂直中线对齐；在 `max-width: 280px`（覆盖 240px 等 `<= 258px` 原本会重叠的超窄视口）下，`.scrollToBottomLayerCollapsed` 自动垂直堆叠到悬浮按钮组上方（`bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px)`），确保点击回到底部绝不会误触停止键。
 - **与 `TodoPanel`（`bottomPanels`）垂直避让**：收起态时 `contentStyle` 下发 `--web-shell-collapsed-composer-inset: 56px`（未收起为 `0px`）。`.bottomPanels` 将该变量计入 `bottom` 偏移，`.scrollToBottomLayerWithTodos` 随之继续位于 `bottomPanels` 上方。
-- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 已消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 同样将 `--web-shell-collapsed-composer-inset` 计入底部内边距，确保收起态下活动中的 `/btw` 侧边问答卡片稳稳位于悬浮按钮组上方。无 `TodoPanel` 的收起态下，`App.tsx` 提供 `56px` inset（底部总留白 64px）；有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
+- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 则将 `--web-shell-collapsed-composer-inset` 计入底部内边距。无 `TodoPanel` 的收起态下，仅由紧邻底栏的最末元素独自承担这 `56px` 留白：存在活动 `/btw` 卡片时，`bottomPanelInset` 保持 `0`，由 `.btwPanel` 独自让出 `56px`，不在消息列表与卡片之间产生多余空白带；否则由 `App.tsx` 向 `MessageList` 提供 `56px` inset（底部总留白 64px）。有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
 - **展开时多行文本框高度重同步**：在不支持 CSS `field-sizing: content` 的浏览器（如 Safari/WebKit 回退路径）上，`useComposerCore` 通过 `ResizeObserver` 监听触控文本框宽度变化，使收起态（`display: none`，`scrollHeight === 0`）期间写入的多行草稿在重新展开时自动恢复到完整内容高度。
 - **底部安全区**：`.app` 已应用 `padding-bottom: env(safe-area-inset-bottom)`，悬浮按钮组天然避开 iOS Home Indicator。
 
@@ -87,7 +87,7 @@
 - **自动恢复展开（重置 `mobileComposerCollapsed = false`）**：
   1. 切换会话（`connection.sessionId` 变化）或进入空白新会话（`isChatEmptyState` 变为 `true`）。
   2. 位于 `composerStatus` 内的阻断型恢复/告警条出现**上升沿（`false -> true`）**时（`runtimeStopped`、`standaloneWriterBlocked`、`standaloneCreationRecovery`、`working_directory_missing`、`working_directory_compromised`、`sessionLimitReached && workspaceContextActive`，或可操作的 `SessionRecoveryBanner` 恢复状态）。按上升沿自动展开既能确保新告警立即可见，也允许用户在阅读完提示后主动再次收起查看历史。
-  3. 显式向输入框写入内容的用户动作：采纳后续建议（follow-up suggestion）、点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）以及应用跨宿主切换带入的草稿。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
+  3. 显式向输入框写入或回填内容的用户动作：采纳后续建议（follow-up suggestion）、点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿，以及取消无产出回合退回原提示词（`takeBackCancelledPrompt`）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
 
 ## 关键设计决策与权衡
 

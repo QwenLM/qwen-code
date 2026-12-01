@@ -2838,27 +2838,136 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     320,
   );
 
+  // Scroll back to the bottom and verify the newest message clears above the
+  // floating TodoPanel + collapsed bar (exercises bottomPanelInset measurement).
+  await messageList.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const newestUserMsg = messageList.getByText('run long analysis').last();
+  await expect(newestUserMsg).toBeVisible();
+  const newestBox = (await newestUserMsg.boundingBox())!;
+  expect(newestBox.y + newestBox.height).toBeLessThanOrEqual(todoBox.y + 1);
+
   await page.screenshot({
     path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
   });
 
-  // Tapping Stop cancels the turn directly while still collapsed.
+  // Tapping Stop cancels the turn directly while still collapsed, and once the
+  // daemon settles the turn as cancelled the Stop button disappears.
   await stopButton.tap();
   await expect
     .poll(() =>
       daemon.requests.some((request) => request.path.endsWith('/cancel')),
     )
     .toBe(true);
+  await daemon.sendEvent(
+    turnCompleteEvent('prompt-cancel-320', {
+      id: 101,
+    }),
+  );
+  await expect(stopButton).toHaveCount(0);
+});
+
+test('collapsed mobile composer stacks scroll-to-bottom above the running Stop cluster at 240px so taps never cancel @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 240, height: 844 });
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Narrow prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Narrow reply ${index + 1} with enough vertical prose to make the 240px transcript scrollable.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-240-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.fill('long task at 240px');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await textarea.evaluate((el) => el.blur());
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(stopButton).toBeVisible();
+  await expect(expandButton).toBeVisible();
+
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+  await expect
+    .poll(async () => {
+      await messageList.evaluate((el) => {
+        el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+      });
+      return scrollToBottom.isVisible();
+    })
+    .toBe(true);
+
+  const stopBox = (await stopButton.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  const scrollBox = (await scrollToBottom.boundingBox())!;
+  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(
+    Math.min(stopBox.y, expandBox.y) + 1,
+  );
+
+  // Hit-testing and tapping the center of Scroll to bottom must resolve to the
+  // scroll button itself and must never fire /cancel on the Stop button.
+  const centerHitLabel = await page.evaluate(
+    ({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit?.closest('button')?.getAttribute('aria-label') ?? null;
+    },
+    {
+      x: scrollBox.x + scrollBox.width / 2,
+      y: scrollBox.y + scrollBox.height / 2,
+    },
+  );
+  expect(centerHitLabel).toBe('Scroll to bottom');
+
+  await scrollToBottom.tap();
+  expect(
+    daemon.requests.some((request) => request.path.endsWith('/cancel')),
+  ).toBe(false);
 });
 
 test('collapsed mobile composer auto-expands on SPA session switch and omits Hide input when empty @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
+    sessionId: 'sess-collapse-1',
     events: [
       userTextEvent('Earlier message', { id: 1 }),
       assistantTextEvent('Earlier reply', { id: 2 }),
       turnCompleteEvent('prompt-1', { id: 3 }),
+    ],
+    sessions: [
+      {
+        sessionId: 'sess-collapse-1',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'First populated session',
+        updatedAt: '2026-11-30T10:00:00Z',
+        clientCount: 1,
+      },
+      {
+        sessionId: 'sess-collapse-2',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'Second populated session',
+        updatedAt: '2026-11-30T09:00:00Z',
+        clientCount: 0,
+      },
     ],
   });
   const daemon = await installScenario(page, scenario, testInfo);
@@ -2873,12 +2982,31 @@ test('collapsed mobile composer auto-expands on SPA session switch and omits Hid
     page.locator('[data-web-shell-collapsed-composer-expand]'),
   ).toBeVisible();
 
-  // Switch to a fresh empty session in-app (without a full page reload):
-  // composer must auto-expand and Hide input must stay omitted while empty.
+  // First switch to another populated session in-app (non-empty -> non-empty):
+  // the sessionId reset effect must auto-expand the composer and re-expose
+  // Hide input (proving we are not in the empty-session guard).
   await page.getByRole('button', { name: 'Toggle menu' }).tap();
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
   });
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByText('Second populated session').first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toBeVisible();
+
+  // Next collapse again and switch to a fresh empty session: composer must
+  // auto-expand and Hide input must stay omitted while empty.
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-expand]'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
   await expect(sidebar).toBeVisible();
   await sidebar.getByRole('button', { name: 'New session' }).first().tap();
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
@@ -2972,6 +3100,7 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
 
   // Desktop non-touch context must never show the collapse button or FAB.
   const desktopContext = await browser.newContext({
+    baseURL: String(testInfo.project.use.baseURL),
     viewport: { width: 1280, height: 900 },
     hasTouch: false,
     isMobile: false,

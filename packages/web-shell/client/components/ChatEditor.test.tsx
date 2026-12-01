@@ -478,6 +478,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'onCollapseComposer'
   > {
   composerTags?: WebShellComposerTag[];
   pastedImages?: Array<{ data: string; media_type: string }>;
@@ -6975,6 +6976,21 @@ describe('ChatEditor mobile composer actions', () => {
     expect(composerCoreState.focus).not.toHaveBeenCalled();
     expect(document.activeElement).not.toBe(backend.textareaRef.current);
     composerCoreState.searchMode = false;
+
+    // When searchMode is false, collapsing must NOT call closeSearch (which
+    // would overwrite the live draft with a stale search snapshot).
+    rerenderChatEditor(container, {
+      sessionId: 'a',
+      onCollapseComposer,
+      disabled: false,
+    });
+    onCollapseComposer.mockClear();
+    composerCoreState.closeSearch.mockClear();
+    act(() => {
+      collapseButton()!.click();
+    });
+    expect(onCollapseComposer).toHaveBeenCalledOnce();
+    expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
 
     // Without onCollapseComposer, blurred slot 6 reverts to the hidden
     // Hide keyboard placeholder.

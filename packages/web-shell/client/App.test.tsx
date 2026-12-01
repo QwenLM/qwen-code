@@ -303,6 +303,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
   displayName: string | undefined;
@@ -1036,6 +1037,7 @@ const {
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
+      latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -2676,12 +2678,14 @@ vi.doMock('./components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onReturnToInput?: (text?: string) => void;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -3327,7 +3331,28 @@ mockComponent(
   'ReleaseSessionDialog',
 );
 mockComponent('./components/dialogs/RewindDialog', 'RewindDialog');
-mockComponent('./components/agents/AgentsManagerPage', 'AgentsManagerPage');
+vi.doMock('./components/agents/AgentsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    AgentsManagerPage: (props: {
+      onClose?: () => void;
+      onMentionAgent?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'agents-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-mention-agent',
+            onClick: () => props.onMentionAgent?.('helper-agent'),
+          },
+          'Mention agent',
+        ),
+      ),
+  };
+});
 mockComponent('./components/messages/MemoryMessage', 'MemoryMessage');
 vi.doMock('./components/messages/AuthMessage', async () => {
   const React = await import('react');
@@ -15900,6 +15925,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
   mockConnection.currentMode = 'default';
@@ -16134,6 +16160,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnSelectTask = null;
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
+  testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
@@ -67946,27 +67973,72 @@ describe('App mobile composer collapse', () => {
     expect(editorFocus).not.toHaveBeenCalled();
   });
 
-  it('shows a direct Stop button while running and hides the floating cluster during approvals', async () => {
+  it('shows a direct Stop button while running, omits it when idle, respects sessionHasActivePrompt and preparing disabled state, and suspends during approvals', async () => {
     enableTouchComposer();
-    testState.streamingState = 'streaming';
     const { container, rerender } = renderApp();
     await flush();
 
+    // Idle collapsed composer must NOT render a Stop button.
     act(() => {
       testState.latestChatEditorProps?.onCollapseComposer?.();
     });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+
+    // sessionHasActivePrompt alone (with streamingState === 'idle') renders Stop.
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).not.toBeNull();
+
+    // Streaming ('responding') renders Stop and invokes cancel on click.
+    testState.sessionHasActivePrompt = false;
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
     const stopButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-collapsed-composer-stop]',
     );
     expect(stopButton).not.toBeNull();
+    expect(stopButton!.disabled).toBe(false);
     expect(stopButton!.getAttribute('aria-label')).toBe('Stop');
     act(() => {
       stopButton!.click();
     });
     expect(mockSessionActions.cancel).toHaveBeenCalledOnce();
 
+    // While preparing a prompt (e.g. pending /plan mode transition),
+    // Stop stays disabled and clicking does not issue a duplicate cancel.
+    mockSessionActions.cancel.mockClear();
+    mockSessionActions.setApprovalMode.mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    testState.streamingState = 'idle';
+    testState.sessionHasActivePrompt = false;
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/plan build a plan');
+    });
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    const preparingStop = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(preparingStop).not.toBeNull();
+    expect(preparingStop!.disabled).toBe(true);
+    act(() => {
+      preparingStop!.click();
+    });
+    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+
     // Pending approval temporarily hides the floating cluster without erasing
     // the collapsed preference; once the approval clears, collapsed mode resumes.
+    testState.streamingState = 'responding';
     testState.blocks = [
       {
         id: 'perm-1',
@@ -68168,6 +68240,288 @@ describe('App mobile composer collapse', () => {
     ).toBeNull();
     expect(composerWrapper(container).className).not.toContain(
       'composerHidden',
+    );
+  });
+
+  it('auto-expands on cancelled-turn take-back, artifact file reference, agent mention, task-chip return, and pop queued prompt', async () => {
+    enableTouchComposer();
+    testState.blocks = [
+      { id: 'u0', kind: 'user', text: 'first' },
+      { id: 'a0', kind: 'assistant', text: 'answer' },
+    ];
+    let settleSend: (result: { stopReason: string }) => void = () => {};
+    mockSessionActions.sendPrompt.mockImplementation(
+      (
+        text: string,
+        options?: {
+          onAdmissionStarted?: () => void;
+          onAdmitted?: (info: { promptId: string }) => void;
+        },
+      ) => {
+        testState.blocks = [
+          ...testState.blocks,
+          { id: 'u1', kind: 'user', text, promptId: 'http-prompt-collapse' },
+        ];
+        options?.onAdmissionStarted?.();
+        options?.onAdmitted?.({ promptId: 'http-prompt-collapse' });
+        return new Promise((resolve) => {
+          settleSend = resolve;
+        });
+      },
+    );
+    mockSessionActions.cancel.mockImplementation(async () => {
+      settleSend({ stopReason: 'cancelled' });
+      await Promise.resolve();
+      testState.blocks = [
+        ...testState.blocks,
+        { id: 'c1', kind: 'prompt_cancelled' },
+      ];
+    });
+    mockSessionActions.getRewindSnapshots.mockResolvedValue({ snapshots: [] });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [
+        {
+          id: 'shell-1',
+          kind: 'local_shell',
+          label: 'npm run build',
+          status: 'running',
+          command: 'npm run build',
+        },
+      ],
+    });
+
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // 1. Cancelling an empty turn from the collapsed Stop button expands the
+    // composer when takeBackCancelledPrompt restores the prompt text.
+    testState.prompt = '';
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('restore me');
+      await Promise.resolve();
+    });
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-stop]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    testState.streamingState = 'idle';
+    rerender();
+    await act(async () => {
+      for (const listener of testState.promptSettledListeners) {
+        listener({
+          sessionId: 'session-1',
+          promptId: 'http-prompt-collapse',
+          outcome: 'cancelled',
+          originatorClientId: mockConnection.clientId,
+        });
+      }
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.prompt).toBe('restore me');
+
+    // 2. Referencing a file from ArtifactPanel while collapsed auto-expands.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestArtifactPanelProps?.onReferenceFile).toBeDefined();
+    act(() => {
+      testState.latestArtifactPanelProps?.onReferenceFile?.('src/example.ts');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(editorAddTags).toHaveBeenCalled();
+
+    // 3. Mentioning an agent from AgentsManagerPage while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/agents');
+    });
+    await flush();
+    const mentionBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-mention-agent"]',
+    );
+    expect(mentionBtn).not.toBeNull();
+    act(() => {
+      mentionBtn!.click();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 4. Returning to input from ComposerTaskChips while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestTaskChipsOnReturnToInput).not.toBeNull();
+    act(() => {
+      testState.latestTaskChipsOnReturnToInput?.('follow up on shell');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 5. Popping the last queued prompt (ArrowUp / onPopQueuedMessages) stays
+    // collapsed when nothing is popped, and auto-expands when an entry is popped.
+    testState.queuedPrompts = [{ id: 7, text: 'queued tail' }];
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(false);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(true);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('hides ComposerUsageStats while collapsed and avoids double 56px inset when a /btw card is active', async () => {
+    enableTouchComposer();
+    mockWorkspace.client.sessionStats.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      sessionStartTimeMs: 1000,
+      durationMs: 42000,
+      promptCount: 2,
+      models: {
+        qwen: {
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 2000 },
+          tokens: {
+            prompt: 800,
+            candidates: 400,
+            total: 1200,
+            cached: 400,
+            thoughts: 0,
+            tool: 0,
+          },
+        },
+      },
+      tools: {
+        totalCalls: 0,
+        totalSuccess: 0,
+        totalFail: 0,
+        totalDurationMs: 0,
+        byName: {},
+      },
+      files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
+      sources: [],
+    });
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-btw',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [shell],
+    });
+
+    const { container } = renderApp({
+      header: { items: ['title', 'tokenUsage'] },
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
+    );
+
+    // Collapsing hides ComposerUsageStats and sets bottom inset to 56px.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-composer-usage]'),
+    ).toBeNull();
+    const footer = container
+      .querySelector('[data-web-shell-collapsed-composer-expand]')!
+      .closest('div[style]') as HTMLElement;
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Opening a /btw card while collapsed keeps the 56px collapsed inset on
+    // .btwPanel and drops MessageList's bottom-panel-inset to 0px so the gap
+    // is never applied twice.
+    await act(async () => {
+      testState.latestTaskChipsOnExplainTask?.(shell);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.querySelector('[class*="btwPanel"]')).not.toBeNull();
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('0px');
+
+    // Expanding restores ComposerUsageStats.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
     );
   });
 });

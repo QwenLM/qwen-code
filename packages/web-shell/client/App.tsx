@@ -23947,6 +23947,7 @@ export function App({
       ) {
         return;
       }
+      expandMobileComposerIfCollapsed();
       editor.setText(cancelled.text);
       if (cancelled.images?.length) editor.restoreImages(cancelled.images);
       if (cancelled.files?.length) editor.restoreFiles(cancelled.files);
@@ -24021,7 +24022,7 @@ export function App({
         if (!rewound) release();
       }
     },
-    [logicalSessionKey, sessionActions, store],
+    [expandMobileComposerIfCollapsed, logicalSessionKey, sessionActions, store],
   );
 
   const cancelledPromptTakeBackRef = useRef<CancelledPromptTakeBack | null>(
@@ -25530,11 +25531,12 @@ export function App({
       expandMobileComposerIfCollapsed();
     }
   }, [composerBlockingAlertActive, expandMobileComposerIfCollapsed]);
+  const hasBtwMessage = Boolean(btwMessage);
   const [bottomPanelInset, setBottomPanelInset] = useState(0);
   const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
   useLayoutEffect(() => {
     if (!showBottomPanels) {
-      setBottomPanelInset(collapsedComposerInset);
+      setBottomPanelInset(hasBtwMessage ? 0 : collapsedComposerInset);
       setBottomPanelHeight(0);
       return;
     }
@@ -25565,7 +25567,7 @@ export function App({
     observer.observe(node);
     if (footerRef.current) observer.observe(footerRef.current);
     return () => observer.disconnect();
-  }, [showBottomPanels, collapsedComposerInset]);
+  }, [showBottomPanels, collapsedComposerInset, hasBtwMessage]);
   const contentStyle = useMemo(
     () =>
       ({

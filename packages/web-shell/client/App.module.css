@@ -883,6 +883,12 @@
   bottom: calc(100% + 17px);
 }
 
+@media (max-width: 280px) {
+  .scrollToBottomLayerCollapsed {
+    bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px);
+  }
+}
+
 .scrollToBottomLayerWithTodos {
   bottom: calc(
     100% + var(--web-shell-collapsed-composer-inset, 0px) +
