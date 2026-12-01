@@ -137,6 +137,8 @@ class HostedPublicWorkspaceIT {
     private final Map<String, Long> latencyAcquires = new ConcurrentHashMap<>();
     // B stays alive but its polls stop reaching Java; the last reply it received starts its stall.
     private volatile boolean latencyPollsBlocked;
+    // P5.0: once B stops, A's polls report their real free slots, so A can claim the Session through its demand.
+    private volatile boolean recoveryClaimsByA;
     private volatile long latencyLastPoll;
     private final AtomicInteger successorPolls = new AtomicInteger();
     private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
@@ -148,6 +150,8 @@ class HostedPublicWorkspaceIT {
     private final CountDownLatch cancelReplyRetried = new CountDownLatch(1);
     private volatile String pullCancelTurn;
     private final AtomicReference<HttpRequest> predecessorCommit = new AtomicReference<>();
+    // The latest successful journal commit of each writer, for the late-writer control.
+    private final Map<String, HttpRequest> latestCommits = new ConcurrentHashMap<>();
     private JdbcTemplate jdbc;
     private int port;
     private Path decoy;
@@ -806,6 +810,127 @@ class HostedPublicWorkspaceIT {
         sample(samples, "stallToServed", stalled,
                 events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta")));
         assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
+    }
+
+    /**
+     * P5.0: where recovery stops once the pull holder of a Session stops serving it. B holds the Session by claim
+     * and runs one round of Turns that use its Runtime. In the stalled arm B stays alive and only its work polls
+     * stop reaching Java, as in P3.0's stall sample; in the drained arm B drains through its own route, which
+     * releases the Session and its Runtime. From then on A's polls offer their free slots, so A can claim the
+     * Session through the next Turn's demand, as a second puller would. Each checkpoint prints both placements,
+     * the writer, the Session's Runtime Sessions and bindings, both Harnesses' own counts and the next Turn.
+     * It asserts only the safety controls: B's late commit is refused, and the next Turn ends at most once.
+     * Run with -Dqwen.p5.recovery=true.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"stalled", "drained"})
+    @EnabledIfSystemProperty(named = "qwen.p5.recovery", matches = "true")
+    @Timeout(900)
+    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String arm) throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        latency = true;
+        approvals = true;
+        pullQuestion = true;
+        pullOutOfPool = true;
+        boot();
+        register("workspace-0", "storage-0");
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var timings = new ConcurrentHashMap<String, List<Long>>();
+        String session = latencySession("p5");
+        try (var events = new LatencyEvents(pullReplica.getWebServer().getPort(), session)) {
+            holdByClaim(session, timings);
+            latencyRound(events, session, "_p5", timings);
+            String holder = placements.get(tenant, session).bootId();
+            recoveryCheckpoint(arm, "held", session, null);
+            if ("stalled".equals(arm)) {
+                latencyPollsBlocked = true;
+                await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
+                        .until(() -> !placements.holder(tenant, session).live());
+            } else {
+                try (var b = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + poolSuccessorPort))
+                        .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+                    b.capabilities();
+                    b.drainInstance(UUID.randomUUID().toString());
+                }
+                await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
+                        .until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
+            }
+            recoveryCheckpoint(arm, "stopped", session, null);
+            recoveryClaimsByA = true;
+
+            String turn = latencyTurn(session, "P3_TEXT_p5next");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(240);
+            long next = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!Set.of("COMPLETED", "FAILED", "CANCELLED").contains(turnStatus(session, turn))
+                    && System.nanoTime() < deadline) {
+                if (System.nanoTime() >= next) {
+                    recoveryCheckpoint(arm, "waiting", session, turn);
+                    next += TimeUnit.SECONDS.toNanos(30);
+                }
+                Thread.sleep(500);
+            }
+            recoveryCheckpoint(arm, "ended", session, turn);
+
+            assertThat(latestCommits).as("B's last successful journal commit").containsKey(holder);
+            var late = http.send(latestCommits.get(holder), HttpResponse.BodyHandlers.ofString());
+            System.out.println("P5_RECOVERY " + json.writeValueAsString(Map.of("arm", arm, "checkpoint", "lateWriter",
+                    "status", late.statusCode(), "body", StringUtils.abbreviate(late.body(), 400),
+                    "workload", timings)));
+            assertThat(late.statusCode()).as("B's late commit: %s", late.body()).isGreaterThanOrEqualTo(400);
+            assertThat(events.received.stream().filter(entry -> turn.equals(entry.getValue().path("turn_id").asText())
+                    && entry.getValue().path("terminal").asBoolean())).as("terminal events of the next Turn").hasSizeLessThanOrEqualTo(1);
+        }
+    }
+
+    /** One line of P5.0's record: what each side holds for the Session, and the next Turn's progress. */
+    private void recoveryCheckpoint(String arm, String checkpoint, String session, String turn) throws Exception {
+        var record = new LinkedHashMap<String, Object>();
+        record.put("arm", arm);
+        record.put("checkpoint", checkpoint);
+        record.put("at", jdbc.queryForObject("SELECT "
+                + com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime.SQL_NOW, Long.class));
+        record.put("placement", jdbc.queryForMap("SELECT harness_instance_id, harness_owner_boot_id,"
+                + " harness_placement_epoch, harness_placement_state, is_harness_pull_held, harness_claim_requested_at,"
+                + " harness_claim_reserved_until FROM ma_session WHERE tenant_id = ? AND session_id = ?", tenant, session));
+        record.put("writer", jdbc.queryForList("SELECT state, writer_id, writer_generation, writer_lease_until,"
+                + " activation_phase, activation_epoch, journal_revision FROM ma_session_head WHERE tenant_id = ?"
+                + " AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'", tenant, session));
+        record.put("runtimeSessions", jdbc.queryForList("SELECT runtime_session_id, binding_id, runtime_generation,"
+                + " session_state, turn_kind, last_active_at FROM ma_runtime_session WHERE tenant_id = ?"
+                + " AND harness_session_id = ?", tenant, session));
+        record.put("bindings", jdbc.queryForList("SELECT binding_id, runtime_generation, binding_state,"
+                + " is_drain_requested, operation_owner, operation_lease_until, operation_generation, runtime_instance_id,"
+                + " runtime_lease_id, runtime_epoch, attestation_generation, record_version, last_health_at,"
+                + " last_reconciled_at, last_active_at FROM ma_runtime_binding WHERE binding_id IN (SELECT binding_id"
+                + " FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?)", tenant, session));
+        // Which Java instance's dispatcher holds the next Turn, and so whose embedded Broker warms its Runtime.
+        record.put("dispatchers", Map.of(
+                "primary", ReflectionTestUtils.getField(spring.getBean(HarnessCoordinator.class), "owner"),
+                "replica", ReflectionTestUtils.getField(pullReplica.getBean(HarnessCoordinator.class), "owner")));
+        int harnessPort = URI.create(spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class)
+                .getHarness().getBaseUrl()).getPort();
+        record.put("harnesses", Map.of("pool-a", harnessInstance(harnessPort), "pool-b", harnessInstance(poolSuccessorPort)));
+        if (turn != null) {
+            record.put("turn", jdbc.queryForMap("SELECT status, error_code, error_message, dispatch_owner,"
+                    + " dispatch_lease_until, retry_count, consecutive_failures, gmt_create, completed_at FROM ma_turn"
+                    + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", tenant, session, turn));
+            record.put("events", jdbc.queryForList("SELECT event_type, gmt_create,"
+                    + " CASE WHEN event_type LIKE 'environment.%' OR event_type = 'turn.failed' THEN data_json END AS data"
+                    + " FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND turn_id = ? ORDER BY sequence_id",
+                    tenant, session, turn));
+        }
+        System.out.println("P5_RECOVERY " + json.writeValueAsString(record));
+    }
+
+    private Object harnessInstance(int port) {
+        try (var client = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + port))
+                .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+            client.capabilities();
+            return client.readInstance();
+        } catch (RuntimeException unavailable) {
+            return String.valueOf(unavailable);
+        }
     }
 
     private void latencyRound(LatencyEvents events, String session, String suffix,
@@ -3983,7 +4108,9 @@ class HostedPublicWorkspaceIT {
             if (!successor) {
                 // Keep A accepting push calls while making B the only poller with a free slot.
                 assertThat(poll.path("instanceId").asText()).isEqualTo("pool-a");
-                poll.put("freeSlots", 0);
+                if (!recoveryClaimsByA) {
+                    poll.put("freeSlots", 0);
+                }
             }
             // After dropping B's reply, send its retry to the other Java replica.
             boolean retryLostClaim = dropPullClaim && firstPullClaim.get() != null;
@@ -4143,6 +4270,7 @@ class HostedPublicWorkspaceIT {
             if (pullQuestion && response.statusCode() == 200
                     && exchange.getRequestURI().getPath().contains("/transactions:commit")) {
                 predecessorCommit.compareAndSet(null, request);
+                latestCommits.put(fields.path("writerId").asText(), request);
             }
             String storePath = exchange.getRequestURI().getPath();
             if (latency && response.statusCode() == 200 && storePath.endsWith("/writers:acquire")) {
