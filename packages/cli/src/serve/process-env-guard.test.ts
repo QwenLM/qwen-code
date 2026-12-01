@@ -63,9 +63,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup checks read the process-scoped work URL and pool instance identity once per launch.',
+        'The Hosted work-poll startup checks read the process-scoped work URL, pool instance identity, and resident Session limit once per launch.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'computed:HOSTED_HARNESS_MAX_SESSIONS_ENV': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
       },
     },
@@ -543,6 +544,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:OPENAI_API_KEY': 2,
         'key:OPENAI_BASE_URL': 2,
         'key:OPENAI_MODEL': 2,
+        'key:OPENAI_WIRE_API': 2,
         'key:PATH': 2,
         'key:PYTHONPATH': 2,
         'key:QWEN_CODE_INTEGRATION_TEST': 1,
@@ -552,6 +554,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_CODE_WARNINGS_FILE': 2,
         'key:QWEN_CODE_SCRUB_ELECTRON_RUN_AS_NODE': 1,
         'key:QWEN_CODE_TEST_VAR': 2,
+        'key:QWEN_MODEL': 2,
         'key:QWEN_SANDBOX_PROXY_COMMAND': 2,
         'key:SANDBOX_ENV': 2,
         'key:SANDBOX_FLAGS': 2,

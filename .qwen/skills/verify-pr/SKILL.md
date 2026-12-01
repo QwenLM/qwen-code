@@ -1435,28 +1435,34 @@ re-verification** defines: the session's standing consent for the same PR,
 granted by an explicit publish request and announced before posting. Publish
 onto an assets branch whose raw.githubusercontent.com URLs render inline,
 and resolve both coordinates instead of asking: the repository is
-`--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`, else the resolved
-`--repo`; the branch is `--assets-branch`, else
+`--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`; if neither is set, keep
+images in the local artifacts and explain that an external assets repository
+must be configured. Never fall back to the reviewed repository. The branch is `--assets-branch`, else
 `$QWEN_VERIFY_ASSETS_BRANCH`, else `assets/pr<n>-validation` — the name the
-existing assets branches already use — and create it when absent, because
-the upload cannot: a contents PUT commits onto an existing ref and answers
-`422 Branch not found` for a branch that does not exist yet. GET
-`repos/<assets-repo>/git/ref/heads/<branch>` and, only on a 404, POST
-`repos/<assets-repo>/git/refs` with `ref=refs/heads/<branch>` and the head sha
-of that repository's default branch — `gh api repos/<assets-repo> --jq
-.default_branch`, then `gh api
-repos/<assets-repo>/git/ref/heads/<default> --jq .object.sha` — before the
-first upload. A 404 on that second call means the assets repository has no
-commits yet: say so instead of creating the ref from a guessed sha. Never fall
-back to
-`origin` for the host: a contributor's fork is not a publishing target. A
+existing assets branches already use. Never fall back to `origin` for the
+host: a contributor's fork is not a publishing target. A
 maintainer with a stable host sets the two variables once instead of passing
 the flags every round; the `verifyPr.assetsRepo` and `verifyPr.assetsBranch`
 settings fill those same variables at startup from operator scopes only, so a
 cloned repository's settings file cannot choose where evidence is published.
-Upload blobs
-with `gh api -X PUT repos/.../contents/<path> --input -` carrying a
-JSON payload — `-f content="$(base64 …)"` blows past ARG_MAX around 100 KB.
+Use the same uploader as CI, from the trusted checkout:
+
+```bash
+node <trusted-clone>/scripts/verify-pr-assets.mjs \
+  --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
+  --reviewed-repo <owner/repo> --prefix verify/pr<n>/<unique-round-id> \
+  <evidence-file.png> ...
+```
+
+It creates a missing branch from the assets repository's default branch,
+uploads at most eight validated PNGs (2 MiB each) through `gh api --input -`,
+and prints the commit-pinned raw URL prefix. Append each file's basename to
+that prefix for the comment. Keep the assets branch and its history after
+the PR closes. Upload failures must be disclosed in the report, with the
+local artifact paths; never claim the images were published. CI supplies
+`QWEN_VERIFY_ASSETS_REPO` / `QWEN_VERIFY_ASSETS_BRANCH` from repository
+variables, defaulting to `qwen-code-review-bot/qwen-code` / `pr-assets`;
+it does not read a maintainer's local settings.json.
 Keep the report.md contract in the comment body: verdict line first — a
 plain paragraph, never a `#` heading, which renders the whole verdict as
 one giant H1 — collapsed `<details>` Chinese summary immediately after,
@@ -3098,6 +3104,14 @@ the report what the count holds.
    Measured example: three rounds of PR #15984 shipped the whole verdict
    paragraph as one H1 because the title and the verdict shared a single
    `#` line — the comment opened as a wall of giant bold text.
+
+   A `merge-ready` verdict carries ✅ inside the bold —
+   `Verdict: ✅ merge-ready` — the same at-a-glance marker the CI
+   publisher's headline uses, so a reader scanning the PR can judge without
+   reading the word. The other three words stay bare: their reading follows
+   the counts (`findings` at `fail: 0` publishes as passed), which a single
+   emoji would misstate. The marker belongs to this rendered line only —
+   `verdict.txt` stays exactly one word.
 
    When the round read `review-threads.json`, the verdict line also gives
    the open blocking threads measured out of their total and how many of the
