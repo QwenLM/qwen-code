@@ -202,6 +202,30 @@ class ExternalRuntimeConfigurationTest {
     }
 
     @Test
+    void externalFilesAdmitPackageManagementAndContentOnlyWithoutWorkerExecution() {
+        var properties = properties("external-workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getExtensions().setEnabled(true);
+        properties.validateForPreflight();
+        assertTrue(properties.isExternalWorkspaceFilesConfigured());
+        assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("content-only");
+        properties.validateForPreflight();
+        assertTrue(properties.isExternalWorkspaceFilesConfigured());
+        assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        assertThrows(IllegalStateException.class, properties::validateForPreflight);
+        properties.getHarness().setWorkspaceShellEnabled(false);
+        properties.getExtensions().setEnabled(false);
+        assertThrows(IllegalStateException.class, properties::validateForPreflight);
+    }
+
+    @Test
     void theOperatorVisibleTextOfBothExternalKindsIsPinned() {
         var workspace = brokerCheck(properties(
                 com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE));
