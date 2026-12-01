@@ -23319,9 +23319,14 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'monitor',
+                taskId: 'monitor-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'monitor-1',
-                description: 'ab c' + 'x'.repeat(73) + '...',
+                description: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23340,6 +23345,7 @@ describe('Session', () => {
         {
           id: 'shell-1',
           description: `a\u202eb\tc\n${'x'.repeat(90)}`,
+          toolUseId: 'call_shell_1',
         },
       ]);
 
@@ -23352,13 +23358,13 @@ describe('Session', () => {
         .calls[0][0] as (
         displayText: string,
         modelText: string,
-        meta: { shellId: string; status: string },
+        meta: { shellId: string; status: string; toolUseId?: string },
       ) => void;
 
       callback(
         'Background shell "a..." completed.',
         '<task-notification><kind>shell</kind></task-notification>',
-        { shellId: 'shell-1', status: 'completed' },
+        { shellId: 'shell-1', status: 'completed', toolUseId: 'call_shell_1' },
       );
 
       await vi.waitFor(() => {
@@ -23366,10 +23372,16 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'shell',
+                taskId: 'shell-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+                toolUseId: 'call_shell_1',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'shell-1',
                 kind: 'shell',
-                commandLabel: 'ab c' + 'x'.repeat(73) + '...',
+                commandLabel: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23425,7 +23437,7 @@ describe('Session', () => {
               backgroundTask: expect.objectContaining({
                 taskId: 'agent-1',
                 kind: 'agent',
-                description: 'Explore: ab c' + 'x'.repeat(33) + '\u2026',
+                description: 'Explore: ab c ' + 'x'.repeat(33) + '\u2026',
               }),
             }),
           }),
