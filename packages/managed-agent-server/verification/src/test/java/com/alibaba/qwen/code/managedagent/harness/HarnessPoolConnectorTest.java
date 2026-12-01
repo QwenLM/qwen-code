@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -1115,9 +1116,10 @@ class HarnessPoolConnectorTest {
             var routed = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
             verify(channelLeaf, atLeastOnce()).withPlacement(routed.capture(), any());
             assertThat(routed.getValue().sessionId()).isEqualTo("session");
-            assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "session", Map.of()))
-                    .isInstanceOf(ManagedAgentException.class).extracting("code")
-                    .isEqualTo("client_files_relay_unavailable");
+            // The channel restores a registration's token at delivery, so client files reach the holder too.
+            pool.clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
+            verify(channelLeaf).clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
+            verify(leafB, never()).clientFilesOperation(anyString(), anyString(), any());
             // Its Turns push their events through the same channel instead of streaming.
             assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
             pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
@@ -1288,6 +1290,39 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void pullOnlyLifecycleWaitsForAClaimAndItsCloseReachesOnlyALiveHolder() {
+        var placements = placementStore();
+        var operation = new OperationRecord("tenant", "session", "close", OperationKind.CLOSE, "request", "PENDING",
+                "ADMITTED", "LEASED", "ACTIVE", null, "worker", 7, 0, null, 1);
+        when(placements.get("tenant", "session"))
+                .thenReturn(new Placement("tenant", "session", "workspace", "gone", "boot", 2, "RELEASED"));
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        when(channelLeaf.closeSession("tenant", "session")).thenReturn(boot);
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pullOnly(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            assertThatThrownBy(() -> pool.settleLifecycle(operation)).isInstanceOf(HarnessClaimWait.class);
+            verify(placements).recordDemand("tenant", "session");
+            // A close opens nothing: without a live holder it asks no Harness and records no demand.
+            assertThat(pool.closeSession(operation)).isNull();
+            verify(placements).recordDemand(anyString(), anyString());
+
+            var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+            doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+            assertThat(pool.closeSession(operation)).isEqualTo(boot);
+            verify(placements).recordDemand(anyString(), anyString());
+            verify(channelLeaf, never()).settleLifecycle(any());
+            verify(placements, never()).takeoverForLifecycle(any(), any(), any(), any());
+            verify(placements, never()).assignForLifecycle(any(), any(), any());
+        }
+    }
+
+    @Test
     void aHoldersChannelSetsThePullOnlyContractWhereNoPollerArrived() {
         var placements = placementStore();
         var channelLeaf = leaf();
@@ -1307,6 +1342,80 @@ class HarnessPoolConnectorTest {
             verify(channelLeaf).recoverForWake("tenant", "session");
             assertThat(pool.awaitsContract()).isFalse();
             assertThat(pool.supportsEventIngest()).isTrue();
+        }
+    }
+
+    @Test
+    void pullOnlySideQueriesRunOnTheSessionsHolderThroughItsChannel() {
+        var placements = placementStore();
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        when(channelClient.capabilities().getFeatures()).thenReturn(List.of("event-ingest/1", "side-query/1"));
+        var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+        doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+        var leafTarget = mock(HarnessConnector.SideQueryTarget.class);
+        when(leafTarget.instanceId()).thenReturn("b");
+        when(leafTarget.bootId()).thenReturn(boot);
+        when(leafTarget.submit(Map.of("queryId", "q"))).thenReturn(Map.of("queryId", "q", "active", true));
+        when(channelLeaf.prepareSideQuery("tenant", "session")).thenReturn(leafTarget);
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pullOnly(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            assertThat(pool.supportsSideQueries()).isFalse();
+            pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true);
+            // No member is configured, yet the contract the holder negotiated offers side queries.
+            assertThat(pool.supportsSideQueries()).isTrue();
+
+            var target = pool.prepareSideQuery("tenant", "session");
+            assertThat(target.instanceId()).isEqualTo("b");
+            assertThat(target.bootId()).isEqualTo(boot);
+            assertThat(target.submit(Map.of("queryId", "q"))).containsEntry("active", true);
+            target.status("q", Map.of());
+            target.cancel("q", Map.of());
+            verify(leafTarget).status("q", Map.of());
+            verify(leafTarget).cancel("q", Map.of());
+            var routed = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(channelLeaf, times(3)).withPlacement(routed.capture(), any());
+            assertThat(routed.getAllValues()).allSatisfy(call -> {
+                assertThat(call.sessionId()).isEqualTo("session");
+                assertThat(call.placement().getPlacementEpoch()).isEqualTo(3);
+            });
+            verify(placements, never()).recordDemand(anyString(), anyString());
+        }
+    }
+
+    @Test
+    void pullOnlyClaimsASessionForARegistrationButNotForAnUnregistration() {
+        var placements = placementStore();
+        try (var pool = pullOnly(placements)) {
+            assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "released", Map.of("action", "unregister")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("client_files_relay_unavailable");
+            verify(placements, never()).recordDemand(anyString(), anyString());
+
+            assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "released", Map.of("action", "register")))
+                    .isInstanceOf(HarnessClaimWait.class);
+            verify(placements).recordDemand("tenant", "released");
+        }
+    }
+
+    @Test
+    void pullOnlyClientFilesCapabilityFollowsTheSessionsProfileWithoutAMember() {
+        var leaf = leaf();
+        var session = new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                null, null, 0, 0, 1, 1, null, 1);
+        try (var pool = pullOnly(placementStore(), leaf)) {
+            when(leaf.clientFilesProfile(session)).thenReturn(true);
+            assertThat(pool.supportsClientFiles(session)).isFalse();
+            String boot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1", "client-files/1"), true);
+            assertThat(pool.supportsClientFiles(session)).isTrue();
+            when(leaf.clientFilesProfile(session)).thenReturn(false);
+            assertThat(pool.supportsClientFiles(session)).isFalse();
+            verify(leaf, never()).supportsClientFiles(any(SessionRecord.class));
         }
     }
 
