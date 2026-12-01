@@ -1252,10 +1252,13 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
 ] as const;
 
 describe('touch follow-up catalog parity', () => {
-  it('carries the six touch follow-up keys in every shipped catalog', () => {
+  it('carries the touch follow-up and mobile collapse keys in every shipped catalog', () => {
     for (const key of TOUCH_FOLLOWUP_KEYS) {
       const en = getTranslator('en')(key);
       expect(en).not.toBe(key);
