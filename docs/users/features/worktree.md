@@ -169,17 +169,17 @@ The model is **not** automatically `chdir`'d into the worktree — the reminder 
 
 ## Sub-Agent Isolation
 
-The `agent` tool accepts an optional `isolation: "worktree"` parameter. When set, Qwen Code creates an ephemeral worktree under the configured `worktree.root` (default `<repoRoot>/.qwen/worktrees/agent-<7hex>/`) before the sub-agent starts, and:
+The `agent` tool accepts an optional `isolation: "worktree"` parameter. When set, Qwen Code creates an ephemeral worktree under the configured `worktree.root` (default `<repoRoot>/.qwen/worktrees/agent-<7hex>/`). When the sub-agent finishes:
 
-- **No changes** → the worktree is automatically removed when the agent finishes.
-- **Has changes** → the worktree is preserved; its path and branch are appended to the agent's result, e.g.
+- **Automatic removal.** A clean worktree can be removed if it has no unmerged commits and passes the cleanup checks. Disposable ignored output, such as a root `dist/`, can be removed with it.
+- **Preserved worktree.** Edits, unmerged commits, or an ignored file such as `reports/result.csv` keep the worktree. Ordinary build output in an ignored `target/`, `build/`, `.next/` or `__pycache__/` can also keep it. The agent returns its path and branch:
   ```
   …agent output…
   [worktree preserved: /path/to/.qwen/worktrees/agent-3f2a1b9 (branch worktree-agent-3f2a1b9)]
   ```
-  Review the diff and merge or delete it manually.
+  Open the returned path to collect any deliverables. If the diff is empty, `git status --short --ignored` can show ignored output. Copy out the files you need and merge any commits you want to keep before removing the worktree and its temporary branch.
 
-An ignored report keeps the worktree and its branch, including when the agent writes it into a submodule directory that Git has never initialized. Ignored output in `target/`, `build/`, `.next/` or `__pycache__/` can also keep the worktree. The startup sweep keeps the checkout and its branch for as long as that content remains, even past the 30-day cutoff. To reclaim the space, copy out any reports you want to keep, then manually remove the worktree and its temporary branch.
+A file written into an uninitialized submodule directory also keeps the worktree. An initialized submodule keeps it even when clean because its Git object database can hold unpushed commits. The [startup sweep](#automatic-stale-cleanup) honors both submodule and ignored-file checks after the 30-day cutoff.
 
 Save reports outside disposable build directories. Cleanup can remove ignored output under a root `dist/`, `coverage/` or `node_modules/`, and under a nested directory of the same name when Git marks the directory itself as ignored (for example, `packages/app/dist/`).
 
@@ -197,10 +197,11 @@ Ephemeral agent worktrees that survived a crash or `--no-cleanup` shutdown are r
 | Slug must match `agent-<7hex>` pattern                    | Other names are never touched. A worktree you named exactly `agent-<7hex>` is indistinguishable from an ephemeral agent worktree and **is** a sweep candidate. |
 | Directory `mtime` > 30 days                               | Newer entries are skipped.                                                                                                                                     |
 | Any uncommitted work — tracked, untracked, or git-ignored | Skip the entry (don't delete). Only disposable build output, symlinks and the session marker are exempt — see the note below.                                  |
+| Populated submodule directory or local submodule store    | Keep the worktree even when the outer repository reports a clean status.                                                                                       |
 | Any commit not reachable from a remote                    | Skip the entry (don't delete).                                                                                                                                 |
 | Any error reading git state                               | Skip the entry (don't delete).                                                                                                                                 |
 
-Named user worktrees (`enter_worktree` slugs) are never auto-cleaned, with one exception: the reserved `agent-<7hex>` shape, which the sweep cannot tell apart from an ephemeral agent worktree, is reaped after 30 days once it holds no uncommitted content and no unmerged commits. Pick any other name for work you want kept.
+Named user worktrees (`enter_worktree` slugs) are never auto-cleaned, with one exception: the reserved `agent-<7hex>` shape, which the sweep cannot tell apart from an ephemeral agent worktree, is eligible after 30 days if it passes the same checks. Pick any other name for work you want kept.
 
 The uncommitted-content guard reads `git status --porcelain --untracked-files=normal --ignored=matching`, so even content your ignore rules hide — a `.env`, `.qwen/pr-drafts/` — preserves an aged `agent-<7hex>` worktree. The only exemptions are:
 
@@ -357,4 +358,4 @@ Check `<chatsDir>/<sessionId>.worktree.json` exists. The CLI deletes the sidecar
 This is the session-ownership guard. Resume the original session and exit from there, or run the suggested `git worktree remove …` command manually.
 
 **Stale `agent-<hex>` worktrees keep piling up.**
-The 30-day cutoff is conservative; sweep manually with `git worktree list && git worktree remove <path>`, or wait — the next CLI startup after the 30-day mark will reap them as long as they hold no uncommitted work (tracked, untracked, or git-ignored beyond disposable build output and symlinks) and no unmerged commits. Run with `--debug` and grep for `cleanupStaleAgentWorktrees: keeping` to see which entry the sweep refused and why, or `worktreeHasWork: waiving` to see which entries authorized a removal and under which exemption.
+The next CLI startup after the 30-day cutoff removes worktrees that pass the [cleanup checks](#automatic-stale-cleanup). To reclaim space sooner, use `git worktree list` to locate the checkout and save any deliverables before running `git worktree remove <path>`. Run with `--debug` and grep for `cleanupStaleAgentWorktrees: keeping` to see which entry the sweep refused and why, or `worktreeHasWork: waiving` to see which entries authorized a removal and under which exemption.
