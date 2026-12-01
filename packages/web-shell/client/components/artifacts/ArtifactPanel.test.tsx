@@ -8159,6 +8159,77 @@ describe('ArtifactPanel zh coverage', () => {
     }
   });
 
+  it('reuses the built preview body across a remount instead of refetching export assets', async () => {
+    vi.stubGlobal('__WEB_SHELL_VERSION__', '0.23.4');
+    const base = 'https://unpkg.com/@qwen-code/qwen-code@0.23.4/';
+    const integrity = `sha384-${'c'.repeat(64)}`;
+    const exportHtml = `<!doctype html><html><head><link id="transcript-stylesheet" rel="stylesheet" integrity="${integrity}" href="${base}export-transcript-document.css"></head><body><script id="transcript-document" type="application/json">{"langSwitch":true}</script><script id="transcript-renderer" integrity="${integrity}" crossorigin="anonymous" src="${base}export-transcript-document.js"></script></body></html>`;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('console.log("ok")'))
+      .mockResolvedValueOnce(new Response('body{}'))
+      .mockRejectedValue(new TypeError('CDN unavailable on remount'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const htmlArtifact: DaemonSessionArtifact = {
+      ...linkArtifact(),
+      id: 'export-html-remount',
+      title: 'export.html',
+      kind: 'html',
+      storage: 'workspace',
+      workspacePath: 'export.html',
+      mimeType: 'text/html; charset=utf-8',
+      url: undefined,
+    };
+    mockWorkspaceActions.stat.mockResolvedValue({
+      type: 'file',
+      sizeBytes: exportHtml.length,
+      modifiedMs: 1,
+    });
+    mockWorkspaceActions.readWorkspaceFile.mockResolvedValue({
+      content: exportHtml,
+      encoding: 'utf-8',
+      truncated: false,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      act(() => root.render(artifactPanel(htmlArtifact, undefined, 'en')));
+      await vi.waitFor(() => {
+        expect(container.querySelector('iframe')).not.toBeNull();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const firstSrcdoc = container
+        .querySelector('iframe')
+        ?.getAttribute('srcdoc');
+      expect(firstSrcdoc).toContain('title="Preview export.html"');
+
+      // The module-level preview-body cache exists for this path: unmounting
+      // and mounting the same export again (the source/rendered toggle) must
+      // not re-run the DOM parse, base64 encode, and CDN asset fetches. The
+      // language-switch case above re-renders a still-mounted component and
+      // cannot observe it.
+      act(() => root.render(null));
+      await flush();
+      expect(container.querySelector('iframe')).toBeNull();
+
+      act(() => root.render(artifactPanel(htmlArtifact, undefined, 'en')));
+      await vi.waitFor(() => {
+        expect(container.querySelector('iframe')).not.toBeNull();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toBe(
+        firstSrcdoc,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders the loading and not-found states in Chinese', () => {
     const tab = {
       id: 'artifact:missing',
