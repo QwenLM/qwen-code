@@ -52,7 +52,10 @@ import {
 } from './hosted-mcp-settings.js';
 import * as stdio from '../utils/stdioHelpers.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
-import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
+import {
+  parseHookExecution,
+  parseHookRegistration,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
@@ -334,6 +337,48 @@ it('recovers a stored hook pin at the legacy revision limit by registering a sup
   expect(reopened.selectedPin).toEqual(pin);
   expect(
     session.authority.extensionRecordsInDomain('hook_registration'),
+  ).toHaveLength(1);
+});
+
+it('adopts a settled legacy hook registration while fresh writes still reject its revision', async () => {
+  await hooks.ensureReady();
+  const saved = session.authority
+    .extensionRecordsInDomain('hook_registration')
+    .at(-1)!;
+  const original = parseHookRegistration(saved.record);
+  const legacy = { ...pin, catalogRevision: Number.MAX_SAFE_INTEGER };
+  const run = {
+    ...original.run,
+    definition: {
+      ...original.run.definition!,
+      definitionRevision: legacy.catalogRevision,
+    },
+  };
+  const oldCatalog = { ...catalog, ...legacy };
+  const record = {
+    ...original,
+    catalogRevision: legacy.catalogRevision,
+    run,
+    catalogRef: await session.resources.publish(
+      'managed-hook-catalog',
+      Buffer.from(JSON.stringify(oldCatalog)),
+    ),
+  };
+  expect(() => parseHookRegistration(record)).toThrow();
+  vi.spyOn(session.authority, 'extensionRecordsInDomain').mockReturnValue([
+    { ...saved, record, run },
+  ]);
+  vi.spyOn(session.authority, 'extensionRecord').mockReturnValue({
+    ...saved,
+    record,
+    run,
+  });
+  const reopened = new HostedHookSession(options, session, legacy);
+  await reopened.ensureReady();
+  expect(reopened.selectedPin).toEqual(legacy);
+  expect(reopened.getCatalog()).toEqual(oldCatalog);
+  expect(
+    requests.filter((request) => request.kind === 'hook-catalog'),
   ).toHaveLength(1);
 });
 

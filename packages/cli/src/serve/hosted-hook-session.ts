@@ -520,13 +520,14 @@ export class HostedHookSession {
       this.session.authority.extensionRecordsInDomain('hook_registration');
     const latest = registrations.at(-1);
     if (latest) {
-      const registration = parseHookRegistration(latest.record);
+      const registration = parseHookRegistration(latest.record, true);
       await this.settleRegistration(registration);
       this.registration = parseHookRegistration(
         this.session.authority.extensionRecord(
           'hook_registration',
           registration.registrationId,
         )!.record,
+        true,
       );
       this.catalog = await this.read<ManagedHookCatalog>(
         registration.catalogRef,
@@ -541,13 +542,23 @@ export class HostedHookSession {
     );
   }
 
+  // Closing can omit lifecycle hooks only when a legacy definition has never
+  // registered a catalog. Other operations still require a usable catalog.
+  get hasLifecycleCatalog(): boolean {
+    return (
+      this.initialPin.catalogRevision <= HOSTED_COUNTER_CEILING ||
+      this.session.authority.extensionRecordsInDomain('hook_registration')
+        .length > 0
+    );
+  }
+
   get selectedPin(): ManagedHookCatalogPin {
     const latest = this.session.authority
       .extensionRecordsInDomain('hook_registration')
       .filter((entry) => entry.run.state === 'settled')
       .at(-1);
     if (!latest) return this.initialPin;
-    const registration = parseHookRegistration(latest.record);
+    const registration = parseHookRegistration(latest.record, true);
     return {
       catalogId: registration.catalogId,
       catalogRevision: registration.catalogRevision,
@@ -981,7 +992,7 @@ export class HostedHookSession {
       operationId,
     );
     if (previous) {
-      const registration = parseHookRegistration(previous.record);
+      const registration = parseHookRegistration(previous.record, true);
       if (!isDeepStrictEqual(registration.run.definition, this.definition(pin)))
         throw new Error('Hook registration identity conflict.');
       await this.settleRegistration(registration);
@@ -990,7 +1001,7 @@ export class HostedHookSession {
         .filter((entry) => entry.run.state === 'settled')
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
-      this.registration = parseHookRegistration(latest.record);
+      this.registration = parseHookRegistration(latest.record, true);
       this.catalog = await this.read<ManagedHookCatalog>(
         this.registration.catalogRef,
       );
@@ -1007,7 +1018,7 @@ export class HostedHookSession {
     }
     if (
       records.some((entry) => {
-        const registration = parseHookRegistration(entry.record);
+        const registration = parseHookRegistration(entry.record, true);
         return (
           registration.catalogId === pin.catalogId &&
           registration.catalogRevision >= pin.catalogRevision

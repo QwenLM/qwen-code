@@ -516,7 +516,7 @@ export function registerHostedLifecycleRoutes({
       );
       await session.hooks?.drain(new Set(occurrences));
       const effects = [];
-      if (session.hooks) {
+      if (session.hooks?.hasLifecycleCatalog) {
         for (const event of events) {
           await runHostedLifecycleHook(
             session,
@@ -919,7 +919,7 @@ export function registerHostedCloseRoutes({
       // A message operation admitted before the close began lands before
       // the pending inputs are cancelled below; a later one is refused.
       await Promise.all(session.messageOperations ?? []);
-      if (req.method === 'DELETE' && session.hooks) {
+      if (req.method === 'DELETE' && session.hooks?.hasLifecycleCatalog) {
         session.hooksBusy = true;
         try {
           await session.hooks.drain();
