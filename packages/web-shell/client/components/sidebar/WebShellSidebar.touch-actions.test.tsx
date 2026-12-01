@@ -902,7 +902,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       expect(moreButton).not.toBeNull();
     });
     act(() => {
-      click(moreButton);
+      click(moreButton!);
     });
 
     const sheet = portalRoot.querySelector(
