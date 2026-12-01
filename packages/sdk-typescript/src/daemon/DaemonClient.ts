@@ -66,6 +66,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
   BranchSessionRequest,
   DaemonBranchSessionRequest,
@@ -80,6 +81,7 @@ import type {
   DaemonSession,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
+  DaemonSessionMoveResult,
   DaemonSessionArchiveState,
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
@@ -162,6 +164,7 @@ import type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestResolution,
   DaemonWorkspaceMcpStatus,
   DaemonWorkspaceDirectories,
   DaemonWorkspaceDirectoriesMutation,
@@ -320,6 +323,8 @@ import type {
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
   DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
@@ -4424,6 +4429,40 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Move an idle session into another registered workspace
+   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
+   * names the source workspace of a persisted session, as for `loadSession`.
+   * The session is closed if live, then listed and loadable only in
+   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
+   * (`session_move_unsupported`).
+   */
+  async moveSession(
+    sessionId: string,
+    req: { targetCwd: string; workspaceCwd?: string },
+  ): Promise<DaemonSessionMoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/move`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          targetCwd: req.targetCwd,
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/move');
+        }
+        return (await res.json()) as DaemonSessionMoveResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+      'rest',
+    );
+  }
+
   async branchSession(
     sessionId: string,
     req: WorktreeBranchSessionRequest,
@@ -6455,6 +6494,28 @@ export class DaemonClient {
     );
   }
 
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'GET /workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'PATCH /workspace/model-preferences',
+      {
+        method: 'PATCH',
+        body: patch,
+        mode: 'rest',
+      },
+    );
+  }
+
   async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
     return this.jsonRequest('/workspace/models', 'GET /workspace/models');
   }
@@ -7412,7 +7473,9 @@ export class DaemonClient {
     sessionId: string,
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult>;
   setSessionConfigOption(
     sessionId: string,
@@ -7424,7 +7487,9 @@ export class DaemonClient {
     sessionId: string,
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult> {
     const options =
       typeof clientOrOptions === 'string'
@@ -7432,7 +7497,9 @@ export class DaemonClient {
         : clientOrOptions;
     if (
       configId === 'workflow_mode' &&
-      ((value !== 'on' && value !== 'off') || options?.persist !== undefined)
+      ((value !== 'on' && value !== 'off') ||
+        options?.persist !== undefined ||
+        options?.persistIfUnset !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7449,6 +7516,7 @@ export class DaemonClient {
           ...(options?.persist !== undefined
             ? { persist: options.persist }
             : {}),
+          ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
         },
         clientId: options?.clientId,
       },
@@ -8747,6 +8815,26 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'GET /workspaces/:workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'PATCH /workspaces/:workspace/model-preferences',
+      { method: 'PATCH', body: patch, mode: 'rest' },
+    );
+  }
+
   workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {
     return this.get('/mcp', 'GET /workspaces/:workspace/mcp');
   }
@@ -9640,6 +9728,24 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       '/github/prs',
       'GET /workspaces/:workspace/github/prs',
+      { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubResolvePullRequest(
+    ref: string,
+    cwd?: string,
+    sessionId?: string,
+  ): Promise<DaemonGitHubPullRequestResolution> {
+    const params = new URLSearchParams();
+    params.set('ref', ref);
+    if (cwd != null) params.set('cwd', cwd);
+    if (sessionId != null) params.set('sessionId', sessionId);
+    const suffix = `/github/prs/resolve?${params.toString()}`;
+    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestResolution>(
+      this.workspaceSelector,
+      suffix,
+      'GET /workspaces/:workspace/github/prs/resolve',
       { mode: 'rest' },
     );
   }

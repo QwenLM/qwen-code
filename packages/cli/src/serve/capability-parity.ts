@@ -405,6 +405,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence: 'docs:packages/web-shell/README.md',
   },
   workspace_settings: NO_MANAGED_EQUIVALENT('no Managed settings route'),
+  workspace_model_preferences: NO_MANAGED_EQUIVALENT(
+    'no Managed model preferences route',
+  ),
   workspace_permissions: NO_MANAGED_EQUIVALENT('no Managed permissions route'),
   workspace_voice: NO_MANAGED_EQUIVALENT('no Managed voice route'),
   workspace_voice_transcription: NO_MANAGED_EQUIVALENT(
@@ -426,6 +429,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_prs: NO_MANAGED_EQUIVALENT('no Managed GitHub PRs route'),
   workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR files route',
+  ),
+  workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR resolve route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -628,6 +634,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_worktree_handoff_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session and its work between its worktree and the local checkout',
   ),
+  session_move_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a Session into another Workspace',
+  ),
   workspace_qualified_acp: LEGACY_ONLY('no ACP in Managed'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',
@@ -700,6 +709,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
+  // Internal work poll and request replies the Hosted Harness calls with its
+  // bearer token to claim released Sessions and answer requests for the ones
+  // it holds, never a client capability.
+  'HARNESS_WORK_POLL',
+  'HARNESS_WORK_REPLY',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',

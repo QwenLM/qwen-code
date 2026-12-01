@@ -119,6 +119,7 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
     streamingState !== StreamingState.WaitingForConfirmation
       ? timerContent
       : null;
+  const stackCancelAndTimer = isNarrow && Boolean(primaryText);
 
   return (
     <Box paddingLeft={2} flexDirection="column">
@@ -143,14 +144,18 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
               {primaryText}
             </Text>
           )}
-          {!isNarrow && cancelAndTimerContent && (
-            <Text color={theme.text.secondary}> {cancelAndTimerContent}</Text>
+          {!stackCancelAndTimer && cancelAndTimerContent && (
+            <Text color={theme.text.secondary}>
+              {primaryText
+                ? ` ${cancelAndTimerContent}`
+                : cancelAndTimerContent}
+            </Text>
           )}
         </Box>
         {!isNarrow && <Box flexGrow={1}>{/* Spacer */}</Box>}
         {!isNarrow && rightContent && <Box>{rightContent}</Box>}
       </Box>
-      {isNarrow && cancelAndTimerContent && (
+      {stackCancelAndTimer && cancelAndTimerContent && (
         <Box>
           <Text color={theme.text.secondary}>{cancelAndTimerContent}</Text>
         </Box>

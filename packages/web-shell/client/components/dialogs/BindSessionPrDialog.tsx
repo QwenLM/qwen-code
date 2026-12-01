@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonGitHubPullRequestList } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { BARE_PR_NUMBER_PATTERN, canonicalPrUrl } from '../../utils/pr-command';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { DialogShell } from './DialogShell';
@@ -25,38 +26,6 @@ interface BindSessionPrDialogProps {
   error?: string;
   onSubmit: (pr: BindSessionPrPayload) => void;
   onClose: () => void;
-}
-
-// Mirrors the core pullRequestViewUrl rules without importing it (that
-// module pulls node:fs into the client bundle): http(s), a [\w.-] owner/repo,
-// lowercase /pull/<n>, optional subpath or .diff/.patch suffix. Rebuilding
-// from the parsed URL drops userinfo (credentials) and query/fragment, and
-// /PULL/ fails closed to the invalid-input message like every other core
-// canonicalizer. The safe-integer check keeps an over-long number out.
-const PR_URL_PATH =
-  /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
-const BARE_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
-
-function canonicalPrUrl(
-  input: string,
-): { number: number; url: string } | undefined {
-  let parsed: URL;
-  try {
-    parsed = new URL(input);
-  } catch {
-    return undefined;
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return undefined;
-  }
-  const match = PR_URL_PATH.exec(parsed.pathname);
-  const number = match ? Number(match[3]) : Number.NaN;
-  if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
-  const [, owner, repo] = match;
-  return {
-    number,
-    url: `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`,
-  };
 }
 
 // The daemon answers a missing/unauthenticated gh with this code; surface the
@@ -116,7 +85,7 @@ export function BindSessionPrDialog({
       return;
     }
 
-    if (!BARE_NUMBER_PATTERN.test(input)) {
+    if (!BARE_PR_NUMBER_PATTERN.test(input)) {
       setLocalError(t('sessionsOverview.bindPrInvalid'));
       return;
     }

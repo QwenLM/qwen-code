@@ -35,6 +35,11 @@ import type {
 } from './workflow-sandbox.js';
 import { WorkflowBudgetExceededError } from './workflow-budget.js';
 import {
+  DEFAULT_WORKTREE_ROOT,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+} from '../../utils/worktree-root.js';
+import {
   isWorkflowAgentFailedError,
   isWorkflowRunLevelError,
   WorkflowAgentCapExceededError,
@@ -70,6 +75,7 @@ import {
 import { AgentEventEmitter, AgentEventType } from './agent-events.js';
 import type {
   AgentToolCallEvent,
+  AgentToolOutputUpdateEvent,
   AgentToolResultEvent,
 } from './agent-events.js';
 import { resolveBuiltinToolName, ToolNames } from '../../tools/tool-names.js';
@@ -468,6 +474,7 @@ export type WorkflowAgentDispatch = (
   prompt: string,
   opts: WorkflowAgentOpts,
   dispatchId?: string,
+  reportPendingToolTimeout?: (line: string) => void,
 ) => Promise<WorkflowAgentResult>;
 
 /**
@@ -582,7 +589,7 @@ export function createProductionDispatch(
    */
   parentToolCallId?: string,
 ): WorkflowAgentDispatch {
-  return async (prompt, opts, dispatchId) => {
+  return async (prompt, opts, dispatchId, reportPendingToolTimeout) => {
     // An empty or non-string prompt seeds no `user` record, so the
     // transcript would carry no evidence of what the agent was asked —
     // and a stall retry on top would open the file with an orphaned
@@ -665,7 +672,17 @@ export function createProductionDispatch(
             attempt,
           );
           finishTranscript = cleanupTranscript;
+          const onToolOutput = (event: AgentToolOutputUpdateEvent) => {
+            if (!event.pendingTimeout || attemptSignal.aborted) return;
+            const label = sanitizeForErrorMessage(agentIdentity.name);
+            reportPendingToolTimeout?.(
+              `[${label}] ${event.pendingTimeout.message}`,
+            );
+          };
           try {
+            if (reportPendingToolTimeout) {
+              emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
+            }
             return await runSingleDispatch(
               config,
               prompt,
@@ -679,6 +696,7 @@ export function createProductionDispatch(
               refuseSubagentTools,
             );
           } finally {
+            emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
             cleanupTranscript('running');
             cleanupApprovalBridge?.();
           }
@@ -1755,6 +1773,7 @@ interface WorkflowWorktreeIsolation {
   path: string;
   branch: string;
   repoRoot: string;
+  worktreeRoot: string;
 }
 
 /**
@@ -1771,14 +1790,15 @@ async function provisionWorkflowWorktree(
   config: Config,
 ): Promise<WorkflowWorktreeIsolation> {
   const cwd = config.getTargetDir();
-  if (/\.qwen[\\/]worktrees[\\/]/.test(cwd)) {
+  const worktreeRoot = parseWorktreeRoot(config.getWorktreeRoot?.()).normalized;
+  if (isPathInsideWorktreeRoot(cwd, DEFAULT_WORKTREE_ROOT)) {
     throw new Error(
       `agent({isolation:'worktree'}): parent is already inside a worktree ` +
         `(${cwd}). Nested isolation worktrees are not supported — the ` +
         `subagent's inherited paths would still reference the outer worktree.`,
     );
   }
-  const probe = new GitWorktreeService(cwd);
+  const probe = new GitWorktreeService(cwd, { worktreeRoot });
   const gitCheck = await probe.checkGitAvailable();
   if (!gitCheck.available) {
     throw new Error(
@@ -1791,8 +1811,20 @@ async function provisionWorkflowWorktree(
     );
   }
   const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+  if (
+    (await probe.isLinkedWorktree?.()) ||
+    isPathInsideWorktreeRoot(cwd, worktreeRoot, projectRoot)
+  ) {
+    throw new Error(
+      `agent({isolation:'worktree'}): parent is already inside a worktree ` +
+        `(${cwd}). Nested isolation worktrees are not supported — the ` +
+        `subagent's inherited paths would still reference the outer worktree.`,
+    );
+  }
   const wtService =
-    projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+    projectRoot === cwd
+      ? probe
+      : new GitWorktreeService(projectRoot, { worktreeRoot });
 
   let parentDirty = false;
   try {
@@ -1845,6 +1877,7 @@ async function provisionWorkflowWorktree(
     path: created.worktree.path,
     branch: created.worktree.branch,
     repoRoot: projectRoot,
+    worktreeRoot,
   };
 }
 
@@ -1862,7 +1895,9 @@ async function provisionWorkflowWorktree(
 async function cleanupWorkflowWorktree(
   isolation: WorkflowWorktreeIsolation,
 ): Promise<WorktreePreservedInfo | null> {
-  const wtService = new GitWorktreeService(isolation.repoRoot);
+  const wtService = new GitWorktreeService(isolation.repoRoot, {
+    worktreeRoot: isolation.worktreeRoot,
+  });
   const [hasChanges, hasUnmerged] = await Promise.all([
     wtService.hasWorktreeChanges(isolation.path).catch((error) => {
       debugLogger.warn(
@@ -2559,7 +2594,16 @@ export class WorkflowOrchestrator {
             if (schemaError !== undefined) {
               throw new Error(schemaError);
             }
-            const result = await this.dispatch(prompt, opts, dispatchId);
+            const result = await this.dispatch(
+              prompt,
+              opts,
+              dispatchId,
+              (line) => {
+                if (executionClosed || signal?.aborted) return;
+                parentSandboxRef.current?.appendLog(line);
+                emitter?.logAppended?.(line, true);
+              },
+            );
             emitCompletion();
             // P6: append the live result to the journal so a later resume
             // serves it from cache. Only JSON-serializable results are
