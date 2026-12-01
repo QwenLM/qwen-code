@@ -220,7 +220,10 @@ const ESCALATION_RULES = [
       (/^scripts\//i.test(p) &&
         !/^scripts\/tests\//i.test(p) &&
         /\.(?:[cm]?js|ts)$/i.test(p)) ||
-      /^packages\/[^/]+\/scripts\/.*\.(?:[cm]?js|ts)$/i.test(p),
+      (/^packages\/.+\/(?:scripts\/.*\.(?:[cm]?js|ts)|(?:build|install|postinstall|preinstall)\.[cm]?js)$/i.test(
+        p,
+      ) &&
+        !/(?:^|\/)(?:__tests__\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(p)),
   },
   {
     reason: 'agent-control-config',

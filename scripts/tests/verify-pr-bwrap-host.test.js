@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -156,22 +157,110 @@ afterEach(() => {
   }
 });
 
+function evalClassicBpf(prog, { nr, arch, arg0 = 0 }) {
+  const data = Buffer.alloc(64);
+  data.writeUInt32LE(nr >>> 0, 0);
+  data.writeUInt32LE(arch >>> 0, 4);
+  data.writeUInt32LE(arg0 >>> 0, 16);
+  let a = 0;
+  let pc = 0;
+  const count = prog.length / 8;
+  while (pc < count) {
+    const off = pc * 8;
+    const code = prog.readUInt16LE(off);
+    const jt = prog.readUInt8(off + 2);
+    const jf = prog.readUInt8(off + 3);
+    const k = prog.readUInt32LE(off + 4);
+    pc += 1;
+    if (code === 0x20) {
+      a = data.readUInt32LE(k);
+    } else if (code === 0x15) {
+      pc += a === k ? jt : jf;
+    } else if (code === 0x45) {
+      pc += (a & k) !== 0 ? jt : jf;
+    } else if (code === 0x06) {
+      return k;
+    } else {
+      throw new Error(`unsupported opcode 0x${code.toString(16)}`);
+    }
+  }
+  throw new Error('BPF program fell off end');
+}
+
 describe('verify-pr-bwrap-host unit tests', () => {
-  it('builds valid 12-instruction classic BPF seccomp filters for x64 and arm64 and returns null for unsupported arch', () => {
+  it('evaluates x64 (including x32 ABI rejection) and arm64 classic BPF seccomp filters across full syscall matrix', () => {
+    const ALLOW = 0x7fff0000;
+    const EPERM = 0x00050001;
+    const ENOSYS = 0x00050026;
+    const CLONE_NEWUSER = 0x10000000;
+    const X32_BIT = 0x40000000;
+    const ARCH_X64 = 0xc000003e;
+    const ARCH_ARM64 = 0xc00000b7;
+
     const x64 = buildNestedUsernsSeccompBpf('x64');
     const arm64 = buildNestedUsernsSeccompBpf('arm64');
     expect(Buffer.isBuffer(x64)).toBe(true);
     expect(Buffer.isBuffer(arm64)).toBe(true);
-    expect(x64.length).toBe(12 * 8);
+    expect(x64.length).toBe(13 * 8);
     expect(arm64.length).toBe(12 * 8);
-    // Instruction 1 checks auditArch; x64 (0xc000003e) != arm64 (0xc00000b7).
-    expect(x64.readUInt32LE(8 + 4)).toBe(0xc000003e);
-    expect(arm64.readUInt32LE(8 + 4)).toBe(0xc00000b7);
-    // Instruction 9 returns SECCOMP_RET_ERRNO | ENOSYS (38) for clone3 fallback.
-    expect(x64.readUInt32LE(9 * 8 + 4)).toBe(0x00050026);
-    // Instruction 11 returns SECCOMP_RET_ERRNO | EPERM (1) for CLONE_NEWUSER.
-    expect(x64.readUInt32LE(11 * 8 + 4)).toBe(0x00050001);
     expect(buildNestedUsernsSeccompBpf('riscv64')).toBeNull();
+
+    // x64 matrix: normal syscalls, clone/unshare with & without CLONE_NEWUSER,
+    // clone3 -> ENOSYS, x32 ABI bit -> EPERM, wrong arch -> EPERM.
+    expect(evalClassicBpf(x64, { arch: ARCH_X64, nr: 0 })).toBe(ALLOW);
+    expect(
+      evalClassicBpf(x64, { arch: ARCH_X64, nr: 56, arg0: CLONE_NEWUSER }),
+    ).toBe(EPERM);
+    expect(evalClassicBpf(x64, { arch: ARCH_X64, nr: 56, arg0: 0x11 })).toBe(
+      ALLOW,
+    );
+    expect(
+      evalClassicBpf(x64, { arch: ARCH_X64, nr: 272, arg0: CLONE_NEWUSER }),
+    ).toBe(EPERM);
+    expect(evalClassicBpf(x64, { arch: ARCH_X64, nr: 272, arg0: 0 })).toBe(
+      ALLOW,
+    );
+    expect(evalClassicBpf(x64, { arch: ARCH_X64, nr: 435 })).toBe(ENOSYS);
+    expect(
+      evalClassicBpf(x64, {
+        arch: ARCH_X64,
+        nr: 56 | X32_BIT,
+        arg0: CLONE_NEWUSER,
+      }),
+    ).toBe(EPERM);
+    expect(
+      evalClassicBpf(x64, {
+        arch: ARCH_X64,
+        nr: 272 | X32_BIT,
+        arg0: CLONE_NEWUSER,
+      }),
+    ).toBe(EPERM);
+    expect(evalClassicBpf(x64, { arch: ARCH_X64, nr: 0 | X32_BIT })).toBe(
+      EPERM,
+    );
+    expect(evalClassicBpf(x64, { arch: ARCH_ARM64, nr: 0 })).toBe(EPERM);
+
+    // arm64 matrix
+    expect(evalClassicBpf(arm64, { arch: ARCH_ARM64, nr: 63 })).toBe(ALLOW);
+    expect(
+      evalClassicBpf(arm64, {
+        arch: ARCH_ARM64,
+        nr: 220,
+        arg0: CLONE_NEWUSER,
+      }),
+    ).toBe(EPERM);
+    expect(
+      evalClassicBpf(arm64, { arch: ARCH_ARM64, nr: 220, arg0: 0x11 }),
+    ).toBe(ALLOW);
+    expect(
+      evalClassicBpf(arm64, {
+        arch: ARCH_ARM64,
+        nr: 97,
+        arg0: CLONE_NEWUSER,
+      }),
+    ).toBe(EPERM);
+    expect(evalClassicBpf(arm64, { arch: ARCH_ARM64, nr: 435 })).toBe(ENOSYS);
+    expect(evalClassicBpf(arm64, { arch: ARCH_X64, nr: 63 })).toBe(EPERM);
   });
 
   it('builds a deterministic minimal-tmpfs launch plan and refuses sensitive host paths and credential env vars', () => {
@@ -253,14 +342,50 @@ describe('verify-pr-bwrap-host unit tests', () => {
         }),
       ).toThrow(/sensitive-system-path:\/etc/);
     }
+    if (existsSync('/var')) {
+      // #A2 regression: /var is a parent of /var/run and must be refused.
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-unit-var',
+          prCloneDir: prClone,
+          artifactDir: artifact,
+          toolchainBinds: [{ hostPath: '/var', name: 'var' }],
+          command: ['/usr/bin/true'],
+          hostHome: fakeHome,
+        }),
+      ).toThrow(/sensitive-system-path:\/var\/run/);
+    }
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-cwd',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        workCwd: 'relative/path',
+        command: ['/usr/bin/true'],
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/workCwd must be a POSIX absolute path/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-envkey',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        envVars: { 'BAD=KEY': '1' },
+        command: ['/usr/bin/true'],
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/invalid environment variable name/);
 
-    // Refuses credential env vars, generic secret names, and HOME/QWEN_HOME overrides.
+    // Refuses credential env vars, prefix/suffix/infix secret names, and HOME/QWEN_HOME overrides.
     for (const badEnv of [
       { OPENAI_API_KEY: 'sk-secret' },
       { GH_TOKEN: 'ghp_secret' },
       { CI_BOT_PAT: 'pat-secret' },
       { ACTIONS_RUNTIME_TOKEN: 'rt-secret' },
       { CUSTOM_SECRET: 'custom-secret' },
+      { TOKEN_PREFIX: 'prefix-secret' },
+      { SECRET_VALUE: 'prefix-secret-2' },
+      { API_KEY_PRIMARY: 'infix-secret' },
       { SANDBOX_MOUNTS: '/:/host' },
       { HOME: '/root' },
       { QWEN_HOME: '/tmp/qwen' },
@@ -324,6 +449,30 @@ describe('verify-pr-bwrap-host unit tests', () => {
     const sym = probeBwrapCapabilities({ platform: 'linux', bwrapBin: link });
     expect(sym.ok).toBe(false);
     expect(sym.reasons).toContain('bwrap-symlink-refused');
+
+    // CLI refuses --no-seccomp on `run` and Windows-style paths in --toolchain.
+    const noSeccompCli = spawnSync(
+      process.execPath,
+      [BWRAP_SCRIPT, 'run', '--no-seccomp', '--', '/usr/bin/true'],
+      { encoding: 'utf8' },
+    );
+    expect(noSeccompCli.status).toBe(2);
+    expect(noSeccompCli.stderr).toMatch(/unknown option --no-seccomp/);
+
+    const winToolchainCli = spawnSync(
+      process.execPath,
+      [
+        BWRAP_SCRIPT,
+        'run',
+        '--toolchain',
+        'C:\\opt\\node:node',
+        '--',
+        '/usr/bin/true',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(winToolchainCli.status).toBe(2);
+    expect(winToolchainCli.stderr).toMatch(/POSIX absolute path/);
   });
 });
 
@@ -343,14 +492,31 @@ describe.skipIf(!liveProbe.ok)(
       }
       expect(withSeccomp.seccompSupported).toBe(true);
       expect(withSeccomp.seccompNestedUsernsBlocked).toBe(true);
-      expect(['cgroup-v2', 'prlimit-only']).toContain(
-        withSeccomp.resourceBudgetMode,
-      );
+      expect(withSeccomp.resourceBudgetMode).toBe('prlimit-only');
+      expect(typeof withSeccomp.hostCgroupV2Delegated).toBe('boolean');
 
       const withoutSeccomp = probeBwrapCapabilities({ seccomp: false });
       expect(withoutSeccomp.ok).toBe(true);
       expect(withoutSeccomp.seccompSupported).toBe(false);
       expect(withoutSeccomp.seccompNestedUsernsBlocked).toBe(false);
+
+      // F4 regression: probing a custom bwrap binary outside /usr must still
+      // bind-mount that exact binary and flip seccompNestedUsernsBlocked cleanly.
+      const customDir = makeTempDir('vbw-custom-bin-');
+      const customBwrap = join(customDir, 'custom-bwrap');
+      copyFileSync(withSeccomp.bwrapPath, customBwrap);
+      const customWith = probeBwrapCapabilities({
+        bwrapBin: customBwrap,
+        seccomp: true,
+      });
+      const customWithout = probeBwrapCapabilities({
+        bwrapBin: customBwrap,
+        seccomp: false,
+      });
+      expect(customWith.ok).toBe(true);
+      expect(customWith.seccompNestedUsernsBlocked).toBe(true);
+      expect(customWithout.ok).toBe(true);
+      expect(customWithout.seccompNestedUsernsBlocked).toBe(false);
 
       // CLI --preflight exits 0 and emits valid JSON.
       const cli = spawnSync(process.execPath, [BWRAP_SCRIPT, '--preflight'], {
@@ -712,6 +878,151 @@ describe.skipIf(!liveProbe.ok)(
           },
         }).errors.join('\n'),
       ).toMatch(/outputStatus must be "complete"/);
+    });
+
+    it('adversarial hardening: blocks intermediate/dangling symlink escape, SIGTERM-ignoring timeout children, >4 MiB stdout truncation, requireSeccomp=false, and supports standalone artifactDir + RO trusted-scripts', async () => {
+      const root = makeTempDir('vbw-adv-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'clone');
+      const outside = join(root, 'outside');
+      const trustedDir = join(root, 'trusted');
+      const standaloneArt = join(root, 'standalone-artifacts');
+      mkdirSync(ctxDir, { recursive: true });
+      mkdirSync(prClone, { recursive: true });
+      mkdirSync(join(outside, 'nested'), { recursive: true });
+      mkdirSync(trustedDir, { recursive: true });
+      mkdirSync(standaloneArt, { recursive: true });
+      writeFileSync(join(trustedDir, 'marker.txt'), 'trusted\n');
+
+      const okCtx = writeHostContext(ctxDir);
+      seedPassingArtifacts(standaloneArt);
+
+      // 1. #A1 intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync.
+      symlinkSync(outside, join(prClone, 'tmp'));
+      const symEscape = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-sym'),
+        artifactDir: join(prClone, 'tmp', 'nested', 'new-round'),
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(symEscape.ok).toBe(false);
+      expect(symEscape.errors.join('\n')).toMatch(/symbolic link/);
+      expect(existsSync(join(outside, 'nested', 'new-round'))).toBe(false);
+
+      // 2. Dangling symlink at artifactDir parent also refused.
+      symlinkSync(join(root, 'does-not-exist'), join(prClone, 'dangling'));
+      const dangEscape = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-dang'),
+        artifactDir: join(prClone, 'dangling', 'round'),
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(dangEscape.ok).toBe(false);
+      expect(dangEscape.errors.join('\n')).toMatch(/symbolic link/);
+
+      // 3. requireSeccomp=false is refused fail-closed in runBwrapRound.
+      const noSec = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-nosec'),
+        artifactDir: standaloneArt,
+        prCloneDir: prClone,
+        requireSeccomp: false,
+        command: ['/usr/bin/true'],
+      });
+      expect(noSec.ok).toBe(false);
+      expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
+
+      // 4. Standalone artifactDir outside prCloneDir + RO /trusted-scripts works end-to-end with runChecker=true.
+      const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
+      const standOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-standalone'),
+        artifactDir: standaloneArt,
+        prCloneDir: prClone,
+        trustedScriptsDir: trustedDir,
+        toolchainBinds,
+        runChecker: true,
+        command: [
+          nodeCmd,
+          '-e',
+          `
+          const fs = require('node:fs');
+          let roErr = null;
+          try { fs.writeFileSync('/trusted-scripts/pwn', 'x'); } catch (e) { roErr = e.code; }
+          fs.writeFileSync('/artifacts/from-bwrap.txt', 'ok');
+          console.log(JSON.stringify({ roErr, trusted: fs.readFileSync('/trusted-scripts/marker.txt', 'utf8').trim() }));
+          `,
+        ],
+      });
+      expect(standOut.errors).toEqual([]);
+      expect(standOut.ok).toBe(true);
+      expect(standOut.checkerExitCode).toBe(0);
+      expect(JSON.parse(standOut.stdout.trim())).toEqual({
+        roErr: 'EROFS',
+        trusted: 'trusted',
+      });
+      expect(readFileSync(join(standaloneArt, 'from-bwrap.txt'), 'utf8')).toBe(
+        'ok',
+      );
+
+      // 5. >4 MiB stdout triggers outputTruncated=true and refuses boundary.json.
+      const truncArt = join(root, 'trunc-art');
+      mkdirSync(truncArt, { recursive: true });
+      const truncLauncher = join(root, 'l-trunc');
+      const truncOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: truncLauncher,
+        artifactDir: truncArt,
+        prCloneDir: prClone,
+        toolchainBinds,
+        command: [
+          nodeCmd,
+          '-e',
+          'process.stdout.write(Buffer.alloc(4.5 * 1024 * 1024, 65));',
+        ],
+      });
+      expect(truncOut.ok).toBe(false);
+      expect(truncOut.outputTruncated).toBe(true);
+      expect(truncOut.boundaryPath).toBeNull();
+      expect(existsSync(join(truncArt, 'boundary.json'))).toBe(false);
+      expect(
+        JSON.parse(
+          readFileSync(join(truncLauncher, 'execution-record.json'), 'utf8'),
+        ).outputStatus,
+      ).toBe('truncated');
+
+      // 6. SIGTERM-ignoring grandchild + timeout kills process group cleanly via SIGKILL.
+      const termArt = join(root, 'term-art');
+      mkdirSync(termArt, { recursive: true });
+      const termLauncher = join(root, 'l-term');
+      const termOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: termLauncher,
+        artifactDir: termArt,
+        prCloneDir: prClone,
+        timeoutSec: 1,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          'trap "" TERM; /usr/bin/sleep 60 & wait',
+        ],
+      });
+      expect(termOut.ok).toBe(false);
+      expect(termOut.timedOut).toBe(true);
+      expect(termOut.boundaryPath).toBeNull();
+      expect(
+        JSON.parse(
+          readFileSync(join(termLauncher, 'execution-record.json'), 'utf8'),
+        ).workerExitEvidence,
+      ).toBe('absent');
     });
   },
 );

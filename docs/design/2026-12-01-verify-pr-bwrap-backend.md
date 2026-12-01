@@ -28,8 +28,8 @@ At the same time, [Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-
 - Preserve 100% backward compatibility: omitting `--execution` or `preferredBackend` still selects `container`.
 - Enforce **minimal tmpfs root** credential isolation (`--tmpfs /` with explicit read-only binds for `/usr`, `/etc/ld.so.cache`, selected toolchains under `/opt/*`, and `/trusted-scripts`; never mounting `/` or host `$HOME`).
 - Replace guest self-certification (`boundary-gate.json` / `/.dockerenv`) with **D9 host-owned `execution-record.json`** and post-teardown host-written `boundary.json` (`mode: "bwrap"`).
-- Enforce fail-closed namespace isolation (`--unshare-all`, `--die-with-parent`, `--new-session`), `env -i` environment clearing (compatible with `bwrap 0.4.0` lacking `--clearenv`), minimal synthesized `/etc/{passwd,group,hosts,nsswitch.conf}` via `--ro-bind-data`, seccomp blocking of nested user namespaces (`CLONE_NEWUSER`), and optional UDS model proxy bridging over `verify-pr-model-proxy.mjs --socket`.
-- Honestly disclose host resource-budget enforcement (`resourceBudgetMode: "cgroup-v2" | "prlimit-only"`), because cgroup v1 hosts cannot enforce unprivileged `systemd-run --user` memory limits.
+- Enforce fail-closed namespace isolation (`--unshare-all`, `--hostname verify-bwrap`, `--die-with-parent`, `--new-session`), direct `spawn(..., { env })` environment replacement (compatible with `bwrap 0.4.0` lacking `--clearenv`), minimal synthesized `/etc/{passwd,group,hosts,nsswitch.conf}` via `--ro-bind-data`, mandatory seccomp blocking of nested user namespaces (`CLONE_NEWUSER`, plus `x32` syscall rejection on `x64`), and optional UDS model proxy bridging over `verify-pr-model-proxy.mjs --socket`.
+- Honestly disclose resource-budget enforcement (`resourceBudgetMode: "prlimit-only"` in v1, never claiming `"cgroup-v2"` without actually creating a cgroup scope; `--preflight` reports `hostCgroupV2Delegated` separately as host telemetry).
 
 ### Non-Goals
 
@@ -43,7 +43,7 @@ At the same time, [Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-
 
 `BOUNDARY_MODES` is extended to `['container', 'bwrap', 'microvm', 'vm', 'waived']` and `LIGHTWEIGHT_BACKENDS` to `['container', 'bwrap']`.
 
-- `verify-pr-check.mjs` refuses `boundary.json (mode: "bwrap")` unless backed by a host-held `--execution-record` whose `backend === "bwrap"`, `executionClass === "trusted-shared-kernel"`, `teardownStatus === "destroyed"`, `diskDestroyed === true`, `tokenRevoked === true`, `outputStatus === "complete"`, `workerPid > 1`, non-empty `workerExe`, `workerExitEvidence === "absent"`, and valid `bwrapIsolation` metadata all verify.
+- `verify-pr-check.mjs` refuses `boundary.json (mode: "bwrap")` unless backed by a host-held `--execution-record` whose `backend === "bwrap"`, `executionClass === "trusted-shared-kernel"`, `teardownStatus === "destroyed"`, `diskDestroyed === true`, `tokenRevoked === true`, `outputStatus === "complete"`, `workerPid > 1`, non-empty `workerExe`, `workerExitEvidence === "absent"`, and valid `bwrapIsolation` metadata (including `minimalRoot === true`, `credentialFreeEnv === true`, and `seccompNestedUsernsBlocked === true`) all verify.
 - `mode: "bwrap"` never uses `boundary-gate.json`, `/.dockerenv`, or `/run/.containerenv`. Guest-planted `boundary.json` files cannot self-certify.
 - If the host `--context` requires `executionClass === "hardware-isolated"` (or carries a host/VM `executionApproval`), `verify-pr-check.mjs` refuses `mode: "bwrap"` fail-closed.
 - `boundaryLineWarnings()` flags reports whose `**Boundary.**` disclosure contradicts `mode: "bwrap"` by claiming a VM, microVM, waiver, or Docker image (`node:<n>` / `--network none`).
@@ -65,12 +65,12 @@ At the same time, [Tiered MicroVM Isolation for `/verify-pr`](2026-11-23-verify-
 
 Because `bwrap` runs inside an unprivileged user namespace, a process inside the sandbox can otherwise call `unshare(CLONE_NEWUSER)` / nested `bwrap`. `buildNestedUsernsSeccompBpf()` generates a zero-dependency classic BPF filter (`struct sock_filter[]`) for `x64` (`AUDIT_ARCH_X86_64`) and `arm64` (`AUDIT_ARCH_AARCH64`) loaded via `bwrap --seccomp <fd>`:
 
-- Verifies `seccomp_data.arch` (returns `EPERM` on mismatch to block compat-ABI syscall confusion).
+- Verifies `seccomp_data.arch` (returns `EPERM` on mismatch to block compat-ABI syscall confusion), and on `x64` rejects any `nr` carrying `__X32_SYSCALL_BIT` (`0x40000000`) with `EPERM`.
 - Denies `SYS_unshare` and `SYS_clone` when `CLONE_NEWUSER` (`0x10000000`) is set in `args[0]` (`SECCOMP_RET_ERRNO | EPERM`).
 - Returns `ENOSYS` for `SYS_clone3` (standard container runtime pattern so glibc `pthread_create` and Node `worker_threads` fall back cleanly to `clone`, which is filtered for `CLONE_NEWUSER`).
 - Allows all other syscalls (`SECCOMP_RET_ALLOW`).
 
-`probeBwrapCapabilities()` verifies both positive and negative enforcement live on the host: `Seccomp: 2` is observed, nested `unshare --user true` fails with `EPERM`, and normal execution succeeds.
+`probeBwrapCapabilities()` verifies both positive and negative enforcement live on the host by bind-mounting the exact probed `bwrap` binary to `/opt/probe-bwrap` and checking both `Seccomp: 2` and a real kernel permission refusal (not exit `126`/`127`) from `/opt/probe-bwrap --unshare-user`. `--no-seccomp` is accepted only on `--preflight` for A/B liveness diagnostics; `run` and `verify-pr-check.mjs` both require `seccompNestedUsernsBlocked === true`.
 
 ### D4: Network Isolation and Optional UDS Model Proxy
 
@@ -79,7 +79,7 @@ Because `bwrap` runs inside an unprivileged user namespace, a process inside the
 
 ### D5: Honest Resource-Budget Disclosure and Lifecycle Teardown
 
-- On cgroup v2 hosts with user delegation, `resourceBudgetMode` is reported as `"cgroup-v2"`; on cgroup v1 hosts (such as Alibaba Cloud Linux 3 / kernel 5.10, where `systemd-run --user -p MemoryMax=...` silently does not enforce memory limits), `resourceBudgetMode` is honestly recorded as `"prlimit-only"`, applying per-process `prlimit --fsize` by default while keeping `--nproc` opt-in (`--max-nproc <n>`) because Linux accounts `RLIMIT_NPROC` per real host UID across all sessions even inside a user namespace.
+- Because v1 of the `bwrap` host launcher does not create a cgroup scope, it always records `resourceBudgetMode: "prlimit-only"` (never claiming `"cgroup-v2"` without actually enforcing memory/PID cgroup limits; `--preflight` exposes `hostCgroupV2Delegated` separately as host telemetry). Per-process `prlimit --fsize` is applied by default while `--nproc` remains opt-in (`--max-nproc <n>`) because Linux accounts `RLIMIT_NPROC` per real host UID across all sessions even inside a user namespace.
 - `runBwrapRound()` spawns `bwrap` in a dedicated process group (`detached: true`), persists `ownership.json` via `writeOwnershipRecord()`, enforces `timeoutSec`, runs `reapOwnership()` to guarantee worker absence, scratch cleanup, and token revocation, then finalizes `execution-record.json` and `boundary.json (mode: "bwrap")` via `writeExecutionRecordAndBoundary({ verifyLivePid: true })`.
 - `verify-pr-prepare.mjs --execution bwrap --context-out <path>` refuses any PR that classifies as `hardware-isolated` before writing snapshots or calling review-state APIs.
 

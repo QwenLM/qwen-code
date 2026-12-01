@@ -953,8 +953,8 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
    (verifies a non-symlink system `bwrap` binary, live 6-namespace unsharing of
    `user`, `mnt`, `pid`, `net`, `ipc`, and `uts`, minimal tmpfs root, dropped
    capabilities, live seccomp blocking of nested `CLONE_NEWUSER`, and truthful
-   resource-budget reporting of `cgroup-v2` vs `prlimit-only` on cgroup v1
-   hosts; exits 0 when ready, 1 otherwise).
+   resource-budget reporting (`prlimit-only` in v1, with host cgroup-v2
+   delegation reported separately); exits 0 when ready, 1 otherwise).
 2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
    (host prepare classifies PR trust and refuses with exit 3 if the PR requires
    `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`

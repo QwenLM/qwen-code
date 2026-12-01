@@ -6837,6 +6837,43 @@ describe('bwrap lightweight backend contract', () => {
         ANCHOR,
       ).errors.join('\n'),
     ).toMatch(/minimalRoot must be true/);
+    // F1: seccompNestedUsernsBlocked=false must be rejected at both record and artifact gates.
+    const noSeccompRec = makeBwrapExecRecord({
+      bwrapIsolation: {
+        ...rec.bwrapIsolation,
+        seccompNestedUsernsBlocked: false,
+      },
+    });
+    const noSeccompText = JSON.stringify(noSeccompRec);
+    const noSeccompSha = sha256(noSeccompText);
+    expect(
+      checkExecutionRecord(noSeccompText, ANCHOR).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    expect(
+      checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+          boundary: JSON.stringify(
+            makeBwrapBoundary(noSeccompRec, noSeccompText),
+          ),
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: noSeccompText,
+        executionRecordSha256: noSeccompSha,
+      }).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    // M4: workerExitEvidence != "absent" must be rejected directly by checkExecutionRecord.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExitEvidence: 'alive' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExitEvidence must be "absent"/);
     expect(
       checkExecutionRecord(
         JSON.stringify(

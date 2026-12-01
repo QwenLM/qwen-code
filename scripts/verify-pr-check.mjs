@@ -998,9 +998,9 @@ export function checkExecutionRecord(
           'execution-record.json bwrapIsolation.credentialFreeEnv must be true',
         );
       }
-      if (typeof iso.seccompNestedUsernsBlocked !== 'boolean') {
+      if (iso.seccompNestedUsernsBlocked !== true) {
         errors.push(
-          'execution-record.json bwrapIsolation.seccompNestedUsernsBlocked must be a boolean',
+          'execution-record.json bwrapIsolation.seccompNestedUsernsBlocked must be true: the nested CLONE_NEWUSER block is required for a bwrap round',
         );
       }
       if (!BWRAP_BUDGET_MODES.includes(iso.resourceBudgetMode)) {

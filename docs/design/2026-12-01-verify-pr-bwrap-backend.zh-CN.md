@@ -28,8 +28,8 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 - 保持 100% 向后兼容：省略 `--execution` 或 `preferredBackend` 时默认仍选择 `container`。
 - 强制采用**最小 `tmpfs` 根文件系统**凭据隔离（`--tmpfs /` 配合显式只读挂载 `/usr`、`/etc/ld.so.cache`、`/opt/*` 下选定工具链和 `/trusted-scripts`；绝不挂载 `/` 或宿主机 `$HOME`）。
 - 用 **D9 宿主侧持有的 `execution-record.json`** 以及拆毁后宿主写出的 `boundary.json`（`mode: "bwrap"`）替代沙箱自证（`boundary-gate.json` / `/.dockerenv`）。
-- 强制 fail-closed 的命名空间隔离（`--unshare-all`、`--die-with-parent`、`--new-session`）、通过外层 `/usr/bin/env -i` 清理环境变量（兼容缺少 `--clearenv` 的 `bwrap 0.4.0`）、通过 `--ro-bind-data` 合成最小 `/etc/{passwd,group,hosts,nsswitch.conf}`、通过 seccomp 禁止嵌套 user namespace（`CLONE_NEWUSER`），并支持通过 `verify-pr-model-proxy.mjs --socket` 桥接模型代理。
-- 如实披露宿主机资源预算能力（`resourceBudgetMode: "cgroup-v2" | "prlimit-only"`），因为 cgroup v1 宿主机上的非特权 `systemd-run --user` 无法真正强制内存上限。
+- 强制 fail-closed 的命名空间隔离（`--unshare-all`、`--hostname verify-bwrap`、`--die-with-parent`、`--new-session`）、拉起进程时通过 `spawn(..., { env })` 直接替换环境变量（兼容缺少 `--clearenv` 的 `bwrap 0.4.0`）、通过 `--ro-bind-data` 合成最小 `/etc/{passwd,group,hosts,nsswitch.conf}`、强制启用禁止嵌套 user namespace 的 seccomp 过滤（含 `x64` 拒绝 `x32` 系统调用位），并支持通过 `verify-pr-model-proxy.mjs --socket` 桥接模型代理。
+- 如实披露资源预算执行情况（v1 始终记录 `resourceBudgetMode: "prlimit-only"`，绝不在未真正创建 cgroup scope 时宣称 `"cgroup-v2"`；`--preflight` 另行以 `hostCgroupV2Delegated` 汇报宿主机 cgroup 委派状态）。
 
 ### 非目标
 
@@ -43,7 +43,7 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 将 `BOUNDARY_MODES` 扩展为 `['container', 'bwrap', 'microvm', 'vm', 'waived']`，将 `LIGHTWEIGHT_BACKENDS` 扩展为 `['container', 'bwrap']`。
 
-- `verify-pr-check.mjs` 拒绝缺少宿主侧 `--execution-record` 的 `boundary.json (mode: "bwrap")`；该记录必须同时满足 `backend === "bwrap"`、`executionClass === "trusted-shared-kernel"`、`teardownStatus === "destroyed"`、`diskDestroyed === true`、`tokenRevoked === true`、`outputStatus === "complete"`、`workerPid > 1`、非空 `workerExe`、`workerExitEvidence === "absent"` 以及合法的 `bwrapIsolation` 字段。
+- `verify-pr-check.mjs` 拒绝缺少宿主侧 `--execution-record` 的 `boundary.json (mode: "bwrap")`；该记录必须同时满足 `backend === "bwrap"`、`executionClass === "trusted-shared-kernel"`、`teardownStatus === "destroyed"`、`diskDestroyed === true`、`tokenRevoked === true`、`outputStatus === "complete"`、`workerPid > 1`、非空 `workerExe`、`workerExitEvidence === "absent"` 以及合法的 `bwrapIsolation` 字段（强制要求 `minimalRoot === true`、`credentialFreeEnv === true` 与 `seccompNestedUsernsBlocked === true`）。
 - `mode: "bwrap"` 不使用 `boundary-gate.json`、`/.dockerenv` 或 `/run/.containerenv`，沙箱内自写的 `boundary.json` 无法自证。
 - 当宿主 `--context` 要求 `executionClass === "hardware-isolated"`（或带有 host/VM `executionApproval`）时，`verify-pr-check.mjs` 以 fail-closed 方式拒绝 `mode: "bwrap"`。
 - `boundaryLineWarnings()` 在报告的 `**Boundary.**` 披露与 `mode: "bwrap"` 矛盾（例如宣称使用了 VM、microVM、waiver 或 Docker 镜像 `node:<n>` / `--network none`）时发出告警。
@@ -65,12 +65,12 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 由于 `bwrap` 运行在非特权 user namespace 中，沙箱内进程默认仍可调用 `unshare(CLONE_NEWUSER)` 或嵌套 `bwrap`。`buildNestedUsernsSeccompBpf()` 用纯 Node `Buffer` 零依赖生成适用于 `x64`（`AUDIT_ARCH_X86_64`）与 `arm64`（`AUDIT_ARCH_AARCH64`）的经典 BPF（`struct sock_filter[]`），并通过 `bwrap --seccomp <fd>` 注入：
 
-- 校验 `seccomp_data.arch`（不匹配时返回 `EPERM`，防止 compat-ABI 系统调用号混淆）。
+- 校验 `seccomp_data.arch`（不匹配时返回 `EPERM`，防止 compat-ABI 系统调用号混淆），并在 `x64` 上对任何携带 `__X32_SYSCALL_BIT`（`0x40000000`）的 `nr` 返回 `EPERM`。
 - 当 `SYS_unshare` 或 `SYS_clone` 的 `args[0]` 包含 `CLONE_NEWUSER`（`0x10000000`）时返回 `SECCOMP_RET_ERRNO | EPERM`。
 - 对 `SYS_clone3` 返回 `ENOSYS`（标准容器运行时做法，使 glibc `pthread_create` 与 Node `worker_threads` 优雅回退至受 `CLONE_NEWUSER` 过滤的 `clone`）。
 - 放行其余系统调用（`SECCOMP_RET_ALLOW`）。
 
-`probeBwrapCapabilities()` 在宿主机上同时执行正向与负向实测：确认进程观测到 `Seccomp: 2`、沙箱内 `unshare --user true` 返回 `EPERM`，且正常命令可执行。
+`probeBwrapCapabilities()` 将实际探测到的 `bwrap` 二进制只读挂载到 `/opt/probe-bwrap` 并在宿主机上同时执行正向与负向实测：确认观测到 `Seccomp: 2` 且 `/opt/probe-bwrap --unshare-user` 返回真实的内核权限拒绝（而非 `126`/`127` 找不到文件）。`--no-seccomp` 仅允许用于 `--preflight` 的 A/B 活性诊断；`run` 与 `verify-pr-check.mjs` 均强制要求 `seccompNestedUsernsBlocked === true`。
 
 ### D4：网络隔离与可选 UDS 模型代理
 
@@ -79,7 +79,7 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 ### D5：诚实披露资源预算与完整生命周期回收
 
-- 在具备用户委派的 cgroup v2 宿主机上，`resourceBudgetMode` 记录为 `"cgroup-v2"`；在 cgroup v1 宿主机（如 Alibaba Cloud Linux 3 / kernel 5.10，实测 `systemd-run --user -p MemoryMax=...` 静默不生效）上如实记录为 `"prlimit-only"`，默认通过 `prlimit --fsize` 限制单进程文件大小，而 `--nproc` 保持显式按需启用（`--max-nproc <n>`），因为 Linux 即便在 user namespace 内也按宿主机真实 UID 全局计数 `RLIMIT_NPROC`，写死默认上限会在多会话开发机上触发 `EAGAIN`。
+- 由于 v1 `bwrap` 宿主启动器不创建 cgroup scope，因此始终如实记录 `resourceBudgetMode: "prlimit-only"`（绝不在未实际施加内存/PID cgroup 限额时宣称 `"cgroup-v2"`；`--preflight` 另行输出 `hostCgroupV2Delegated` 作为宿主机遥测）。默认通过 `prlimit --fsize` 限制单进程文件大小，而 `--nproc` 保持显式按需启用（`--max-nproc <n>`），因为 Linux 即便在 user namespace 内也按宿主机真实 UID 全局计数 `RLIMIT_NPROC`，写死默认上限会在多会话开发机上触发 `EAGAIN`。
 - `runBwrapRound()` 在独立进程组（`detached: true`）中拉起 `bwrap`，通过 `writeOwnershipRecord()` 落盘 `ownership.json`，执行 `timeoutSec` 超时控制，调用 `reapOwnership()` 保证工作进程消失、临时目录清除与令牌吊销，最后经由 `writeExecutionRecordAndBoundary({ verifyLivePid: true })` 落盘 `execution-record.json` 与 `boundary.json (mode: "bwrap")`。
 - `verify-pr-prepare.mjs --execution bwrap --context-out <path>` 在写出快照与请求 review-state API 之前，对任何归类为 `hardware-isolated` 的 PR 直接 fail-closed 拒绝。
 

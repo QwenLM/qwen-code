@@ -35,7 +35,7 @@
  *     --launcher-dir <dir> --artifact-dir <dir> --pr-clone <dir> \
  *     [--trusted-scripts <dir>] [--toolchain <host-dir>:<name> ...] \
  *     [--timeout-sec <n>] [--max-nproc <n>] [--max-fsize-mb <n>] \
- *     [--bwrap-bin <path>] [--no-seccomp] [--run-checker] -- <cmd> [args...]
+ *     [--bwrap-bin <path>] [--run-checker] -- <cmd> [args...]
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -110,6 +110,7 @@ const SECCOMP_RET_ERRNO = 0x00050000;
 const ERRNO_EPERM = 1;
 const ERRNO_ENOSYS = 38;
 const CLONE_NEWUSER = 0x10000000;
+const X32_SYSCALL_BIT = 0x40000000;
 
 const SECCOMP_ARCH_TABLE = Object.freeze({
   x64: Object.freeze({
@@ -117,19 +118,21 @@ const SECCOMP_ARCH_TABLE = Object.freeze({
     sysClone: 56,
     sysUnshare: 272,
     sysClone3: 435,
+    rejectX32Bit: true,
   }),
   arm64: Object.freeze({
     auditArch: 0xc00000b7, // AUDIT_ARCH_AARCH64
     sysClone: 220,
     sysUnshare: 97,
     sysClone3: 435,
+    rejectX32Bit: false,
   }),
 });
 
 const CREDENTIAL_ENV_SET = new Set(CREDENTIAL_ENV);
 const ALLOWED_PROXY_ENV = new Set(['QWEN_VERIFY_PROXY_TOKEN']);
 const SECRET_ENV_NAME_RE =
-  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|COOKIE)$/i;
+  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|COOKIE)(?:_|$)/i;
 const CREDENTIAL_REL_BASES = Object.freeze([
   ...CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
   '.qwen',
@@ -141,7 +144,7 @@ const HELP = `Usage:
     --launcher-dir <dir> --artifact-dir <dir> --pr-clone <dir> \\
     [--trusted-scripts <dir>] [--toolchain <host-dir>:<name> ...] \\
     [--timeout-sec <n>] [--max-nproc <n>] [--max-fsize-mb <n>] \\
-    [--bwrap-bin <path>] [--no-seccomp] [--run-checker] -- <cmd> [args...]
+    [--bwrap-bin <path>] [--run-checker] -- <cmd> [args...]
 
 Host-orchestrated Bubblewrap (bwrap) launcher for trusted-shared-kernel
 /verify-pr rounds on Linux without Docker. Refuses hardware-isolated PRs.
@@ -183,6 +186,36 @@ export function buildNestedUsernsSeccompBpf(arch = process.arch) {
   if (!spec) return null;
   const retEperm = SECCOMP_RET_ERRNO | ERRNO_EPERM;
   const retEnosys = SECCOMP_RET_ERRNO | ERRNO_ENOSYS;
+  if (spec.rejectX32Bit) {
+    return encodeSockFilter([
+      // 0: load seccomp_data.arch (offset 4)
+      [BPF_LD_W_ABS, 0, 0, 4],
+      // 1: arch == expected ? goto 3 : goto 2
+      [BPF_JMP_JEQ_K, 1, 0, spec.auditArch],
+      // 2: mismatch -> EPERM
+      [BPF_RET_K, 0, 0, retEperm],
+      // 3: load seccomp_data.nr (offset 0)
+      [BPF_LD_W_ABS, 0, 0, 0],
+      // 4: reject x32 ABI syscalls (nr & __X32_SYSCALL_BIT) -> goto 12 (EPERM)
+      [BPF_JMP_JSET_K, 7, 0, X32_SYSCALL_BIT],
+      // 5: nr == clone3 ? goto 10 : goto 6
+      [BPF_JMP_JEQ_K, 4, 0, spec.sysClone3],
+      // 6: nr == unshare ? goto 8 : goto 7
+      [BPF_JMP_JEQ_K, 1, 0, spec.sysUnshare],
+      // 7: nr == clone ? goto 8 : goto 11
+      [BPF_JMP_JEQ_K, 0, 3, spec.sysClone],
+      // 8: load args[0] low 32 bits (offset 16) = flags
+      [BPF_LD_W_ABS, 0, 0, 16],
+      // 9: (flags & CLONE_NEWUSER) ? goto 12 : goto 11
+      [BPF_JMP_JSET_K, 2, 1, CLONE_NEWUSER],
+      // 10: clone3 -> ENOSYS (glibc/libuv fallback to clone)
+      [BPF_RET_K, 0, 0, retEnosys],
+      // 11: allow
+      [BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW],
+      // 12: x32 or CLONE_NEWUSER -> EPERM
+      [BPF_RET_K, 0, 0, retEperm],
+    ]);
+  }
   return encodeSockFilter([
     // 0: load seccomp_data.arch (offset 4)
     [BPF_LD_W_ABS, 0, 0, 4],
@@ -260,18 +293,18 @@ function detectHostRootLinks() {
   return args;
 }
 
-function detectResourceBudgetMode({
+function detectHostCgroupV2Delegation({
   cgroupRoot = '/sys/fs/cgroup',
   procCgroupPath = '/proc/self/cgroup',
 } = {}) {
   const controllersFile = join(cgroupRoot, 'cgroup.controllers');
   if (!existsSync(controllersFile)) {
-    return 'prlimit-only';
+    return false;
   }
   try {
     const procText = readFileSync(procCgroupPath, 'utf8');
     const unified = procText.split('\n').find((line) => line.startsWith('0::'));
-    if (!unified) return 'prlimit-only';
+    if (!unified) return false;
     const relPath = unified.slice(3).replace(/^\/+/, '');
     const ownCgroupDir = relPath ? join(cgroupRoot, relPath) : cgroupRoot;
     const ownControllers = readFileSync(
@@ -284,14 +317,17 @@ function detectResourceBudgetMode({
       !ownControllers.includes('memory') ||
       !ownControllers.includes('pids')
     ) {
-      return 'prlimit-only';
+      return false;
     }
     accessSync(ownCgroupDir, fsConstants.W_OK);
-    return 'cgroup-v2';
+    return true;
   } catch {
-    return 'prlimit-only';
+    return false;
   }
 }
+
+const NESTED_USERNS_DENIAL_RE =
+  /No permissions to creat(?:e|ing) new namespace|Operation not permitted|Creating new namespace failed|\bEPERM\b/i;
 
 function parseBwrapProbeOutput(stdout, hostNamespaces) {
   const [nsAndMount = '', rest = ''] = stdout.split('---STATUS---');
@@ -324,14 +360,27 @@ function parseBwrapProbeOutput(stdout, hostNamespaces) {
     if (match) statusMap[match[1]] = match[2].trim();
   }
 
-  const nestedVerdict = nestedSection.trim();
+  const [rcLine = '', ...errLines] = nestedSection.trim().split('\n');
+  const rcMatch = /^RC=(\d+)$/.exec(rcLine.trim());
+  const nestedRc = rcMatch ? Number(rcMatch[1]) : null;
+  const nestedErr = errLines.join('\n').trim();
+  // Require a non-zero exit that is NOT shell 126/127 (not found / not
+  // executable) AND a real namespace/EPERM denial message so a missing binary
+  // can never masquerade as seccomp enforcement.
+  const nestedUsernsBlocked =
+    nestedRc !== null &&
+    nestedRc !== 0 &&
+    nestedRc !== 126 &&
+    nestedRc !== 127 &&
+    NESTED_USERNS_DENIAL_RE.test(nestedErr);
+
   return {
     namespacesUnshared,
     minimalRootObserved: rootFsType === 'tmpfs',
     capEffZero: statusMap.CapEff === '0000000000000000',
     noNewPrivs: statusMap.NoNewPrivs === '1',
     seccompMode: statusMap.Seccomp ?? null,
-    nestedUsernsBlocked: nestedVerdict === 'BLOCKED',
+    nestedUsernsBlocked,
   };
 }
 
@@ -359,7 +408,10 @@ export function probeBwrapCapabilities({
     seccompRequested: Boolean(seccomp),
     seccompSupported: false,
     seccompNestedUsernsBlocked: false,
+    // Launcher enforces per-process prlimit caps only (no cgroup scope is
+    // created), so never claim cgroup-v2 enforcement in execution records.
     resourceBudgetMode: 'prlimit-only',
+    hostCgroupV2Delegated: false,
     prlimitPath: null,
     reasons,
   };
@@ -391,7 +443,7 @@ export function probeBwrapCapabilities({
   if (prlimitCheck.ok) {
     baseResult.prlimitPath = prlimitCheck.realPath;
   }
-  baseResult.resourceBudgetMode = detectResourceBudgetMode();
+  baseResult.hostCgroupV2Delegated = detectHostCgroupV2Delegation();
 
   const hostNamespaces = {};
   for (const name of BWRAP_REQUIRED_NAMESPACES) {
@@ -426,6 +478,11 @@ export function probeBwrapCapabilities({
       '--ro-bind-try',
       '/etc/ld.so.cache',
       '/etc/ld.so.cache',
+      '--dir',
+      '/opt',
+      '--ro-bind',
+      binCheck.realPath,
+      '/opt/probe-bwrap',
       '--proc',
       '/proc',
       '--dev',
@@ -452,7 +509,9 @@ export function probeBwrapCapabilities({
       'echo "---STATUS---"',
       'cat /proc/self/status',
       'echo "---NESTED---"',
-      'if bwrap --unshare-user --ro-bind / / -- /usr/bin/true 2>/dev/null; then echo ALLOWED; else echo BLOCKED; fi',
+      'nested_err=$(/opt/probe-bwrap --unshare-user --ro-bind / / -- /usr/bin/true 2>&1)',
+      'nested_rc=$?',
+      'printf "RC=%s\\n%s\\n" "$nested_rc" "$nested_err"',
     ].join('\n');
 
     bwrapArgs.push('--', '/usr/bin/sh', '-c', probeScript);
@@ -528,7 +587,10 @@ function isSensitiveHostPath(realTarget, realHostHome) {
     return 'home-parent-directory';
   }
   for (const sysRoot of SENSITIVE_SYSTEM_ROOTS) {
-    if (withinPrefix(sysRoot, realTarget)) {
+    if (
+      withinPrefix(sysRoot, realTarget) ||
+      withinPrefix(realTarget, sysRoot)
+    ) {
       return `sensitive-system-path:${sysRoot}`;
     }
   }
@@ -640,6 +702,13 @@ export function buildBwrapLaunchPlan({
   }
   if (typeof artifactDir !== 'string' || !isAbsolute(artifactDir)) {
     throw new Error('artifactDir must be an absolute path');
+  }
+  if (
+    typeof workCwd !== 'string' ||
+    !workCwd.startsWith('/') ||
+    workCwd.includes('\0')
+  ) {
+    throw new Error('workCwd must be a POSIX absolute path starting with "/"');
   }
   if (
     !Array.isArray(command) ||
@@ -761,6 +830,9 @@ export function buildBwrapLaunchPlan({
   const safeEnvEntries = {};
   if (envVars && typeof envVars === 'object') {
     for (const [key, value] of Object.entries(envVars)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        throw new Error(`invalid environment variable name: ${key}`);
+      }
       if (
         CREDENTIAL_ENV_SET.has(key) ||
         (!ALLOWED_PROXY_ENV.has(key) && SECRET_ENV_NAME_RE.test(key))
@@ -1066,37 +1138,49 @@ export async function runBwrapRound({
     ['artifactDir', artifactDir],
     ['prCloneDir', prCloneDir],
   ]) {
-    try {
-      const st = lstatSync(dirPath);
-      if (st.isSymbolicLink()) {
-        errors.push(`${label} must not be a symbolic link: ${dirPath}`);
-        return result;
-      }
-      if (!st.isDirectory()) {
-        errors.push(`${label} must be a directory: ${dirPath}`);
-        return result;
-      }
-    } catch (error) {
-      if (error.code !== 'ENOENT' || label === 'prCloneDir') {
+    const resolvedDir = resolve(dirPath);
+    if (label === 'prCloneDir') {
+      try {
+        const st = lstatSync(resolvedDir);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          errors.push(`${label} must be a real directory: ${dirPath}`);
+          return result;
+        }
+      } catch (error) {
         errors.push(`${label} invalid (${error.code ?? 'ENOENT'}): ${dirPath}`);
         return result;
       }
-      // Verify no existing ancestor of a not-yet-created dir is a symlink.
-      let probeAncestor = dirname(resolve(dirPath));
-      while (probeAncestor && !existsSync(probeAncestor)) {
-        const next = dirname(probeAncestor);
-        if (next === probeAncestor) break;
-        probeAncestor = next;
-      }
-      if (probeAncestor && existsSync(probeAncestor)) {
-        const ancStat = lstatSync(probeAncestor);
-        if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) {
+    }
+    // Walk every path prefix from resolvedDir up to / with lstatSync so
+    // neither dangling symlinks nor intermediate directory symlinks (e.g.
+    // a PR-planted <prClone>/tmp -> /outside) can redirect mkdirSync.
+    let cursor = resolvedDir;
+    while (cursor && !isFilesystemRoot(cursor)) {
+      try {
+        const st = lstatSync(cursor);
+        if (st.isSymbolicLink()) {
           errors.push(
-            `${label} ancestor must be a real directory: ${probeAncestor}`,
+            `${label} path contains symbolic link at ${cursor}: ${dirPath}`,
+          );
+          return result;
+        }
+        if (!st.isDirectory()) {
+          errors.push(
+            `${label} path component is not a directory at ${cursor}: ${dirPath}`,
+          );
+          return result;
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          errors.push(
+            `${label} path unreadable at ${cursor} (${error.code ?? 'ERR'}): ${dirPath}`,
           );
           return result;
         }
       }
+      const next = dirname(cursor);
+      if (next === cursor) break;
+      cursor = next;
     }
   }
 
@@ -1164,10 +1248,17 @@ export async function runBwrapRound({
     return result;
   }
 
+  if (requireSeccomp !== true) {
+    errors.push(
+      'bwrap rounds require nested-CLONE_NEWUSER seccomp enforcement (refusing requireSeccomp=false)',
+    );
+    return result;
+  }
+
   const probe = probeBwrapCapabilities({
     bwrapBin,
     prlimitBin,
-    seccomp: requireSeccomp,
+    seccomp: true,
   });
   result.probe = probe;
   const selection = selectBackend({
@@ -1212,25 +1303,27 @@ export async function runBwrapRound({
       `${JSON.stringify({ revoked: false, createdAt: new Date().toISOString() }, null, 2)}\n`,
       { mode: 0o600 },
     );
-    proxyServer = createModelProxy({
-      baseUrl: proxyOptions.upstreamBaseUrl,
-      apiKey: proxyOptions.apiKey,
-      token,
-      nonce,
-      tokenFile,
-      maxRequests: proxyOptions.maxRequests ?? 400,
-    });
     try {
+      proxyServer = createModelProxy({
+        baseUrl: proxyOptions.upstreamBaseUrl,
+        apiKey: proxyOptions.apiKey,
+        token,
+        nonce,
+        tokenFile,
+        maxRequests: proxyOptions.maxRequests ?? 400,
+      });
       await new Promise((resolveListen, rejectListen) => {
         proxyServer.once('error', rejectListen);
         proxyServer.listen(proxySocketPath, resolveListen);
       });
       chmodSync(proxySocketPath, 0o600);
     } catch (error) {
-      try {
-        proxyServer.close();
-      } catch {
-        // Ignore close error.
+      if (proxyServer) {
+        try {
+          proxyServer.close();
+        } catch {
+          // Ignore close error.
+        }
       }
       removeScratchTree(scratchDir, effectiveApprovedRoots);
       errors.push(`proxy-listen-failed:${error.code ?? error.message}`);
@@ -1532,10 +1625,14 @@ function parseToolchainSpec(spec) {
       error: `--toolchain requires <host-dir>:<name> (got ${JSON.stringify(spec)})`,
     };
   }
-  return {
-    hostPath: spec.slice(0, idx),
-    name: spec.slice(idx + 1),
-  };
+  const hostPath = spec.slice(0, idx);
+  const name = spec.slice(idx + 1);
+  if (!hostPath.startsWith('/')) {
+    return {
+      error: `--toolchain host-dir must be a POSIX absolute path starting with "/" (got ${JSON.stringify(hostPath)})`,
+    };
+  }
+  return { hostPath, name };
 }
 
 function parsePositiveInt(flag, raw) {
@@ -1689,8 +1786,6 @@ async function main(argv) {
       const v = takeVal();
       if (!v) return 2;
       opts.bwrapBin = v;
-    } else if (arg === '--no-seccomp') {
-      opts.requireSeccomp = false;
     } else if (arg === '--run-checker') {
       opts.runChecker = true;
     } else {
