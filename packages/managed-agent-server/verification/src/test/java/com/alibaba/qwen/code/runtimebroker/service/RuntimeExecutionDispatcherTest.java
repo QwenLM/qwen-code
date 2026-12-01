@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -16,11 +18,13 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -51,6 +55,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeExecutionDispatcherTest {
@@ -1025,6 +1030,63 @@ class RuntimeExecutionDispatcherTest {
             throw new AssertionError("The files gate refused the Shell dispatch: "
                     + failure.getMessage(), failure);
         }
+    }
+
+    @Test
+    void externalExtensionMcpPayloadPassesAdmissionAndDispatch() {
+        var fixture = new Fixture();
+        var scope = externalExtensionScope();
+        var request = new RuntimeProvisionRequest(scope, null, "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        when(fixture.binding.getBindingId()).thenReturn("binding");
+        when(fixture.binding.getGeneration()).thenReturn(1L);
+        when(fixture.session.getScope()).thenReturn(scope);
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request));
+        Map<String, Object> payload = Map.of("toolName", "managed_mcp_call",
+                "input", Map.of("kind", "mcp-invoke", "serverId", "extension-server",
+                        "request", Map.of("kind", "tool_call", "name", "lookup", "arguments", Map.of())));
+        byte[] bytes = JsonCodec.encode(payload);
+        String digest = "sha256:" + DigestUtils.sha256Hex(bytes);
+        Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", digest, "dispatchMode", "deferred");
+        when(fixture.prepared.getRequestDigest()).thenReturn(digest);
+        when(fixture.prepared.getReference()).thenReturn(reference);
+        when(fixture.executing.getReference()).thenReturn(reference);
+        Map<String, Object> result = Map.of("executionStatus", "success", "responseParts", List.of());
+        when(fixture.transport.execute(fixture.lease, fixture.session, reference, payload))
+                .thenReturn(CompletableFuture.completedFuture(result));
+
+        var admitted = new RuntimeDispatchPayloadAdmission(fixture.verifier, fixture.executions, Clock.systemUTC())
+                .admit(fixture.context, fixture.prepared, false, new String(bytes, StandardCharsets.UTF_8));
+        when(fixture.executions.claimValidatedDispatch("execution", "broker", Fixture.LEASE, admitted.verified()))
+                .thenReturn(fixture.prepared);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, admitted.payload(), null, admitted.verified());
+
+        verify(fixture.transport).execute(fixture.lease, fixture.session, reference, payload);
+        verify(fixture.state).settleExecution(fixture.executing, result);
+    }
+
+    @Test
+    void externalExtensionPublicationDoesNotRequireAFileAcknowledgementDuringDrain() {
+        var fixture = new Fixture();
+        var request = new RuntimeProvisionRequest(externalExtensionScope(), null, "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        String digest = "sha256:" + "a".repeat(64);
+        Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", digest, "payloadDigest", digest, "dispatchMode", "deferred_v3");
+        Map<String, Object> result = Map.of("executionStatus", "success", "responseParts", List.of());
+        var execution = new ToolExecutionRecord("execution", "idempotency", "binding", 1,
+                "harness", "runtime", "turn", "call", digest, reference,
+                ToolExecutionRecord.State.SETTLED, "success", result, 1, false, null, null, 0, 0, Instant.now());
+
+        fixture.dispatcher.acknowledgePersistedTools(fixture.binding, execution).toCompletableFuture().join();
+
+        verifyNoInteractions(fixture.transport);
+    }
+
+    private static RuntimeScope externalExtensionScope() {
+        return new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
     }
 
     // R5-1/R1-10: the external Shell profile advertises the file Tools as well

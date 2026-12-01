@@ -254,6 +254,7 @@ public final class JdbcRepositoryContract {
                         () -> prefix + "-binding-b-"
                                 + secondIds.incrementAndGet());
 
+        assertNull(first.findLatestForRequest(request));
         List<RuntimeBindingRecord> created = invokeConcurrently(32,
                 index -> (index % 2 == 0 ? first : second)
                         .findOrCreate(request));
@@ -327,9 +328,12 @@ public final class JdbcRepositoryContract {
                         START));
         assertFalse(released.isActive());
         assertNull(first.findActive(request));
+        assertEquals(released.getBindingId(), first.findLatestForRequest(request).getBindingId());
+        assertEquals(RuntimeBindingRecord.State.RELEASED, first.findLatestForRequest(request).getState());
 
         RuntimeBindingRecord next = first.findOrCreate(request);
         assertEquals(2, next.getGeneration());
+        assertEquals(next.getBindingId(), second.findLatestForRequest(request).getBindingId());
         assertTrue(next.isActive());
         JdbcRuntimeBindingRepository reconstructed =
                 new JdbcRuntimeBindingRepository(dataSource, protector);

@@ -189,7 +189,10 @@ public class ManagedAgentService implements UserMessagePolicy {
     void configureExternalFiles(ManagedAgentSettings properties) {
         externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
                 .equals(properties.getRuntimeBroker().getProvisioner());
+        externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
     }
+
+    private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
     void setRuntimeWarmer(RuntimeWarmer runtimeWarmer) {
@@ -346,7 +349,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
-        if (externalFilesConfiguration) {
+        if (externalFilesConfiguration && !externalExecutionConfiguration) {
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(),
                     "qwen-code".equals(agentId)
@@ -494,9 +497,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (profile == null) {
             return;
         }
-        if (!WorkspaceToolProfiles.isExternal(profile) || !"qwen-code".equals(agentId)) {
+        if (!(WorkspaceToolProfiles.isExternal(profile)
+                || externalExecutionConfiguration && WorkspaceToolProfiles.SHELL.equals(profile)) || !"qwen-code".equals(agentId)) {
             throw new ManagedAgentException(400, "invalid_tool_profile",
-                    "Only the external Hosted Workspace profiles may be requested, for the built-in Agent.");
+                    "Only negotiated external Workspace profiles may be requested, for the built-in Agent.");
         }
     }
 
@@ -671,7 +675,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
-        if (externalFilesConfiguration && !workspaces.externalFilesAvailable()
+        if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
                 && !(WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile)
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
@@ -688,7 +692,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         // resolved profile, lifecycle negotiation or import readiness cannot
         // admit pins, skip discovery and keep the legacy creation behavior
         // instead of importing packages a later gate would refuse.
-        if (extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
+        if (!WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                && extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
                 && (worktree == null || sessionWorktrees != null)) {

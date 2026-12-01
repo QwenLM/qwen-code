@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { formatEffortChangeMessage } from './effort-utils.js';
 import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
+import { RequestError } from '@agentclientprotocol/sdk';
 
 const TIER_LIST = REASONING_EFFORT_TIERS.join(', ');
 
@@ -55,8 +56,9 @@ export const effortCommand: SlashCommand = {
 
     const args = context.invocation?.args?.trim() || actionArgs.trim();
     const availableTiers = getReasoningEffortsForConfig(config);
+    const setSessionEffort = context.session.setReasoningEffort;
 
-    if (availableTiers.length === 0) {
+    if (availableTiers.length === 0 && (!args || !setSessionEffort)) {
       return {
         type: 'message',
         messageType: 'info',
@@ -90,31 +92,42 @@ export const effortCommand: SlashCommand = {
     }
 
     const tier = normalizeReasoningEffort(args);
-    if (!tier || !availableTiers.includes(tier)) {
+    if (!tier || (!setSessionEffort && !availableTiers.includes(tier))) {
       return {
         type: 'message',
         messageType: 'error',
         content: t(
           'Unknown reasoning effort "{{value}}". Choose one of: {{tiers}}.',
-          { value: args, tiers: availableTierList },
+          { value: args, tiers: availableTierList || TIER_LIST },
         ),
       };
     }
 
-    if (!settings) {
+    if (setSessionEffort) {
+      try {
+        await setSessionEffort(tier);
+      } catch (error) {
+        if (!(error instanceof RequestError)) throw error;
+        return {
+          type: 'message',
+          messageType: 'error',
+          content: error.message,
+        };
+      }
+    } else if (!settings) {
       return {
         type: 'message',
         messageType: 'error',
         content: t('Settings service not available.'),
       };
+    } else {
+      applyModelReasoningEffort(
+        config,
+        settings,
+        tier,
+        context.executionPolicy?.persistModelSelection !== false,
+      );
     }
-
-    applyModelReasoningEffort(
-      config,
-      settings,
-      tier,
-      context.executionPolicy?.persistModelSelection !== false,
-    );
 
     return {
       type: 'message',
