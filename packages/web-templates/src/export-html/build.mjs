@@ -86,15 +86,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // scheduled-task branch transcript renderer at 2,160,446 bytes locally;
 // merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
 // catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
-// (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
-// Adding the Web Shell /autofix-pr entry point EN/ZH-CN catalog entries
-// (#18607) brought the merged tree to 2,165,146 bytes; subsequent main changes
-// plus turn artifact card action customization (`artifact.renderActions` in
-// `TurnOutputs` and `useShallowMemo` in `WebShellTranscript`) bring the
-// measured build to 2,167,781 bytes with the forbidden-input guard passing.
-// Retain the house warning and hard-ceiling margins of 713 and 1,713 bytes
-// (2,168,494 / 2,169,494).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_781;
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The forbidden-input guard passes. Keep 713 bytes to the warning and 1,713
+// bytes to the ceiling.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_168_029;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -228,8 +226,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,169,494,
-// which is 1,713 bytes above its 2,167,781-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 2,169,742,
+// which is 1,713 bytes above its 2,168,029-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

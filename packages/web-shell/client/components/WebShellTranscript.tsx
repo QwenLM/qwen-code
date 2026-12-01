@@ -101,7 +101,10 @@ export interface WebShellTranscriptProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
   artifact?: WebShellArtifactCustomization;
-  /** Artifacts keyed by the ID of the transcript block that starts each turn. */
+  /**
+   * Artifacts keyed by the ID of the transcript block that starts each turn.
+   * Reuse the map while its contents are unchanged and pass a new map for updates.
+   */
   turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
   parseUserMessageContent?: UserMessageContentParser;
   renderUserMessageContent?: UserMessageContentRenderer;

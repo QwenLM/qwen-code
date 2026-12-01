@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 describe('WebShellTranscript DOM integration', () => {
-  it('renders host actions for artifacts supplied to a read-only turn', () => {
+  it('renders host actions in read-only mode and ignores artifacts in document mode', () => {
     const workspaceArtifact: DaemonSessionArtifact = {
       id: 'workspace-artifact',
       title: 'report.html',
@@ -80,18 +80,17 @@ describe('WebShellTranscript DOM integration', () => {
         {info.defaultOpenAction}
       </>
     ));
-    const { container } = render(
-      <WebShellTranscript
-        language="en"
-        blocks={[
-          block({ id: 'prompt', kind: 'user', text: 'Make a report' }),
-          block({ id: 'answer', kind: 'assistant', text: 'Done' }, 2),
-        ]}
-        sourceSessionId="saved-session"
-        turnArtifacts={new Map([['prompt', [workspaceArtifact, linkArtifact]]])}
-        artifact={{ renderActions }}
-      />,
-    );
+    const props = {
+      language: 'en' as const,
+      blocks: [
+        block({ id: 'prompt', kind: 'user', text: 'Make a report' }),
+        block({ id: 'answer', kind: 'assistant', text: 'Done' }, 2),
+      ],
+      sourceSessionId: 'saved-session',
+      turnArtifacts: new Map([['prompt', [workspaceArtifact, linkArtifact]]]),
+      artifact: { renderActions },
+    };
+    const { container } = render(<WebShellTranscript {...props} />);
 
     expect(container.textContent).toContain('Share report.html');
     expect(
@@ -109,6 +108,7 @@ describe('WebShellTranscript DOM integration', () => {
         sourceSessionId: 'saved-session',
         canOpen: false,
         open: undefined,
+        openBlockedReason: undefined,
         canDownload: false,
       }),
     );
@@ -119,6 +119,14 @@ describe('WebShellTranscript DOM integration', () => {
         open: expect.any(Function),
       }),
     );
+
+    renderActions.mockClear();
+    const { container: documentContainer } = render(
+      <WebShellTranscript {...props} renderMode="document" />,
+    );
+    expect(documentContainer.textContent).toContain('Make a report');
+    expect(documentContainer.textContent).not.toContain('report.html');
+    expect(renderActions).not.toHaveBeenCalled();
   });
 
   it('renders representative transcript blocks without daemon providers', () => {

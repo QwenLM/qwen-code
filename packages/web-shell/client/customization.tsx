@@ -445,7 +445,7 @@ export interface ArtifactActionsRenderInfo {
   workspaceCwd?: string;
   /** Whether the built-in open/preview action is available (covers external URLs and workspace artifacts). */
   canOpen: boolean;
-  /** Localized explanation when the built-in open action is disabled. */
+  /** Localized explanation when the workspace artifact is unavailable. */
   openBlockedReason?: string;
   /** True when the built-in primary action uses Preview semantics instead of Open. */
   isPreview: boolean;

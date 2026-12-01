@@ -9,7 +9,7 @@
 1. 通过 `filterArtifact` 过滤产物卡片的显示与否。
 2. 通过 `artifact.renderImage`（`WebShellArtifactCustomization`）替换左侧图标，以及通过 `onRightPanelOpen` 拦截点击后的右侧面板打开行为。
 
-但 `TurnOutputs` 中每张 `ArtifactCard` 右侧的操作区域目前仍固定渲染内置按钮（可下载的工作区产物显示 `Download`，以及主操作 `Open` / `Preview`）。嵌入宿主无法在该区域追加业务按钮（如分享、导出、发布到外部系统），无法在保留其中一个内置按钮的同时替换另一个，也无法对纯展示型产物隐藏右侧操作区。
+但 `TurnOutputs` 中每张 `ArtifactCard` 右侧的操作区域目前仍固定渲染内置按钮（可下载的工作区产物显示 `Download`，以及主操作 `Open` / `Preview`）。嵌入宿主无法在该区域追加业务按钮（如分享、导出、发布到外部系统），无法替换任一或两个内置按钮并复用操作回调，也无法对只读产物隐藏右侧操作区。
 
 ## 现状
 
@@ -87,12 +87,12 @@ export interface WebShellArtifactCustomization {
 - **不可用产物**：当工作区产物不可用（`!canOpenWorkspaceArtifact(artifact)`）时，`canOpen` 为 `false`、`open` 为 `undefined`，且 `openBlockedReason` 提供本地化不可用提示。
 - **多按钮换行与窄屏适配**：操作列最多占摘要区可用宽度的 55%，按钮在列内换行，标题保留独立空间。卡片宽度为 420px 或更窄时，操作区移到标题下方。
 - **与既有 API 的协作**：`filterArtifact` 先于 `ArtifactCard` 渲染执行，被过滤的产物不会调用 `renderActions`。`onRightPanelOpen` 与 `hostOwnsArtifactPreview` 继续同时作用于 `isPreview`、`defaultOpenAction` 与 `info.open()`。
-- **只读对话记录**：`WebShellTranscript` 接收 `turnArtifacts`，键为开始每轮对话的 transcript block ID。只读模式可以打开外部链接。工作区和托管产物在该组件中没有内置面板，宿主可以提供自定义操作。文档模式忽略传入的产物映射。
+- 只读 `WebShellTranscript` 接收 `turnArtifacts`，键为开始每轮对话的 transcript block ID。产物未变化时复用同一个 map，更新时传入新的 map。只读模式可以打开外部链接。工作区和托管产物在该组件中没有内置面板，宿主可以提供自定义操作。文档模式忽略产物映射。
 
 ## 设计决策与依据
 
 1. **挂载在 `WebShellArtifactCustomization` 下而非新增顶层 prop**：与 `artifact.renderImage` 保持一致，避免 `WebShellProps` 和 `WebShellTranscriptProps` 继续膨胀，并天然通过 `WebShellCustomizationContext` 透传到主会话、分屏、嵌套会话及 `WebShellTranscript`。
-2. **同时提供 `defaultActions` 与独立的 `defaultDownloadAction` / `defaultOpenAction`**：`defaultActions` 适合简单的前后追加或整体包裹；独立节点允许宿主把自定义按钮插入两个内置按钮之间，或保留内置下载按钮（复用其图标、禁用态、loading 文案和错误处理）而仅替换打开按钮。
+2. 宿主可以通过 `defaultActions` 在内置控件前后添加操作，或整体包裹内置控件。独立的 `defaultDownloadAction` 和 `defaultOpenAction` 支持在两个按钮之间插入控件，也支持替换其中任意一个按钮，并保留另一个按钮的图标、提示、禁用状态和链接行为。
 3. **区分 `undefined` 与 `null` / `false`**：与 `renderImage`（图标位始终需要兜底）不同，产物卡片存在「不展示任何操作按钮」的合理诉求。让 `undefined` 表示回退默认，能避免宿主只定制部分产物时遗漏兜底分支；让 `null` / `false` 表示隐藏，无需再引入额外开关字段。
 
 ## 性能设计
@@ -100,7 +100,7 @@ export interface WebShellArtifactCustomization {
 - **`artifact` prop 浅记忆化**：`App` 与 `WebShellTranscriptContent` 在写入 `WebShellCustomizationProvider` 前使用 `useShallowMemo` 处理 `artifact`。只要 `renderImage` 与 `renderActions` 引用稳定，宿主传入内联字面量 `artifact={{ renderImage, renderActions }}` 也不会在父组件每次重渲染时触发 Context 失效和全量卡片重渲染。
 - **`ArtifactCard` 记忆化与回调稳定化**：`ArtifactCard` 使用 `React.memo` 包裹。`TurnOutputsComponent` 共享一个绑定到已提交轮次和工作区的记忆化打开回调，并直接传递 `workspaceActions`。切换文件变更卡片展开态或点击某张卡片下载时，不会连带触发同轮其他 `ArtifactCard` 重渲染或重调 `renderActions`。
 - **产物过滤结果记忆化**：`TurnOutputsComponent` 使用 `useMemo([allArtifacts, filterArtifact, turnId, sourceSessionId])` 缓存 `filterArtifact` 结果。
-- **未配置时的零额外开销路径**：未传入 `renderActions` 时，直接跳过 `ArtifactActionsRenderInfo` 与 `defaultActions` 组合对象的构造。
+- 未传入 `renderActions` 时，`ArtifactCard` 跳过构造 `ArtifactActionsRenderInfo` 对象和 `defaultActions` 组合节点。
 - **并发下载防重入**：`ArtifactCard` 在 `downloading` 状态之外增加同步的 `downloadingRef` 守卫，防止宿主按钮在 React 尚未提交状态前被连续点击而触发重复下载。
 
 ## 约束与风险
@@ -117,11 +117,12 @@ export interface WebShellArtifactCustomization {
   - 三态返回值语义：`undefined` 回退默认按钮；`null` 与 `false` 均隐藏 `.actions` 并添加 `.artifactSummaryNoActions`。
   - 使用 `defaultActions`、`defaultDownloadAction`（不可下载时为 `null`）与 `defaultOpenAction` 的各种组合与排序。
   - 传入 `ArtifactActionsRenderInfo` 的全部元信息与状态字段校验（含 `turnId`、`sourceSessionId`、`workspaceCwd`、`isPreview` 与 `hostOwnsArtifactPreview`、`canOpen`、`openBlockedReason`、`externalUrl`、`canDownload`、`isDownloading`）。
-  - `open()` 在工作区/托管产物（`onOpenRequest`）、浏览器外链（`window.open`）及桌面端外链（`__TAURI__.core.invoke` 及失败 toast）下的行为。
+  - `open()` 在工作区/托管产物（`onOpenRequest`）、浏览器外链（`window.open`）及桌面端外链（仅调用桌面打开器，失败时弹出 toast）下的行为。
   - `download()` 的执行、状态切换、防连点重入与 `onError` 错误传递。
   - 与 `filterArtifact` 联动：被过滤产物不调用 `renderActions`。
-  - 性能回归测试：同轮切换文件列表展开态、兄弟卡片触发下载、以及传入新包装对象 `artifact={{ renderActions }}` 时均不会误触发无关卡片重调 `renderActions`。
-- 渲染含产物的只读对话记录，在工作区切换挂起时打开可见卡片，在桌面打开外链失败前移动焦点，并验证 420px 断点附近多按钮布局的标题宽度。
+  - 切换文件列表展开态或下载同轮的另一张产物卡片时，未受影响的卡片不会再次调用 `renderActions`。
+- 验证 `App` 与 `WebShellTranscript` 在浅比较相等的更新中保留产物定制对象的引用，并验证 `App` 会透传变更后的渲染函数。
+- 分别用只读和文档模式渲染含产物的对话记录。在工作区切换挂起时打开可见卡片，在桌面打开外链失败前移动焦点，并验证 420px 断点附近多按钮布局的标题宽度。
 - 执行包级及全仓类型检查、ESLint、Prettier、`npm run build` 与 `build:managed-host` 零 daemon 校验。
 
 ### 验收标准

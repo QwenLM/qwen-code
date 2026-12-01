@@ -2033,7 +2033,7 @@ describe('custom artifact card actions', () => {
         '_blank',
         'noopener,noreferrer',
       );
-      windowOpenSpy.mockRestore();
+      windowOpenSpy.mockClear();
 
       // Desktop shell external link via info.open() + failure toast
       const invoke = vi.fn().mockRejectedValueOnce(new Error('opener failed'));
@@ -2063,6 +2063,7 @@ describe('custom artifact card actions', () => {
         expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', {
           url: 'https://example.com/docs',
         });
+        expect(windowOpenSpy).not.toHaveBeenCalled();
         expect(toasts).toEqual([
           expect.objectContaining({
             tone: 'error',
