@@ -682,10 +682,10 @@ const gateRunsOn = (cond, event, results = {}) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
-    // A normal run: the build passed and the pull request is not a draft.
-    [/needs\.test_build\.result/g, '"success"'],
+    // One rule per result term: an earlier constant would consume the term
+    // before `results` could override it. `?? 'success'` is a normal run.
     [
-      /needs\.(classify_pr|lint_and_static|test_ubuntu|integration_no_ak_result|web_shell_e2e_smoke)\.result/g,
+      /needs\.(test_build|classify_pr|lint_and_static|test_ubuntu|integration_no_ak_result|web_shell_e2e_smoke)\.result/g,
       (_, job) => JSON.stringify(results[job] ?? 'success'),
     ],
     [/github\.event\.pull_request\.draft/g, 'false'],
@@ -713,7 +713,7 @@ it('defers PR browser smoke until every required check passes', () => {
   const smoke = condOf('web_shell_e2e_smoke');
   expect(gateRunsOn(smoke, 'pull_request')).toBe(true);
   for (const job of [
-    'classify_pr',
+    'test_build',
     'lint_and_static',
     'test_ubuntu',
     'integration_no_ak_result',
@@ -727,12 +727,19 @@ it('defers PR browser smoke until every required check passes', () => {
 
 it('reports the browser smoke result only when the shards ran', () => {
   const summary = condOf('web_shell_e2e_smoke_result');
+  expect(gateRunsOn(summary, 'pull_request')).toBe(true);
   expect(
     gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'skipped' }),
   ).toBe(false);
   expect(
     gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'failure' }),
   ).toBe(true);
+  expect(gateRunsOn(summary, 'workflow_dispatch')).toBe(true);
+  expect(
+    gateRunsOn(summary, 'workflow_dispatch', {
+      web_shell_e2e_smoke: 'skipped',
+    }),
+  ).toBe(false);
 });
 
 // Asserts both directions: the jobs that must run on `event` do, and every

@@ -3319,6 +3319,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<SessionAttachmentReference[]>;
 
+  /** Check the selected bridge's live or persisted attachment store for maintenance. */
+  hasSessionAttachments(sessionId: string): Promise<boolean>;
+
   removeSessionAttachment(
     sessionId: string,
     attachmentId: string,
