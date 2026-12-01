@@ -305,9 +305,9 @@ jobs:
       # screenshot spec, append it here too. The video-flow specs
       # (flows.spec.ts) and the animation-harness test (harness.spec.ts) stay
       # out — the base arm discards recordings, so rendering them is waste.
-      # New visual specs do not exist in the merge-base. Inject only those
-      # missing cases, which must keep explicit before/after assertions for the
-      # two UI contracts, and never overwrite a scenario the base already owns.
+      # New visual specs may be injected when missing. Existing compatible
+      # fixture updates may also be backported, preserving coupled helpers and
+      # the scenario's before/after assertions.
       # Report base layout and touch-menu capabilities separately. The injected
       # spec can then retain modern layout with a legacy menu where appropriate.
       # Every base-side step is best-effort.
