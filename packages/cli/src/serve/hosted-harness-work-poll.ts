@@ -17,6 +17,7 @@ import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
 const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
+const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -41,6 +42,7 @@ const REPLY_HEADERS = [
 ];
 
 interface WorkClaim {
+  readonly tenantId: string;
   readonly sessionId: string;
   readonly placementEpoch: number;
   /** Null for a Session never created: its create arrives as a request. */
@@ -96,7 +98,8 @@ export function resolveHostedHarnessWorkUrl(raw: string): URL {
 function isClaim(value: unknown): value is WorkClaim {
   const claim = value as Partial<WorkClaim> | null;
   return (
-    typeof claim?.sessionId === 'string' &&
+    typeof claim?.tenantId === 'string' &&
+    typeof claim.sessionId === 'string' &&
     Number.isSafeInteger(claim.placementEpoch) &&
     (claim.load === null ||
       (typeof claim.load === 'object' && !Array.isArray(claim.load)))
@@ -160,9 +163,9 @@ export function startHostedHarnessWorkPoll(options: {
   // A reply that carries claims lists each live reservation of this process,
   // and one is re-offered until its load acquires the writer or it lapses. A
   // claim is therefore new only when the last such reply did not carry it; a
-  // load that failed is left to lapse rather than retried. An empty reply may
-  // be a deadline that passed while a reservation was being committed, so it
-  // proves nothing about the reservations still live.
+  // load that failed is never retried, and lapses unless it is abandoned. An
+  // empty reply may be a deadline that passed while a reservation was being
+  // committed, so it proves nothing about the reservations still live.
   let offered = new Set<string>();
   const loading = new Set<string>();
   // Sessions this process loaded from a claim or received a request for, so
@@ -186,6 +189,36 @@ export function startHostedHarnessWorkPoll(options: {
         : `qwen serve: Harness work poll failed: ${next}`,
     );
     failure = next;
+  };
+
+  // A lost report leaves the reservation to lapse on its own.
+  const abandon = async (claim: WorkClaim): Promise<void> => {
+    try {
+      const response = await fetch(new URL(ABANDON_PATH, options.workUrl), {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          tenantId: claim.tenantId,
+          sessionId: claim.sessionId,
+          placementEpoch: claim.placementEpoch,
+          instanceId: contract.instanceId,
+          bootId: contract.bootId,
+        }),
+        signal: stopping.signal,
+      });
+      await response.arrayBuffer().catch(() => undefined);
+      if (response.status !== 204)
+        writeStderrLineSafe(
+          `qwen serve: abandoning claimed Session ${claim.sessionId} was not accepted: ${response.status}`,
+        );
+    } catch (cause) {
+      writeStderrLineSafe(
+        `qwen serve: abandoning claimed Session ${claim.sessionId} failed: ${reason(cause)}`,
+      );
+    }
   };
 
   const load = async (
@@ -214,10 +247,15 @@ export function startHostedHarnessWorkPoll(options: {
         code?: unknown;
       };
       if (response.ok) held.add(claim.sessionId);
-      else
+      else {
         writeStderrLineSafe(
           `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${response.status} ${String(body.code ?? '')}`,
         );
+        // A draining Harness refuses before it acquires a writer, so the
+        // claim can go to another poller now rather than when it lapses.
+        if (response.status === 409 && body.code === 'hosted_harness_quiescing')
+          await abandon(claim);
+      }
     } catch (cause) {
       writeStderrLineSafe(
         `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${reason(cause)}`,

@@ -229,6 +229,20 @@ public class JdbcHarnessPlacementStore
         return takeover(tenant, session, expected, instance, boot, null, true, pullHeld);
     }
 
+    @Transactional
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
+        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
+                + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
+                + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
+                tenant, session, instance, boot, epoch) == 1;
+        if (abandoned) {
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+        return abandoned;
+    }
+
     public List<Placement> findClaimCandidates(int limit) {
         return candidates(limit, false).stream().map(Candidate::placement).toList();
     }

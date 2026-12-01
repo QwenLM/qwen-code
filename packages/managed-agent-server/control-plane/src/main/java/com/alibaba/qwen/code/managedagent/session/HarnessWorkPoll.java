@@ -117,6 +117,11 @@ public class HarnessWorkPoll {
             Map<String, String> headers, byte[] body) {
     }
 
+    /** A claim the poller's own load refused before it acquired a writer. */
+    public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
+            String bootId) {
+    }
+
     private record ProcessKey(String instanceId, String bootId) {
     }
 
@@ -192,6 +197,19 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+    }
+
+    /**
+     * Lapses a claim its poller refused, so another poller can claim the Session at once; a refusal of a claim
+     * already consumed, lapsed or superseded changes nothing. Each instance's tick then sees the demand unreserved.
+     */
+    public void abandon(String token, ClaimRefusal refusal) {
+        authenticate(token, refusal.instanceId(), refusal.bootId(), true);
+        if (placements.abandonClaim(refusal.tenantId(), refusal.sessionId(), refusal.instanceId(), refusal.bootId(),
+                refusal.placementEpoch())) {
+            LOG.info("work poll abandoned a refused claim tenant={} session={} epoch={} instance={}",
+                    refusal.tenantId(), refusal.sessionId(), refusal.placementEpoch(), refusal.instanceId());
+        }
     }
 
     private void authenticate(String token, Poll poll) {

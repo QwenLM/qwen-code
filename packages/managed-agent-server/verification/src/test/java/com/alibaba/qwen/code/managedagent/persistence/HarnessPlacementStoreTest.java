@@ -723,6 +723,97 @@ public class HarnessPlacementStoreTest {
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("writer_credential_invalid");
     }
 
+    // P5.4: a poller that refused its claim before acquiring a writer lets it lapse at once.
+    @Test
+    void aRefusedClaimLapsesAtOnceAndKeepsItsDemandForASuccessor() {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        Long requestedAt = jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class);
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        var claimed = claim.placement();
+        var requests = new JdbcHarnessRequestStore(jdbc);
+        tx.executeWithoutResult(status -> requests.enqueue(claimed, "routed",
+                new Exchange("POST", "/session/" + SESSION + "/load", Map.of(), null), 60_000));
+        // Only the exact live claim: another boot, instance or epoch changes nothing.
+        for (var other : List.of(new String[] {"pod-b", "boot-c"}, new String[] {"pod-c", "boot-b"})) {
+            assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, other[0], other[1],
+                    claimed.epoch()))).isFalse();
+        }
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                released.epoch()))).isFalse();
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).containsExactly(claim);
+
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isTrue();
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class))
+                .isEqualTo(requestedAt);
+        assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new HarnessPlacementStore.Holder(claimed, true, false));
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(1, requestedAt));
+        assertThat(placements.findClaimCandidates(10)).containsExactly(claimed);
+        assertThat(requests.find(TENANT, "routed")).isEqualTo(new Outcome(State.EXPIRED, false, null));
+
+        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, claimed, "pod-c", "boot-c", true));
+        assertThat(successor.placement().epoch()).isEqualTo(claimed.epoch() + 1);
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claimed.epoch()))).isFalse();
+        assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).containsExactly(successor);
+        assertThatThrownBy(() -> tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(claimed),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("writer_credential_invalid");
+    }
+
+    @Test
+    void aRefusalAfterTheWriterAcquiredChangesNothing() {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                claim.placement().epoch()))).isFalse();
+        assertThat(placements.holder(TENANT, SESSION))
+                .isEqualTo(new HarnessPlacementStore.Holder(claim.placement(), true, true));
+        assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
+                .containsEntry("harness_claim_requested_at", null)
+                .containsEntry("harness_claim_reserved_until", null);
+    }
+
+    // Both serialize on the Session row. Whichever commits first, the claim ends with one writer at its epoch.
+    @Test
+    void anAbandonRacingWriterAcquisitionLeavesOneWriterAtTheClaimsEpoch() throws Exception {
+        var released = released();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", true));
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> abandon = pool.submit(() -> {
+                start.await();
+                return tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b",
+                        claim.placement().epoch()));
+            });
+            Future<?> acquire = pool.submit(() -> {
+                start.await();
+                tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
+                        new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+                return null;
+            });
+            start.countDown();
+            abandon.get(30, TimeUnit.SECONDS);
+            acquire.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(placements.get(TENANT, SESSION)).isEqualTo(claim.placement());
+        assertThat(placements.holder(TENANT, SESSION).live()).isTrue();
+        assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
+                .containsEntry("harness_claim_requested_at", null)
+                .containsEntry("harness_claim_reserved_until", null);
+    }
+
     @Test
     void pushTakeoverAnswersTheDemandWithoutAReservation() {
         var released = released();

@@ -75,8 +75,19 @@ async function controlPlane(answer: (poll: number) => Reply) {
     authorization?: string;
     body: unknown;
   }> = [];
+  const abandons: Array<{ authorization?: string; body: unknown }> = [];
   const app = express();
   app.use(express.json());
+  app.post(
+    /^\/internal\/managed-harness-work\/v1\/claims:abandon$/,
+    (req, res) => {
+      abandons.push({
+        authorization: req.get('authorization'),
+        body: req.body,
+      });
+      res.status(204).end();
+    },
+  );
   app.post('/internal/managed-harness-work/v1/requests/:target', (req, res) => {
     replies.push({
       target: req.params.target,
@@ -94,10 +105,10 @@ async function controlPlane(answer: (poll: number) => Reply) {
     const reply = answer(polls.length);
     if (reply) res.status(reply.status).json(reply.body);
   });
-  return { url: new URL(await listen(app)), polls, replies };
+  return { url: new URL(await listen(app)), polls, replies, abandons };
 }
 
-async function harness(status = 200) {
+async function harness(status = 200, code = 'load_refused') {
   const loads: Array<{
     path: string;
     headers: Record<string, string | undefined>;
@@ -115,7 +126,7 @@ async function harness(status = 200) {
       },
       body: req.body,
     });
-    res.status(status).json(status === 200 ? {} : { code: 'load_refused' });
+    res.status(status).json(status === 200 ? {} : { code });
   });
   const calls: Array<{
     authorization?: string;
@@ -237,12 +248,34 @@ describe('Hosted Harness work poll', () => {
       );
     });
     expect(self.loads).toHaveLength(1);
+    expect(java.abandons).toEqual([]);
     // The first reply carried a new claim, so the second poll followed at
     // once; every later reply only re-offered it.
     for (let index = 2; index < 5; index += 1)
       expect(
         java.polls[index]!.at - java.polls[index - 1]!.at,
       ).toBeGreaterThanOrEqual(40);
+  });
+
+  it('abandons a claim its own load refused while draining', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1 ? { status: 200, body: { claims: [claim] } } : undefined,
+    );
+    const self = await harness(409, 'hosted_harness_quiescing');
+    start(java.url, self.selfUrl);
+
+    await vi.waitFor(() => expect(java.abandons).toHaveLength(1));
+    expect(java.abandons[0]).toEqual({
+      authorization: 'Bearer harness-secret',
+      body: {
+        tenantId: 'tenant-a',
+        sessionId: SESSION_ID,
+        placementEpoch: 2,
+        instanceId: 'pod-a',
+        bootId: BOOT_ID,
+      },
+    });
+    expect(self.loads).toHaveLength(1);
   });
 
   it('keeps a failed claim lapsed across an empty reply but loads a new placement epoch', async () => {
