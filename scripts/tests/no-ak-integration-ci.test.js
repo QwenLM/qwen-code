@@ -268,6 +268,7 @@ describe('no-AK integration CI wiring', () => {
       './interactive/tui-agent-loop-parity.test.ts',
       './sdk-typescript/abort-and-lifecycle.test.ts',
       './sdk-typescript/permission-control.test.ts',
+      './sdk-typescript/release-contracts.test.ts',
       './sdk-typescript/sdk-mcp-server.test.ts',
       './sdk-typescript/subagents.test.ts',
       './sdk-typescript/system-control.test.ts',
