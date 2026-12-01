@@ -2716,23 +2716,27 @@ export class ManagedToolExecutor {
             const realParent = await realpathDeepestExisting(path.dirname(hit));
             const effective = path.join(realParent, path.basename(hit));
             const relative = path.relative(realRoot, effective);
-            if (
-              escapesSession(relative) ||
-              (relative !== '' &&
-                (await this.ownsAnotherSessionDir?.(
-                  tools.sessionId,
-                  realParent,
-                  realRoot,
-                )))
-            ) {
+            // A directory hit is judged by its own name, not its parent: a
+            // sibling estate that holds only directories contributes just
+            // that name, and refusing the set would hide the caller's own
+            // files. Everything inside the estate has an owned parent and is
+            // still refused, so nothing is revealed either way.
+            const owned =
+              relative !== '' &&
+              !(await isDirectoryHit(hit)) &&
+              (await this.ownsAnotherSessionDir?.(
+                tools.sessionId,
+                realParent,
+                realRoot,
+              ));
+            if (escapesSession(relative) || owned) {
               // The sibling-ownership arm carries the same message: it names
               // no hit, and a root-bound caller's effective boundary excludes
               // sibling estates even though they sit inside its own root.
-              // It judges the hit's parent, not the hit: directories are hits
-              // now, and a sibling estate's own name is a direct child of the
-              // caller's root whose listing reveals nothing of the estate's
-              // contents. Everything inside that estate has an owned parent
-              // and is still refused.
+              // It judges the hit's parent, not the hit: the estate's own name
+              // is a direct child of the caller's root whose listing reveals
+              // nothing of the estate's contents. Everything inside that
+              // estate has an owned parent and is still refused.
               throw new Error(
                 'Glob results must stay within the Session working directory.',
               );
@@ -3165,6 +3169,15 @@ function relativizeGlobResult(
     };
   }
   return next;
+}
+
+/** A glob hit that names a directory rather than a file. */
+async function isDirectoryHit(hit: string): Promise<boolean> {
+  try {
+    return (await fs.stat(hit)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** The relative-shape test every containment check shares. */

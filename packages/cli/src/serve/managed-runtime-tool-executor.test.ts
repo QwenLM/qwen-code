@@ -2823,6 +2823,85 @@ describe('readWorkspaceContext', () => {
     }
   });
 
+  it('keeps own files when a sibling estate holds only directories', async () => {
+    // A broad pattern collects the sibling estate's subdirectory. Its parent
+    // is the estate, which the ownership arm owns — refusing on that hit
+    // discarded the caller's own files too. The directory is judged by its
+    // own name, so the set survives while a hit inside the estate does not.
+    const mount = await fs.promises.realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'ctx-estate-dirs-')),
+    );
+    try {
+      await writeFile(path.join(mount, 'AGENTS.md'), 'own instructions');
+      await mkdir(path.join(mount, 'b', 'scaffold'), { recursive: true });
+
+      const siblingReal = await fs.promises.realpath(path.join(mount, 'b'));
+      const config = new Config({
+        sessionId: 'session-root',
+        targetDir: mount,
+        cwd: mount,
+        includeDirectories: [mount],
+        model: 'managed-runtime-worker',
+        debugMode: false,
+        usageStatisticsEnabled: false,
+        approvalMode: ApprovalMode.YOLO,
+        fileCheckpointingEnabled: false,
+        fileReadCacheDisabled: true,
+        todoWriteEnabled: true,
+        artifactRecordingSupported: false,
+      });
+      registerSessionProjectDir('session-root', config.storage.getProjectDir());
+      const contains = (directory: string, target: string): boolean => {
+        const relative = path.relative(directory, target);
+        return (
+          relative !== '..' &&
+          !relative.startsWith(`..${path.sep}`) &&
+          !path.isAbsolute(relative)
+        );
+      };
+      const ownsAnotherSessionDir = async (
+        _sessionId: string,
+        realPath: string,
+        ownDirectory: string,
+      ): Promise<boolean> =>
+        contains(siblingReal, realPath) && ownDirectory !== siblingReal;
+      const tools: ManagedToolSet = {
+        sessionId: 'session-root',
+        directory: mount,
+        workspaceRoot: mount,
+        admitsDirectory: () => true,
+        tools: new Map([
+          ['glob', new GlobTool(config, { containmentRoot: mount })],
+        ]),
+      };
+      const executor = new ManagedToolExecutor(
+        async () => tools,
+        undefined,
+        undefined,
+        undefined,
+        ownsAnotherSessionDir,
+      );
+      try {
+        const result = await executor.execute(
+          {
+            sessionId: 'session-root',
+            promptId: 'turn-root',
+            callId: 'glob-dir-estate',
+            argsDigest: managedToolDigest({ pattern: '**/*' }),
+          },
+          'glob',
+          { pattern: '**/*' },
+        );
+        expect(result.executionStatus).toBe('success');
+        expect(JSON.stringify(result.responseParts)).toContain('AGENTS.md');
+      } finally {
+        await executor.close();
+      }
+    } finally {
+      await rm(mount, { recursive: true, force: true });
+    }
+  });
+
   it('lists a root-bound Session whose mount holds a sibling estate', async () => {
     // `glob` returns directories, so the sibling's estate directory is itself
     // a hit. Its own name reveals nothing of the sibling's contents — only a
