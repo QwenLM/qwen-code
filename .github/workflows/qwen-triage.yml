@@ -4453,7 +4453,7 @@ jobs:
               printf '\n%s\n' "pnpm install failed with exit code ${install_status} after ${install_attempt} attempts."
             else
               printf '\n%s\n' '$ npm run build'
-              runuser -u node -- env -i "${BUILD_ENV[@]}" \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" QWEN_SKIP_PREPARE=1 \
                 npm run build
               build_status=$?
               if [ "$build_status" -ne 0 ]; then

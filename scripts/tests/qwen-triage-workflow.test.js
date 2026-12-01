@@ -11932,6 +11932,7 @@ describe('qwen-triage verify round-3 hardening', () => {
       );
       return {
         extraEnv: {
+          CI: '',
           CI_BOT_PAT: 'pat-must-not-leak',
           ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
           CUSTOM_SECRET: 'custom-must-not-leak',
@@ -11958,9 +11959,153 @@ describe('qwen-triage verify round-3 hardening', () => {
       expect(dumped).toContain('CI=true');
       expect(dumped).toContain('LANG=');
       expect(dumped).toContain('PATH=');
+      expect(dumped).toContain('QWEN_SKIP_PREPARE=1');
     }
-    expect(res.installEnv).toContain('QWEN_SKIP_PREPARE=1');
-    expect(res.buildEnv).not.toContain('QWEN_SKIP_PREPARE=1');
+  });
+
+  it('pins MVN_ENV and PW_ENV allowlist contents and secret scrubbing behaviorally (R1-2)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-env-allowlist-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const runnerTemp = join(dir, 'rt');
+      const summary = join(dir, 'summary');
+      const mvnDump = join(dir, 'mvn.env');
+      const pwResolveDump = join(dir, 'pw-resolve.env');
+      const pwInstallDump = join(dir, 'pw-install.env');
+      const fakeCli = join(dir, 'fake-pw-cli.js');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(summary, '');
+      writeFileSync(fakeCli, '');
+      writeFileSync(join(runnerTemp, 'verify-chromium-deps-ok'), 'ok\n');
+
+      // Minimal stubs for external privilege/timeout wrappers so env -i runs for real.
+      writeFileSync(
+        join(binDir, 'runuser'),
+        '#!/usr/bin/env bash\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\nexit 2\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'timeout'),
+        '#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(join(binDir, 'chown'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(binDir, 'mvn'),
+        `#!/usr/bin/env bash\nenv > ${JSON.stringify(mvnDump)}\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'node'),
+        [
+          '#!/usr/bin/env bash',
+          'if [ "${1:-}" = "-p" ]; then',
+          `  env > ${JSON.stringify(pwResolveDump)}`,
+          `  printf '%s\\n' ${JSON.stringify(fakeCli)}`,
+          '  exit 0',
+          'fi',
+          `env > ${JSON.stringify(pwInstallDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const baseEnv = {
+        PATH: `${binDir}:/usr/bin:/bin`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: join(dir, 'gh-out'),
+        GITHUB_ENV: join(dir, 'gh-env'),
+        GITHUB_TOKEN: 'ghs-must-not-leak',
+        CI_BOT_PAT: 'pat-must-not-leak',
+        ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
+        CUSTOM_SECRET: 'custom-must-not-leak',
+        HTTP_PROXY: 'http://127.0.0.1:8888',
+        CI: '',
+      };
+
+      // 1. Execute the extracted Install Java modules allowlist + run_mvn block.
+      const javaRun = stepIn('verify', 'Install Java modules');
+      const mvnBlockMatch = javaRun.match(
+        /(unset ACTIONS_RUNTIME_TOKEN[\s\S]*?\n *\})/,
+      );
+      expect(mvnBlockMatch).not.toBeNull();
+      const mvnScript = [
+        'set -uo pipefail',
+        `repo=${JSON.stringify(join(runnerTemp, 'verify-maven-repo'))}`,
+        mvnBlockMatch[1],
+        'run_mvn packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install',
+      ].join('\n');
+      const mvnRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', mvnScript],
+        {
+          env: baseEnv,
+          encoding: 'utf8',
+        },
+      );
+      expect(mvnRes.status, mvnRes.stderr).toBe(0);
+      const mvnText = readFileSync(mvnDump, 'utf8');
+      for (const secret of [
+        'ghs-must-not-leak',
+        'pat-must-not-leak',
+        'runtime-must-not-leak',
+        'custom-must-not-leak',
+        'GITHUB_OUTPUT=',
+        'GITHUB_ENV=',
+      ]) {
+        expect(mvnText).not.toContain(secret);
+      }
+      expect(mvnText).toContain('JAVA_HOME=/opt/verify-java/jdk');
+      expect(mvnText).toContain('HOME=/home/node');
+      expect(mvnText).toContain('USER=node');
+      expect(mvnText).toContain('CI=true');
+      expect(mvnText).toContain('LANG=');
+      expect(mvnText).toContain(
+        'PATH=/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:',
+      );
+      expect(mvnText).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+
+      // 2. Execute the verbatim Install evidence browser step (WEB_SHELL unset -> Chromium resolver + install).
+      const browserRun = stepIn('verify', 'Install evidence browser');
+      const pwRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', browserRun],
+        {
+          env: { ...baseEnv, WEB_SHELL: '' },
+          encoding: 'utf8',
+        },
+      );
+      expect(pwRes.status, pwRes.stderr).toBe(0);
+      const pwResolveText = readFileSync(pwResolveDump, 'utf8');
+      const pwInstallText = readFileSync(pwInstallDump, 'utf8');
+      for (const dumped of [pwResolveText, pwInstallText]) {
+        for (const secret of [
+          'ghs-must-not-leak',
+          'pat-must-not-leak',
+          'runtime-must-not-leak',
+          'custom-must-not-leak',
+          'GITHUB_OUTPUT=',
+          'GITHUB_ENV=',
+        ]) {
+          expect(dumped).not.toContain(secret);
+        }
+        expect(dumped).toContain('HOME=/home/node');
+        expect(dumped).toContain('USER=node');
+        expect(dumped).toContain('CI=true');
+        expect(dumped).toContain('LANG=');
+        expect(dumped).toContain(`PATH=${binDir}:/usr/bin:/bin`);
+        expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      }
+      expect(pwInstallText).toContain(
+        `PLAYWRIGHT_BROWSERS_PATH=${join(runnerTemp, 'pw-browsers')}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // The verify comment's retry clause is rendered for real by the publish
