@@ -1260,6 +1260,9 @@ export const ZH: Messages = {
   'composerMobile.advancedMode': '切换至高级模式',
   'composerMobile.simpleMode': '切换至简洁模式',
   'composerMobile.hideKeyboard': '收起键盘',
+  'composerMobile.collapseComposer': '收起输入框',
+  'composerMobile.expandComposer': '展开输入框',
+  'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -3031,6 +3034,23 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
+  'prCommand.usage': '用法：/pr <编号 | url>',
+  'prCommand.noneBound': '本会话尚未绑定 PR。',
+  'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
+  'prCommand.invalidRef': '无效的 PR 引用。用法：/pr <编号 | url>',
+  'prCommand.resolveFailed': (v) =>
+    `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) 不可用或超时。请改用完整 PR URL 直接绑定。',
+  'prCommand.bound': (v) =>
+    `已将 PR #${v?.number ?? ''} 绑定到本会话：${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} 已绑定到本会话：${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `绑定 PR #${v?.number ?? ''} 失败。`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+  'prCommand.readFailed': '无法读取本会话的 PR 绑定。',
+  'prCommand.attachmentsUnsupported': '使用 /pr 前请先移除附件。',
   'local.agents': '管理智能体',
   'local.bug': '提交错误报告',
   'local.compress': '将上下文压缩为摘要',
