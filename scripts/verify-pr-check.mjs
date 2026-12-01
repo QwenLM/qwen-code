@@ -1591,16 +1591,22 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
         `${label}: boundary.json records a container but the **Boundary.** line claims a waiver or VM — the prose names a boundary the declaration contradicts`,
       );
     }
-    if (
-      boundaryMode === 'bwrap' &&
-      (/\bwaived\b/i.test(content) ||
-        /\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|node:\d|--network none/i.test(
-          content,
-        ))
-    ) {
-      warnings.push(
-        `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
-      );
+    if (boundaryMode === 'bwrap') {
+      const hasContradictoryClause = content
+        .split(/[,;:()—–]|\.\s+/)
+        .some(
+          (clause) =>
+            !/\b(?:not|no|without|never|neither|nor)\b|\bnon-/i.test(clause) &&
+            (/\bwaived\b/i.test(clause) ||
+              /\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|node:\d|--network none/i.test(
+                clause,
+              )),
+        );
+      if (hasContradictoryClause) {
+        warnings.push(
+          `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
+        );
+      }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe
     // for a positive container signal (an image, a network policy), not the

@@ -280,6 +280,30 @@ describe('verify-pr-vm-runner backend selection (fail-closed)', () => {
     );
     expect(cliConflict.status).toBe(2);
     expect(cliConflict.stderr).toMatch(/--probe cannot be combined/);
+
+    // R1-18: `--probe --backend bwrap` exits 2 with guidance instead of a false "unavailable" verdict, and `--help` lists `[--bwrap]`.
+    const cliProbeBwrap = spawnSync(
+      process.execPath,
+      [
+        RUNNER_SCRIPT,
+        'select',
+        '--context',
+        trustedCtx,
+        '--backend',
+        'bwrap',
+        '--probe',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(cliProbeBwrap.status).toBe(2);
+    expect(cliProbeBwrap.stderr).toMatch(
+      /--probe does not probe bubblewrap.*--bwrap.*--preflight/,
+    );
+    const cliHelp = spawnSync(process.execPath, [RUNNER_SCRIPT, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(cliHelp.status).toBe(0);
+    expect(cliHelp.stdout).toContain('--bwrap');
   });
 });
 

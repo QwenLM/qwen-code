@@ -6867,13 +6867,63 @@ describe('bwrap lightweight backend contract', () => {
         executionRecordSha256: noSeccompSha,
       }).errors.join('\n'),
     ).toMatch(/seccompNestedUsernsBlocked must be true/);
-    // M4: workerExitEvidence != "absent" must be rejected directly by checkExecutionRecord.
+    // M4 + R1-14: pin all five previously untested bwrap rejection branches.
     expect(
       checkExecutionRecord(
         JSON.stringify(makeBwrapExecRecord({ workerExitEvidence: 'alive' })),
         ANCHOR,
       ).errors.join('\n'),
     ).toMatch(/workerExitEvidence must be "absent"/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, credentialFreeEnv: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/credentialFreeEnv must be true/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerPid: 1 })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerPid must be an integer > 1/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExe: '' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExe is required/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, { writtenAfterTeardown: false }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/writtenAfterTeardown: true/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, {
+            executionRecordSha256: '0'.repeat(64),
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/executionRecordSha256 must match/);
     expect(
       checkExecutionRecord(
         JSON.stringify(
@@ -6944,6 +6994,29 @@ describe('bwrap lightweight backend contract', () => {
     expect(proseWarn.warnings.join('\n')).toMatch(
       /boundary\.json records a bwrap sandbox/,
     );
+
+    // R1-15: truthful-negative Boundary prose must NOT trigger a contradiction warning.
+    for (const truthfulProse of [
+      'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
+      'bwrap sandbox sharing the host kernel, not a virtual machine.',
+    ]) {
+      const noWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${truthfulProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(noWarn.errors).toEqual([]);
+      expect(noWarn.warnings).toEqual([]);
+    }
 
     // Preflight host/VM executionApproval contradicts mode:bwrap.
     const approvalConflict = executionApprovalErrors(boundaryText, {

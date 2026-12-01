@@ -763,6 +763,7 @@ export function buildExecutionRecord({
   workerPid = null,
   workerExe = null,
   workerExitEvidence = null,
+  commandExitCode = null,
   providerLifecycle = null,
   bwrapIsolation = null,
   prTrust = null,
@@ -820,6 +821,9 @@ export function buildExecutionRecord({
     record.workerPid = workerPid;
     record.workerExe = workerExe;
     record.workerExitEvidence = workerExitEvidence;
+    if (Number.isInteger(commandExitCode)) {
+      record.commandExitCode = commandExitCode;
+    }
     record.bwrapIsolation = bwrapIsolation;
   }
   return record;

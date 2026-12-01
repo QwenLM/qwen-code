@@ -514,20 +514,14 @@ describe('detectCredentialSignals', () => {
         {
           OPENAI_API_KEY: 'x',
           GH_TOKEN: 'y',
-          CI_BOT_PAT: 'pat',
-          ACTIONS_RUNTIME_TOKEN: 'rt',
-          DASHSCOPE_API_KEY: 'ds',
+          // R1-17: container gate keeps its original CREDENTIAL_ENV list so
+          // container registry forwarding (NODE_AUTH_TOKEN) is not tightened.
+          NODE_AUTH_TOKEN: 'npm-registry',
         },
         () => false,
         '/home/t',
       ),
-    ).toEqual([
-      'OPENAI_API_KEY',
-      'DASHSCOPE_API_KEY',
-      'GH_TOKEN',
-      'CI_BOT_PAT',
-      'ACTIONS_RUNTIME_TOKEN',
-    ]);
+    ).toEqual(['OPENAI_API_KEY', 'GH_TOKEN']);
     expect(
       detectCredentialSignals({}, (path) => path === '/home/t/.ssh', '/home/t'),
     ).toEqual(['~/.ssh']);
@@ -5126,11 +5120,18 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'scripts/prepare.js',
       'scripts/prepare.py',
       'scripts/prepare.tsx',
-      'scripts/qwen-probe.cjs',
+      'scripts/check-i18n.ts',
       'scripts/codemod/fixtures/after.tsx',
       'packages/core/scripts/postinstall.js',
+      'packages/core/src/skills/bundled/dataviz/scripts/validate_palette.js',
+      'packages/cli/src/install.ts',
+      'packages/cli/scripts/opentui-input-parity.tsx',
+      'packages/browser-use/scripts/smoke-transcript.ts',
+      'packages/cua-driver/typescript/install.js',
       'packages/cua-driver/typescript/scripts/install-native.mjs',
       'packages/cua-driver/scripts/tests/test_install_local.py',
+      'packages/chrome-extension/scripts/sync-extension.js',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs',
       'packages/example/scripts/build.py',
       'packages/example/scripts/install.tsx',
       'packages/example/scripts/postinstall.mts',
@@ -5141,7 +5142,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'packages/vscode-ide-companion/esbuild.js',
       'integrations/generated-ui/scripts/build.mjs',
       'integrations/test-failure-explorer/scripts/build.mjs',
-      'integrations/test-failure-explorer/scripts/generate-fixtures.mjs',
+      'integrations/test-failure-explorer/scripts/install-deps.mjs',
       'packages/example/build.ts',
       'packages/example/install.mts',
       'packages/example/prepare.js',
@@ -5176,9 +5177,13 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'scripts/prepare.js': 'build-or-install-script',
       'scripts/prepare.py': 'build-or-install-script',
       'scripts/prepare.tsx': 'build-or-install-script',
-      'scripts/qwen-probe.cjs': 'build-or-install-script',
       'packages/core/scripts/postinstall.js': 'build-or-install-script',
+      'packages/cua-driver/typescript/install.js': 'build-or-install-script',
       'packages/cua-driver/typescript/scripts/install-native.mjs':
+        'build-or-install-script',
+      'packages/chrome-extension/scripts/sync-extension.js':
+        'build-or-install-script',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs':
         'build-or-install-script',
       'packages/example/scripts/build.py': 'build-or-install-script',
       'packages/example/scripts/install.tsx': 'build-or-install-script',
@@ -5193,7 +5198,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'integrations/generated-ui/scripts/build.mjs': 'build-or-install-script',
       'integrations/test-failure-explorer/scripts/build.mjs':
         'build-or-install-script',
-      'integrations/test-failure-explorer/scripts/generate-fixtures.mjs':
+      'integrations/test-failure-explorer/scripts/install-deps.mjs':
         'build-or-install-script',
       'packages/example/build.ts': 'build-or-install-script',
       'packages/example/install.mts': 'build-or-install-script',

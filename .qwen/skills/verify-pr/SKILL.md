@@ -951,11 +951,12 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
 
 1. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing `--preflight`
-   (verifies a non-symlink system `bwrap` binary, live 6-namespace unsharing of
-   `user`, `mnt`, `pid`, `net`, `ipc`, and `uts`, minimal tmpfs root, dropped
-   capabilities, live seccomp blocking of nested `CLONE_NEWUSER`, and truthful
-   resource-budget reporting (`prlimit-only` in v1, with host cgroup-v2
-   delegation reported separately); exits 0 when ready, 1 otherwise).
+   (verifies a non-symlink, non-group/world-writable system `bwrap` and
+   `prlimit` binary, live 6-namespace unsharing of `user`, `mnt`, `pid`,
+   `net`, `ipc`, and `uts`, minimal tmpfs root, dropped capabilities, live
+   seccomp blocking of nested `CLONE_NEWUSER`, and truthful resource-budget
+   reporting (`prlimit-only` in v1, with host cgroup-v2 delegation reported
+   separately); exits 0 when ready, 1 otherwise).
 2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
    (host prepare classifies PR trust and refuses with exit 3 if the PR requires
    `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`
@@ -964,18 +965,36 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
 3. **Run the host-orchestrated bwrap round** using
    `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
    subcommand together with `--context`, `--context-sha256`, `--launcher-dir`,
-   `--artifact-dir`, `--pr-clone`, optional `--toolchain` and `--run-checker`,
-   and the sandboxed command after `--`. It constructs a minimal tmpfs root
-   (never bind-mounting host root read-only and never mounting host `$HOME`),
-   injects synthesized `passwd`, `group`, `hosts`, and `nsswitch.conf` files
-   via `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
-   seccomp BPF filter, isolates networking (`--unshare-all`), reaps the worker
-   process group and scratch files via
-   `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, and writes host-owned
-   `execution-record.json` and post-teardown `boundary.json` (`mode: "bwrap"`).
-   Stick with Docker when a round needs OCI image isolation, Python 3.11+ on
-   EL8 hosts, Playwright WebKit libraries, MySQL service containers, or
-   multi-UID `chown`.
+   `--artifact-dir`, `--pr-clone`, optional `--toolchain`,
+   `--model-upstream` plus `--model-key-file` (for host-side UDS model proxy
+   access without exposing the real API key inside the sandbox), optional
+   `--run-checker`, and the sandboxed command after `--`.
+   - **Toolchain and PATH:** the sandbox `PATH` includes only standard system
+     bin directories plus each mounted toolchain's `bin` subdirectory when the
+     bound prefix contains one. Whenever Node or another runtime lives outside
+     standard system bin directories (for example under nvm, volta, asdf, or a
+     custom prefix), pass `--toolchain` using `<prefix>:<name>` syntax pointing
+     to the toolchain prefix directory (not its `bin` child directory), and
+     never bind a directory overlapping `--pr-clone` or `--artifact-dir`.
+   - **Isolation and teardown:** the launcher builds a minimal tmpfs root
+     (never bind-mounting host root read-only and never mounting host `$HOME`),
+     injects synthesized `passwd`, `group`, `hosts`, and `nsswitch.conf` files
+     via `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
+     worker process group and scratch files via
+     `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
+     artifact directory against post-round symlink replacement, and writes
+     host-owned `execution-record.json` under `--launcher-dir` plus
+     post-teardown `boundary.json` (`mode: "bwrap"`).
+   - **Checker flags:** every self-check or pre-publish checker invocation on a
+     `bwrap` round must pass `--execution-record` (pointing to
+     `execution-record.json` inside `--launcher-dir`) and
+     `--execution-record-sha256` alongside `--context` and `--context-sha256`.
+   - **When to stick with Docker:** `--unshare-all` disables outbound network
+     and hides the host pnpm store under `$HOME`, so rounds needing a fresh
+     dependency install or refresh — as well as rounds needing OCI image
+     isolation, Python 3.11+ on EL8 hosts, Playwright WebKit libraries, MySQL
+     service containers, or multi-UID `chown` — should use Docker instead.
 
 ## Watch mode (local only)
 

@@ -216,17 +216,32 @@ const ESCALATION_RULES = [
   },
   {
     reason: 'build-or-install-script',
-    test: (p) =>
-      !/(?:^|\/)(?:__tests__|tests?|fixtures)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(
-        p,
-      ) &&
-      (/^(?:scripts|(?:packages|integrations)\/.+\/scripts)\/.*\.(?:[cm]?[jt]sx?|py)$/i.test(
-        p,
-      ) ||
-        /^(?:packages|integrations)\/(?:[^/]+|[^/]+\/[^/]+)\/(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py)$/i.test(
+    test: (p) => {
+      if (
+        /(?:^|\/)(?:__tests__|tests?|fixtures)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(
           p,
-        ) ||
-        /(?:^|\/)(?:esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs)$/i.test(p)),
+        )
+      ) {
+        return false;
+      }
+      if (/(?:^|\/)(?:esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs)$/i.test(p)) {
+        return true;
+      }
+      if (/(?:^|\/)src\//i.test(p)) {
+        return false;
+      }
+      if (
+        /^(?:scripts|(?:packages|integrations)\/.+\/scripts)\//i.test(p) &&
+        /(?:^|\/)(?:preinstall|install|postinstall|preprepare|prepare|postprepare|prebuild|build|postbuild|bundle|package|copy[-_]bundle[-_]assets|generate[-_](?:git[-_]commit[-_]info|notices)|install[-_]native|sync[-_]extension|rewrite[-_]ink[-_]imports|(?:preinstall|install|postinstall|prepare|build)[-_][^/]+)\.(?:[cm]?[jt]sx?|py)$/i.test(
+          p,
+        )
+      ) {
+        return true;
+      }
+      return /^(?:packages|integrations)\/(?:[^/]+|[^/]+\/[^/]+)\/(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py)$/i.test(
+        p,
+      );
+    },
   },
   {
     reason: 'agent-control-config',
@@ -451,9 +466,6 @@ export const CREDENTIAL_ENV = Object.freeze([
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'OPENAI_API_KEY',
-  'REVIEW_OPENAI_API_KEY',
-  'DASHSCOPE_API_KEY',
-  'ANTHROPIC_API_KEY',
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
   'AWS_SESSION_TOKEN',
@@ -461,11 +473,6 @@ export const CREDENTIAL_ENV = Object.freeze([
   'SSH_AUTH_SOCK',
   'GH_TOKEN',
   'GITHUB_TOKEN',
-  'CI_BOT_PAT',
-  'QWEN_CODE_BOT_TOKEN',
-  'ACTIONS_RUNTIME_TOKEN',
-  'NPM_TOKEN',
-  'NODE_AUTH_TOKEN',
   'KUBECONFIG',
   // An arbitrary mount list can carry anything, so it cannot be attested to.
   'SANDBOX_MOUNTS',
@@ -2679,7 +2686,7 @@ function main(argv) {
       'Next: launch the trusted-shared-kernel bwrap round from the trusted checkout',
       'using the host snapshot above (no --require-isolation gate and no waiver):',
       '',
-      `  node <trusted-clone>/scripts/verify-pr-bwrap-host.mjs run --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --launcher-dir <host-launcher-dir> --artifact-dir "${artifacts}" --pr-clone "${root}" -- <cmd> [args...]`,
+      `  node <trusted-clone>/scripts/verify-pr-bwrap-host.mjs run --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --launcher-dir <host-launcher-dir> --artifact-dir "${artifacts}" --pr-clone "${root}" [--toolchain <prefix>:<name>] [--model-upstream <base-url> --model-key-file <host-key-file>] -- <cmd> [args...]`,
       '',
       'The host launcher writes execution-record.json and boundary.json',
       '(mode:"bwrap") only after sandbox teardown and can invoke verify-pr-check.mjs.',

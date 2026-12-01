@@ -34,6 +34,7 @@
  *   node scripts/verify-pr-bwrap-host.mjs run --context <host-snapshot> --context-sha256 <64-hex> \
  *     --launcher-dir <dir> --artifact-dir <dir> --pr-clone <dir> \
  *     [--trusted-scripts <dir>] [--toolchain <host-dir>:<name> ...] \
+ *     [--model-upstream <base-url> --model-key-file <host-path> [--model-max-requests <n>]] \
  *     [--timeout-sec <n>] [--max-nproc <n>] [--max-fsize-mb <n>] \
  *     [--bwrap-bin <path>] [--run-checker] -- <cmd> [args...]
  */
@@ -129,10 +130,23 @@ const SECCOMP_ARCH_TABLE = Object.freeze({
   }),
 });
 
-const CREDENTIAL_ENV_SET = new Set(CREDENTIAL_ENV);
+const BWRAP_EXTRA_CREDENTIAL_ENV = Object.freeze([
+  'REVIEW_OPENAI_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'CI_BOT_PAT',
+  'QWEN_CODE_BOT_TOKEN',
+  'ACTIONS_RUNTIME_TOKEN',
+  'NPM_TOKEN',
+  'NODE_AUTH_TOKEN',
+]);
+const CREDENTIAL_ENV_SET = new Set([
+  ...CREDENTIAL_ENV,
+  ...BWRAP_EXTRA_CREDENTIAL_ENV,
+]);
 const ALLOWED_PROXY_ENV = new Set(['QWEN_VERIFY_PROXY_TOKEN']);
 const SECRET_ENV_NAME_RE =
-  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_|$)|^(?:DATABASE|REDIS|MONGO|POSTGRES|MYSQL)_URL$/i;
+  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_|$)|^(?:DATABASE|REDIS|MONGO|MONGODB|POSTGRES|MYSQL|PG)_(?:URL|URI)$|^(?:PGPASSWORD|MYSQL_PWD)$/i;
 const CREDENTIAL_REL_BASES = Object.freeze([
   ...CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
   '.qwen',
@@ -143,6 +157,7 @@ const HELP = `Usage:
   node scripts/verify-pr-bwrap-host.mjs run --context <host-snapshot> --context-sha256 <64-hex> \\
     --launcher-dir <dir> --artifact-dir <dir> --pr-clone <dir> \\
     [--trusted-scripts <dir>] [--toolchain <host-dir>:<name> ...] \\
+    [--model-upstream <base-url> --model-key-file <host-path> [--model-max-requests <n>]] \\
     [--timeout-sec <n>] [--max-nproc <n>] [--max-fsize-mb <n>] \\
     [--bwrap-bin <path>] [--run-checker] -- <cmd> [args...]
 
@@ -263,6 +278,9 @@ function validateExecutableRegularFile(filePath, label) {
   if ((st.mode & 0o002) !== 0) {
     return { ok: false, reason: `${label}-world-writable` };
   }
+  if ((st.mode & 0o020) !== 0) {
+    return { ok: false, reason: `${label}-group-writable` };
+  }
   try {
     accessSync(filePath, fsConstants.X_OK);
   } catch (error) {
@@ -327,7 +345,7 @@ function detectHostCgroupV2Delegation({
 }
 
 const NESTED_USERNS_DENIAL_RE =
-  /No permissions to creat(?:e|ing) new namespace|Operation not permitted|Creating new namespace failed|\bEPERM\b/i;
+  /No permissions to creat(?:e|ing)(?: a)? new namespace|Operation not permitted|Creating new namespace failed|\bEPERM\b/i;
 
 export function parseBwrapProbeOutput(stdout, hostNamespaces) {
   const [nsAndMount = '', rest = ''] = stdout.split('---STATUS---');
@@ -442,6 +460,8 @@ export function probeBwrapCapabilities({
   const prlimitCheck = validateExecutableRegularFile(prlimitBin, 'prlimit');
   if (prlimitCheck.ok) {
     baseResult.prlimitPath = prlimitCheck.realPath;
+  } else {
+    reasons.push(prlimitCheck.reason);
   }
   baseResult.hostCgroupV2Delegated = detectHostCgroupV2Delegation();
 
@@ -778,6 +798,16 @@ export function buildBwrapLaunchPlan({
         `trustedScriptsDir points to sensitive host path (${trustedSensitive}): ${realTrustedScripts}`,
       );
     }
+    if (
+      withinPrefix(realPrClone, realTrustedScripts) ||
+      withinPrefix(realTrustedScripts, realPrClone) ||
+      withinPrefix(realArtifact, realTrustedScripts) ||
+      withinPrefix(realTrustedScripts, realArtifact)
+    ) {
+      throw new Error(
+        `trustedScriptsDir must not overlap writable prCloneDir or artifactDir: ${realTrustedScripts}`,
+      );
+    }
   }
 
   const normalizedToolchains = [];
@@ -806,6 +836,16 @@ export function buildBwrapLaunchPlan({
     if (sensitive) {
       throw new Error(
         `refusing toolchain bind for sensitive host path (${sensitive}): ${realTool}`,
+      );
+    }
+    if (
+      withinPrefix(realPrClone, realTool) ||
+      withinPrefix(realTool, realPrClone) ||
+      withinPrefix(realArtifact, realTool) ||
+      withinPrefix(realTool, realArtifact)
+    ) {
+      throw new Error(
+        `refusing toolchain bind overlapping writable prCloneDir or artifactDir: ${realTool}`,
       );
     }
     seenNames.add(name);
@@ -982,6 +1022,17 @@ export function buildBwrapLaunchPlan({
 
   bwrapArgs.push('--chdir', workCwd, '--');
 
+  const requestedCaps =
+    (Number.isInteger(maxFsizeBytes) && maxFsizeBytes > 0) ||
+    (Number.isInteger(maxNproc) && maxNproc > 0);
+  if (
+    requestedCaps &&
+    !(typeof prlimitPath === 'string' && isAbsolute(prlimitPath))
+  ) {
+    throw new Error(
+      'prlimitPath must be an absolute path when positive resource caps (maxFsizeBytes/maxNproc) are requested',
+    );
+  }
   const prlimitFlags = [];
   if (typeof prlimitPath === 'string' && isAbsolute(prlimitPath)) {
     if (Number.isInteger(maxFsizeBytes) && maxFsizeBytes > 0) {
@@ -1026,6 +1077,9 @@ export function buildBwrapLaunchPlan({
     command,
   };
 
+  const relArtifactPosix = artifactInsideClone
+    ? realArtifact.slice(realPrClone.length).split(sep).join('/')
+    : '';
   return {
     runId,
     bwrapPath,
@@ -1035,11 +1089,75 @@ export function buildBwrapLaunchPlan({
     seccompApplied,
     prlimitApplied,
     artifactGuestPath: artifactInsideClone
-      ? `/work${realArtifact.slice(realPrClone.length)}`
+      ? `/work${relArtifactPosix}`
       : '/artifacts',
     launchPolicyDigest: sha256Json(policySummary),
     policySummary,
   };
+}
+
+function validateDirNoSymlinkPrefix(
+  dirPath,
+  label,
+  { mustExist = false } = {},
+) {
+  const resolvedDir = resolve(dirPath);
+  if (mustExist) {
+    try {
+      const st = lstatSync(resolvedDir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return `${label} must be a real directory: ${dirPath}`;
+      }
+    } catch (error) {
+      return `${label} invalid (${error.code ?? 'ENOENT'}): ${dirPath}`;
+    }
+  }
+  let cursor = resolvedDir;
+  while (cursor && !isFilesystemRoot(cursor)) {
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink()) {
+        return `${label} path contains symbolic link at ${cursor}: ${dirPath}`;
+      }
+      if (!st.isDirectory()) {
+        return `${label} path component is not a directory at ${cursor}: ${dirPath}`;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        return `${label} path unreadable at ${cursor} (${error.code ?? 'ERR'}): ${dirPath}`;
+      }
+    }
+    const next = dirname(cursor);
+    if (next === cursor) break;
+    cursor = next;
+  }
+  return null;
+}
+
+function readSingleLinkKeyFile(filePath) {
+  if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
+    return { error: '--model-key-file must be an absolute path', value: null };
+  }
+  let st;
+  try {
+    st = lstatSync(filePath);
+  } catch (error) {
+    return {
+      error: `--model-key-file unreadable (${error.code ?? 'ENOENT'})`,
+      value: null,
+    };
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    return {
+      error: '--model-key-file must be a single-link regular file',
+      value: null,
+    };
+  }
+  const key = readFileSync(filePath, 'utf8').trim();
+  if (!key) {
+    return { error: '--model-key-file is empty', value: null };
+  }
+  return { error: null, value: key };
 }
 
 function removeScratchTree(scratchDir, approvedRoots) {
@@ -1133,54 +1251,15 @@ export async function runBwrapRound({
     return result;
   }
 
-  for (const [label, dirPath] of [
-    ['launcherDir', launcherDir],
-    ['artifactDir', artifactDir],
-    ['prCloneDir', prCloneDir],
+  for (const [label, dirPath, mustExist] of [
+    ['launcherDir', launcherDir, false],
+    ['artifactDir', artifactDir, false],
+    ['prCloneDir', prCloneDir, true],
   ]) {
-    const resolvedDir = resolve(dirPath);
-    if (label === 'prCloneDir') {
-      try {
-        const st = lstatSync(resolvedDir);
-        if (st.isSymbolicLink() || !st.isDirectory()) {
-          errors.push(`${label} must be a real directory: ${dirPath}`);
-          return result;
-        }
-      } catch (error) {
-        errors.push(`${label} invalid (${error.code ?? 'ENOENT'}): ${dirPath}`);
-        return result;
-      }
-    }
-    // Walk every path prefix from resolvedDir up to / with lstatSync so
-    // neither dangling symlinks nor intermediate directory symlinks (e.g.
-    // a PR-planted <prClone>/tmp -> /outside) can redirect mkdirSync.
-    let cursor = resolvedDir;
-    while (cursor && !isFilesystemRoot(cursor)) {
-      try {
-        const st = lstatSync(cursor);
-        if (st.isSymbolicLink()) {
-          errors.push(
-            `${label} path contains symbolic link at ${cursor}: ${dirPath}`,
-          );
-          return result;
-        }
-        if (!st.isDirectory()) {
-          errors.push(
-            `${label} path component is not a directory at ${cursor}: ${dirPath}`,
-          );
-          return result;
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT') {
-          errors.push(
-            `${label} path unreadable at ${cursor} (${error.code ?? 'ERR'}): ${dirPath}`,
-          );
-          return result;
-        }
-      }
-      const next = dirname(cursor);
-      if (next === cursor) break;
-      cursor = next;
+    const dirErr = validateDirNoSymlinkPrefix(dirPath, label, { mustExist });
+    if (dirErr) {
+      errors.push(dirErr);
+      return result;
     }
   }
 
@@ -1389,6 +1468,7 @@ export async function runBwrapRound({
   let workerExe = probe.bwrapPath;
   let timedOut = false;
   let outputTruncated = false;
+  let spawnError = false;
   let exitCode = null;
   const stdoutChunks = [];
   const stderrChunks = [];
@@ -1480,6 +1560,7 @@ export async function runBwrapRound({
 
     exitCode = await new Promise((resolveExit) => {
       child.once('error', (err) => {
+        spawnError = true;
         errors.push(`bwrap-spawn-error:${err.code ?? err.message}`);
         resolveExit(-1);
       });
@@ -1539,7 +1620,35 @@ export async function runBwrapRound({
   let outputStatus = 'complete';
   if (timedOut) outputStatus = 'timeout';
   else if (outputTruncated) outputStatus = 'truncated';
-  else if (exitCode !== 0) outputStatus = 'failed';
+  else if (spawnError) outputStatus = 'failed';
+
+  // R1-5: re-validate artifactDir after the untrusted sandbox exits so a
+  // sandbox command inside /work cannot replace artifactDir with a symlink
+  // pointing into host $HOME or another unmounted directory.
+  const postArtifactErr = validateDirNoSymlinkPrefix(
+    artifactDir,
+    'artifactDir (post-round)',
+    { mustExist: true },
+  );
+  let postRealArtifact = null;
+  if (!postArtifactErr) {
+    try {
+      postRealArtifact = realpathSync(artifactDir);
+    } catch (error) {
+      errors.push(
+        `artifactDir (post-round) realpath failed (${error.code ?? 'ERR'}): ${artifactDir}`,
+      );
+    }
+  } else {
+    errors.push(postArtifactErr);
+  }
+  const artifactPathIntact =
+    postArtifactErr === null && postRealArtifact === realArtifact;
+  if (!postArtifactErr && postRealArtifact !== realArtifact) {
+    errors.push(
+      `artifactDir realpath changed during round (pre=${realArtifact}, post=${postRealArtifact})`,
+    );
+  }
 
   const record = buildExecutionRecord({
     contextSnapshot,
@@ -1551,7 +1660,7 @@ export async function runBwrapRound({
     startedAt,
     endedAt,
     destroyedAt,
-    outputStatus,
+    outputStatus: artifactPathIntact ? outputStatus : 'failed',
     teardownStatus,
     diskDestroyed,
     tokenRevoked,
@@ -1561,6 +1670,7 @@ export async function runBwrapRound({
     workerPid,
     workerExe,
     workerExitEvidence: workerAlive ? 'alive' : 'absent',
+    commandExitCode: exitCode,
     bwrapIsolation: {
       namespacesUnshared: probe.namespacesUnshared,
       minimalRoot: true,
@@ -1570,10 +1680,21 @@ export async function runBwrapRound({
     },
   });
 
+  if (!artifactPathIntact) {
+    const recordText = `${JSON.stringify(record, null, 2)}\n`;
+    const recordPath = join(realLauncher, 'execution-record.json');
+    writeFileSync(recordPath, recordText, { mode: 0o600 });
+    result.executionRecordPath = recordPath;
+    result.executionRecordSha256 = createHash('sha256')
+      .update(recordText, 'utf8')
+      .digest('hex');
+    return result;
+  }
+
   const finalized = writeExecutionRecordAndBoundary({
     record,
     launcherDir: realLauncher,
-    artifactDir: realArtifact,
+    artifactDir: postRealArtifact,
     verifyLivePid,
   });
   result.executionRecordPath = finalized.executionRecordPath;
@@ -1704,6 +1825,9 @@ async function main(argv) {
     prCloneDir: null,
     trustedScriptsDir: null,
     toolchainBinds: [],
+    modelUpstream: null,
+    modelKeyFile: null,
+    modelMaxRequests: 400,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     maxNproc: DEFAULT_MAX_NPROC,
     maxFsizeBytes: DEFAULT_MAX_FSIZE_BYTES,
@@ -1786,6 +1910,23 @@ async function main(argv) {
       const v = takeVal();
       if (!v) return 2;
       opts.bwrapBin = v;
+    } else if (arg === '--model-upstream') {
+      const v = takeVal();
+      if (!v) return 2;
+      opts.modelUpstream = v;
+    } else if (arg === '--model-key-file') {
+      const v = takeVal();
+      if (!v) return 2;
+      opts.modelKeyFile = v;
+    } else if (arg === '--model-max-requests') {
+      const v = takeVal();
+      if (!v) return 2;
+      const parsed = parsePositiveInt(arg, v);
+      if (parsed.error) {
+        process.stderr.write(`verify-pr bwrap run: ${parsed.error}\n`);
+        return 2;
+      }
+      opts.modelMaxRequests = parsed.value;
     } else if (arg === '--run-checker') {
       opts.runChecker = true;
     } else {
@@ -1807,8 +1948,56 @@ async function main(argv) {
     }
   }
 
+  let proxyOptions = null;
+  if (opts.modelUpstream !== null || opts.modelKeyFile !== null) {
+    if (!opts.modelUpstream || !opts.modelKeyFile) {
+      process.stderr.write(
+        'verify-pr bwrap run: --model-upstream and --model-key-file must be supplied together\n',
+      );
+      return 2;
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(opts.modelUpstream);
+    } catch {
+      process.stderr.write(
+        `verify-pr bwrap run: invalid --model-upstream URL: ${opts.modelUpstream}\n`,
+      );
+      return 2;
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      process.stderr.write(
+        'verify-pr bwrap run: --model-upstream must use http: or https:\n',
+      );
+      return 2;
+    }
+    const keyRead = readSingleLinkKeyFile(opts.modelKeyFile);
+    if (keyRead.error) {
+      process.stderr.write(`verify-pr bwrap run: ${keyRead.error}\n`);
+      return 2;
+    }
+    proxyOptions = {
+      upstreamBaseUrl: opts.modelUpstream,
+      apiKey: keyRead.value,
+      maxRequests: opts.modelMaxRequests,
+    };
+  }
+
   const out = await runBwrapRound({
-    ...opts,
+    contextPath: opts.contextPath,
+    contextSha256: opts.contextSha256,
+    launcherDir: opts.launcherDir,
+    artifactDir: opts.artifactDir,
+    prCloneDir: opts.prCloneDir,
+    trustedScriptsDir: opts.trustedScriptsDir,
+    toolchainBinds: opts.toolchainBinds,
+    proxyOptions,
+    timeoutSec: opts.timeoutSec,
+    maxNproc: opts.maxNproc,
+    maxFsizeBytes: opts.maxFsizeBytes,
+    bwrapBin: opts.bwrapBin,
+    requireSeccomp: opts.requireSeccomp,
+    runChecker: opts.runChecker,
     command,
   });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);

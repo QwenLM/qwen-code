@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -290,21 +291,43 @@ describe('verify-pr-bwrap-host unit tests', () => {
       command: ['/opt/node/bin/node', '-v'],
       seccompBpf: bpf,
       prlimitPath: '/usr/bin/prlimit',
+      maxFsizeBytes: 1024 * 1024,
+      maxNproc: 256,
       hostHome: fakeHome,
     });
 
+    // R1-9: assert security properties (contiguous pairs, values, fd numbers) rather than shapes.
     expect(plan.argv).toContain('--unshare-all');
     const hostnameIdx = plan.argv.indexOf('--hostname');
     expect(hostnameIdx).toBeGreaterThan(-1);
     expect(plan.argv[hostnameIdx + 1]).toBe('verify-bwrap');
     expect(plan.argv).toContain('--die-with-parent');
     expect(plan.argv).toContain('--new-session');
-    expect(plan.argv).toContain('--tmpfs');
-    expect(plan.argv).toContain('/etc/passwd');
-    expect(plan.argv).toContain('/etc/hosts');
-    expect(plan.argv).toContain('/etc/nsswitch.conf');
-    expect(plan.argv).toContain('--seccomp');
-    expect(plan.argv).toContain('/usr/bin/prlimit');
+    const hasPair = (arr, a, b) =>
+      arr.some((v, idx) => v === a && arr[idx + 1] === b);
+    const hasTriple = (arr, a, b, c) =>
+      arr.some((v, idx) => v === a && arr[idx + 1] === b && arr[idx + 2] === c);
+    expect(hasPair(plan.argv, '--tmpfs', '/')).toBe(true);
+    expect(hasPair(plan.argv, '--ro-bind', '/')).toBe(false);
+    expect(hasPair(plan.argv, '--bind', '/')).toBe(false);
+    expect(hasTriple(plan.argv, '--ro-bind-data', '3', '/etc/passwd')).toBe(
+      true,
+    );
+    expect(hasTriple(plan.argv, '--ro-bind-data', '4', '/etc/group')).toBe(
+      true,
+    );
+    expect(hasTriple(plan.argv, '--ro-bind-data', '5', '/etc/hosts')).toBe(
+      true,
+    );
+    expect(
+      hasTriple(plan.argv, '--ro-bind-data', '6', '/etc/nsswitch.conf'),
+    ).toBe(true);
+    expect(hasPair(plan.argv, '--seccomp', '7')).toBe(true);
+    const prlimitIdx = plan.argv.indexOf('/usr/bin/prlimit');
+    expect(prlimitIdx).toBeGreaterThan(-1);
+    expect(plan.argv[prlimitIdx + 1]).toBe(`--fsize=${1024 * 1024}`);
+    expect(plan.argv[prlimitIdx + 2]).toBe('--nproc=256');
+    expect(plan.argv[prlimitIdx + 3]).toBe('--');
     expect(plan.env.HOME).toBe('/home/verify');
     expect(plan.env.PATH).toContain('/opt/node/bin');
     expect(plan.env.CUSTOM_FLAG).toBe('1');
@@ -314,7 +337,20 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(plan.launchPolicyDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(plan.seccompApplied).toBe(true);
 
-    // Refuses mounting /, /home, host $HOME, .ssh, .config, .config/gh, .qwen, /etc, /run.
+    // R1-3: positive resource caps without an absolute prlimitPath must throw.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-noprlimit',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        command: ['/usr/bin/true'],
+        maxFsizeBytes: 1024,
+        prlimitPath: null,
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/prlimitPath must be an absolute path/);
+
+    // Refuses mounting /, host $HOME, .ssh, .config, .config/gh, .qwen, and sensitive prCloneDir/artifactDir/trustedScriptsDir.
     for (const badPath of [
       '/',
       fakeHome,
@@ -330,34 +366,91 @@ describe('verify-pr-bwrap-host unit tests', () => {
           artifactDir: artifact,
           toolchainBinds: [{ hostPath: badPath, name: 'bad' }],
           command: ['/usr/bin/true'],
+          prlimitPath: '/usr/bin/prlimit',
           hostHome: fakeHome,
         }),
       ).toThrow(/sensitive host path/);
     }
-    if (existsSync('/etc')) {
-      expect(() =>
-        buildBwrapLaunchPlan({
-          runId: 'bw-unit-etc',
-          prCloneDir: prClone,
-          artifactDir: artifact,
-          toolchainBinds: [{ hostPath: '/etc', name: 'etc' }],
-          command: ['/usr/bin/true'],
-          hostHome: fakeHome,
-        }),
-      ).toThrow(/sensitive-system-path:\/etc/);
-    }
-    if (existsSync('/var')) {
-      // #A2 regression: /var is a parent of /var/run and must be refused.
-      expect(() =>
-        buildBwrapLaunchPlan({
-          runId: 'bw-unit-var',
-          prCloneDir: prClone,
-          artifactDir: artifact,
-          toolchainBinds: [{ hostPath: '/var', name: 'var' }],
-          command: ['/usr/bin/true'],
-          hostHome: fakeHome,
-        }),
-      ).toThrow(/sensitive-system-path:\/var\/run/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-sens-clone',
+        prCloneDir: fakeHome,
+        artifactDir: artifact,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/prCloneDir points to sensitive host path/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-sens-art',
+        prCloneDir: prClone,
+        artifactDir: fakeSsh,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/artifactDir points to sensitive host path/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-sens-trusted',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        trustedScriptsDir: fakeSsh,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/trustedScriptsDir points to sensitive host path/);
+
+    // R1-13: refuse trustedScriptsDir or toolchainBinds overlapping writable prCloneDir/artifactDir.
+    const cloneScripts = join(prClone, 'scripts');
+    mkdirSync(cloneScripts, { recursive: true });
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-overlap-trusted',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        trustedScriptsDir: cloneScripts,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/trustedScriptsDir must not overlap/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unit-overlap-tool',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        toolchainBinds: [{ hostPath: cloneScripts, name: 'tools' }],
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/refusing toolchain bind overlapping/);
+
+    // R1-1: gate Linux-specific /etc, /var, /home, /run assertions on Linux (macOS symlinks /etc and /var to /private).
+    if (process.platform === 'linux') {
+      for (const [sysPath, errPattern] of [
+        ['/etc', /sensitive-system-path:\/etc/],
+        ['/var', /sensitive-system-path:\/var\/run/],
+        ['/home', /home-parent-directory/],
+        ['/run', /sensitive-system-path:\/run/],
+      ]) {
+        if (existsSync(sysPath)) {
+          expect(() =>
+            buildBwrapLaunchPlan({
+              runId: 'bw-unit-sys',
+              prCloneDir: prClone,
+              artifactDir: artifact,
+              toolchainBinds: [{ hostPath: sysPath, name: 'sys' }],
+              command: ['/usr/bin/true'],
+              prlimitPath: '/usr/bin/prlimit',
+              hostHome: fakeHome,
+            }),
+          ).toThrow(errPattern);
+        }
+      }
     }
     expect(() =>
       buildBwrapLaunchPlan({
@@ -366,6 +459,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
         artifactDir: artifact,
         workCwd: 'relative/path',
         command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
         hostHome: fakeHome,
       }),
     ).toThrow(/workCwd must be a POSIX absolute path/);
@@ -376,16 +470,18 @@ describe('verify-pr-bwrap-host unit tests', () => {
         artifactDir: artifact,
         envVars: { 'BAD=KEY': '1' },
         command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
         hostHome: fakeHome,
       }),
     ).toThrow(/invalid environment variable name/);
 
-    // Refuses credential env vars, prefix/suffix/infix secret names, and HOME/QWEN_HOME overrides.
+    // Refuses credential env vars (including R1-11 datastore URIs & R1-17 bwrap-only names), prefix/suffix/infix secret names, and HOME/QWEN_HOME overrides.
     for (const badEnv of [
       { OPENAI_API_KEY: 'sk-secret' },
       { GH_TOKEN: 'ghp_secret' },
       { CI_BOT_PAT: 'pat-secret' },
       { ACTIONS_RUNTIME_TOKEN: 'rt-secret' },
+      { NODE_AUTH_TOKEN: 'npm-secret' },
       { CUSTOM_SECRET: 'custom-secret' },
       { TOKEN_PREFIX: 'prefix-secret' },
       { SECRET_VALUE: 'prefix-secret-2' },
@@ -393,6 +489,10 @@ describe('verify-pr-bwrap-host unit tests', () => {
       { GITHUB_APP_PRIVATE_KEY: 'pem-secret' },
       { CI_JOB_JWT: 'jwt-secret' },
       { DATABASE_URL: 'postgres://u:p@h/db' },
+      { MONGODB_URI: 'mongodb+srv://u:p@c/db' },
+      { MONGO_URI: 'mongodb://u:p@h/db' },
+      { PGPASSWORD: 'pg-secret' },
+      { MYSQL_PWD: 'mysql-secret' },
       { DOCKER_AUTH_CONFIG: '{"auths":{}}' },
       { SANDBOX_MOUNTS: '/:/host' },
       { HOME: '/root' },
@@ -405,6 +505,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
           artifactDir: artifact,
           envVars: badEnv,
           command: ['/usr/bin/true'],
+          prlimitPath: '/usr/bin/prlimit',
           hostHome: fakeHome,
         }),
       ).toThrow(/refusing/);
@@ -418,6 +519,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
         artifactDir: artifact,
         toolchainBinds: [{ hostPath: fakeTool, name: '../etc' }],
         command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
         hostHome: fakeHome,
       }),
     ).toThrow(/invalid toolchain name/);
@@ -431,12 +533,13 @@ describe('verify-pr-bwrap-host unit tests', () => {
           { hostPath: fakeTool, name: 'node' },
         ],
         command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
         hostHome: fakeHome,
       }),
     ).toThrow(/duplicate toolchain/);
   });
 
-  it('refuses non-linux platforms and missing/symlinked bwrap binaries in probeBwrapCapabilities', () => {
+  it('refuses non-linux platforms, missing/symlinked/group-writable bwrap binaries, and missing prlimit in probeBwrapCapabilities', () => {
     const mac = probeBwrapCapabilities({ platform: 'darwin', arch: 'arm64' });
     expect(mac.ok).toBe(false);
     expect(mac.bwrapAvailable).toBe(false);
@@ -458,7 +561,32 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(sym.ok).toBe(false);
     expect(sym.reasons).toContain('bwrap-symlink-refused');
 
-    // CLI refuses --no-seccomp on `run` and Windows-style paths in --toolchain.
+    // R1-12: group-writable (0o775) binary must be refused.
+    if (process.platform === 'linux') {
+      const grpBin = join(root, 'group-writable-bwrap');
+      writeFileSync(grpBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      chmodSync(grpBin, 0o775);
+      const grpRes = probeBwrapCapabilities({
+        platform: 'linux',
+        bwrapBin: grpBin,
+      });
+      expect(grpRes.ok).toBe(false);
+      expect(grpRes.reasons).toContain('bwrap-group-writable');
+
+      // R1-3: missing prlimit must fail closed in probeBwrapCapabilities.
+      if (existsSync('/usr/bin/bwrap')) {
+        const noPrlimit = probeBwrapCapabilities({
+          platform: 'linux',
+          prlimitBin: join(root, 'missing-prlimit'),
+        });
+        expect(noPrlimit.ok).toBe(false);
+        expect(noPrlimit.reasons.some((r) => /^prlimit-missing/.test(r))).toBe(
+          true,
+        );
+      }
+    }
+
+    // CLI refuses --no-seccomp on `run`, unpaired --model-upstream, and Windows-style paths in --toolchain.
     const noSeccompCli = spawnSync(
       process.execPath,
       [BWRAP_SCRIPT, 'run', '--no-seccomp', '--', '/usr/bin/true'],
@@ -466,6 +594,33 @@ describe('verify-pr-bwrap-host unit tests', () => {
     );
     expect(noSeccompCli.status).toBe(2);
     expect(noSeccompCli.stderr).toMatch(/unknown option --no-seccomp/);
+
+    const unpairedModelCli = spawnSync(
+      process.execPath,
+      [
+        BWRAP_SCRIPT,
+        'run',
+        '--context',
+        join(root, 'c'),
+        '--context-sha256',
+        '0'.repeat(64),
+        '--launcher-dir',
+        join(root, 'l'),
+        '--artifact-dir',
+        join(root, 'a'),
+        '--pr-clone',
+        root,
+        '--model-upstream',
+        'http://127.0.0.1:8080/v1',
+        '--',
+        '/usr/bin/true',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(unpairedModelCli.status).toBe(2);
+    expect(unpairedModelCli.stderr).toMatch(
+      /--model-upstream and --model-key-file must be supplied together/,
+    );
 
     const winToolchainCli = spawnSync(
       process.execPath,
@@ -483,7 +638,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(winToolchainCli.stderr).toMatch(/POSIX absolute path/);
   });
 
-  it('pins parseBwrapProbeOutput against missing binaries (126/127), unrelated errors, and genuine EPERM denials (kills M4/M5 in every lane)', () => {
+  it('pins parseBwrapProbeOutput for bwrap 0.4 & 0.11 wordings, 126/127 exclusion, unrelated errors, and status flags (R1-2, R1-9, M4/M5)', () => {
     const hostNs = {
       user: 'user:[1]',
       mnt: 'mnt:[2]',
@@ -492,7 +647,15 @@ describe('verify-pr-bwrap-host unit tests', () => {
       ipc: 'ipc:[5]',
       uts: 'uts:[6]',
     };
-    const makeOut = (nestedBlock) =>
+    const makeOut = (
+      nestedBlock,
+      {
+        capEff = '0000000000000000',
+        noNewPrivs = '1',
+        seccomp = '2',
+        rootFs = 'tmpfs',
+      } = {},
+    ) =>
       [
         'NS:user=user:[11]',
         'NS:mnt=mnt:[12]',
@@ -501,16 +664,28 @@ describe('verify-pr-bwrap-host unit tests', () => {
         'NS:ipc=ipc:[15]',
         'NS:uts=uts:[16]',
         '---MOUNTINFO---',
-        '42 1 0:30 / / rw - tmpfs tmpfs rw',
+        `42 1 0:30 / / rw - ${rootFs} ${rootFs} rw`,
         '---STATUS---',
-        'CapEff:\t0000000000000000',
-        'NoNewPrivs:\t1',
-        'Seccomp:\t2',
+        `CapEff:\t${capEff}`,
+        `NoNewPrivs:\t${noNewPrivs}`,
+        `Seccomp:\t${seccomp}`,
         '---NESTED---',
         nestedBlock,
       ].join('\n');
 
-    // Genuine denial shapes pass.
+    // Genuine denial shapes pass: both bwrap 0.4 ("creating new namespace") and 0.11 ("create a new namespace") (R1-2).
+    const okParsed = parseBwrapProbeOutput(
+      makeOut(
+        'RC=1\nbwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces.',
+      ),
+      hostNs,
+    );
+    expect(okParsed.nestedUsernsBlocked).toBe(true);
+    expect(okParsed.minimalRootObserved).toBe(true);
+    expect(okParsed.capEffZero).toBe(true);
+    expect(okParsed.noNewPrivs).toBe(true);
+    expect(okParsed.seccompMode).toBe('2');
+
     expect(
       parseBwrapProbeOutput(
         makeOut('RC=1\nbwrap: No permissions to creating new namespace'),
@@ -521,6 +696,21 @@ describe('verify-pr-bwrap-host unit tests', () => {
       parseBwrapProbeOutput(makeOut('RC=1\nOperation not permitted'), hostNs)
         .nestedUsernsBlocked,
     ).toBe(true);
+
+    // R1-9: negative fixtures for capEffZero, noNewPrivs, seccompMode, minimalRootObserved.
+    const badStatus = parseBwrapProbeOutput(
+      makeOut('RC=1\nOperation not permitted', {
+        capEff: '0000000000000001',
+        noNewPrivs: '0',
+        seccomp: '0',
+        rootFs: 'ext4',
+      }),
+      hostNs,
+    );
+    expect(badStatus.capEffZero).toBe(false);
+    expect(badStatus.noNewPrivs).toBe(false);
+    expect(badStatus.seccompMode).toBe('0');
+    expect(badStatus.minimalRootObserved).toBe(false);
 
     // 127 and 126 must NEVER be counted as blocked — even if stderr contains a denial phrase (kills M4 independently).
     expect(
@@ -544,7 +734,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
     ).toBe(false);
   });
 
-  it('refuses intermediate/dangling symlink escapes and requireSeccomp=false before probing bwrap (kills M2/M7 in every lane)', async () => {
+  it('refuses pre-probe fail-closed gates in every lane: symlinks, overlap, tampered digest, hardware-isolated context, and requireSeccomp=false (R1-10, M2/M7)', async () => {
     const root = makeTempDir('vbw-preprobe-');
     const ctxDir = join(root, 'ctx');
     const prClone = join(root, 'clone');
@@ -582,6 +772,54 @@ describe('verify-pr-bwrap-host unit tests', () => {
     });
     expect(dangOut.ok).toBe(false);
     expect(dangOut.errors.join('\n')).toMatch(/symbolic link/);
+
+    // R1-10: launcherDir overlapping artifactDir or prCloneDir refused before probe.
+    const overlapOut = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: join(safeArt, 'nested-launcher'),
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(overlapOut.ok).toBe(false);
+    expect(overlapOut.errors.join('\n')).toMatch(/must not overlap/);
+
+    // R1-10: tampered contextSha256 refused before probe.
+    const badSha = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: '0'.repeat(64),
+      launcherDir: join(root, 'l-badsha'),
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(badSha.ok).toBe(false);
+    expect(badSha.errors.join('\n')).toMatch(/sha256 mismatch/);
+
+    // R1-10: external / hardware-isolated PR context refused before probe.
+    const extCtxDir = join(root, 'ctx-ext');
+    mkdirSync(extCtxDir, { recursive: true });
+    const extCtx = writeHostContext(extCtxDir, {
+      trustClassification: {
+        prTrust: 'external',
+        executionClass: 'hardware-isolated',
+        escalationReasons: ['external-or-fork-pr'],
+        headRefOid: HEAD_OID,
+      },
+    });
+    const extOut = await runBwrapRound({
+      contextPath: extCtx.path,
+      contextSha256: extCtx.sha256,
+      launcherDir: join(root, 'l-ext'),
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(extOut.ok).toBe(false);
+    expect(extOut.errors.join('\n')).toMatch(
+      /requires executionClass=hardware-isolated/,
+    );
 
     // requireSeccomp=false refused before probing bwrap.
     const noSec = await runBwrapRound({
@@ -1145,6 +1383,147 @@ describe.skipIf(!liveProbe.ok)(
           readFileSync(join(termLauncher, 'execution-record.json'), 'utf8'),
         ).workerExitEvidence,
       ).toBe('absent');
+
+      // 7. R1-4: nonzero command exit (e.g. failing tests exiting 7) still certifies boundary.json and passes --run-checker.
+      const nzClone = join(root, 'nz-clone');
+      const nzArt = join(nzClone, 'tmp', 'pr18900-verify-20261201-120004');
+      mkdirSync(nzArt, { recursive: true });
+      seedPassingArtifacts(nzArt);
+      const nzOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-nz'),
+        artifactDir: nzArt,
+        prCloneDir: nzClone,
+        runChecker: true,
+        command: ['/usr/bin/sh', '-c', 'exit 7'],
+      });
+      expect(nzOut.errors).toEqual([]);
+      expect(nzOut.ok).toBe(true);
+      expect(nzOut.exitCode).toBe(7);
+      expect(nzOut.checkerExitCode).toBe(0);
+      expect(nzOut.boundaryPath).toBe(join(nzArt, 'boundary.json'));
+      const nzRec = JSON.parse(readFileSync(nzOut.executionRecordPath, 'utf8'));
+      expect(nzRec.outputStatus).toBe('complete');
+      expect(nzRec.commandExitCode).toBe(7);
+
+      // 8. R1-5: sandbox command replacing artifactDir inside /work with a symlink to an outside host dir must fail closed and never write boundary.json outside.
+      const swapClone = join(root, 'swap-clone');
+      const swapArt = join(swapClone, 'tmp', 'pr18900-verify-20261201-120005');
+      const hostVictim = join(root, 'host-victim');
+      mkdirSync(swapArt, { recursive: true });
+      mkdirSync(hostVictim, { recursive: true });
+      const swapOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-swap'),
+        artifactDir: swapArt,
+        prCloneDir: swapClone,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          `rm -rf /work/tmp/pr18900-verify-20261201-120005 && ln -s ${JSON.stringify(hostVictim)} /work/tmp/pr18900-verify-20261201-120005`,
+        ],
+      });
+      expect(swapOut.ok).toBe(false);
+      expect(swapOut.boundaryPath).toBeNull();
+      expect(swapOut.errors.join('\n')).toMatch(
+        /must be a real directory|symbolic link|changed/,
+      );
+      expect(existsSync(join(hostVictim, 'boundary.json'))).toBe(false);
+
+      // 9. R1-6: real CLI `run --model-upstream ... --model-key-file ...` bridges UDS proxy end-to-end.
+      let cliUpstreamAuth = null;
+      const cliUpstream = createHttpServer((req, res) => {
+        cliUpstreamAuth = req.headers.authorization ?? null;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, via: 'cli-model-proxy' }));
+      });
+      await new Promise((r) => cliUpstream.listen(0, '127.0.0.1', r));
+      const cliUpPort = cliUpstream.address().port;
+      cleanups.push(() => cliUpstream.close());
+      const keyFile = join(root, 'model-key.txt');
+      writeFileSync(keyFile, 'sk-cli-host-secret\n', { mode: 0o600 });
+      const proxyClone = join(root, 'proxy-cli-clone');
+      const proxyArt = join(
+        proxyClone,
+        'tmp',
+        'pr18900-verify-20261201-120006',
+      );
+      mkdirSync(proxyArt, { recursive: true });
+      seedPassingArtifacts(proxyArt);
+      const cliProxyArgs = [
+        BWRAP_SCRIPT,
+        'run',
+        '--context',
+        okCtx.path,
+        '--context-sha256',
+        okCtx.sha256,
+        '--launcher-dir',
+        join(root, 'l-cli-proxy'),
+        '--artifact-dir',
+        proxyArt,
+        '--pr-clone',
+        proxyClone,
+        ...toolchainBinds.flatMap((tc) => [
+          '--toolchain',
+          `${tc.hostPath}:${tc.name}`,
+        ]),
+        '--model-upstream',
+        `http://127.0.0.1:${cliUpPort}/v1`,
+        '--model-key-file',
+        keyFile,
+        '--run-checker',
+        '--',
+        nodeCmd,
+        '-e',
+        `
+        const http = require('node:http');
+        const payload = JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+        const req = http.request({
+          socketPath: process.env.QWEN_VERIFY_PROXY_SOCKET,
+          path: '/v1/chat/completions',
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + process.env.QWEN_VERIFY_PROXY_TOKEN,
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(payload),
+          },
+        }, (res) => {
+          let b = '';
+          res.on('data', (c) => b += c);
+          res.on('end', () => {
+            console.log(JSON.stringify({ status: res.statusCode, body: JSON.parse(b), hasSecret: Boolean(process.env.OPENAI_API_KEY) }));
+          });
+        });
+        req.on('error', (e) => { console.error(e); process.exit(1); });
+        req.end(payload);
+        `,
+      ];
+      const cliProxyRes = await new Promise((resolveChild) => {
+        const child = spawnSync;
+        void child;
+        import('node:child_process').then(({ spawn }) => {
+          const p = spawn(process.execPath, cliProxyArgs, {
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          p.stdout.on('data', (d) => (stdout += d));
+          p.stderr.on('data', (d) => (stderr += d));
+          p.once('close', (status) => resolveChild({ status, stdout, stderr }));
+        });
+      });
+      expect(cliProxyRes.status, cliProxyRes.stderr).toBe(0);
+      const cliProxyOut = JSON.parse(cliProxyRes.stdout);
+      expect(cliProxyOut.ok).toBe(true);
+      expect(cliProxyOut.checkerExitCode).toBe(0);
+      expect(JSON.parse(cliProxyOut.stdout.trim())).toEqual({
+        status: 200,
+        body: { ok: true, via: 'cli-model-proxy' },
+        hasSecret: false,
+      });
+      expect(cliUpstreamAuth).toBe('Bearer sk-cli-host-secret');
     });
   },
 );
