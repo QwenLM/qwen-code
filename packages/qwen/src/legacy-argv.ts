@@ -6,7 +6,9 @@
 
 import { describeLegacyToolName } from './legacy-tool-names.js';
 
-export const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@latest';
+// A range, not `latest`, so it keeps naming the 0.x line once this CLI takes
+// over the package name.
+export const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@0';
 
 export type LegacyArgvResult = { argv: string[] } | { error: string };
 
