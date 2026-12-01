@@ -119,6 +119,11 @@ function isDaemonSessionPrActivity(
             name.length <= 512 &&
             !hasControlCharacter(name),
         ))) &&
+    (v['failingChecksTotal'] === undefined ||
+      (typeof v['failingChecksTotal'] === 'number' &&
+        Number.isInteger(v['failingChecksTotal']) &&
+        v['failingChecksTotal'] > 0 &&
+        v['failingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isDaemonSessionPrCommentActivity(v['latestComment']))
   );

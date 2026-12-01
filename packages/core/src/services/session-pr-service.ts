@@ -39,6 +39,7 @@ export interface SessionPrActivity {
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
+  failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
   latestComment?: SessionPrCommentActivity;
 }
@@ -221,6 +222,11 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
             name.length <= 512 &&
             !hasControlCharacter(name),
         ))) &&
+    (v['failingChecksTotal'] === undefined ||
+      (typeof v['failingChecksTotal'] === 'number' &&
+        Number.isInteger(v['failingChecksTotal']) &&
+        v['failingChecksTotal'] > 0 &&
+        v['failingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isValidCommentActivity(v['latestComment']))
   );
@@ -960,6 +966,7 @@ function sameActivity(
     left.headSha === right.headSha &&
     left.mergeable === right.mergeable &&
     left.checks === right.checks &&
+    left.failingChecksTotal === right.failingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
     sameComment &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&

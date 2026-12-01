@@ -2778,6 +2778,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrConflict': '存在衝突',
   'sidebar.sessionPrCiFailed': 'CI 失敗',
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
+  'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrApproved': '已核准',
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',

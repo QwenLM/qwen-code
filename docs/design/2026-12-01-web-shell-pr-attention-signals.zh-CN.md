@@ -73,7 +73,7 @@ Web Shell 按 daemon 身份（可获得时）、session ID 与规范化绑定 UR
 
 首次看到 activity 快照时，以当前 head 和最新评论静默建立基线；历史 head 和评论积压不产生提醒。后续不同 head 产生「远端更新」；更新的 `(createdAt, id)` 评论产生「新评论」；删除更新的评论不会使基线倒退。打开 PR 即确认当前展示的 head 和最新评论。新的 push 不隐式表示 head 已同步：Badge 含义是「尚未确认的远端变化」，不是「必须 pull」。
 
-存储读写失败不阻塞 UI。确认刻意限定在当前 Web Shell 浏览器 profile，不跨设备同步。不新增元数据写 API，因此客户端不能伪造 daemon 派生观察。
+存储读写失败（含 `getItem` 仍返回 `null` 而 `setItem` 抛出 `QuotaExceededError` 的场景）会将当前标签页切换到内存后备存储，使确认继续可用且不阻塞渲染。由于初始基线在会话/PR 首次看到 `activity` 快照后的 post-paint effect 中写入，如果会话首屏渲染时尚无 `activity`、随后在页面打开期间 daemon 完成了首次完整观察，该首次快照中已存在的评论会被刻意吸收进初始基线，而不触发首次加载积压提醒。确认刻意限定在当前 Web Shell 浏览器 profile，不跨设备同步。不新增元数据写 API，因此客户端不能伪造 daemon 派生观察。
 
 ### 5. 渲染紧凑关注信号
 
@@ -131,3 +131,4 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 
 - **2026-12-01：** 初版设计；用户决定将 GitLab/Aone 适配后置，本轮仅限 GitHub。
 - **2026-12-01：** 复用既有 `gh pr view` 请求零额外配额地补充 `reviewDecision`（`approved`、`changes_requested`、`review_required`），并加入 `localStorage` 受限时的内存确认后备。
+- **2026-12-02：** 新增 `failingChecksTotal` 在保留悬停前 5 项上限的同时展示精确总失败数（并标注省略项数）；将侧栏关注信号文案隔离进 transcript-stub 避免增加 HTML 导出体积；补齐 live bridge 同 PR 重绑保留 `activity`、修复 `QuotaExceededError` 内存后备读路径，并将 GraphQL `owner`/`repo` CLI 参数从类型推断 `-F` 改为原始字符串 `-f`。

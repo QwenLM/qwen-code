@@ -73,7 +73,7 @@ The Web Shell stores an acknowledgement baseline in local storage, keyed by daem
 
 On first sight of an activity snapshot, the current head and latest comment initialize the baseline silently; historical head states and comment backlog do not produce alerts. A later different head produces `remote update`. A later `(createdAt, id)` comment produces `new comment`; deleting a newer comment cannot move the baseline backwards. Opening the PR acknowledges the currently displayed head and latest comment. A new push does not implicitly mark the head as synchronized: the badge means “unacknowledged remote change,” not “pull required.”
 
-Storage read/write failures leave the UI operable. Acknowledgement is intentionally local to the Web Shell browser profile and does not synchronize across devices. No metadata write API is added, so clients cannot spoof daemon-derived observations.
+Storage read/write failures (including `QuotaExceededError` where `getItem` still returns `null`) switch that browser tab to an in-memory fallback so acknowledgements stay functional and never block rendering. Because the initial baseline is recorded in a post-paint effect on the first `activity` snapshot observed for a session/PR, if a session initially renders with no `activity` and the daemon's first full observation arrives while the page is open, any comment present in that first observation is intentionally absorbed into the initial baseline rather than triggering a first-load backlog alert. Acknowledgement is intentionally local to the Web Shell browser profile and does not synchronize across devices. No metadata write API is added, so clients cannot spoof daemon-derived observations.
 
 ### 5. Render compact attention signals
 
@@ -131,3 +131,4 @@ Run focused package tests, Web Shell Playwright scenarios, `npm run build && npm
 
 - **2026-12-01:** Initial design; scope limited to GitHub after the user deferred GitLab/Aone adapters.
 - **2026-12-01:** Added `reviewDecision` (`approved`, `changes_requested`, `review_required`) from the existing `gh pr view` request at zero extra API cost, with an in-memory acknowledgement fallback when `localStorage` is restricted.
+- **2026-12-02:** Added `failingChecksTotal` so badges display the exact total failure count while keeping hover lists capped at 5 names (+ omitted count), isolated sidebar attention messages behind a transcript build stub so exported HTML documents take zero extra bytes, preserved `activity` on live bridge same-PR re-binds, fixed `QuotaExceededError` fallback reads, and switched GraphQL `owner`/`repo` CLI arguments from typed `-F` to raw `-f`.

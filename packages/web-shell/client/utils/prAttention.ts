@@ -37,6 +37,7 @@ export interface PrAttentionState {
 const listeners = new Set<() => void>();
 let ackVersion = 0;
 let memoryFallbackStore: Record<string, PrAttentionAck> = {};
+let storageBroken = false;
 
 function notify(): void {
   ackVersion += 1;
@@ -45,6 +46,7 @@ function notify(): void {
 
 export function resetPrAttentionAckForTests(): void {
   memoryFallbackStore = {};
+  storageBroken = false;
   try {
     const storage = globalThis.localStorage;
     if (storage && typeof storage.removeItem === 'function') {
@@ -65,6 +67,9 @@ export function getPrAttentionAckVersion(): number {
   return ackVersion;
 }
 
+const GITHUB_PR_SUBPATH =
+  /^(\/[^/]+\/[^/]+\/pull\/\d+)(?:\/.*|\.(?:diff|patch))?$/i;
+
 export function canonicalPrAckKey(
   sessionId: string,
   url: string,
@@ -74,7 +79,9 @@ export function canonicalPrAckKey(
   try {
     const parsed = new URL(normalizedUrl);
     const host = parsed.host.toLowerCase().replace(/^www\./, '');
-    const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+    const rawPath = parsed.pathname.replace(/\/+$/, '');
+    const prMatch = GITHUB_PR_SUBPATH.exec(rawPath);
+    const path = (prMatch ? prMatch[1]! : rawPath).toLowerCase();
     normalizedUrl = `${host}${path}`;
   } catch {
     normalizedUrl = normalizedUrl.toLowerCase();
@@ -83,6 +90,7 @@ export function canonicalPrAckKey(
 }
 
 function readStore(): Record<string, PrAttentionAck> {
+  if (storageBroken) return { ...memoryFallbackStore };
   try {
     const storage = globalThis.localStorage;
     if (!storage || typeof storage.getItem !== 'function') {
@@ -102,13 +110,19 @@ function readStore(): Record<string, PrAttentionAck> {
     for (const [key, value] of Object.entries(parsed)) {
       if (value === null || typeof value !== 'object') continue;
       const v = value as Record<string, unknown>;
+      const validCommentAt =
+        typeof v['commentCreatedAt'] === 'string' &&
+        Number.isFinite(Date.parse(v['commentCreatedAt']))
+          ? v['commentCreatedAt']
+          : undefined;
       result[key] = {
-        ...(typeof v['headSha'] === 'string' ? { headSha: v['headSha'] } : {}),
-        ...(typeof v['commentId'] === 'string'
-          ? { commentId: v['commentId'] }
+        ...(typeof v['headSha'] === 'string' && v['headSha'].length > 0
+          ? { headSha: v['headSha'] }
           : {}),
-        ...(typeof v['commentCreatedAt'] === 'string'
-          ? { commentCreatedAt: v['commentCreatedAt'] }
+        ...(typeof v['commentId'] === 'string' &&
+        v['commentId'].length > 0 &&
+        validCommentAt
+          ? { commentId: v['commentId'], commentCreatedAt: validCommentAt }
           : {}),
         updatedAt: typeof v['updatedAt'] === 'number' ? v['updatedAt'] : 0,
       };
@@ -130,12 +144,15 @@ function writeStore(store: Record<string, PrAttentionAck>): void {
         )
       : store;
   memoryFallbackStore = { ...bounded };
+  if (storageBroken) return;
   try {
     const storage = globalThis.localStorage;
     if (!storage || typeof storage.setItem !== 'function') return;
     storage.setItem(STORAGE_KEY, JSON.stringify(bounded));
   } catch {
-    // Storage failures fall back to in-memory acks for the current session.
+    // QuotaExceededError / privacy restrictions may still allow getItem() to
+    // return null; switch this tab to the in-memory store so acks persist.
+    storageBroken = true;
   }
 }
 
@@ -267,10 +284,14 @@ export function derivePrAttention(
         ) > 0),
   );
   const failingChecks = activity.failingChecks ?? [];
+  const failingChecksCount = Math.max(
+    activity.failingChecksTotal ?? 0,
+    failingChecks.length,
+  );
   return {
     hasConflict: activity.mergeable === 'conflicting',
     hasFailingCi: activity.checks === 'failing',
-    failingChecksCount: failingChecks.length,
+    failingChecksCount,
     failingChecks,
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }

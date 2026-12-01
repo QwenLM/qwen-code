@@ -874,6 +874,84 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
+  it('sanitizes control characters in failing check names and keeps failingChecksTotal', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: [
+          'CI / unit\u0007',
+          'CI / lint\nline2',
+          'CI / build',
+          'CI / e2e',
+          'CI / types',
+          'CI / extra-6',
+          'CI / extra-7',
+          'CI / extra-8',
+        ],
+      }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const stored = readPrWatchStateSync(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.failingChecks).toEqual([
+        'CI / unit',
+        'CI / lintline2',
+        'CI / build',
+        'CI / e2e',
+        'CI / types',
+      ]);
+      expect(stored.state.failingChecksTotal).toBe(8);
+    }
+    view.mockImplementation(async (url: string) =>
+      okResult(url, { checks: 'passing', failingChecks: [] }),
+    );
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T2) }),
+    );
+    const recovered = readPrWatchStateSync(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(recovered.kind).toBe('state');
+    if (recovered.kind === 'state') {
+      expect(recovered.state.failingChecks).toBeUndefined();
+      expect(recovered.state.failingChecksTotal).toBeUndefined();
+    }
+  });
+
+  it('skips comment queries for merged/closed PRs and past deadline', async () => {
+    const comments = vi.fn(async () => ({ kind: 'ok' as const }));
+    const view = vi
+      .fn()
+      .mockResolvedValueOnce(okResult(prUrl(42), { state: 'merged' }))
+      .mockResolvedValueOnce(okResult(prUrl(43), { state: 'closed' }));
+    await observeWorkspacePrBindings(
+      [binding(42), binding(43)],
+      makeDeps(view, { viewCommentActivity: comments }),
+    );
+    expect(comments).not.toHaveBeenCalled();
+
+    let clock = Date.parse(T0);
+    const slowView = vi.fn(async (url: string) => {
+      clock += 60_000;
+      return okResult(url, { state: 'open' });
+    });
+    await observeWorkspacePrBindings(
+      [binding(44)],
+      makeDeps(slowView, {
+        viewCommentActivity: comments,
+        now: () => clock,
+      }),
+      { deadline: Date.parse(T0) + 1_000 },
+    );
+    expect(comments).not.toHaveBeenCalled();
+  });
+
   it('observes a host with no prompt subscription without recording transitions', async () => {
     const view = vi.fn(async (url: string) => okResult(url));
     const result = await observeWorkspacePrBindings(

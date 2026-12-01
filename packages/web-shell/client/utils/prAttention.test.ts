@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   acknowledgePrAttention,
+  canonicalPrAckKey,
   derivePrAttention,
   ensurePrAttentionBaseline,
   resetPrAttentionAckForTests,
@@ -24,6 +25,11 @@ function pr(overrides: Partial<DaemonSessionPrInfo> = {}): DaemonSessionPrInfo {
 
 describe('prAttention', () => {
   beforeEach(() => {
+    resetPrAttentionAckForTests();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
     resetPrAttentionAckForTests();
   });
 
@@ -135,6 +141,70 @@ describe('prAttention', () => {
       },
     });
     expect(derivePrAttention('s1', nextHead).hasRemoteUpdate).toBe(true);
+  });
+
+  it('falls back to in-memory storage when setItem throws QuotaExceededError while getItem returns null', () => {
+    const fakeStorage = {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(() => {
+        throw new Error('QuotaExceededError');
+      }),
+      removeItem: vi.fn(),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      const base = pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', base);
+
+      const updated = pr({
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_9',
+            createdAt: '2026-12-01T10:04:00Z',
+            author: 'octocat',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(true);
+      expect(derivePrAttention('s1', updated).hasNewComment).toBe(true);
+
+      acknowledgePrAttention('s1', updated);
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
+      expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('normalizes PR subpaths and prefers failingChecksTotal over capped names', () => {
+    expect(
+      canonicalPrAckKey('s1', 'https://www.github.com/O/R/pull/42/files?w=1'),
+    ).toBe(canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42'));
+    expect(canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42.diff')).toBe(
+      canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42'),
+    );
+
+    const state = derivePrAttention(
+      's1',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'failing',
+          failingChecks: ['c1', 'c2', 'c3', 'c4', 'c5'],
+          failingChecksTotal: 8,
+        },
+      }),
+    );
+    expect(state.failingChecksCount).toBe(8);
   });
 
   it('suppresses attention on merged and closed PRs', () => {

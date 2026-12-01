@@ -38060,6 +38060,51 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('preserves daemon-derived activity on same-PR re-bind and ignores client-supplied activity', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prUrl = 'https://github.com/o/r/pull/9517';
+      const daemonActivity = {
+        observedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+        failingChecksTotal: 7,
+      };
+      bridge.seedSessionPrs!(session.sessionId, [
+        { number: 9517, url: prUrl, state: 'open', activity: daemonActivity },
+      ]);
+
+      const spoofed = {
+        number: 9517,
+        url: prUrl,
+        state: 'open' as const,
+        role: 'fix' as const,
+        activity: {
+          observedAt: '2026-12-01T11:00:00Z',
+          checks: 'passing' as const,
+        },
+      };
+      const effective = bridge.updateSessionMetadata(session.sessionId, {
+        pr: spoofed as never,
+      });
+      expect(effective.prs).toEqual([
+        {
+          number: 9517,
+          url: prUrl,
+          state: 'open',
+          role: 'fix',
+          activity: daemonActivity,
+        },
+      ]);
+
+      await bridge.closeSession(session.sessionId);
+      await bridge.shutdown();
+    });
+
     it('republishes when the same binding returns with a new state', async () => {
       // The same-binding early return must compare state too: the sidecar
       // write the caller makes after this returns would otherwise disagree

@@ -144,10 +144,9 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     expect(stopWatch).toHaveBeenCalledTimes(1);
   });
 
-  it('builds no watch deps when nothing is subscribed', async () => {
-    // Enablement is deps presence. With no operator setting and no hosted
-    // channel alias, both getters must return nothing, or a daemon that was
-    // never configured would still claim the watch directory and spend gh.
+  it('keeps UI observation deps available while disabling drain when nothing is subscribed', async () => {
+    // Observation runs for Web Shell PR attention badges even without prompt
+    // subscriptions, while prompt drain stays strictly disabled.
     vi.unstubAllEnvs();
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-off-')),
@@ -195,7 +194,9 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     });
     await vi.waitFor(
       () => {
-        expect(timerOptions?.getPrWatchDeps?.()).toBeUndefined();
+        const watchDeps = timerOptions?.getPrWatchDeps?.();
+        expect(watchDeps).toBeDefined();
+        expect(watchDeps?.eventsForHost?.('github.com')?.size ?? 0).toBe(0);
         expect(timerOptions?.getPrDrainDeps?.()).toBeUndefined();
       },
       { timeout: 15_000 },

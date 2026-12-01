@@ -357,6 +357,9 @@ function activityFromWatchState(
     ...(state.failingChecks !== undefined
       ? { failingChecks: [...state.failingChecks] }
       : {}),
+    ...(state.failingChecksTotal !== undefined
+      ? { failingChecksTotal: state.failingChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
       : {}),

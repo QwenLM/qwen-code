@@ -20,6 +20,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -2954,17 +2955,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Goal: ${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': 'Merged',
   'sidebar.sessionPrStateClosed': 'Closed',
-  'sidebar.sessionPrConflict': 'Merge conflict',
-  'sidebar.sessionPrCiFailed': 'CI failing',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI failing (${v?.count ?? 0})`,
-  'sidebar.sessionPrApproved': 'Approved',
-  'sidebar.sessionPrChangesRequested': 'Changes requested',
-  'sidebar.sessionPrReviewRequired': 'Review required',
-  'sidebar.sessionPrNewComment': 'New comment',
-  'sidebar.sessionPrNewCommentBy': (v) => `New comment by @${v?.author ?? ''}`,
-  'sidebar.sessionPrRemoteUpdate': 'Remote commits updated',
-  'sidebar.sessionPrRemoteUpdateSha': (v) => `Remote head ${v?.sha ?? ''}`,
-  'sidebar.sessionPrUpdatedAt': (v) => `Synced ${v?.time ?? ''}`,
   'sidebar.sessionIssue': (v) => `Issue #${v?.number ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'Completed',
   'sidebar.sessionIssueStateNotPlanned': 'Not planned',
@@ -5665,6 +5655,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_FILTER_MESSAGES_EN,
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
+  ...PR_ATTENTION_MESSAGES_EN,
 };
 
 /**

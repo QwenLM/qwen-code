@@ -25,6 +25,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -2845,17 +2846,6 @@ export const ZH: Messages = {
     `目标：${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已关闭',
-  'sidebar.sessionPrConflict': '存在冲突',
-  'sidebar.sessionPrCiFailed': 'CI 失败',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI 失败（${v?.count ?? 0}）`,
-  'sidebar.sessionPrApproved': '已批准',
-  'sidebar.sessionPrChangesRequested': '需要修改',
-  'sidebar.sessionPrReviewRequired': '待评审',
-  'sidebar.sessionPrNewComment': '有新评论',
-  'sidebar.sessionPrNewCommentBy': (v) => `新评论（@${v?.author ?? ''}）`,
-  'sidebar.sessionPrRemoteUpdate': '远端有新提交',
-  'sidebar.sessionPrRemoteUpdateSha': (v) => `远端提交 ${v?.sha ?? ''}`,
-  'sidebar.sessionPrUpdatedAt': (v) => `同步于 ${v?.time ?? ''}`,
   'sidebar.sessionIssue': (v) => `议题 #${v?.number ?? ''}`,
   'sidebar.sessionIssueStateCompleted': '已完成',
   'sidebar.sessionIssueStateNotPlanned': '未计划',
@@ -5351,4 +5341,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_FILTER_MESSAGES_ZH,
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
+  ...PR_ATTENTION_MESSAGES_ZH,
 };

@@ -1440,6 +1440,7 @@ export interface SessionPrActivityInfo {
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
+  failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
 }

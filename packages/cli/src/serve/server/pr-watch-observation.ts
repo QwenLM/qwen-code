@@ -51,6 +51,8 @@ export interface PrWatchObservation {
   latestComment?: SessionPrCommentActivity | null;
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
+  /** Total distinct failing entries when greater than the capped list. */
+  failingChecksTotal?: number;
 }
 
 /**
@@ -287,6 +289,42 @@ export function detectPrTransitions(
     })),
   ].slice(-PR_WATCH_PENDING_CAP);
 
+  const sanitizeCheckNames = (names: readonly string[]): string[] => {
+    const out: string[] = [];
+    for (const raw of names) {
+      if (out.length >= 5) break;
+      const cleaned = Array.from(raw)
+        .filter((ch) => {
+          const code = ch.charCodeAt(0);
+          return code > 31 && code !== 127;
+        })
+        .join('')
+        .trim()
+        .slice(0, 512);
+      if (cleaned.length > 0) out.push(cleaned);
+    }
+    return out;
+  };
+  const isFailing = observation.checks === 'failing';
+  const persistedFailingChecks = isFailing
+    ? observation.failingChecks !== undefined
+      ? sanitizeCheckNames(observation.failingChecks)
+      : previous?.failingChecks !== undefined
+        ? sanitizeCheckNames(previous.failingChecks)
+        : undefined
+    : undefined;
+  const rawFailingTotal = isFailing
+    ? (observation.failingChecksTotal ??
+      (observation.failingChecks !== undefined
+        ? observation.failingChecks.length
+        : previous?.failingChecksTotal))
+    : undefined;
+  const persistedFailingTotal =
+    rawFailingTotal !== undefined &&
+    rawFailingTotal > (persistedFailingChecks?.length ?? 0)
+      ? Math.min(rawFailingTotal, 10_000)
+      : undefined;
+
   const state: PrWatchState = {
     pr: {
       host: identity.host,
@@ -302,11 +340,12 @@ export function detectPrTransitions(
     ...(observation.title !== undefined ? { title: observation.title } : {}),
     headSha: observation.headSha,
     checks: observation.checks,
-    ...(observation.failingChecks !== undefined
-      ? { failingChecks: observation.failingChecks.slice(0, 5) }
-      : previous?.failingChecks !== undefined
-        ? { failingChecks: previous.failingChecks.slice(0, 5) }
-        : {}),
+    ...(persistedFailingChecks && persistedFailingChecks.length > 0
+      ? { failingChecks: persistedFailingChecks }
+      : {}),
+    ...(persistedFailingTotal !== undefined
+      ? { failingChecksTotal: persistedFailingTotal }
+      : {}),
     ...(observation.reviewDecision === null
       ? {}
       : observation.reviewDecision !== undefined
@@ -451,6 +490,9 @@ function observationFromView(
     reviewDecision: view.reviewDecision ?? null,
     ...(latestComment !== undefined ? { latestComment } : {}),
     failingChecks: view.failingChecks,
+    ...(view.failingChecksTotal !== undefined
+      ? { failingChecksTotal: view.failingChecksTotal }
+      : {}),
   };
 }
 
@@ -594,7 +636,12 @@ export async function observeWorkspacePrBindings(
       );
     }
     let latestComment: SessionPrCommentActivity | null | undefined;
-    if (deps.viewCommentActivity) {
+    if (
+      deps.viewCommentActivity &&
+      result.view.state === 'open' &&
+      (options.deadline === undefined || now() <= options.deadline)
+    ) {
+      deps.assertGenerationOpen?.();
       try {
         const commentResult = await deps.viewCommentActivity(
           target.url,

@@ -79,6 +79,7 @@ export interface PrWatchState {
   headSha?: string;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
+  failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
@@ -309,6 +310,15 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.failingChecksTotal !== undefined &&
+    (typeof state.failingChecksTotal !== 'number' ||
+      !Number.isInteger(state.failingChecksTotal) ||
+      state.failingChecksTotal <= 0 ||
+      state.failingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.reviewDecision !== undefined &&
     state.reviewDecision !== 'approved' &&
     state.reviewDecision !== 'changes_requested' &&
@@ -368,6 +378,9 @@ export function parsePrWatchState(
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
       ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.failingChecksTotal !== undefined
+      ? { failingChecksTotal: state.failingChecksTotal }
       : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }

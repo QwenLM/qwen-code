@@ -1580,6 +1580,7 @@ export interface DaemonSessionPrActivity {
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
+  failingChecksTotal?: number;
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
 }

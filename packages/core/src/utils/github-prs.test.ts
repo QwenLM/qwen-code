@@ -2173,9 +2173,17 @@ describe('GitHub PR comment activity', () => {
       '--hostname',
       'ghe.example.com:8443',
     ]);
-    expect(args).toContain('owner=Owner');
-    expect(args).toContain('repo=Repo');
-    expect(args).toContain('number=42');
+    // owner/repo must use raw `-f` (not typed `-F`), so numeric or boolean-like
+    // repository names like `12345/true` are never coerced to Int/Boolean.
+    const ownerIdx = args.indexOf('owner=Owner');
+    const repoIdx = args.indexOf('repo=Repo');
+    const numberIdx = args.indexOf('number=42');
+    expect(ownerIdx).toBeGreaterThan(0);
+    expect(args[ownerIdx - 1]).toBe('-f');
+    expect(repoIdx).toBeGreaterThan(0);
+    expect(args[repoIdx - 1]).toBe('-f');
+    expect(numberIdx).toBeGreaterThan(0);
+    expect(args[numberIdx - 1]).toBe('-F');
     expect(
       parseGhPrCommentActivity(
         JSON.stringify(
@@ -2191,5 +2199,25 @@ describe('GitHub PR comment activity', () => {
     ).toEqual({
       latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
     });
+  });
+
+  it('tracks failingChecksTotal beyond the 20-name display cap', () => {
+    const rollup = Array.from({ length: 25 }, (_, index) => ({
+      __typename: 'CheckRun',
+      name: `check-${index + 1}`,
+      conclusion: 'FAILURE',
+    }));
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'MERGEABLE',
+        statusCheckRollup: rollup,
+      }),
+    );
+    expect(view.failingChecks).toHaveLength(20);
+    expect(view.failingChecksTotal).toBe(25);
   });
 });

@@ -178,11 +178,15 @@ export function SessionPrBadge({
             count: attention.failingChecksCount,
           })
         : t('sidebar.sessionPrCiFailed');
-    titleLines.push(
+    const omittedChecks =
+      attention.failingChecksCount - attention.failingChecks.length;
+    const checksSummary =
       attention.failingChecks.length > 0
-        ? `${ciTitle}: ${attention.failingChecks.join(', ')}`
-        : ciTitle,
-    );
+        ? omittedChecks > 0
+          ? `${attention.failingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.failingChecks.join(', ')
+        : '';
+    titleLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
   }
   if (reviewLabel) {
     titleLines.push(reviewLabel);

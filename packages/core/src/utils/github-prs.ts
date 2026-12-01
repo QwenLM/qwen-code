@@ -521,6 +521,8 @@ export interface GitHubPullRequestView {
    * as untrusted text.
    */
   failingChecks: string[];
+  /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
+  failingChecksTotal?: number;
 }
 
 /**
@@ -624,12 +626,20 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
       )
     : undefined;
   const failingChecks: string[] = [];
+  const seenFailing = new Set<string>();
+  let failingChecksTotal = 0;
   for (const item of rollup ?? []) {
-    if (failingChecks.length >= GITHUB_PR_VIEW_FAILING_CHECKS_MAX) break;
     if (!isFailingRollupEntry(item)) continue;
     const name = rollupEntryLabel(item);
-    if (name !== undefined && !failingChecks.includes(name)) {
-      failingChecks.push(name);
+    if (name !== undefined) {
+      if (seenFailing.has(name)) continue;
+      seenFailing.add(name);
+      failingChecksTotal += 1;
+      if (failingChecks.length < GITHUB_PR_VIEW_FAILING_CHECKS_MAX) {
+        failingChecks.push(name);
+      }
+    } else {
+      failingChecksTotal += 1;
     }
   }
   const view: GitHubPullRequestView = {
@@ -639,6 +649,9 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     state,
     checks: aggregateChecks(rollup),
     failingChecks,
+    ...(failingChecksTotal > failingChecks.length
+      ? { failingChecksTotal }
+      : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -1145,9 +1158,9 @@ export async function fetchGitHubPullRequestCommentActivity(
         parsed.host,
         '-f',
         `query=${GH_PR_COMMENT_ACTIVITY_QUERY}`,
-        '-F',
+        '-f',
         `owner=${match[1]}`,
-        '-F',
+        '-f',
         `repo=${match[2]}`,
         '-F',
         `number=${Number(match[3])}`,

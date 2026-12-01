@@ -385,6 +385,24 @@ describe('SessionPrBadge', () => {
       container.querySelector('[data-pr-signal="approved"]'),
     ).not.toBeNull();
     expect(container.querySelector('[data-pr-signal="conflict"]')).toBeNull();
+
+    renderWith({
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:15:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'failing',
+        failingChecks: ['c1', 'c2', 'c3', 'c4', 'c5'],
+        failingChecksTotal: 8,
+      },
+    });
+    expect(container.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
+      '8',
+    );
+    expect(container.querySelector('a')?.getAttribute('title')).toContain(
+      '+3 more',
+    );
   });
 
   it('suppresses attention signals for merged and closed PRs', () => {
