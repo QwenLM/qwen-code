@@ -130,14 +130,54 @@ const GROUP_SYSTEM_SUBTYPES = new Set([
   'permission_context_snapshot',
 ]);
 
-export function telemetryRecordIdentity(record: ChatRecord): {
+export function rootOwnedTelemetrySubagentId(
+  event: UiTelemetryRecordPayload['uiEvent'],
+): string | undefined {
+  const ownedByAgent =
+    ('permission_classifier' in event &&
+      event.permission_classifier === true) ||
+    'tool_api_overlap_adjustment' in event;
+  return ownedByAgent &&
+    'subagent_id' in event &&
+    typeof event.subagent_id === 'string'
+    ? event.subagent_id
+    : undefined;
+}
+
+export function telemetryRecordIdentity(
+  record: ChatRecord,
+  resolveRootAgentToolUseId?: (agentId: string) => string | undefined,
+): {
   promptId?: string;
   callId?: string;
+  fallbackToCallId?: true;
 } {
   if (record.subtype !== 'ui_telemetry') return {};
-  const event = (record.systemPayload as UiTelemetryRecordPayload | undefined)
-    ?.uiEvent;
+  const payload = record.systemPayload as UiTelemetryRecordPayload | undefined;
+  const event = payload?.uiEvent;
   if (!event) return {};
+  const subagentId = rootOwnedTelemetrySubagentId(event);
+  if (subagentId) {
+    const rootToolUseId =
+      typeof payload.rootAgentToolUseId === 'string'
+        ? payload.rootAgentToolUseId
+        : resolveRootAgentToolUseId?.(subagentId);
+    if (rootToolUseId) return { callId: rootToolUseId };
+  }
+  if ('tool_api_overlap_adjustment' in event) {
+    const adjustment = event.tool_api_overlap_adjustment as
+      | { promptId?: unknown; callId?: unknown }
+      | undefined;
+    if (
+      typeof adjustment?.promptId === 'string' &&
+      typeof adjustment.callId === 'string'
+    )
+      return {
+        promptId: adjustment.promptId,
+        callId: adjustment.callId,
+        fallbackToCallId: true,
+      };
+  }
   const promptId =
     'prompt_id' in event
       ? event.prompt_id
@@ -158,6 +198,7 @@ export function telemetryRecordIdentity(record: ChatRecord): {
 
 export function getTranscriptMessageGroups(
   records: ChatRecord[],
+  resolveRootAgentToolUseId?: (agentId: string) => string | undefined,
 ): MessageGroup[] {
   const active = prepareTranscriptRecords(records).records as ChatRecord[];
   const groups: MessageGroup[] = [];
@@ -272,12 +313,15 @@ export function getTranscriptMessageGroups(
     }
   }
   for (const record of telemetry) {
-    const { promptId, callId } = telemetryRecordIdentity(record);
-    const owner = promptId
-      ? groupsByPromptId.get(promptId)
-      : callId
+    const { promptId, callId, fallbackToCallId } = telemetryRecordIdentity(
+      record,
+      resolveRootAgentToolUseId,
+    );
+    const owner =
+      (promptId ? groupsByPromptId.get(promptId) : undefined) ??
+      ((!promptId || fallbackToCallId) && callId
         ? byCall.get(callId)
-        : undefined;
+        : undefined);
     owner?.recordIds.push(record.uuid);
   }
   return groups
@@ -441,8 +485,9 @@ export function deleteTranscriptMessageGroups(
   records: ChatRecord[],
   groupIds: string[],
   anchor: ChatRecord,
+  resolveRootAgentToolUseId?: (agentId: string) => string | undefined,
 ): { records: ChatRecord[]; result: DeleteMessageGroupsResult } {
-  const groups = getTranscriptMessageGroups(records);
+  const groups = getTranscriptMessageGroups(records, resolveRootAgentToolUseId);
   const ids = new Set(groupIds);
   const selected = groups.filter((group) => ids.has(group.id));
   if (ids.size === 0 || selected.length !== ids.size) {

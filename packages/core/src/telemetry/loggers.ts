@@ -152,7 +152,10 @@ import type {
 import type { HookCallEvent } from './types.js';
 import type { UiEvent, UiSubagentIdentity } from './uiTelemetry.js';
 import { uiTelemetryService } from './uiTelemetry.js';
-import { recordToolApiTiming } from './tool-duration.js';
+import {
+  recordPromptHookTiming,
+  recordToolApiTiming,
+} from './tool-duration.js';
 import { apiActivityTracker } from './api-activity-tracker.js';
 import { recordTokenUsageFromApiResponseBestEffort } from '../services/tokenUsageService.js';
 import { isChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
@@ -622,8 +625,13 @@ export function logApiError(
   sessionId?: string,
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
     ...event,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
     ...(uiSubagentIdentity
       ? {
           subagent_id: uiSubagentIdentity.id,
@@ -634,7 +642,6 @@ export function logApiError(
     'event.name': EVENT_API_ERROR,
     'event.timestamp': new Date().toISOString(),
   } satisfies ApiUiEvent;
-  const ownerSessionId = config.getSessionId();
   uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
   const classifierOwner = recordToolApiTiming(ownerSessionId, event);
   // Feed the daemon-status model-API-health charts: one model API error per
@@ -708,8 +715,13 @@ export function logApiResponse(
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
   const { first_visible_offset_ms, ...apiEvent } = event;
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
     ...apiEvent,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
     ...(first_visible_offset_ms === undefined
       ? {}
       : { first_visible_offset_ms }),
@@ -723,7 +735,6 @@ export function logApiResponse(
     'event.name': EVENT_API_RESPONSE,
     'event.timestamp': new Date().toISOString(),
   } satisfies ApiUiEvent;
-  const ownerSessionId = config.getSessionId();
   uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
   const classifierOwner = recordToolApiTiming(ownerSessionId, event);
   if (config.getUsageStatisticsEnabled()) {

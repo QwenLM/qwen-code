@@ -22,6 +22,7 @@ interface ToolApiTiming {
   sessionId: string;
   owner: { prompt_id: string; call_id: string };
   ranges: ToolTimeRange[] | undefined;
+  notification?: PermissionNotificationTiming;
 }
 
 const toolApiTiming = new AsyncLocalStorage<ToolApiTiming>();
@@ -31,8 +32,9 @@ export async function runWithToolApiTiming<T>(
   ranges: ToolTimeRange[],
   owner: ToolApiTiming['owner'],
   run: () => Promise<T>,
+  notification?: PermissionNotificationTiming,
 ): Promise<T> {
-  const timing: ToolApiTiming = { sessionId, ranges, owner };
+  const timing: ToolApiTiming = { sessionId, ranges, owner, notification };
   try {
     return await toolApiTiming.run(timing, run);
   } finally {
@@ -45,15 +47,78 @@ export function recordToolApiTiming(
   sessionId: string,
   event: { prompt_id: string; duration_ms: number },
 ): ToolApiTiming['owner'] | undefined {
-  const classifier = PERMISSION_CLASSIFIER_PROMPT_IDS.has(event.prompt_id);
-  if (!classifier && event.prompt_id !== PROMPT_HOOK_ID) return undefined;
+  if (!PERMISSION_CLASSIFIER_PROMPT_IDS.has(event.prompt_id)) return undefined;
   const timing = toolApiTiming.getStore();
   if (timing?.sessionId !== sessionId || !timing.ranges) return undefined;
   if (event.duration_ms > 0) {
     const end = Date.now();
     timing.ranges.push([end - event.duration_ms, end]);
   }
-  return classifier ? timing.owner : undefined;
+  return timing.owner;
+}
+
+export function recordPromptHookTiming(
+  sessionId: string,
+  event: { prompt_id: string; duration_ms: number },
+): ToolApiOverlapAdjustment | undefined {
+  if (event.prompt_id !== PROMPT_HOOK_ID || !(event.duration_ms > 0))
+    return undefined;
+  const timing = toolApiTiming.getStore();
+  if (timing?.sessionId !== sessionId || !timing.ranges) return undefined;
+  const end = Date.now();
+  const range: ToolTimeRange = [end - event.duration_ms, end];
+  timing.ranges.push(range);
+  return timing.notification?.recordRange(range, timing.owner);
+}
+
+export interface ToolApiOverlapAdjustment {
+  functionName: string;
+  promptId: string;
+  callId: string;
+  overlapMs: number;
+  attributedDeltaMs: number;
+}
+
+export class PermissionNotificationTiming {
+  private finished?: {
+    name: string;
+    call: ToolTimeRange;
+    ranges: ToolTimeRange[];
+    overlap: number | undefined;
+  };
+
+  finishTool(
+    name: string,
+    call: ToolTimeRange,
+    countedRanges: readonly ToolTimeRange[],
+    overlap: number | undefined,
+  ): void {
+    this.finished = { name, call, ranges: [...countedRanges], overlap };
+  }
+
+  recordRange(
+    range: ToolTimeRange,
+    owner: ToolApiTiming['owner'],
+  ): ToolApiOverlapAdjustment | undefined {
+    const finished = this.finished;
+    if (!finished) return undefined;
+    const { name, call, ranges, overlap } = finished;
+    ranges.push(range);
+    const covered = getToolApiDurationOverlap(name, call, ranges);
+    if (covered === undefined || covered <= (overlap ?? 0)) return undefined;
+    finished.overlap = covered;
+    // Carry the correction on the API event so replay never subtracts work
+    // for a notification that did not produce a recorded API result.
+    const overlapMs = covered - (overlap ?? 0);
+    return {
+      functionName: name,
+      promptId: owner.prompt_id,
+      callId: owner.call_id,
+      overlapMs,
+      attributedDeltaMs:
+        overlap === undefined ? call[1] - call[0] - covered : -overlapMs,
+    };
+  }
 }
 
 export function getToolApiDurationOverlap(

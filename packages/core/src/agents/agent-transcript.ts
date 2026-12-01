@@ -450,6 +450,34 @@ export function readAgentMeta(metaPath: string): AgentMeta | undefined {
   }
 }
 
+export function createRootAgentToolUseIdResolver(
+  projectDir: string,
+  sessionId: string,
+): (agentId: string) => string | undefined {
+  const sidecars = new Map<string, AgentMeta | undefined>();
+  return (agentId) => {
+    const visited = new Set<string>();
+    while (!visited.has(agentId)) {
+      visited.add(agentId);
+      if (!sidecars.has(agentId)) {
+        sidecars.set(
+          agentId,
+          readAgentMeta(getAgentMetaPath(projectDir, sessionId, agentId)),
+        );
+      }
+      const meta = sidecars.get(agentId);
+      if (meta?.agentId !== agentId || meta.parentSessionId !== sessionId)
+        return undefined;
+      if (meta.parentAgentId === null)
+        return typeof meta.toolUseId === 'string' ? meta.toolUseId : undefined;
+      if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId)
+        return undefined;
+      agentId = meta.parentAgentId;
+    }
+    return undefined;
+  };
+}
+
 export async function readAgentMetaAsync(
   metaPath: string,
   options?: { throwOnReadError?: boolean },

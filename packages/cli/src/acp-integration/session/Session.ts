@@ -20,6 +20,7 @@ import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.
 import {
   getToolDurationAttribution,
   getToolApiDurationOverlap,
+  PermissionNotificationTiming,
   runWithToolApiTiming,
   type ToolTimeRange,
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
@@ -17567,6 +17568,7 @@ export class Session implements SessionContext {
 
     const startTime = Date.now();
     const apiRanges: ToolTimeRange[] = [];
+    let permissionNotificationTiming: PermissionNotificationTiming | undefined;
     let codeModeTiming:
       | { execution: ToolTimeRange; children: ToolTimeRange[] }
       | undefined;
@@ -17575,6 +17577,12 @@ export class Session implements SessionContext {
       if (durationMs > 0) codeModeContext?.recordChildTiming(call);
       const attributed = builtInvocation?.getAttributedDurationMs?.();
       const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
+      permissionNotificationTiming?.finishTool(
+        name,
+        call,
+        apiRanges,
+        apiOverlap,
+      );
       return {
         duration_ms: durationMs,
         started_at_ms: startTime,
@@ -17936,12 +17944,16 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
-    const runInToolContext = <T>(run: () => Promise<T>): Promise<T> =>
+    const runInToolContext = <T>(
+      run: () => Promise<T>,
+      notification?: PermissionNotificationTiming,
+    ): Promise<T> =>
       runWithToolApiTiming(
         this.config.getSessionId(),
         apiRanges,
         { prompt_id: promptId, call_id: callId },
         () => runInToolSpanContext(toolSpan, run),
+        notification,
       );
     try {
       return await runInToolContext(async () => {
@@ -19243,12 +19255,18 @@ export class Session implements SessionContext {
               );
 
               if (hooksEnabled && messageBus) {
-                this.fireNotificationHookWithTerminalSequence(
-                  messageBus,
-                  `Qwen Code needs your permission to use ${toolName}`,
-                  NotificationType.PermissionPrompt,
-                  'Permission needed',
-                  hookOwner,
+                const notification = (permissionNotificationTiming ??=
+                  new PermissionNotificationTiming());
+                void runInToolContext(
+                  () =>
+                    this.fireNotificationHookWithTerminalSequence(
+                      messageBus,
+                      `Qwen Code needs your permission to use ${toolName}`,
+                      NotificationType.PermissionPrompt,
+                      'Permission needed',
+                      hookOwner,
+                    ),
+                  notification,
                 );
               }
 
@@ -21591,8 +21609,8 @@ export class Session implements SessionContext {
     notificationType: NotificationType,
     title?: string,
     owner?: HookExecutionOwner,
-  ): void {
-    void fireNotificationHook(
+  ): Promise<void> {
+    return fireNotificationHook(
       messageBus,
       message,
       notificationType,

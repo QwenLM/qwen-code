@@ -1589,6 +1589,34 @@ describe('UiTelemetryService', () => {
     });
   });
 
+  it('replays the overlap correction together with late API timing', () => {
+    const sessionId = 'late-api-session';
+    service.addReplayedEvent(
+      toolEvent(fakeToolEvent('shell', true, 1_000)),
+      sessionId,
+    );
+    const tool = () =>
+      service.getMetricsForSession(sessionId).tools.byName['shell'];
+    expect(tool()?.timing).toBeUndefined();
+    service.addReplayedEvent(
+      apiResponse('model', 400, [100, 0, 100, 0, 0], {
+        tool_api_overlap_adjustment: {
+          functionName: 'shell',
+          promptId: 'turn',
+          callId: 'call',
+          overlapMs: 250,
+          attributedDeltaMs: 750,
+        },
+      }),
+      sessionId,
+    );
+    expect(tool()).toMatchObject({
+      count: 1,
+      durationMs: 1_000,
+      timing: { attributedMs: 750, overlapMs: 250 },
+    });
+  });
+
   describe('Replay snapshot / restore (session-swap undo, #9833)', () => {
     const SESSION_A = 'session-aaa';
     const SESSION_B = 'session-bbb';

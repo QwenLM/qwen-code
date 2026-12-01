@@ -14,6 +14,7 @@ import * as outputTruncation from '../tools/truncation.js';
 import * as sizeLoggers from '../telemetry/loggers.js';
 import {
   PROMPT_HOOK_ID,
+  recordPromptHookTiming,
   recordToolApiTiming,
 } from '../telemetry/tool-duration.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -5337,7 +5338,7 @@ describe('CoreToolScheduler', () => {
     harness.hookSystem.firePermissionDeniedEvent.mockImplementationOnce(
       async () => {
         now += 2_000;
-        recordToolApiTiming('test-session-id', {
+        recordPromptHookTiming('test-session-id', {
           prompt_id: PROMPT_HOOK_ID,
           duration_ms: 2_000,
         });
@@ -5551,6 +5552,65 @@ describe('CoreToolScheduler', () => {
     await vi.waitFor(() =>
       expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
     );
+  });
+
+  it('attributes late permission notification API time without delaying tool completion', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const logged = vi.spyOn(sizeLoggers, 'logToolCall');
+    const notification = deferred();
+    const adjustment = deferred<ReturnType<typeof recordPromptHookTiming>>();
+    const { scheduler, onToolCallsUpdate, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(askingTool()),
+        approvalMode: ApprovalMode.DEFAULT,
+        messageBus: hookBus(async (request) => {
+          if (request.eventName === 'Notification') {
+            now += 900;
+            await notification.promise;
+            now += 300;
+            adjustment.resolve(
+              recordPromptHookTiming('test-session-id', {
+                prompt_id: PROMPT_HOOK_ID,
+                duration_ms: 1_200,
+              }),
+            );
+          }
+          return hookResponse(`${request.eventName}-hook`, {});
+        }),
+        disableHooks: false,
+      });
+
+    try {
+      await scheduleBatch(
+        scheduler,
+        shellRequest('notification-timing', 'touch review-fixture.txt'),
+      );
+      const waiting = await waitForApproval(onToolCallsUpdate);
+      await waiting.confirmationDetails.onConfirm(
+        ToolConfirmationOutcome.ProceedOnce,
+      );
+      await vi.waitFor(() =>
+        expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-timing',
+          status: 'success',
+          duration_ms: 900,
+        }),
+      );
+      notification.resolve();
+      await expect(adjustment.promise).resolves.toMatchObject({
+        overlapMs: 900,
+        attributedDeltaMs: 0,
+      });
+    } finally {
+      notification.resolve();
+      logged.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('marks invalid PermissionRequest rewrites as pre-execution span failures', async () => {

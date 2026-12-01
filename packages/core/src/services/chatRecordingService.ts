@@ -18,6 +18,7 @@ import {
   backgroundTurnContext,
   type BackgroundNotificationTurn,
 } from '../utils/background-turn-context.js';
+import { createRootAgentToolUseIdResolver } from '../agents/agent-transcript.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
@@ -130,6 +131,7 @@ import {
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
+  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
@@ -1011,6 +1013,7 @@ export interface UiTelemetryRecordPayload {
     | RequestLifecycleRecord
     | ToolLifecycleRecord
     | HookLifecycleRecord;
+  rootAgentToolUseId?: string;
 }
 
 /**
@@ -3364,7 +3367,7 @@ export class ChatRecordingService {
       const records = parseMessageGroupTranscript(text);
       return {
         snapshot: messageGroupsSnapshot(records),
-        groups: getTranscriptMessageGroups(records),
+        groups: getTranscriptMessageGroups(records, this.rootAgentToolUseIds()),
       };
     });
   }
@@ -3400,6 +3403,7 @@ export class ChatRecordingService {
             ...this.createBaseRecord('system'),
             promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
           },
+          this.rootAgentToolUseIds(),
         );
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
         await lease.replaceTranscript(
@@ -4887,11 +4891,18 @@ export class ChatRecordingService {
       | HookLifecycleRecord,
   ): void {
     try {
+      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
+      const rootAgentToolUseId = subagentId
+        ? this.rootAgentToolUseIds()(subagentId)
+        : undefined;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: { uiEvent },
+        systemPayload: {
+          uiEvent,
+          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
+        } satisfies UiTelemetryRecordPayload,
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -4928,8 +4939,28 @@ export class ChatRecordingService {
     return typeof id === 'string' && id.trim() ? id : undefined;
   }
 
+  private rootAgentToolUseIds(): (agentId: string) => string | undefined {
+    // The recorder shares its transcript with native children. Their
+    // classifier events carry a child round ID rather than a root turn ID.
+    let resolve:
+      | ReturnType<typeof createRootAgentToolUseIdResolver>
+      | undefined;
+    return (agentId) =>
+      (resolve ??= createRootAgentToolUseIdResolver(
+        this.config.storage.getProjectDir(),
+        this.getSessionId(),
+      ))(agentId);
+  }
+
   private isDeletedTelemetry(record: ChatRecord): boolean {
-    const { promptId, callId } = telemetryRecordIdentity(record);
+    if (
+      !this.deletedTelemetryPromptIds.size &&
+      !this.deletedTelemetryCallIds.size
+    )
+      return false;
+    const { promptId, callId } = telemetryRecordIdentity(record, (agentId) =>
+      this.rootAgentToolUseIds()(agentId),
+    );
     return (
       (promptId !== undefined &&
         this.deletedTelemetryPromptIds.has(promptId)) ||

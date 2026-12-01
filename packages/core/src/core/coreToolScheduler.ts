@@ -97,6 +97,7 @@ import { logToolCall } from '../telemetry/loggers.js';
 import {
   getToolDurationAttribution,
   getToolApiDurationOverlap,
+  PermissionNotificationTiming,
   runWithToolApiTiming,
   type ToolTimeRange,
 } from '../telemetry/tool-duration.js';
@@ -491,6 +492,7 @@ interface CodeModeTiming {
 interface ToolApiTiming {
   ranges: ToolTimeRange[];
   executionStartedAt?: number;
+  notification?: PermissionNotificationTiming;
 }
 
 const TOOL_SPAN_STATUS_PRE_HOOK_BLOCKED = 'Tool execution blocked by hook';
@@ -5406,13 +5408,19 @@ export class CoreToolScheduler {
 
             // Fire permission_prompt notification hook
             if (hooksEnabled && messageBus) {
-              fireNotificationHook(
-                messageBus,
-                `Qwen Code needs your permission to use ${reqInfo.name}`,
-                NotificationType.PermissionPrompt,
-                'Permission needed',
+              void this.withToolApiTiming(
+                reqInfo,
+                () =>
+                  fireNotificationHook(
+                    messageBus,
+                    `Qwen Code needs your permission to use ${reqInfo.name}`,
+                    NotificationType.PermissionPrompt,
+                    'Permission needed',
+                    undefined,
+                    this.hookOwners.get(reqInfo.callId),
+                  ),
                 undefined,
-                this.hookOwners.get(reqInfo.callId),
+                new PermissionNotificationTiming(),
               )
                 .then(({ terminalSequence }) => {
                   if (terminalSequence) {
@@ -6169,6 +6177,7 @@ export class CoreToolScheduler {
     { callId, prompt_id }: ToolCallRequestInfo,
     run: () => Promise<T>,
     executionStartedAt?: number,
+    notification?: PermissionNotificationTiming,
   ): Promise<T> {
     let timing = this.toolApiTimings.get(callId);
     if (!timing) {
@@ -6176,11 +6185,13 @@ export class CoreToolScheduler {
       this.toolApiTimings.set(callId, timing);
     }
     timing.executionStartedAt ??= executionStartedAt;
+    if (notification) timing.notification = notification;
     return runWithToolApiTiming(
       this.config.getSessionId(),
       timing.ranges,
       { prompt_id, call_id: callId },
       run,
+      notification,
     );
   }
 
@@ -8841,29 +8852,34 @@ export class CoreToolScheduler {
                   timing.unallocated,
                 ),
               );
-            } else if (
-              event.started_at_ms !== undefined &&
-              batchApiRanges.length > 0
-            ) {
+            } else if (event.started_at_ms !== undefined) {
               const end = event.started_at_ms + event.duration_ms;
+              const callRange: ToolTimeRange = [event.started_at_ms, end];
               // A tool can wait for its siblings' hooks and approvals.
               const queuedUntil = apiTiming?.executionStartedAt ?? end;
+              const countedRanges = [
+                ...apiRanges,
+                ...batchApiRanges
+                  .filter(([start]) => start < queuedUntil)
+                  .map(
+                    ([start, end]): ToolTimeRange => [
+                      start,
+                      Math.min(end, queuedUntil),
+                    ],
+                  ),
+              ];
               const overlap = getToolApiDurationOverlap(
                 event.function_name,
-                [event.started_at_ms, end],
-                [
-                  ...apiRanges,
-                  ...batchApiRanges
-                    .filter(([start]) => start < queuedUntil)
-                    .map(
-                      ([start, end]): ToolTimeRange => [
-                        start,
-                        Math.min(end, queuedUntil),
-                      ],
-                    ),
-                ],
+                callRange,
+                countedRanges,
               );
               if (overlap !== undefined) event.duration_overlap_ms = overlap;
+              apiTiming?.notification?.finishTool(
+                event.function_name,
+                callRange,
+                countedRanges,
+                overlap,
+              );
             }
             logToolCall(this.config, event);
             this.toolTimingSink?.(event, apiRanges);

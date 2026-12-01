@@ -8,10 +8,12 @@ import { AsyncResource } from 'node:async_hooks';
 import { describe, expect, it } from 'vitest';
 import {
   PROMPT_HOOK_ID,
-  recordToolApiTiming,
+  PermissionNotificationTiming,
+  recordPromptHookTiming,
   runWithToolApiTiming,
   type ToolTimeRange,
 } from './tool-duration.js';
+import { ToolNames } from '../tools/tool-names.js';
 
 describe('tool API timing', () => {
   const owner = { prompt_id: 'turn', call_id: 'tool-call' };
@@ -24,7 +26,7 @@ describe('tool API timing', () => {
       const activeRanges: ToolTimeRange[] = [];
       const failure = new Error('tool failed');
       const record = () =>
-        recordToolApiTiming(sessionId, {
+        recordPromptHookTiming(sessionId, {
           prompt_id: PROMPT_HOOK_ID,
           duration_ms: 5,
         });
@@ -54,4 +56,18 @@ describe('tool API timing', () => {
       expect(activeRanges).toHaveLength(1);
     },
   );
+
+  it('clips late API measurements to the finished call and counts the union', () => {
+    const timing = new PermissionNotificationTiming();
+    timing.finishTool(ToolNames.SHELL, [10, 120], [], undefined);
+    expect(timing.recordRange([100, 160], owner)).toMatchObject({
+      overlapMs: 20,
+      attributedDeltaMs: 90,
+    });
+    expect(timing.recordRange([30, 180], owner)).toMatchObject({
+      overlapMs: 70,
+      attributedDeltaMs: -70,
+    });
+    expect(timing.recordRange([70, 190], owner)).toBeUndefined();
+  });
 });

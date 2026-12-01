@@ -17,6 +17,7 @@ import type {
   ApiResponseEvent,
   ToolCallEvent,
 } from './types.js';
+import type { ToolApiOverlapAdjustment } from './tool-duration.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
 import { isInternalPromptId } from '../utils/internalPromptIds.js';
 import { outputIncludesThoughts, outputTokenCount } from './gen-ai-usage.js';
@@ -38,6 +39,7 @@ export type UiEvent = (
     subagent_id: string;
     subagent_type: string;
     subagent_task_name: string;
+    tool_api_overlap_adjustment: ToolApiOverlapAdjustment;
   }>;
 
 export {
@@ -970,9 +972,17 @@ export class UiTelemetryService extends EventEmitter {
     switch (event['event.name']) {
       case EVENT_API_RESPONSE:
         this.#accumulateApiResponse(metrics, event, sessionId);
+        this.#applyToolApiOverlap(
+          metrics,
+          event['tool_api_overlap_adjustment'],
+        );
         return true;
       case EVENT_API_ERROR:
         this.#accumulateApiError(metrics, event, sessionId);
+        this.#applyToolApiOverlap(
+          metrics,
+          event['tool_api_overlap_adjustment'],
+        );
         return true;
       case EVENT_TOOL_CALL:
         this.#accumulateToolCall(metrics, event);
@@ -980,6 +990,29 @@ export class UiTelemetryService extends EventEmitter {
       default:
         return false;
     }
+  }
+
+  #applyToolApiOverlap(
+    metrics: SessionMetrics,
+    adjustment: ToolApiOverlapAdjustment | undefined,
+  ): void {
+    if (
+      !adjustment ||
+      !Object.hasOwn(metrics.tools.byName, adjustment.functionName) ||
+      !(adjustment.overlapMs > 0)
+    )
+      return;
+    const tool = metrics.tools.byName[adjustment.functionName];
+    const attributedMs =
+      (tool.timing?.attributedMs ?? 0) + adjustment.attributedDeltaMs;
+    const overlapMs = (tool.timing?.overlapMs ?? 0) + adjustment.overlapMs;
+    if (
+      !Number.isFinite(attributedMs + overlapMs) ||
+      attributedMs < 0 ||
+      attributedMs + overlapMs > tool.durationMs
+    )
+      return;
+    tool.timing = { attributedMs, overlapMs };
   }
 
   #accumulateApiResponse(

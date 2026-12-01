@@ -11,6 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import {
+  getAgentMetaPath,
+  writeAgentMeta,
+} from '../agents/agent-transcript.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ApiResponseEvent } from '../telemetry/types.js';
 import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
@@ -58,6 +62,7 @@ async function fixture() {
   const lease = await SessionWriterLease.acquire(options);
   cleanups.push(() => lease.release());
   const config = {
+    storage: { getProjectDir: () => root },
     getSessionId: () => 'session',
     getResumedSessionData: () => undefined,
     getProjectRoot: () => root,
@@ -260,6 +265,58 @@ describe('recorded message deletion', () => {
         parseMessageGroupTranscript(await fs.readFile(transcriptPath, 'utf8')),
       ).gaps,
     ).toEqual([]);
+  });
+
+  it('removes nested permission classifier telemetry and discards late rows for the deleted launch', async () => {
+    const { root, transcriptPath, recorder } = await fixture();
+    recorder.recordAssistantTurn({
+      model: 'model',
+      message: [{ functionCall: { id: 'launch', name: 'agent', args: {} } }],
+    });
+    for (const entry of [
+      { agentId: 'root-agent', toolUseId: 'launch', parentAgentId: null },
+      {
+        agentId: 'child-agent',
+        toolUseId: 'child-launch',
+        parentAgentId: 'root-agent',
+      },
+    ]) {
+      writeAgentMeta(getAgentMetaPath(root, 'session', entry.agentId), {
+        ...entry,
+        agentType: 'test',
+        description: 'test agent',
+        parentSessionId: 'session',
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const classify = (responseId: string, child: boolean) =>
+      recorder.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(
+          responseId,
+          'model',
+          100,
+          child ? 'session#child-agent#0' : 'api-kept',
+        ),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: 'same-shell-call-id',
+        ...(child ? { subagent_id: 'child-agent' } : {}),
+      } as UiEvent);
+    classify('deleted-classifier', true);
+    recorder.recordUserMessage('keep-me', undefined, undefined, 'api-kept');
+    classify('retained-classifier', false);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    classify('late-classifier', true);
+    await recorder.flush();
+
+    const saved = await fs.readFile(transcriptPath, 'utf8');
+    expect(saved).toContain('retained-classifier');
+    expect(saved).not.toContain('deleted-classifier');
+    expect(saved).not.toContain('late-classifier');
   });
 
   it('does not alter the original file when atomic replacement fails', async () => {
