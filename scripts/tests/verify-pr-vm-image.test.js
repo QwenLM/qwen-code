@@ -132,6 +132,13 @@ afterEach(() => {
 });
 
 describe('verify-pr-vm-image offline golden ext4 derivation', () => {
+  const tarCreatePrefix =
+    process.platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : [];
+  const tarCreateEnv =
+    process.platform === 'darwin'
+      ? { ...process.env, COPYFILE_DISABLE: '1' }
+      : process.env;
+
   it('validates and normalizes in-image target paths', () => {
     expect(normalizeImageTargetPath('/opt/qwen/guest-runner.py')).toBe(
       '/opt/qwen/guest-runner.py',
@@ -1453,14 +1460,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       writeFileSync(join(stage, 'home', 'node', '.ssh', 'id_rsa'), 'PRIVATE\n');
       writeFileSync(join(stage, 'tmp', 'leftover.tmp'), 'junk\n');
 
-      const tarCreatePrefix =
-        process.platform === 'darwin'
-          ? ['--no-xattrs', '--no-mac-metadata']
-          : [];
-      const tarCreateEnv =
-        process.platform === 'darwin'
-          ? { ...process.env, COPYFILE_DISABLE: '1' }
-          : process.env;
       const rootfsTar = join(root, 'golden-rootfs.tar');
       const tarRes = spawnSync(
         'tar',
@@ -2120,9 +2119,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         '[Slice]\n',
       );
       const fullTar = join(root, 'full-rootfs.tar');
-      const tarRes = spawnSync('tar', ['-cf', fullTar, '-C', javaTree, '.'], {
-        encoding: 'utf8',
-      });
+      const tarRes = spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', fullTar, '-C', javaTree, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
+      );
       expect(tarRes.status, tarRes.stderr).toBe(0);
 
       const mkfsLeakLog = join(root, 'mkfs-leaks.txt');
@@ -2215,8 +2216,8 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       const symCookieTar = join(root, 'sym-cookie.tar');
       const symTarRes = spawnSync(
         'tar',
-        ['-cf', symCookieTar, '-C', symCookieTree, '.'],
-        { encoding: 'utf8' },
+        [...tarCreatePrefix, '-cf', symCookieTar, '-C', symCookieTree, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
       );
       expect(symTarRes.status, symTarRes.stderr).toBe(0);
       const symCookieOut = join(approved, 'sym-cookie-refused.ext4');
@@ -2254,9 +2255,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       );
       const leafSymTar = join(root, 'leaf-sym.tar');
       expect(
-        spawnSync('tar', ['-cf', leafSymTar, '-C', leafSymTree, '.'], {
-          encoding: 'utf8',
-        }).status,
+        spawnSync(
+          'tar',
+          [...tarCreatePrefix, '-cf', leafSymTar, '-C', leafSymTree, '.'],
+          { encoding: 'utf8', env: tarCreateEnv },
+        ).status,
       ).toBe(0);
       const leafSymOut = join(approved, 'leaf-sym-refused.ext4');
       expect(() =>
@@ -2306,9 +2309,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       );
       const hlTar = join(root, 'hl-d8.tar');
       expect(
-        spawnSync('tar', ['-cf', hlTar, '-C', hlTree, '.'], {
-          encoding: 'utf8',
-        }).status,
+        spawnSync(
+          'tar',
+          [...tarCreatePrefix, '-cf', hlTar, '-C', hlTree, '.'],
+          { encoding: 'utf8', env: tarCreateEnv },
+        ).status,
       ).toBe(0);
       const hlOut = join(approved, 'hl-d8-refused.ext4');
       expect(() =>

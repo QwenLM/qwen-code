@@ -1214,7 +1214,13 @@ export async function runLocalMicrovmRound({
     } catch {
       realTmp = canonicalizePreservingLeaf(absTmp);
     }
-    const tmpCandidate = join(realTmp, 'qc-vm');
+    const rawCandidate = join(realTmp, 'qc-vm');
+    let tmpCandidate = rawCandidate;
+    try {
+      tmpCandidate = realpathSync(rawCandidate);
+    } catch {
+      // Keep rawCandidate when <TMPDIR>/qc-vm does not exist yet.
+    }
     const sampleSock = join(tmpCandidate, runId, 's', 'mp.sock');
     defaultJailBase = validateSocketPathLength(sampleSock, 'darwin').ok
       ? tmpCandidate

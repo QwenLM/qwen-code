@@ -10,7 +10,8 @@ Drives the 7-step guest contract end-to-end using `verify-pr-vm-guest-vsock.py`:
      `entropy.hex` from `manifest.entropyHex`.
   2. Mix host-supplied entropy into /dev/urandom (or configured urandom target)
      and require the write to succeed fail-closed.
-  3. Inspect guest isolation invariants (loopback-only NICs, no virtiofs/9p);
+  3. Inspect guest isolation invariants (no non-loopback NICs other than
+     inactive exact-ARPHRD kernel tunnel fallbacks, no virtiofs/9p);
      unreadable sysfs/procfs paths fail closed.
   4. Materialize an isolated git workspace from round.bundle and assert exact
      baseRefOid / headRefOid presence (or verify the bundle header when

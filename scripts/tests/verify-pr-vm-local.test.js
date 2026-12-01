@@ -2333,6 +2333,77 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         ),
       ).toBe(true);
       rmSync(dirname(shortNxPlan.socketDir), { recursive: true, force: true });
+
+      // 6. R5-1: <TMPDIR>/qc-vm itself is a symlink whose resolved target reaches
+      // exactly 103 B (while <TMPDIR>/qc-vm uncanonicalized fits); probe resolves
+      // the qc-vm leaf and falls back to /tmp/qc-vm instead of throwing at launch.
+      const qcVmTargetPad = 78 - Buffer.byteLength(root) - 1;
+      expect(qcVmTargetPad).toBeGreaterThan(0);
+      const qcVmLongTarget = join(root, 'q'.repeat(qcVmTargetPad));
+      mkdirSync(qcVmLongTarget, { recursive: true, mode: 0o700 });
+      const qcVmSymTmp = join(root, 'qs');
+      mkdirSync(qcVmSymTmp, { recursive: true, mode: 0o700 });
+      symlinkSync(qcVmLongTarget, join(qcVmSymTmp, 'qc-vm'));
+      expect(
+        Buffer.byteLength(
+          join(qcVmSymTmp, 'qc-vm', sampleRunId, 's', 'mp.sock'),
+        ),
+      ).toBeLessThan(103);
+      expect(
+        Buffer.byteLength(
+          join(
+            realpathSync(join(qcVmSymTmp, 'qc-vm')),
+            sampleRunId,
+            's',
+            'mp.sock',
+          ),
+        ),
+      ).toBe(103);
+      let qcVmSymPlan = null;
+      const resQcVmSym = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-qcvm-sym'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: qcVmSymTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          qcVmSymPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resQcVmSym.ok, JSON.stringify(resQcVmSym.errors)).toBe(true);
+      expect(qcVmSymPlan).not.toBeNull();
+      expect(qcVmSymPlan.socketDir).toMatch(
+        /^\/(?:private\/)?tmp\/qc-vm\/p186499-[0-9a-f]{6}\/s$/,
+      );
+      for (const sock of qcVmSymPlan.ownershipTemplate.socketPaths) {
+        expect(Buffer.byteLength(sock)).toBeLessThan(103);
+      }
+      rmSync(dirname(qcVmSymPlan.socketDir), { recursive: true, force: true });
     },
   );
 });
