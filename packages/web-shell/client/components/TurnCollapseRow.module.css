@@ -82,6 +82,10 @@
   transform: rotate(-45deg);
 }
 
+:global([dir='rtl']) .chevronRight {
+  transform: rotate(135deg);
+}
+
 .chevronDown {
   transform: rotate(45deg);
   margin-top: -3px;
@@ -131,7 +135,7 @@
 }
 
 .backgroundRoundDuration {
-  margin-left: auto;
+  margin-inline-start: auto;
   flex-shrink: 0;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

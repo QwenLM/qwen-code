@@ -134,6 +134,16 @@ export function SessionDetailsContent({
               : session.activeWorkState === 'unknown'
                 ? t('sidebar.activityUnknown')
                 : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  // The status dot mirrors the sidebar row's cues and must follow the same
+  // precedence as the status text above: blocked states and the unread dot
+  // outrank the running dot, and a turn in flight hides the background dot.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const runningDot =
+    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
+  const backgroundDot = !waiting && backgroundOnly;
   const isSheet = variant === 'sheet';
 
   return (
@@ -245,7 +255,19 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        <RadioTowerIcon aria-hidden="true" />
+        {runningDot || backgroundDot ? (
+          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
+            <span
+              className={`${styles.sessionStatusDot} ${
+                runningDot
+                  ? styles.sessionStatusDotRunning
+                  : styles.sessionBackgroundRunning
+              }`}
+            />
+          </span>
+        ) : (
+          <RadioTowerIcon aria-hidden="true" />
+        )}
         {/* An override replaces the line but must keep naming hidden
             background work: the row hides that dot in these states. */}
         <span>

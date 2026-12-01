@@ -377,7 +377,7 @@ export function getWorkspaceModelsAfterSessionClear(
     : current.models;
 }
 
-function withPersistedReasoningPreview(
+export function withPersistedReasoningPreview(
   providers: DaemonConnectionState['providers'],
   modelId: string | undefined,
   configOptions: unknown[],
@@ -2757,7 +2757,9 @@ export function createDaemonSessionActions({
         'set_reasoning_effort',
       );
       let completePersistedAction: (() => void) | undefined;
-      const persistedAction = opts?.persist
+      const canPersist =
+        opts?.persist === true || opts?.persistIfUnset === true;
+      const persistedAction = canPersist
         ? new Promise<void>((resolve) => {
             completePersistedAction = resolve;
           })
@@ -2817,7 +2819,7 @@ export function createDaemonSessionActions({
               ...current,
               reasoning: nextReasoning,
               providers:
-                opts?.persist && result.persisted
+                canPersist && result.persisted
                   ? withPersistedReasoningPreview(
                       current.providers,
                       sourceModel,

@@ -829,12 +829,12 @@ export function parseArgs(argv) {
   return options;
 }
 
-const GIT_SAFE_ENV_OVERRIDES = {
+export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   // Never trigger partial-clone promisor lazy-fetch (which can execute
   // remote.*.uploadpack on the host) or honor PR-writable refs/replace/*.
   GIT_NO_LAZY_FETCH: '1',
   GIT_NO_REPLACE_OBJECTS: '1',
-};
+});
 
 function run(command, args, options = {}) {
   const env =
@@ -1104,8 +1104,11 @@ function hasCustomWorktreeConfig(root = null) {
  * `GIT_NO_LAZY_FETCH=1` (introduced in git 2.45.0). Invokes `--version` so no
  * repository config or object database is touched.
  */
-export function gitSupportsNoLazyFetch() {
-  return run('git', ['--no-lazy-fetch', '--version']).status === 0;
+export function gitSupportsNoLazyFetch({ env = null } = {}) {
+  return (
+    run('git', ['--no-lazy-fetch', '--version'], env ? { env } : {}).status ===
+    0
+  );
 }
 
 const EXTENSIONS_PARTIALCLONE_BYTES = Buffer.from(
@@ -1159,13 +1162,14 @@ function isRawPromisorConfigKey(rawKey) {
  * keys across all included scopes or `.promisor` pack markers) without reading
  * git objects. Fails closed (returns true) when config enumeration fails.
  */
-export function hasPromisorCloneConfig(root = null) {
+export function hasPromisorCloneConfig(root = null, { env = null } = {}) {
   const prefix = [...GIT_HARDENING, ...(root ? ['-C', root] : [])];
   const listed = run(
     'git',
     [...prefix, 'config', '--includes', '--null', '--list'],
     {
       encoding: null,
+      ...(env ? { env } : {}),
     },
   );
   if (listed.status !== 0 && listed.status !== 1) return true;
@@ -1183,7 +1187,11 @@ export function hasPromisorCloneConfig(root = null) {
       if (isRawPromisorConfigKey(rawKey)) return true;
     }
   }
-  const common = run('git', [...prefix, 'rev-parse', '--git-common-dir']);
+  const common = run(
+    'git',
+    [...prefix, 'rev-parse', '--git-common-dir'],
+    env ? { env } : {},
+  );
   const commonDir = singleLineOutput(common);
   if (!commonDir) return true;
   const resolvedCommon = isAbsolute(commonDir)
@@ -1209,10 +1217,13 @@ export function hasPromisorCloneConfig(root = null) {
  * `remote.*.uploadpack`. Ordinary non-promisor clones on Debian 12 (git 2.39)
  * continue to work.
  */
-export function promisorLazyFetchHardeningError(root = null) {
-  if (gitSupportsNoLazyFetch()) return null;
-  if (!hasPromisorCloneConfig(root)) return null;
-  const verRes = run('git', ['--version']);
+export function promisorLazyFetchHardeningError(
+  root = null,
+  { env = null } = {},
+) {
+  if (gitSupportsNoLazyFetch({ env })) return null;
+  if (!hasPromisorCloneConfig(root, { env })) return null;
+  const verRes = run('git', ['--version'], env ? { env } : {});
   const verLabel =
     singleLineOutput(verRes)?.replace(/^git version\s+/i, '') || 'unknown';
   return `git (${verLabel}) does not support --no-lazy-fetch (requires git >= 2.45), so promisor lazy-fetch cannot be disabled on this partial/promisor clone — upgrade to git >= 2.45 or re-clone as a full non-promisor repository, then re-run prepare`;

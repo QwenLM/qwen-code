@@ -50,3 +50,10 @@
 #       mode: developer-process-group
 #       cache-directory: /Users/developer/.qwen-managed-extension-cache
 #       cgroup-root: ''
+# No other mode exists. Content-only extension execution, which serves package
+# content without running anything on the worker, is not wired yet (#17424).
+# An external-workspace files-only deployment manages packages without it:
+#     extensions:
+#       enabled: true
+# leaving managed-extensions off; the extension cache directory is required
+# only for managed-extensions execution.
