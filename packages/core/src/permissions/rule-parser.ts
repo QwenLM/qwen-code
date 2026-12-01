@@ -780,7 +780,13 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
         // matches the paths the tools produce and doesn't end in `//**`.
         // Glob metacharacters in the directory name are escaped so the rule
         // covers only that directory.
-        const posixDir = toPosixPath(dirPath);
+        // A backslash is only a separator in a Windows path. In a POSIX name
+        // (`/d/a\`) it stays literal, so the rule stays scoped to that name.
+        const isWindowsDir =
+          isWindowsAbsolutePath(dirPath) ||
+          dirPath.startsWith('\\\\') ||
+          process.platform === 'win32';
+        const posixDir = isWindowsDir ? toPosixPath(dirPath) : dirPath;
         let lead = 0;
         while (posixDir[lead] === '/') lead++;
         let body = posixDir
@@ -794,6 +800,17 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
           lead >= 2 &&
           body !== '' &&
           (dirPath.startsWith('\\\\') || process.platform === 'win32');
+        // A UNC root above the share (`\\server`, `\\?\UNC\server`) or a
+        // verbatim drive root (`\\?\C:\`, `\\.\C:\`) would cover every share
+        // or the whole drive. Like a drive root, it keeps its separator so
+        // the rule covers nothing instead.
+        if (
+          isUnc &&
+          (!body.includes('/') ||
+            /^[?.]\/(?:[A-Za-z]:|UNC(?:\/[^/]+)?)$/i.test(body))
+        ) {
+          body = `${body}/`;
+        }
         const glob = escapeGlobLiteral(body);
         const specifier = isUnc
           ? `///${glob}/**`

@@ -3115,6 +3115,49 @@ describe('buildPermissionRules', () => {
         },
       );
 
+      it.each([
+        ['\\\\server', 'linux'],
+        ['\\\\server\\', 'linux'],
+        ['//server', 'win32'],
+        ['//server/', 'win32'],
+      ] as const)(
+        'does not widen a UNC server root (%s on %s) to every share',
+        async (root, platform) => {
+          setPlatform(platform);
+          const reads = readsUnder(root);
+          expect(reads('//server/share/a.txt')).toBe(false);
+          expect(reads('//server/other/b.txt')).toBe(false);
+        },
+      );
+
+      it.each([
+        '\\\\?\\C:\\',
+        '\\\\?\\C:',
+        '\\\\.\\C:\\',
+        '\\\\?\\UNC\\server',
+        '\\\\?\\UNC\\server\\',
+      ])('does not widen a verbatim root (%s)', async (root) => {
+        setPlatform('win32');
+        const reads = readsUnder(root);
+        expect(reads('\\\\?\\C:\\Windows\\System32\\config\\SAM')).toBe(false);
+        expect(reads('\\\\.\\C:\\Windows\\System32\\config\\SAM')).toBe(false);
+        expect(reads('\\\\?\\UNC\\server\\share\\a.txt')).toBe(false);
+      });
+
+      it('a verbatim drive directory still matches files in it', async () => {
+        setPlatform('win32');
+        const reads = readsUnder('\\\\?\\C:\\proj');
+        expect(reads('\\\\?\\C:\\proj\\a.txt')).toBe(true);
+        expect(reads('\\\\?\\C:\\other\\a.txt')).toBe(false);
+      });
+
+      it('keeps a trailing backslash literal in a POSIX directory name', async () => {
+        setPlatform('linux');
+        const reads = readsUnder('/d/a\\');
+        expect(reads('/d/a/x')).toBe(false);
+        expect(reads('/d/a/nested/y.txt')).toBe(false);
+      });
+
       it('a drive directory with a trailing separator matches files in it', async () => {
         setPlatform('win32');
         const reads = readsUnder('D:\\proj\\');
