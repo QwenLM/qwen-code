@@ -231,7 +231,13 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           command: {
             type: 'string',
             description:
-              'The command to execute when the hook is triggered. Required for "command" type.',
+              'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
+          },
+          args: {
+            type: 'array',
+            description:
+              'Arguments for a "command" hook. When set, "command" is run directly as an executable with these arguments and no shell, and "shell" is ignored.',
+            items: { type: 'string' },
           },
           url: {
             type: 'string',

@@ -47,6 +47,13 @@ public class JdbcHarnessPlacementStore
             + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
             + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
             + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
+    private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
+            + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
+    // Narrower than UNRESERVED_DEMAND: the wake tick only watches for changes, while the gauges must exclude
+    // Sessions no poller can claim again (closed, deleted, retired, or unbound CONTROL rows).
+    private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
+            + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
+            + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
     private final JdbcTemplate jdbc;
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -175,7 +182,7 @@ public class JdbcHarnessPlacementStore
     private Placement assign(String tenant, String session, String instance, String boot, OperationRecord operation) {
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
-        Placement current = lockEligible(tenant, session, operation);
+        Placement current = lockEligible(tenant, session, operation == null ? null : lifecycle(operation));
         if (current.instanceId() != null) {
             return current;
         }
@@ -205,8 +212,8 @@ public class JdbcHarnessPlacementStore
 
     @Transactional
     public Placement takeoverForLifecycle(OperationRecord operation, Placement expected, String instance, String boot) {
-        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, operation, false, false)
-                .placement();
+        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, lifecycle(operation),
+                false, false).placement();
     }
 
     @Transactional
@@ -229,21 +236,48 @@ public class JdbcHarnessPlacementStore
         return takeover(tenant, session, expected, instance, boot, null, true, pullHeld);
     }
 
+    @Transactional
+    public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot) {
+        return takeover(expected.tenantId(), expected.sessionId(), expected, instance, boot, lifecycle, true, true);
+    }
+
+    @Transactional
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
+        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
+                + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
+                + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
+                tenant, session, instance, boot, epoch) == 1;
+        if (abandoned) {
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+        return abandoned;
+    }
+
     public List<Placement> findClaimCandidates(int limit) {
-        return candidates(limit, false).stream().map(Candidate::placement).toList();
+        return candidates(limit, false, false).stream().map(Candidate::placement).toList();
     }
 
-    public List<Candidate> findFirstPlacementCandidates(int limit) {
-        return candidates(limit, true);
+    public List<Candidate> findFirstPlacementCandidates(int limit, boolean lifecycle) {
+        return candidates(limit, true, lifecycle);
     }
 
-    private List<Candidate> candidates(int limit, boolean unplaced) {
+    private List<Candidate> candidates(int limit, boolean unplaced, boolean lifecycle) {
         requireLimit(limit);
         // Only Sessions takeover would admit, so demand no claim can satisfy never holds a place in the
-        // batch: no head, a sealed release, or a lapsed writer whose activation is known and settled.
-        return jdbc.query("SELECT " + JOIN_COLUMNS + ", CASE WHEN h.session_id IS NULL THEN 0 ELSE 1 END"
+        // batch: no head, a sealed release, or a lapsed writer whose activation is known and settled; and a
+        // Session pending close, archive or delete only while its operation's claim lasts.
+        return jdbc.query("SELECT " + JOIN_COLUMNS + ", CASE WHEN h.session_id IS NULL OR m.status <> 'ACTIVE'"
+                + " THEN 0 ELSE 1 END"
+                + (lifecycle ? ", o.operation_id, o.operation_kind, o.claim_generation, o.claim_owner,"
+                        + " o.lifecycle_protocol_version" : "")
                 + " FROM ma_session m LEFT JOIN ma_session_head h"
                 + " ON h.tenant_id = m.tenant_id AND h.session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
+                + (lifecycle ? " LEFT JOIN ma_operation o ON o.tenant_id = m.tenant_id AND o.session_id = m.session_id"
+                        + " AND o.operation_kind = CASE m.status WHEN 'CLOSING' THEN 'CLOSE' WHEN 'ARCHIVING'"
+                        + " THEN 'ARCHIVE' WHEN 'DELETING' THEN 'DELETE' END AND o.delivery_state = 'LEASED'"
+                        + " AND o.claim_until > " + ManagedSchemaTime.SQL_NOW : "")
                 + " WHERE m.harness_claim_requested_at IS NOT NULL"
                 + " AND (m.harness_claim_reserved_until IS NULL OR m.harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")"
                 + (unplaced ? "" : " AND m.harness_placement_state <> 'UNASSIGNED'")
@@ -252,11 +286,14 @@ public class JdbcHarnessPlacementStore
                 + " AND (h.activation_head_revision = COALESCE(h.journal_revision, 0) OR COALESCE(h.activation_epoch, 0) = 0)"
                 + " AND (COALESCE(h.activation_epoch, 0) = 0 OR h.activation_phase IN ('released', 'revoked')"
                 + " OR (h.activation_phase = 'active' AND h.activation_expires_at <= " + ManagedSchemaTime.SQL_NOW + "))))"
-                + " AND m.status = 'ACTIVE' AND m.deleted_at IS NULL AND m.retired_at IS NULL"
+                + " AND (m.status = 'ACTIVE'" + (lifecycle ? " OR o.operation_id IS NOT NULL" : "") + ")"
+                + " AND m.deleted_at IS NULL AND m.retired_at IS NULL"
                 + " AND (m.session_kind = 'PUBLIC' OR m.workspace_id IS NOT NULL)"
                 + " ORDER BY m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Candidate(new Placement(row.getString(1), row.getString(2), row.getString(3),
-                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getInt(8) == 1),
+                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getInt(8) == 1,
+                        lifecycle && row.getString(9) != null ? new LifecycleClaim(row.getString(9), row.getString(10),
+                                row.getLong(11), row.getString(12), row.getInt(13)) : null),
                 limit);
     }
 
@@ -264,8 +301,8 @@ public class JdbcHarnessPlacementStore
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
         requireLimit(limit);
-        return jdbc.query("SELECT " + JOIN_COLUMNS + ", m.harness_claim_reserved_until, CASE WHEN EXISTS (SELECT 1"
-                + " FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.harness_session_id = m.session_id"
+        return jdbc.query("SELECT " + JOIN_COLUMNS + ", m.harness_claim_reserved_until, CASE WHEN m.status = 'ACTIVE'"
+                + " AND EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.harness_session_id = m.session_id"
                 + " AND h.head_kind = 'MANAGED_SESSION') THEN 1 ELSE 0 END FROM ma_session m"
                 + " WHERE m.harness_instance_id = ? AND m.harness_owner_boot_id = ? AND m.harness_placement_state = 'ACTIVE'"
                 + " AND m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
@@ -298,9 +335,13 @@ public class JdbcHarnessPlacementStore
 
     public DemandMark unreservedDemand() {
         return jdbc.queryForObject("SELECT COUNT(*), COALESCE(MAX(harness_claim_requested_at), 0) FROM ma_session"
-                + " WHERE harness_claim_requested_at IS NOT NULL AND (harness_claim_reserved_until IS NULL"
-                + " OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")",
-                (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+                + UNRESERVED_DEMAND, (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
+    }
+
+    public DemandBacklog demandBacklog() {
+        return jdbc.queryForObject("SELECT COUNT(*), MIN(harness_claim_requested_at), " + ManagedSchemaTime.SQL_NOW
+                + " FROM ma_session" + CLAIMABLE_DEMAND, (row, index) -> new DemandBacklog(row.getLong(1),
+                        row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
@@ -312,10 +353,10 @@ public class JdbcHarnessPlacementStore
     }
 
     private Claim takeover(String tenant, String session, Placement expected, String instance, String boot,
-            OperationRecord operation, boolean reserve, boolean pullHeld) {
+            LifecycleClaim lifecycle, boolean reserve, boolean pullHeld) {
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
-        Placement current = lockEligible(tenant, session, operation);
+        Placement current = lockEligible(tenant, session, lifecycle);
         if (!sameOwner(current, expected)) {
             throw blocked("harness_placement_changed");
         }
@@ -368,7 +409,7 @@ public class JdbcHarnessPlacementStore
                 + " WHERE tenant_id = ? AND session_id = ?", instance, boot, epoch, reserve ? until : null,
                 pullHeld ? 1 : 0, tenant, session);
         return new Claim(new Placement(tenant, session, current.workspaceId(), instance, boot, epoch, "ACTIVE"), until,
-                !heads.isEmpty());
+                !heads.isEmpty() && lifecycle == null);
     }
 
     static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
@@ -418,18 +459,18 @@ public class JdbcHarnessPlacementStore
         }
     }
 
-    private Placement lockEligible(String tenant, String session, OperationRecord operation) {
-        if (operation != null) {
+    private Placement lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
+        if (lifecycle != null) {
             JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenant);
             ToolPublicationRetentionStore.lockTenant(jdbc, tenant);
         }
         var current = lock(tenant, session);
-        if (operation != null) {
-            requireLifecycleClaim(operation);
+        if (lifecycle != null) {
+            requireLifecycleClaim(tenant, session, lifecycle);
         }
-        String pendingStatus = operation == null ? "ACTIVE" : switch (operation.kind()) {
-            case DELETE -> "DELETING";
-            case ARCHIVE -> "ARCHIVING";
+        String pendingStatus = lifecycle == null ? "ACTIVE" : switch (lifecycle.kind()) {
+            case "DELETE" -> "DELETING";
+            case "ARCHIVE" -> "ARCHIVING";
             default -> "CLOSING";
         };
         var admission = jdbc.query("SELECT status, session_kind, workspace_id FROM ma_session"
@@ -442,10 +483,15 @@ public class JdbcHarnessPlacementStore
         return current;
     }
 
-    private void requireLifecycleClaim(OperationRecord operation) {
-        if (!List.of("CLOSE", "ARCHIVE", "DELETE").contains(operation.kind().name())
-                || operation.lifecycleProtocolVersion() < 0 || operation.lifecycleProtocolVersion() > 2
-                || operation.leaseOwner() == null) {
+    private static LifecycleClaim lifecycle(OperationRecord operation) {
+        return new LifecycleClaim(operation.operationId(), operation.kind().name(), operation.claimGeneration(),
+                operation.leaseOwner(), operation.lifecycleProtocolVersion());
+    }
+
+    private void requireLifecycleClaim(String tenant, String session, LifecycleClaim lifecycle) {
+        if (!List.of("CLOSE", "ARCHIVE", "DELETE").contains(lifecycle.kind())
+                || lifecycle.protocolVersion() < 0 || lifecycle.protocolVersion() > 2
+                || lifecycle.owner() == null) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
         var rows = jdbc.query("SELECT o.claim_generation, o.claim_until, o.claim_owner, o.delivery_state,"
@@ -455,17 +501,17 @@ public class JdbcHarnessPlacementStore
                 + " FOR UPDATE",
                 (row, index) -> new Object[] {row.getLong(1), row.getLong(2), row.getString(3), row.getString(4),
                         row.getInt(5), row.getString(6), row.getString(7)},
-                operation.tenantId(), operation.sessionId(), operation.operationId(), operation.kind().name());
+                tenant, session, lifecycle.operationId(), lifecycle.kind());
         if (rows.size() != 1) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
         Object[] row = rows.getFirst();
-        if (!Objects.equals(row[0], operation.claimGeneration()) || (Long) row[1] <= now(jdbc)
-                || !operation.leaseOwner().equals(row[2]) || !"LEASED".equals(row[3])
-                || !Objects.equals(row[4], operation.lifecycleProtocolVersion())
-                || !(operation.lifecycleProtocolVersion() == 0
+        if (!Objects.equals(row[0], lifecycle.claimGeneration()) || (Long) row[1] <= now(jdbc)
+                || !lifecycle.owner().equals(row[2]) || !"LEASED".equals(row[3])
+                || !Objects.equals(row[4], lifecycle.protocolVersion())
+                || !(lifecycle.protocolVersion() == 0
                         ? "DRAINING".equals(row[5]) && row[6] == null
-                        : List.of("DRAINING", "LIFECYCLE_ONLY").contains(row[5]) && operation.operationId().equals(row[6]))) {
+                        : List.of("DRAINING", "LIFECYCLE_ONLY").contains(row[5]) && lifecycle.operationId().equals(row[6]))) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
     }

@@ -1045,7 +1045,10 @@ jobs:
               # database; until then no *MySqlIT here reads them.
               # SessionOssStorageMySqlIT is a non-Hosted *MySqlIT, so the split
               # roster expects it in this lane.
+              # The Linux Java 21 matrix already runs the Broker Surefire suite.
+              # Keep the two classes that need the built Node producers here.
               mvn --batch-mode --no-transfer-progress -Pmysql-integration \
+                -Dqwen.ci.deduplicate-broker-tests=true \
                 -Dmysql.integration.forks=2 \
                 -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
                 -Dmysql.url.1="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \

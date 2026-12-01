@@ -38,6 +38,7 @@ describe('Managed composer input snapshots', () => {
       retryLast: vi.fn(),
       restoreImages: vi.fn(),
       restoreFiles: vi.fn(),
+      retainDraftDuringSessionCreation: (operation) => operation(vi.fn()),
       insertText: vi.fn(),
       setText: vi.fn(),
       addTags: vi.fn(),

@@ -22,6 +22,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
@@ -80,6 +81,9 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
+
+    /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
+    public default boolean pullOnly() { return false; }
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
