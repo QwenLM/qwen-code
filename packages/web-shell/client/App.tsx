@@ -16804,14 +16804,22 @@ export function App({
       ? settingsModelTarget?.workspaceCwd
       : undefined;
   const roleModelWorkspaceCwd = settingsModelTarget?.workspaceCwd;
+  const activeVisionWorkspaceCwd =
+    modelSettingScope === 'workspace' &&
+    qualifiedSettingsSupported &&
+    mainVoiceTarget?.route === 'workspace-qualified'
+      ? mainVoiceTarget.cwd
+      : undefined;
+  const qualifiedVisionWorkspaceCwd =
+    alternateModelWorkspaceCwd ?? activeVisionWorkspaceCwd;
   const pickerProviderWorkspaceCwd =
     modelDialogMode === 'advisor'
       ? roleModelWorkspaceCwd
-      : modelDialogMode === 'fast' ||
-          modelDialogMode === 'vision' ||
-          showFallbacksDialog
-        ? alternateModelWorkspaceCwd
-        : undefined;
+      : modelDialogMode === 'vision'
+        ? qualifiedVisionWorkspaceCwd
+        : modelDialogMode === 'fast' || showFallbacksDialog
+          ? alternateModelWorkspaceCwd
+          : undefined;
   const loadAlternateProviders = useCallback(
     () =>
       withActionTimeout(
@@ -16893,11 +16901,28 @@ export function App({
   );
   const savedVisionModel =
     typeof visionModelSetting === 'string' ? visionModelSetting.trim() : '';
-  const currentVisionModel = alternateModelWorkspaceCwd
-    ? (selectedProviders?.workspaceVisionModelId ?? '')
+  const activeVisionPicker =
+    modelDialogMode === 'vision' &&
+    !alternateModelWorkspaceCwd &&
+    Boolean(activeVisionWorkspaceCwd);
+  const readingActiveVisionPin =
+    activeVisionPicker &&
+    (alternateProviders.loading ||
+      (!alternateProviders.data && !alternateProviders.error));
+  const savedVisionPickerId =
+    alternateProviders.loading || alternateProviders.error
+      ? undefined
+      : selectedProviders?.workspaceVisionModelId;
+  const currentVisionModel = qualifiedVisionWorkspaceCwd
+    ? (savedVisionPickerId ?? '')
     : savedVisionModel
       ? decodeVisionModelForPicker(savedVisionModel)
       : undefined;
+  const requireExplicitVisionSelection =
+    Boolean(qualifiedVisionWorkspaceCwd) &&
+    (Boolean(savedVisionModel) ||
+      (activeVisionPicker &&
+        (readingActiveVisionPin || !qualifiedWorkspaceSettings)));
   const currentFastModel = (() => {
     const value = readScopedModelSetting(
       modelDialogSettings,
@@ -27108,6 +27133,7 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
+                  readingActiveVisionPin ||
                   (Boolean(alternateModelWorkspaceCwd) &&
                     (modelDialogMode === 'fast' || modelDialogMode === 'vision') &&
                     alternateProviders.loading) ||
@@ -27130,9 +27156,7 @@ export function App({
                 }
                 currentModelId={modelDialogCurrent[modelDialogMode]}
                 selectFirstWithoutMatch={
-                  modelDialogMode !== 'vision' ||
-                  !alternateModelWorkspaceCwd ||
-                  !savedVisionModel
+                  modelDialogMode !== 'vision' || !requireExplicitVisionSelection
                 }
                 onSelect={(modelId) => {
                   if (modelDialogMode) {

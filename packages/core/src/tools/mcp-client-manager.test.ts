@@ -25,7 +25,8 @@ import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
 } from './mcp-errors.js';
-import type { McpTransportPool } from './mcp-transport-pool.js';
+import { McpTransportPool } from './mcp-transport-pool.js';
+import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { ToolRegistry } from './tool-registry.js';
 import { MCPServerConfig, type Config } from '../config/config.js';
 import { isBundledGeneratedUiBinding } from '../config/generated-ui.js';
@@ -2903,7 +2904,12 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
         if (isBundledGeneratedUiBinding(server)) {
           expect(manualHandle.release).toHaveBeenCalledTimes(connects ? 1 : 0);
           return mkConn(name, {
-            toolsSnapshot: [],
+            toolsSnapshot: [
+              {
+                serverToolName: 'generated_ui_show',
+                bundledGeneratedUi: true,
+              },
+            ],
             transportId: connectionIdOf(name, server),
             updateConfig: updateBundled,
           });
@@ -2946,6 +2952,164 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       expect(updateBundled).toHaveBeenCalledOnce();
     },
   );
+
+  function preparedGeneratedUiConfig(
+    overrides?: Parameters<typeof makeFakeConfig>[0],
+  ): Config {
+    const config = makeFakeConfig({
+      folderTrust: true,
+      trustedFolder: true,
+      bundledGeneratedUi: {
+        enabled: true,
+        server: { command: 'node', args: ['generated-ui.js'] },
+        skillsDir: '/bundle/generated-ui/skills',
+      },
+      ...overrides,
+    });
+    config.setMcpAppHostSupported(true);
+    (
+      config as unknown as { initializeBundledGeneratedUi(): void }
+    ).initializeBundledGeneratedUi();
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    return config;
+  }
+
+  it('retries only an existing bundled pool entry whose snapshot is incomplete', async () => {
+    const name = 'generated-ui';
+    const config = preparedGeneratedUiConfig();
+    const toolsSnapshot: object[] = [];
+    const acquire = vi.fn(async (serverName: string, server: MCPServerConfig) =>
+      mkConn(serverName, {
+        transportId: connectionIdOf(serverName, server),
+        toolsSnapshot,
+        entryIndex: 4,
+        updateConfig: vi.fn(),
+      }),
+    );
+    const pool = mkPool(acquire);
+    const restart = vi
+      .fn()
+      .mockResolvedValueOnce([{ entryIndex: 4, restarted: false }])
+      .mockImplementationOnce(async () => {
+        toolsSnapshot.push({
+          serverToolName: 'generated_ui_show',
+          bundledGeneratedUi: true,
+        });
+        return [{ entryIndex: 4, restarted: true }];
+      });
+    pool.restartByName = restart;
+    const manager = mkManager({ config, options: { pool } });
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(restart).not.toHaveBeenCalled();
+    await expect(
+      manager.discoverMcpToolsForServer(name, config, true),
+    ).rejects.toThrow('Failed to reconnect MCP server');
+    expect(restart).toHaveBeenCalledExactlyOnceWith(name, { entryIndex: 4 });
+    restart.mockClear();
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(restart).toHaveBeenCalledExactlyOnceWith(name, { entryIndex: 4 });
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(acquire).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the budget reserved when removing a manual provider restores a peer’s bundled entry', async () => {
+    const name = 'generated-ui';
+    const first = preparedGeneratedUiConfig();
+    const peer = preparedGeneratedUiConfig();
+    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 1 });
+    const pool = new McpTransportPool(first, {
+      workspaceContext: first.getWorkspaceContext(),
+      debugMode: false,
+      budget,
+    });
+    stubClients(() =>
+      asyncClient({
+        getStatus: () => MCPServerStatus.CONNECTED,
+        discoverAndReturn: vi
+          .fn()
+          .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+      }),
+    );
+    const manager = mkManager({
+      config: first,
+      toolRegistry: new ToolRegistry(first),
+      options: { pool },
+    });
+    const peerManager = mkManager({
+      config: peer,
+      toolRegistry: new ToolRegistry(peer),
+      options: { pool },
+    });
+    try {
+      await Promise.all([
+        first.applyGeneratedUiSetting(false),
+        peer.applyGeneratedUiSetting(false),
+      ]);
+      await manager.addRuntimeMcpServer(name, { command: 'manual' }, 'client');
+      await Promise.all([
+        first.applyGeneratedUiSetting(true),
+        peer.applyGeneratedUiSetting(true),
+      ]);
+      await peerManager.discoverAllMcpToolsIncremental(peer);
+      await manager.removeRuntimeMcpServer(name, 'client');
+      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(peerManager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(budget.getReservedSlots()).toEqual([name]);
+      await expect(
+        manager.addRuntimeMcpServer('extra', { command: 'extra' }, 'client'),
+      ).rejects.toThrow(McpBudgetWouldExceedError);
+    } finally {
+      await pool.drainAll();
+    }
+  });
+
+  it('cancels a queued pass and releases late runtime acquisitions across stop', async () => {
+    const name = 'generated-ui';
+    const config = preparedGeneratedUiConfig({
+      mcpServers: { sibling: { command: 'node' } },
+    });
+    await config.applyGeneratedUiSetting(false);
+    const manualStarted = deferred();
+    const finishManual = deferred();
+    const manualHandle = mkConn(name, { toolsSnapshot: [] });
+    const siblingHandle = mkConn('sibling', { toolsSnapshot: [] });
+    const acquire = vi.fn(async (serverName: string) => {
+      if (serverName !== name) return siblingHandle;
+      manualStarted.resolve();
+      await finishManual.promise;
+      return manualHandle;
+    });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+      options: { pool: mkPool(acquire) },
+    });
+    const add = manager.addRuntimeMcpServer(
+      name,
+      { command: 'manual' },
+      'client',
+    );
+    await manualStarted.promise;
+    const queued = manager.discoverAllMcpToolsIncremental(config);
+    await manager.stop();
+    finishManual.resolve();
+    await expect(add).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+    await queued;
+    expect(manualHandle.release).toHaveBeenCalledOnce();
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(priv(manager, 'pooledConnections').size).toBe(0);
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(priv(manager, 'pooledConnections').get('sibling')).toBe(
+      siblingHandle,
+    );
+    await manager.stop();
+  });
 
   it('case 1: happy fresh add → replaced=false, correct transport and toolCount', async () => {
     const acquireSpy = vi.fn().mockResolvedValue(

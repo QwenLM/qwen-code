@@ -2840,7 +2840,12 @@ export class BridgeClient implements Client {
       if (!entry) return;
       entry.events.publish({
         type: 'settings_changed',
-        data: { key: 'mcp' },
+        data: {
+          key:
+            params['generatedUiPolicyOnly'] === true
+              ? 'experimental.generatedUi'
+              : 'mcp',
+        },
       });
       return;
     }

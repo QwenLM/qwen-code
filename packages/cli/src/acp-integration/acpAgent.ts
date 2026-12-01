@@ -7982,9 +7982,29 @@ class QwenAgent implements Agent {
         }
         const enabled = settingByWorkspace.get(settingKey);
         if (enabled === undefined) return false;
-        const result = await config.applyGeneratedUiSetting(enabled);
+        const wasDisabled =
+          !enabled &&
+          config.getBundledGeneratedUiStatus?.().reason === 'setting-disabled';
+        // Config updates the execution gate synchronously before reconciling MCP.
+        const applying = config.applyGeneratedUiSetting(enabled);
+        if (
+          !enabled &&
+          !wasDisabled &&
+          config.getBundledGeneratedUiStatus?.().reason === 'setting-disabled'
+        ) {
+          void this.connection
+            .extNotification('qwen/notify/session/mcp-changed', {
+              sessionId: id,
+              generatedUiPolicyOnly: true,
+            })
+            .catch((error: unknown) => {
+              debugLogger.warn(
+                `Generated UI policy notification failed for session ${id}: ${error}`,
+              );
+            });
+        }
+        const result = await applying;
         restartRequired ||= result.restartRequired;
-        // Set the live policy before older tool, skill, or client refreshes finish.
         await refreshAfter;
         if (result.changed) this.pendingGeneratedUiRefresh.add(session);
         if (!this.pendingGeneratedUiRefresh.has(session))

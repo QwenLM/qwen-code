@@ -1199,6 +1199,7 @@ const {
       settings: [] as DaemonSettingDescriptor[],
       settingsByWorkspace: new Map<string, DaemonSettingDescriptor[]>(),
       visionPickerModelId: undefined as string | undefined,
+      useRealVisionPicker: false,
       providers: [] as DaemonWorkspaceProviderStatus[],
       settingsLoading: false,
       // A background revalidation: the real resource sets loading:true while
@@ -2150,17 +2151,15 @@ vi.mock('./components/LocalControlQrButton', async () => {
   };
 });
 
-vi.mock('./components/dialogs/ModelDialog', async () => {
+vi.mock('./components/dialogs/ModelDialog', async (importOriginal) => {
   const React = await import('react');
+  const { ModelDialog } =
+    await importOriginal<typeof import('./components/dialogs/ModelDialog')>();
   return {
-    ModelDialog: (props: {
-      mode?: string;
-      models?: Array<{ id: string }>;
-      onSelect?: (id: string) => void;
-      currentModelId?: string;
-      selectFirstWithoutMatch?: boolean;
-    }) =>
-      React.createElement(
+    ModelDialog: (props: Parameters<typeof ModelDialog>[0]) => {
+      if (props.mode === 'vision' && testState.useRealVisionPicker)
+        return React.createElement(ModelDialog, props);
+      return React.createElement(
         'button',
         {
           'data-testid': 'model-select',
@@ -2183,7 +2182,8 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
           },
         },
         'select model',
-      ),
+      );
+    },
   };
 });
 
@@ -16277,6 +16277,7 @@ beforeEach(() => {
   testState.settings = [];
   testState.settingsByWorkspace.clear();
   testState.visionPickerModelId = undefined;
+  testState.useRealVisionPicker = false;
   testState.settingsLoading = false;
   testState.settingsReloading = false;
   testState.providers = [];
@@ -54795,6 +54796,17 @@ describe('App session callbacks', () => {
         },
       ],
     });
+    const scopedClient = {
+      ...mockWorkspace.client.workspaceByCwd(),
+      workspaceProviders: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/work/secondary',
+        initialized: true,
+        workspaceVisionModelId: 'secondary-vl',
+        providers: [],
+      }),
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
     const { container } = renderApp();
     await flush();
     testState.prompt = '/model --vision --timeout 60';
@@ -54923,6 +54935,117 @@ describe('App session callbacks', () => {
         expectedValue,
       );
       expect(settingsSetValue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['command', 'qwen-route:v1:vision-b'],
+    ['Settings', 'qwen-route:v1:vision-b'],
+    ['Settings', undefined],
+    ['Settings', 'qwen-route:v1:outside-session'],
+  ] as const)(
+    'restores an active secondary Vision pin from %s when the resolved ID is %s',
+    async (source, workspaceVisionModelId) => {
+      const cwd = '/work/secondary';
+      const candidates = [
+        { id: 'qwen-route:v1:vision-a', label: 'Endpoint A' },
+        { id: 'qwen-route:v1:vision-b', label: 'Endpoint B' },
+      ];
+      mockConnection.workspaceCwd = cwd;
+      mockConnection.sessionContext = { kind: 'workspace', cwd };
+      mockConnection.models = candidates;
+      mockWorkspace.capabilities = {
+        workspaceCwd: '/workspace',
+        features: ['workspace_qualified_rest_core', 'workspace_settings'],
+        workspaces: [
+          { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
+          { id: 'secondary', cwd, primary: false, trusted: true },
+        ],
+      };
+      qualifiedWorkspaceSettings.mockResolvedValue({
+        v: 1,
+        settings: [
+          {
+            ...voiceSetting('openai:vision\0https://vision.example/v1'),
+            key: 'visionModel',
+            label: 'Vision Model',
+          },
+        ],
+      });
+      const providers = {
+        v: 1 as const,
+        workspaceCwd: cwd,
+        initialized: true,
+        workspaceVisionModelId,
+        providers: [],
+      };
+      const lookup = deferred<typeof providers>();
+      const workspaceProviders = vi.fn().mockReturnValue(lookup.promise);
+      const scopedClient = {
+        ...mockWorkspace.client.workspaceByCwd(),
+        workspaceProviders,
+      };
+      mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
+      testState.useRealVisionPicker = true;
+
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = source === 'command' ? '/model --vision' : '/settings';
+      await clickSubmit(container);
+      await flush();
+      if (source === 'Settings') {
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="open-visionModel-workspace"]',
+            )!
+            .click(),
+        );
+      }
+      const list = container.querySelector<HTMLElement>(
+        '[data-web-shell-model-dialog]',
+      )!;
+      expect(list).not.toBeNull();
+      const pressEnter = () =>
+        act(async () => {
+          list.focus();
+          list.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
+      await pressEnter();
+      expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(cwd);
+      expect(workspaceProviders).toHaveBeenCalledOnce();
+
+      await act(async () => lookup.resolve(providers));
+      const options = [...list.querySelectorAll('[role="option"]')];
+      expect(options.map((row) => row.getAttribute('data-model-id'))).toEqual(
+        candidates.map(({ id }) => id),
+      );
+      const selectablePin = candidates.find(
+        ({ id }) => id === workspaceVisionModelId,
+      );
+      expect(
+        list
+          .querySelector('[aria-selected="true"]')
+          ?.getAttribute('data-model-id'),
+      ).toBe(selectablePin?.id);
+      await pressEnter();
+      if (selectablePin) {
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+          'workspace',
+          'visionModel',
+          { acpModelId: selectablePin.id },
+        );
+      } else {
+        expect(list.getAttribute('aria-activedescendant')).toBeNull();
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      }
     },
   );
 

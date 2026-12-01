@@ -8,6 +8,7 @@ import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
 import {
   BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_TOOL,
   isBundledGeneratedUiBinding,
 } from '../config/generated-ui.js';
 import type { ToolRegistry } from './tool-registry.js';
@@ -553,7 +554,9 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
+  private discoveryGeneration?: number;
   private generatedUiRuntimeMutation?: Promise<unknown>;
+  private pooledGeneration = 0;
 
   /**
    * set true by
@@ -1257,16 +1260,26 @@ export class McpClientManager {
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
       const previous = this.pooledConnections.get(serverName);
-      await this.discoverAllMcpToolsViaPool(cliConfig);
+      const generation = this.pooledGeneration;
+      const retryIncomplete =
+        isBundledGeneratedUiBinding(serverConfig) &&
+        previous &&
+        !previous.toolsSnapshot.some(isBundledGeneratedUiTool);
+      await this.discoverAllMcpToolsViaPool(cliConfig, generation);
       if (
         reconnect &&
+        generation === this.pooledGeneration &&
         previous &&
         this.pooledConnections.get(serverName) === previous
       ) {
-        const [result] = await this.pool.restartByName(serverName, {
-          entryIndex: previous.entryIndex,
-        });
-        if (!result?.restarted) {
+        const restarted = retryIncomplete
+          ? previous.toolsSnapshot.some(isBundledGeneratedUiTool)
+          : (
+              await this.pool.restartByName(serverName, {
+                entryIndex: previous.entryIndex,
+              })
+            )[0]?.restarted;
+        if (!restarted) {
           throw new Error(`Failed to reconnect MCP server '${serverName}'`);
         }
       }
@@ -1544,35 +1557,53 @@ export class McpClientManager {
    * only need to drop the manager's own pool refs because cross-
    * session pool entries still belong to the pool.
    */
-  private discoverAllMcpToolsViaPool(cliConfig: Config): Promise<void> {
+  private discoverAllMcpToolsViaPool(
+    cliConfig: Config,
+    generation = this.pooledGeneration,
+  ): Promise<void> {
+    if (generation !== this.pooledGeneration) return Promise.resolve();
     // Runtime acquires publish tools and handles by server name too. A pass
     // that starts during a mutation must read its config after it settles.
     const runtimeMutation = this.generatedUiRuntimeMutation;
     if (runtimeMutation) {
       return runtimeMutation
         .catch(() => {})
-        .then(() => this.discoverAllMcpToolsViaPool(cliConfig));
+        .then(() => this.discoverAllMcpToolsViaPool(cliConfig, generation));
     }
-    return this.startPooledDiscovery(cliConfig);
+    return this.startPooledDiscovery(cliConfig, generation);
   }
 
-  private startPooledDiscovery(cliConfig: Config): Promise<void> {
+  private startPooledDiscovery(
+    cliConfig: Config,
+    generation: number,
+  ): Promise<void> {
+    if (generation !== this.pooledGeneration) return Promise.resolve();
     // Re-entrancy guard : if a pass is in flight, return the
     // same promise so the caller awaits the in-flight resolution
     // instead of triggering a parallel pass that races on
     // `pooledConnections`. Cleanup runs in `.finally` so the next
     // call (after this pass completes) starts fresh.
-    if (this.discoveryInFlight) return this.discoveryInFlight;
+    if (this.discoveryInFlight) {
+      if (this.discoveryGeneration === generation)
+        return this.discoveryInFlight;
+      return this.discoveryInFlight
+        .catch(() => {})
+        .then(() => this.startPooledDiscovery(cliConfig, generation));
+    }
+    this.discoveryGeneration = generation;
     this.discoveryInFlight = this.runDiscoverAllMcpToolsViaPool(
       cliConfig,
+      generation,
     ).finally(() => {
       this.discoveryInFlight = undefined;
+      this.discoveryGeneration = undefined;
     });
     return this.discoveryInFlight;
   }
 
   private async runDiscoverAllMcpToolsViaPool(
     cliConfig: Config,
+    generation: number,
   ): Promise<void> {
     if (!this.pool) return; // unreachable; caller already gates
     // reset the
@@ -1696,6 +1727,16 @@ export class McpClientManager {
           if (existingConnection) {
             try {
               existingConnection.updateConfig(config);
+              if (
+                isBundledGeneratedUiBinding(config) &&
+                !existingConnection.toolsSnapshot.some(isBundledGeneratedUiTool)
+              ) {
+                // Only an incomplete shared snapshot warrants restarting
+                // this entry. A session's local filters do not affect peers.
+                await this.pool!.restartByName(name, {
+                  entryIndex: existingConnection.entryIndex,
+                });
+              }
             } catch (err) {
               // Settings reconciliation is a bulk pass: one session-view
               // refresh must not prevent sibling servers from refreshing or
@@ -1755,7 +1796,7 @@ export class McpClientManager {
             // Release the just-acquired connection so the pool's
             // refcount drops back to where it would have been if the
             // acquire had been refused.
-            if (this.stopTimedOut) {
+            if (this.stopTimedOut || generation !== this.pooledGeneration) {
               try {
                 conn.release();
               } catch {
@@ -1827,6 +1868,7 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
+    this.pooledGeneration++;
     // Stop all health checks first
     this.stopAllHealthChecks();
 
@@ -2298,9 +2340,13 @@ export class McpClientManager {
           // closed.
           serversToUpdate.push(name);
         } else if (
-          existingClient.getStatus() === MCPServerStatus.DISCONNECTED
+          existingClient.getStatus() === MCPServerStatus.DISCONNECTED ||
+          (isBundledGeneratedUiBinding(servers[name]) &&
+            !this.toolRegistry
+              .getToolsByServer(name)
+              .some(isBundledGeneratedUiTool))
         ) {
-          // Disconnected server, try to reconnect
+          // Rediscover a disconnected server or an incomplete bundled binding.
           serversToUpdate.push(name);
         } else {
           // Still-connected server: detect an in-place config change
@@ -3025,13 +3071,20 @@ export class McpClientManager {
     config: MCPServerConfig,
     originatorClientId: string,
   ): Promise<AddRuntimeMcpServerResult> {
-    return this.runRuntimeMcpMutation(name, () =>
-      this.addRuntimeMcpServerInternal(name, config, originatorClientId),
+    const generation = this.pooledGeneration;
+    return this.runRuntimeMcpMutation(name, generation, () =>
+      this.addRuntimeMcpServerInternal(
+        name,
+        config,
+        originatorClientId,
+        generation,
+      ),
     );
   }
 
   private async runRuntimeMcpMutation<T>(
     name: string,
+    generation: number,
     mutate: () => Promise<T>,
   ): Promise<T> {
     if (!this.pool || name !== BUNDLED_GENERATED_UI_SERVER) return mutate();
@@ -3042,6 +3095,7 @@ export class McpClientManager {
       if (this.discoveryInFlight) {
         await this.discoveryInFlight.catch(() => {});
       }
+      this.assertRuntimeMutationCurrent(name, generation);
       return mutate();
     };
     const previous = this.generatedUiRuntimeMutation;
@@ -3056,10 +3110,21 @@ export class McpClientManager {
     }
   }
 
+  private assertRuntimeMutationCurrent(name: string, generation: number): void {
+    if (
+      this.pool &&
+      name === BUNDLED_GENERATED_UI_SERVER &&
+      generation !== this.pooledGeneration
+    ) {
+      throw new Error('Generated UI MCP mutation was cancelled by stop.');
+    }
+  }
+
   private async addRuntimeMcpServerInternal(
     name: string,
     config: MCPServerConfig,
     originatorClientId: string,
+    generation: number,
   ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
@@ -3224,11 +3289,14 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    this.cliConfig.addRuntimeMcpServer(name, config);
-
-    // Acquire the transport
+    let wroteOverlay = false;
     let toolCount = 0;
+    let runtimeClient: McpClient | undefined;
     try {
+      this.assertRuntimeMutationCurrent(name, generation);
+      this.cliConfig.addRuntimeMcpServer(name, config);
+      wroteOverlay = true;
+
       if (this.pool && !isSdkMcpServerConfig(config)) {
         // Pool mode: acquire through the shared pool
         const sessionId = this.cliConfig.getSessionId();
@@ -3242,6 +3310,13 @@ export class McpClientManager {
           promptRegistry,
           resourceRegistry,
         );
+        if (
+          name === BUNDLED_GENERATED_UI_SERVER &&
+          generation !== this.pooledGeneration
+        ) {
+          conn.release();
+          this.assertRuntimeMutationCurrent(name, generation);
+        }
         this.pooledConnections.set(name, conn);
         toolCount = conn.toolsSnapshot.length;
       } else {
@@ -3258,10 +3333,13 @@ export class McpClientManager {
           this.cliConfig.getDebugMode(),
           sdkCallback,
         );
+        runtimeClient = client;
         this.clients.set(name, client);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
+        this.assertRuntimeMutationCurrent(name, generation);
         await client.discover(this.cliConfig);
+        this.assertRuntimeMutationCurrent(name, generation);
         this.connectedConfigKeys.set(
           name,
           this.singleSessionConnectedKeyOf(name, config),
@@ -3271,9 +3349,9 @@ export class McpClientManager {
       }
     } catch (err) {
       // Spawn failed — roll back Config overlay + budget reservation
-      this.cliConfig.removeRuntimeMcpServer(name);
+      if (wroteOverlay) this.cliConfig.removeRuntimeMcpServer(name);
       if (budget) {
-        budget.release(name);
+        this.pool!.releaseUnusedBudgetSlot(name);
       } else if (this.budgetMode !== 'off') {
         this.releaseSlotName(name);
       }
@@ -3282,7 +3360,7 @@ export class McpClientManager {
       this.purgeServerRegistries(name);
       this.pooledConnections.delete(name);
       removeMCPServerStatus(name);
-      const failedClient = this.clients.get(name);
+      const failedClient = this.clients.get(name) ?? runtimeClient;
       if (failedClient) {
         try {
           await failedClient.disconnect();
@@ -3294,7 +3372,7 @@ export class McpClientManager {
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
-      await this.restoreBundledGeneratedUi(name);
+      await this.restoreBundledGeneratedUi(name, generation);
 
       const message = err instanceof Error ? err.message : String(err);
       const isTimeout = message.includes('timed out');
@@ -3344,14 +3422,16 @@ export class McpClientManager {
     name: string,
     originatorClientId: string,
   ): Promise<RemoveRuntimeMcpServerResult> {
-    return this.runRuntimeMcpMutation(name, () =>
-      this.removeRuntimeMcpServerInternal(name, originatorClientId),
+    const generation = this.pooledGeneration;
+    return this.runRuntimeMcpMutation(name, generation, () =>
+      this.removeRuntimeMcpServerInternal(name, originatorClientId, generation),
     );
   }
 
   private async removeRuntimeMcpServerInternal(
     name: string,
     originatorClientId: string,
+    generation: number,
   ): Promise<RemoveRuntimeMcpServerResult> {
     // Check whether this name is a runtime entry
     // Config.removeRuntimeMcpServer returns true only if the entry was
@@ -3403,12 +3483,12 @@ export class McpClientManager {
     // Release budget slot
     const budget = this.pool?.getBudget();
     if (budget) {
-      budget.release(name);
+      this.pool!.releaseUnusedBudgetSlot(name);
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }
 
-    await this.restoreBundledGeneratedUi(name);
+    await this.restoreBundledGeneratedUi(name, generation);
 
     return {
       name,
@@ -3418,8 +3498,15 @@ export class McpClientManager {
     };
   }
 
-  private async restoreBundledGeneratedUi(name: string): Promise<void> {
-    if (name !== BUNDLED_GENERATED_UI_SERVER) return;
+  private async restoreBundledGeneratedUi(
+    name: string,
+    generation: number,
+  ): Promise<void> {
+    if (
+      name !== BUNDLED_GENERATED_UI_SERVER ||
+      generation !== this.pooledGeneration
+    )
+      return;
     const fallback = this.getEffectiveMcpServers()[name];
     if (!fallback || !isBundledGeneratedUiBinding(fallback)) return;
     try {
@@ -3428,7 +3515,7 @@ export class McpClientManager {
       }
       await this.runWithDiscoveryTimeout(name, fallback, () =>
         this.pool
-          ? this.startPooledDiscovery(this.cliConfig)
+          ? this.startPooledDiscovery(this.cliConfig, generation)
           : this.discoverMcpToolsForServer(name, this.cliConfig),
       );
     } catch (error) {
@@ -3437,6 +3524,15 @@ export class McpClientManager {
       );
     }
   }
+}
+
+function isBundledGeneratedUiTool(tool: object): boolean {
+  return (
+    'serverToolName' in tool &&
+    tool.serverToolName === BUNDLED_GENERATED_UI_TOOL &&
+    'bundledGeneratedUi' in tool &&
+    tool.bundledGeneratedUi === true
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────

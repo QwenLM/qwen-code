@@ -159,6 +159,13 @@ export class McpTransportPool {
     return this.opts.budget;
   }
 
+  /** Release a manager's reservation once the pool has no owner for it. */
+  releaseUnusedBudgetSlot(serverName: string): void {
+    if (this.opts.budget && !this.hasNameSibling(serverName)) {
+      this.opts.budget.release(serverName);
+    }
+  }
+
   /**
    * Check whether any pool entry (live OR currently spawning) shares
    * the given `serverName`. Used by the close-callback and spawn-
@@ -891,12 +898,8 @@ export class McpTransportPool {
     reservationResult: 'reserved' | 'already_held' | undefined,
     serverName: string,
   ): void {
-    if (
-      this.opts.budget !== undefined &&
-      reservationResult === 'reserved' &&
-      !this.hasNameSibling(serverName)
-    ) {
-      this.opts.budget.release(serverName);
+    if (reservationResult === 'reserved') {
+      this.releaseUnusedBudgetSlot(serverName);
     }
   }
 
@@ -933,11 +936,7 @@ export class McpTransportPool {
     const current = this.entries.get(id);
     if (current !== entry) return;
     this.entries.delete(id);
-    if (this.opts.budget !== undefined) {
-      if (!this.hasNameSibling(entry.serverName)) {
-        this.opts.budget.release(entry.serverName);
-      }
-    }
+    this.releaseUnusedBudgetSlot(entry.serverName);
   }
 
   private async spawnEntry(
@@ -1208,11 +1207,7 @@ export class McpTransportPool {
       (closedId) => {
         this.entries.delete(closedId);
         this.unpooledIds.delete(closedId);
-        if (this.opts.budget !== undefined) {
-          if (!this.hasNameSibling(serverName)) {
-            this.opts.budget.release(serverName);
-          }
-        }
+        this.releaseUnusedBudgetSlot(serverName);
       },
       // aggregator
       // delegates to McpClient.getStatus() instead of hardcoded

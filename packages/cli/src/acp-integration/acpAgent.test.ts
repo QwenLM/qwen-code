@@ -8126,17 +8126,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   it.each([true, false])(
     'applies Generated UI policy immediately and retries a failed refresh (latest enabled: %s)',
     async (enabled) => {
+      let generatedUiEnabled = false;
       const innerConfig = Object.assign(
         await setupSessionMocks('generated-ui-refresh-retry'),
         {
-          applyGeneratedUiSetting: vi
-            .fn()
-            .mockResolvedValueOnce({ changed: true, restartRequired: false })
-            .mockResolvedValueOnce({
-              changed: !enabled,
-              restartRequired: false,
-            })
-            .mockResolvedValue({ changed: false, restartRequired: false }),
+          applyGeneratedUiSetting: vi.fn<Config['applyGeneratedUiSetting']>(
+            async (enabled) => {
+              const changed = generatedUiEnabled !== enabled;
+              generatedUiEnabled = enabled;
+              return { changed, restartRequired: false };
+            },
+          ),
+          getBundledGeneratedUiStatus: () =>
+            generatedUiEnabled
+              ? { version: 1, enabled: true }
+              : { version: 1, enabled: false, reason: 'setting-disabled' },
         },
       );
       const agentPromise = runAcpAgent(
@@ -8145,8 +8149,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         mockArgv,
       );
       await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const extNotification = vi.fn().mockResolvedValue(undefined);
       const agent = capturedAgentFactory!({
-        extNotification: vi.fn().mockResolvedValue(undefined),
+        extNotification,
         get closed() {
           return mockConnectionState.promise;
         },
@@ -8191,6 +8196,17 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           ]),
         );
         expect(session.refreshSkillsFromSettings).toHaveBeenCalledOnce();
+        if (enabled) {
+          expect(extNotification).not.toHaveBeenCalled();
+        } else {
+          expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+            'qwen/notify/session/mcp-changed',
+            {
+              sessionId: 'generated-ui-refresh-retry',
+              generatedUiPolicyOnly: true,
+            },
+          );
+        }
         finishFirstRefresh();
         await expect(initial).resolves.toEqual({
           restartRequired: false,
@@ -8200,6 +8216,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         await expect(reload()).resolves.toEqual({ restartRequired: false });
         expect(session.refreshSkillsFromSettings).toHaveBeenCalledTimes(2);
         expect(innerConfig.getLlmClient().setTools).toHaveBeenCalledTimes(2);
+        expect(extNotification).toHaveBeenCalledTimes(enabled ? 2 : 3);
         innerConfig.applyGeneratedUiSetting.mockResolvedValueOnce({
           changed: false,
           restartRequired: false,
