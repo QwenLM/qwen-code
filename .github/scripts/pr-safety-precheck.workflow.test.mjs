@@ -326,8 +326,8 @@ test('exposes API-verified verified_write_permission output, hardens checkout, a
     "          GIT_DIR: '${{ github.workspace }}/.git'",
     "          GIT_WORK_TREE: '${{ github.workspace }}'",
     "          ref: '${{ github.event.repository.default_branch }}'",
-    "          sparse-checkout: '/.github/scripts/pr-safety-precheck.mjs'",
-    '          sparse-checkout-cone-mode: false',
+    "          sparse-checkout: '.github/scripts'",
+    '          sparse-checkout-cone-mode: true',
     '          persist-credentials: false',
     '          set-safe-directory: false',
   ]) {

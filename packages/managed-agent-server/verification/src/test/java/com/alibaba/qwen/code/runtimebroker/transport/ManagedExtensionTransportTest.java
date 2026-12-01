@@ -47,8 +47,9 @@ class ManagedExtensionTransportTest {
     @ParameterizedTest
     @ValueSource(strings = {"source_changed", "skill_source_unavailable", "skill_source_busy",
         "skill_snapshot_unavailable", "skill_snapshot_capacity", "skill_snapshot_pending",
-        "skill_snapshot_conflict", "skill_source_limit", "skill_candidate_limit"})
-    void preservesTheWorkersBoundedSkillRefusals(String code) throws Exception {
+        "skill_snapshot_conflict", "skill_source_limit", "skill_candidate_limit",
+        "managed_extension_configuration_unavailable"})
+    void preservesTheWorkersBoundedExtensionRefusals(String code) throws Exception {
         var failure = skillFailure(code, "valid");
         assertEquals(409, failure.getStatusCode());
         assertEquals(code, failure.getCode());

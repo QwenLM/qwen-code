@@ -649,6 +649,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // "Hand off": `POST /session/:id/worktree-handoff` moves the same session
   // between its managed worktree and the local checkout, carrying the work.
   session_worktree_handoff_v1: { since: 'v1' },
+  // `POST /session/:id/move` moves an idle session's storage into another
+  // registered workspace, which then lists, loads and runs it.
+  session_move_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

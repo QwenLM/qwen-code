@@ -1541,6 +1541,13 @@ export interface DaemonWorktreeHandoffResult {
   currentCwd: string;
 }
 
+/** Result of `POST /session/:id/move`. */
+export interface DaemonSessionMoveResult {
+  sessionId: string;
+  /** The target workspace, which now owns the session. */
+  workspaceCwd: string;
+}
+
 /** Branch metadata returned when a session is created with a new branch. */
 export interface DaemonBranchInfo {
   name: string;

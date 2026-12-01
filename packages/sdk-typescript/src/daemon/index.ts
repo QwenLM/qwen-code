@@ -675,6 +675,7 @@ export type {
   DaemonWorktreeInfo,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
+  DaemonSessionMoveResult,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrInfo,
