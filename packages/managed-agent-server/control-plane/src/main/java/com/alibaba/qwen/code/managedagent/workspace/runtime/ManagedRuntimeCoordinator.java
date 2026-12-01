@@ -98,6 +98,23 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             }
 
             @Override
+            public CompletionStage<RuntimeScope> resolveExternalWorkspaceAdmission(
+                    String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+                if (workspaces == null) {
+                    return CompletableFuture.failedFuture(new RuntimeBrokerException(409,
+                            "workspace_unavailable",
+                            "Hosted Workspace execution is not available.", false));
+                }
+                try {
+                    return CompletableFuture.completedFuture(
+                            workspaces.resolveExternalWorkspace(
+                                    tenantId, workspaceId, workspaceGeneration, actorId));
+                } catch (RuntimeException failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+            }
+
+            @Override
             public CompletionStage<Capabilities> resolveCapabilities(String sessionId, RuntimeLifecycleAuthority authority) {
                 SessionRecord session = store.findSessionById(sessionId).orElse(null);
                 if (session != null && session.workspace() != null && workspaces != null) {

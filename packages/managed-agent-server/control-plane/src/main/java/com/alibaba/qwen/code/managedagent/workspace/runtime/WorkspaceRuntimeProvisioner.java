@@ -46,6 +46,23 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
         if (!WorkspaceExecutionProfile.admitsCapabilityDigest(scope.getCapabilityDigest())) {
             return delegate.createRequest(scope, isolationKey);
         }
+        if (harnessSessionId == null && isolationKey == null
+                && "workspace".equals(scope.getIsolationClass())
+                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                && scope.getLifecycleAuthority() == null) {
+            if (resolver == null) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            resolver.requireExternalWorkspaceCurrent(scope, scope.getWorkspaceId());
+            var selected = delegate.createRequest(scope, null);
+            if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(selected)
+                    || !scope.equals(selected.getScope())
+                    || selected.getIsolationKey() != null
+                    || !scope.getWorkspaceId().equals(selected.getStorageId())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            return selected;
+        }
         var resolved = resolver.resolve(harnessSessionId, scope.getLifecycleAuthority());
         if (!resolved.scope().equals(scope)) {
             throw WorkspaceExecutionStore.unavailable();

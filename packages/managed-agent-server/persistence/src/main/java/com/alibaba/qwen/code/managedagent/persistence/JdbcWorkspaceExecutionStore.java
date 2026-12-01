@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -199,6 +200,26 @@ public class JdbcWorkspaceExecutionStore
             }
         }
         authorizer.authorizeAttachment(session, false, false, authority, false, false, true);
+    }
+
+    @Override
+    public void authorizeExternalWorkspace(String tenantId, String workspaceId,
+            long workspaceGeneration, String actorId) {
+        if (tenantId == null || workspaceId == null || actorId == null || workspaceGeneration <= 0) {
+            throw unavailable();
+        }
+        ContextBinding candidate;
+        try {
+            ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+            candidate = new ContextBinding(tenantId, workspaceId, workspaceGeneration,
+                    workspaceId, ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1L);
+        } catch (IllegalArgumentException invalid) {
+            throw unavailable();
+        }
+        if (externalAdmission == null || !externalAdmission.externalFilesAllowed(candidate)) {
+            throw unavailable();
+        }
+        authorizer.authorizeExternalWorkspace(tenantId, workspaceId, workspaceGeneration, actorId);
     }
 
     private static RuntimeBrokerException lifecycleFailure(ManagedAgentException error) {

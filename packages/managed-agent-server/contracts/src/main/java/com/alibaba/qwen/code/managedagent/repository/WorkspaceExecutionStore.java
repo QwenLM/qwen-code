@@ -93,6 +93,12 @@ public interface WorkspaceExecutionStore {
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority);
 
+    /** Authorizes a registered shared external Workspace without an owning Session. */
+    public default void authorizeExternalWorkspace(String tenantId, String workspaceId,
+            long workspaceGeneration, String actorId) {
+        throw unavailable();
+    }
+
     public void requireExternalExecution(ContextBinding binding);
 
     public static RuntimeBrokerException unavailable() {

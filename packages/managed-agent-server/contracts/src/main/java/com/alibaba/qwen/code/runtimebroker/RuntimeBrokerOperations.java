@@ -37,6 +37,18 @@ public interface RuntimeBrokerOperations {
     public CompletionStage<RuntimeBindingRecord> warm(
             String harnessSessionId);
 
+    /**
+     * Provisions or confirms a shared external Workspace Runtime without an
+     * owning Harness Session, reusing the exact Workspace-isolated binding
+     * that subsequent Sessions acquire.
+     */
+    public default CompletionStage<RuntimeBindingRecord> warmExternalWorkspace(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_external_workspace_warm_unsupported",
+                "External Workspace warm is unavailable.", false));
+    }
+
     public CompletionStage<RuntimeScope> capabilities(
             String harnessSessionId, RuntimeLifecycleAuthority authority);
 

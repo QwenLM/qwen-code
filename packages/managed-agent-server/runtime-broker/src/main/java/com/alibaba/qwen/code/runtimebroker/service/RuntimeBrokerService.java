@@ -569,6 +569,35 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 .thenApply(BindingContext::record);
     }
 
+    @Override
+    public CompletionStage<RuntimeBindingRecord> warmExternalWorkspace(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        requireOpen(closed);
+        String tenant = BrokerValues.requireTenantId(tenantId, "tenantId");
+        String workspace = BrokerValues.requireWorkspaceId(workspaceId, "workspaceId");
+        if (workspaceGeneration <= 0) {
+            throw new IllegalArgumentException("workspaceGeneration must be positive");
+        }
+        String actor = BrokerValues.requireId(actorId, "actorId");
+        return safeStage(() -> sessionResolver.resolveExternalWorkspaceAdmission(
+                        tenant, workspace, workspaceGeneration, actor))
+                .thenCompose(scope -> {
+                    if (scope == null
+                            || !tenant.equals(scope.getTenantId())
+                            || !workspace.equals(scope.getWorkspaceId())
+                            || !Long.toString(workspaceGeneration).equals(scope.getWorkspaceGeneration())
+                            || !"workspace".equals(scope.getIsolationClass())
+                            || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                            || scope.getLifecycleAuthority() != null) {
+                        return failed(conflict("workspace_unavailable",
+                                "External Workspace admission is unavailable."));
+                    }
+                    return bindingProvisioning.ensureBinding(
+                            provisionExternalWorkspaceRequest(scope));
+                })
+                .thenApply(BindingContext::record);
+    }
+
     public String runtimeProvisionerKind(RuntimeSessionRecord record) {
         return bindingRegistry.runtimeProvisionerKind(record);
     }
@@ -1866,6 +1895,19 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             throw new RuntimeBrokerException(400, "runtime_placement_invalid",
                     "Runtime placement is invalid", false, exception);
         }
+    }
+
+    private RuntimeProvisionRequest provisionExternalWorkspaceRequest(RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
     }
 
     private String nextExecutionId() {
