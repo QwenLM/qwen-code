@@ -36,7 +36,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     });
     const job = doc.jobs['cancel-verify'];
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(8);
+    expect(job['timeout-minutes']).toBe(20);
     expect(job.permissions).toEqual({
       actions: 'write',
       issues: 'read',
@@ -51,10 +51,21 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     expect(fin.name).toBe('Finalize running receipts for closed PR');
     expect(fin.if).toBe('always()');
     expect(fin.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(fin.env.PR_NUMBER).toBe('${{ github.event.pull_request.number }}');
+    expect(fin.env.VERIFY_BOT_LOGIN).toBe(
+      "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}",
+    );
+    expect(fin.env.FINALIZE_IDS).toBe(
+      '${{ runner.temp }}/verify-finalize-ids.txt',
+    );
+    expect(fin.env.RUN_URL_BASE).toBe(
+      '${{ github.server_url }}/${{ github.repository }}/actions/runs',
+    );
     expect(fin.run).not.toContain('${{');
     expect(job.steps[0].env.GH_TOKEN).toBe('${{ github.token }}');
     const step = job.steps[0];
     expect(step.run).not.toContain('${{');
+    expect(step.env.FINALIZE_IDS).toBe(fin.env.FINALIZE_IDS);
     expect(step.env.PR_NUMBER).toBe('${{ github.event.pull_request.number }}');
     expect(step.env.PR_HEAD_REPO).toBe(
       '${{ github.event.pull_request.head.repo.full_name }}',
@@ -197,6 +208,12 @@ describe('qwen-verify-cancel-on-close workflow', () => {
         },
         // Null body must not blow up the whole jq program.
         { id: 6, user: { login: 'qwen-code-review-bot' }, body: null },
+        // A run whose receipt was ALREADY replaced by a terminal report.
+        {
+          id: 8,
+          user: { login: 'qwen-code-review-bot' },
+          body: `${M}\n${R(3003)}\n\n## real published report`,
+        },
       ];
       writeFileSync(
         join(dir, 'gh'),
@@ -228,6 +245,12 @@ if (all.includes('/actions/runs/') && all.includes('--jq .status')) {
   const rid = all.split('actions/runs/')[1].split(' ')[0];
   fs.appendFileSync(process.env.RUN_STATE_READS, rid + '\\n');
   if (process.env.STUB_FINAL_RUN_STATE === 'fail') process.exit(1);
+  if (process.env.STUB_FINAL_RUN_STATE === 'fail_once') {
+    const n = fs.readFileSync(process.env.RUN_STATE_READS, 'utf8').trim().split('\\n').length;
+    if (n === 1) process.exit(1);
+    console.log('completed');
+    process.exit(0);
+  }
   if (process.env.STUB_FINAL_RUN_STATE === 'completed_then_live') {
     const n = fs.readFileSync(process.env.RUN_STATE_READS, 'utf8').trim().split('\\n').length;
     console.log(n === 1 ? 'completed' : 'in_progress');
@@ -244,6 +267,18 @@ if (all.includes('pulls/') && !all.includes('/comments')) {
     console.log('closed');
     process.exit(0);
   }
+  if (process.env.STUB_FINAL_PR_STATE === 'closed_then_blip') {
+    const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
+    if (n === 2) process.exit(1);
+    console.log('closed');
+    process.exit(0);
+  }
+  if (process.env.STUB_FINAL_PR_STATE === 'closed_then_fail_first_receipt') {
+    const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
+    if (n >= 2 && n <= 4) process.exit(1);
+    console.log('closed');
+    process.exit(0);
+  }
   if (process.env.STUB_FINAL_PR_STATE === 'closed_then_open') {
     const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
     console.log(n === 1 ? 'closed' : 'open');
@@ -254,7 +289,16 @@ if (all.includes('pulls/') && !all.includes('/comments')) {
     console.log(n <= 2 ? 'closed' : 'open');
     process.exit(0);
   }
-  if (process.env.STUB_FINAL_PR_STATE === 'fail') process.exit(1);
+  if (process.env.STUB_FINAL_PR_STATE === 'closed_then_garbage') {
+    const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
+    console.log(n === 2 ? '<html>proxy</html>' : 'closed');
+    process.exit(0);
+  }
+  if (process.env.STUB_FINAL_PR_STATE === 'fail') {
+    console.log('{"message":"Bad Gateway"}');
+    console.error('gh: Bad Gateway (HTTP 502)');
+    process.exit(1);
+  }
   if (process.env.STUB_FINAL_PR_STATE) {
     console.log(process.env.STUB_FINAL_PR_STATE);
     process.exit(0);
@@ -266,7 +310,11 @@ if (all.includes('/comments/') && !all.includes('PATCH')) {
   const cid = all.split('issues/comments/')[1].split(' ')[0];
   fs.appendFileSync(process.env.REREAD_CALLS, cid + '\\n');
   // Single-comment re-read: the publisher may have finalized it already.
-  if (process.env.STUB_REREAD_FAIL) process.exit(1);
+  if (process.env.STUB_REREAD_FAIL) {
+    console.log('{"message":"Bad Gateway"}');
+    console.error('gh: Bad Gateway (HTTP 502)');
+    process.exit(1);
+  }
   if (process.env.STUB_REREAD_BLIP) {
     const n = fs.readFileSync(process.env.REREAD_CALLS, 'utf8').trim().split('\\n').length;
     if (n === 1) process.exit(1);
@@ -275,18 +323,40 @@ if (all.includes('/comments/') && !all.includes('PATCH')) {
     console.log('<!-- qwen-triage:verify -->\\n\\n## real report');
     process.exit(0);
   }
+  if (process.env.STUB_LIVE_INLINE_QUOTE) {
+    console.log('<!-- qwen-triage:verify -->\\n<!-- qwen-triage:verify-run=3001 -->\\nquoted <!-- qwen-triage:verify-state=running --> inline\\n\\n## real report');
+    process.exit(0);
+  }
+  if (process.env.STUB_LIVE_BODY_QUOTED) {
+    console.log('<!-- qwen-triage:verify -->\\n<!-- qwen-triage:verify-run=3001 -->\\n\\nQuoted below:\\n<!-- qwen-triage:verify-state=running -->');
+    process.exit(0);
+  }
   const arr = JSON.parse(fs.readFileSync(process.env.COMMENTS_JSON, 'utf8'));
   const hit = arr.find((c) => String(c.id) === cid);
-  console.log(hit ? hit.body : '');
+  const body = hit ? hit.body : '';
+  console.log(process.env.STUB_CRLF ? body.replace(/\\n/g, '\\r\\n') : body);
   process.exit(0);
 }
 if (all.includes('/comments')) {
   fs.appendFileSync(process.env.LIST_CALLS, 'x\\n');
-  if (process.env.STUB_LIST_FAIL) process.exit(1);
+  if (process.env.STUB_LIST_FAIL) {
+    console.log('{"message":"Service Unavailable"}');
+    console.error('gh: Service Unavailable (HTTP 503)');
+    process.exit(1);
+  }
   if (process.env.STUB_LIST_BLIP) {
     if (fs.readFileSync(process.env.LIST_CALLS, 'utf8').trim().split('\\n').length === 1) process.exit(1);
   }
-  console.log(fs.readFileSync(process.env.COMMENTS_JSON, 'utf8'));
+  const arr = JSON.parse(fs.readFileSync(process.env.COMMENTS_JSON, 'utf8'));
+  const norm = process.env.STUB_CRLF
+    ? arr.map((c) => (c.body ? { ...c, body: c.body.replace(/\\n/g, '\\r\\n') } : c))
+    : arr;
+  if (process.env.STUB_MULTIPAGE_COMMENTS) {
+    const mid = Math.ceil(norm.length / 2);
+    console.log(JSON.stringify(norm.slice(0, mid)) + '\\n' + JSON.stringify(norm.slice(mid)));
+    process.exit(0);
+  }
+  console.log(JSON.stringify(norm));
   process.exit(0);
 }
 process.exit(0);
@@ -438,9 +508,9 @@ process.exit(0);
       expect(noRecorded.patches).toEqual([]);
       expect(noRecorded.prStateCalls).toBe(0);
       expect(noRecorded.listCalls).toBe(0);
-      // R2-7: production's common path is the file NOT EXISTING at all — the
-      // sweep exits before appending. The guard must handle that, not just an
-      // empty-but-present file.
+      // R2-7: if the sweep exits before creating FINALIZE_IDS (or Step 1 did
+      // not run), the file does not exist at all. `[ -s ]` must exit 0 cleanly
+      // for both a missing file and an empty file.
       run([]);
       rmSync(ids, { force: true });
       const absentFile = spawnSync('bash', ['-c', script], {
@@ -469,6 +539,7 @@ process.exit(0);
       expect(listFail.patches).toEqual([]);
       expect(listFail.listCalls).toBe(3);
       expect(listFail.sleepArgs).toEqual(['2', '2']);
+      expect(listFail.stderr).toContain('HTTP 503');
       const missingToken = run(['3001'], { GH_TOKEN: '' }, 1);
       expect(missingToken.patches).toEqual([]);
       expect(missingToken.prStateCalls).toBe(0);
@@ -484,29 +555,55 @@ process.exit(0);
       expect(patchBlipArm.summary).toContain('Finalized 2 running receipt(s)');
       expect(patchBlipArm.stdout).not.toContain('Could not finalize');
 
-      // R3-9: a recorded run with NO matching receipt must say so, not exit
-      // silently green — a drifted REVIEW_BOT_LOGIN would otherwise look clean.
+      // R3-9 + Verify-PR F3: a recorded run with NO matching running receipt
+      // emits an aggregate notice with accurate cause-neutral wording (covers
+      // both never-started rounds and rounds already finalized by the publisher).
       const noMatch = run(['9999']);
       expect(noMatch.patches).toEqual([]);
       expect(noMatch.stdout).not.toContain('::warning::');
       expect(noMatch.stdout).toContain(
-        '::notice::No running receipt for 1 of 1 recorded run(s)',
+        '::notice::No running receipt found for 1 of 1 recorded run(s)',
       );
+      expect(noMatch.stdout).toContain('already finalized by the publisher');
       expect(noMatch.summary).toContain(
-        'expected for rounds that never started',
+        'normal when a round never started or was already finalized',
       );
+      const alreadyPublishedOnly = run(['3003']);
+      expect(alreadyPublishedOnly.patches).toEqual([]);
+      expect(alreadyPublishedOnly.stdout).not.toContain(
+        'rounds that never reached Resolve PR legitimately have none',
+      );
+      expect(alreadyPublishedOnly.stdout).toContain(
+        'already finalized by the publisher',
+      );
+
+      // Multi-page comment listing (`[page1]\n[page2]`) and CRLF line endings
+      // must both extract and finalize receipts across pages cleanly.
+      const multiPageCrlf = run(['3001', '3002'], {
+        STUB_MULTIPAGE_COMMENTS: '1',
+        STUB_CRLF: '1',
+      });
+      expect(multiPageCrlf.patches.map((p) => p.id)).toEqual(['1', '7', '5']);
+
+      // Exact-line + header-scope live re-read: an inline mention in the header
+      // OR a verbatim running marker quoted AFTER the blank line must NOT PATCH.
+      const inlineQuote = run(['3001'], { STUB_LIVE_INLINE_QUOTE: '1' });
+      expect(inlineQuote.patches).toEqual([]);
+      const bodyQuoted = run(['3001'], { STUB_LIVE_BODY_QUOTED: '1' });
+      expect(bodyQuoted.patches).toEqual([]);
 
       // R3-8: a FAILED re-read is not an already-finalized receipt.
       const reReadFail = run(['3001'], { STUB_REREAD_FAIL: '1' }, 1);
       expect(reReadFail.patches).toEqual([]);
       expect(reReadFail.reReadCalls).toEqual(['1', '1', '1', '7', '7', '7']);
       expect(reReadFail.sleepArgs).toEqual(['2', '2', '2', '2']);
+      expect(reReadFail.stderr).toContain('HTTP 502');
       expect(reReadFail.stdout).toContain(
         '::warning::Could not re-read receipt 1 for run 3001',
       );
       expect(reReadFail.summary).toContain('not finalized');
 
-      // A first-read failure of the PR/listing/receipt is retried, not fatal.
+      // A first-read failure of the PR/listing/receipt/in-loop reads is retried, not fatal.
       const prBlip = run(['3001'], { STUB_FINAL_PR_STATE: 'fail_once' });
       expect(prBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
       expect(prBlip.prStateCalls).toBe(4);
@@ -519,6 +616,28 @@ process.exit(0);
       expect(rereadBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
       expect(rereadBlip.reReadCalls).toEqual(['1', '1', '7']);
       expect(rereadBlip.sleepArgs).toEqual(['2']);
+      const runNowBlip = run(['3001'], { STUB_FINAL_RUN_STATE: 'fail_once' });
+      expect(runNowBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
+      expect(runNowBlip.runStateReads).toEqual(['3001', '3001', '3001']);
+      expect(runNowBlip.sleepArgs).toEqual(['2']);
+      const prInLoopBlip = run(['3001'], {
+        STUB_FINAL_PR_STATE: 'closed_then_blip',
+      });
+      expect(prInLoopBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
+      expect(prInLoopBlip.prStateCalls).toBe(4);
+      expect(prInLoopBlip.sleepArgs).toEqual(['2']);
+      // In-loop PR state unreadable after retries skips THAT receipt, marks
+      // failure, and still finalizes the next receipt rather than aborting.
+      const prInLoopFail = run(
+        ['3001'],
+        { STUB_FINAL_PR_STATE: 'closed_then_fail_first_receipt' },
+        1,
+      );
+      expect(prInLoopFail.patches.map((p) => p.id)).toEqual(['7']);
+      expect(prInLoopFail.prStateCalls).toBe(5);
+      expect(prInLoopFail.summary).toContain(
+        'Could not re-confirm PR state for receipt 1; not finalized.',
+      );
       // R5-1: entry read closed, reopen on the very next read BEFORE PATCH:
       // no receipt is rewritten onto an open PR.
       const midReopen = run(['3001'], {
@@ -549,6 +668,23 @@ process.exit(0);
       expect(stateFail.patches).toEqual([]);
       expect(stateFail.prStateCalls).toBe(3);
       expect(stateFail.sleepArgs).toEqual(['2', '2']);
+      expect(stateFail.stderr).toContain('HTTP 502');
+      // Non-enum HTTP-200 bodies (e.g. proxy HTML) must fail closed, never be
+      // misread as "PR reopened" and exit 0.
+      const stateGarbage = run(
+        ['3001'],
+        { STUB_FINAL_PR_STATE: '<html>proxy</html>' },
+        1,
+      );
+      expect(stateGarbage.patches).toEqual([]);
+      expect(stateGarbage.stdout).toContain('Unexpected PR state');
+      const inLoopGarbage = run(
+        ['3001'],
+        { STUB_FINAL_PR_STATE: 'closed_then_garbage' },
+        1,
+      );
+      expect(inLoopGarbage.patches.map((p) => p.id)).toEqual(['7']);
+      expect(inLoopGarbage.stdout).toContain('Unexpected PR state');
 
       // Race guard: the publisher finalized the receipt after the listing
       // was taken. The re-read must show that and leave the report alone.
@@ -571,7 +707,7 @@ process.exit(0);
     }
   });
 
-  it('cancels push, redirected-PR, empty-PR, and comment runs while protecting reopened PRs and rejecting forgeries', () => {
+  const withSweepHarness = (fn) => {
     const script = doc.jobs['cancel-verify'].steps[0].run;
     const dir = mkdtempSync(join(tmpdir(), 'verify-cancel-close-'));
     try {
@@ -585,23 +721,26 @@ process.exit(0);
 
       // Stub `gh` serving realistic GitHub REST responses across both sources:
       // Source 1 (pull_request_target listing):
-      // - 1001: in_progress verify run for PR 42 (legacy display_title) -> MUST cancel
+      // - 1001: in_progress verify run for PR 42 (pinned display_title) -> MUST cancel
       // - 1002: queued verify run for PR 42 (also in in_progress) -> MUST cancel ONCE
-      // - 1003: triage-only run for PR 42 (`verify` skipped) -> MUST NOT cancel
+      // - 1003: triage-only run for PR 42 (pinned #42, verify skipped) -> MUST NOT cancel
       // - 1004: verify run for another PR (9999) -> MUST NOT cancel
       // - 1005: issue_comment run with unrelated [84,8,2,42] -> MUST NOT cancel via S1
-      // - 1006: queued verify run for PR 42 returning HTTP 409 -> tolerated
-      // - 1007: queued verify run whose `pull_requests` cleared to `[]` -> MUST cancel
-      // - 1008: queued run with `pull_requests: []` for ANOTHER branch -> MUST NOT cancel
+      // - 1006: queued verify run for PR 42 returning HTTP 409 -> read-back decides
+      // - 1007: queued verify run whose `pull_requests` cleared to `[]`, title pins #42 -> MUST cancel
+      // - 1008: unpinned queued run with `pull_requests: []` -> MUST NOT cancel
       // - 1009: new push run created AFTER PR_CLOSED_AT (reopen) -> MUST NOT cancel
       // - 1010: queued run whose `pull_requests` redirected to another open PR [43]
       //         on same head_branch, but display_title pins PR 42 -> MUST cancel
       // - 1011: queued run for PR 9999 sharing head_branch, display_title pins 9999 -> MUST NOT cancel
       // - 1015: queued run for PR 423 (near-miss prefix of 42) sharing head_branch -> MUST NOT cancel
       // - 1016: legacy run whose COMMIT SUBJECT merely mentions PR/Issue #42 -> MUST NOT cancel
-      // - 1012: verify run whose GET /jobs fails -> warning + skip, not cancelled
-      // - 1013: verify run whose GET /actions/runs/1013 fails -> warning + skip, not cancelled
-      // - 1014: verify run whose POST /cancel fails with HTTP 500 -> warning, not cancelled
+      // - 1017: crafted prefix impersonating PR/Issue #42 -> MUST NOT cancel
+      // - 1021/1022: unpinned legacy runs (empty pull_requests / multi-PR pull_requests) -> MUST NOT cancel
+      // - 1012: verify run whose GET /jobs fails -> warning + failed, not cancelled
+      // - 1013: verify run whose GET /actions/runs/1013 fails -> warning + failed, not cancelled
+      // - 1014: verify run whose POST /cancel fails with HTTP 500 -> read-back / force path
+      // - 1020: already completed at inspect -> handed off directly to FINALIZE_IDS
       //
       // Source 2 (PR 42 comments):
       // - 2001: bot-owned `verify-state=running` -> `issue_comment` run (T_BEFORE) -> MUST cancel
@@ -646,11 +785,31 @@ fi
 if [[ "$all" == *"pulls/\${PR_NUMBER}"* ]]; then
   printf 'x\\n' >> "$STATE_CALLS"
   n="$(wc -l < "$STATE_CALLS" | tr -d ' ')"
-  if [ "\${STUB_PR_STATE:-closed}" = "fail" ]; then exit 1; fi
+  # Real gh api writes non-2xx JSON/HTML error bodies to STDOUT as well as
+  # stderr before exiting non-zero. Emitting stdout here pins check_pr_still_closed
+  # against swallowing exit codes with \`|| true\`.
+  if [ "\${STUB_PR_STATE:-closed}" = "fail" ]; then
+    echo '{"message":"Bad Gateway"}'
+    echo "gh: Bad Gateway (HTTP 502)" >&2
+    exit 1
+  fi
   # Transient blip on the first read only; the retry must recover.
-  if [ -n "\${STUB_STATE_FAIL_ONCE:-}" ] && [ "$n" = "1" ]; then exit 1; fi
+  if [ -n "\${STUB_STATE_RATE_LIMIT_ONCE:-}" ] && [ "$n" = "1" ]; then
+    echo '{"message":"You have exceeded a secondary rate limit."}'
+    echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >&2
+    exit 1
+  fi
+  if [ -n "\${STUB_STATE_FAIL_ONCE:-}" ] && [ "$n" = "1" ]; then
+    echo '{"message":"Internal Server Error"}'
+    echo "gh: Internal Server Error (HTTP 500)" >&2
+    exit 1
+  fi
   # Pre-flight succeeds, every later read is unreadable.
-  if [ -n "\${STUB_STATE_FAIL_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then exit 1; fi
+  if [ -n "\${STUB_STATE_FAIL_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then
+    echo '{"message":"Service Unavailable"}'
+    echo "gh: Service Unavailable (HTTP 503)" >&2
+    exit 1
+  fi
   # Reopen mid-sweep: closed for the pre-flight, open from the second read.
   if [ -n "\${STUB_REOPEN_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then echo open; exit 0; fi
   echo "\${STUB_PR_STATE:-closed}"
@@ -659,6 +818,10 @@ fi
 if [[ "$all" == *"workflows/qwen-triage.yml/runs"* ]]; then
   printf '%s\\n' "$all" >> "$RUN_LIST_LOG"
   if [ -n "\${STUB_FAIL_LIST_RUNS:-}" ]; then exit 1; fi
+  if [ -n "\${STUB_LIST_RUNS_BLIP_ONCE:-}" ] && [ "$(wc -l < "$RUN_LIST_LOG" | tr -d ' ')" = "1" ]; then
+    echo "gh: Bad Gateway (HTTP 502)" >&2
+    exit 1
+  fi
   if [ -n "\${STUB_EMPTY:-}" ]; then echo '{"workflow_runs":[]}'; exit 0; fi
   case "$all" in
     *"status=in_progress"*)
@@ -666,7 +829,7 @@ if [[ "$all" == *"workflows/qwen-triage.yml/runs"* ]]; then
 {"workflow_runs":[
   {"id":1001,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
   {"id":1002,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1003,"event":"pull_request_target","display_title":"commit title C","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1003,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
   {"id":1004,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #9999","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":9999}]},
   {"id":1005,"event":"issue_comment","display_title":"commit title E","created_at":"${T_BEFORE}","head_branch":"main","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":84},{"number":8},{"number":2},{"number":42}]},
   {"id":1009,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_AFTER}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
@@ -708,9 +871,33 @@ if [[ "$all" == *"issues/comments/"* && "$all" == *"PATCH"* ]]; then
   exit 0
 fi
 if [[ "$all" == *"issues/\${PR_NUMBER}/comments"* ]]; then
+  printf 'x\\n' >> "$COMMENT_LIST_LOG"
   if [ -n "\${STUB_FAIL_LIST_COMMENTS:-}" ]; then exit 1; fi
+  if [ -n "\${STUB_LIST_COMMENTS_BLIP_ONCE:-}" ] && [ "$(wc -l < "$COMMENT_LIST_LOG" | tr -d ' ')" = "1" ]; then
+    echo "gh: Bad Gateway (HTTP 502)" >&2
+    exit 1
+  fi
   if [ -n "\${STUB_EMPTY:-}" ]; then echo '[]'; exit 0; fi
   if [ "\${PR_NUMBER}" != "42" ]; then echo '[]'; exit 0; fi
+  if [ -n "\${STUB_MULTIPAGE_COMMENTS:-}" ]; then
+    cat <<'JSON'
+[
+  {
+    "id": 2,
+    "user": {"login": "qwen-code-review-bot"},
+    "body": "<!-- qwen-triage:verify -->\\n<!-- qwen-triage:verify-run=2002 -->\\n\\nFinal report"
+  }
+]
+[
+  {
+    "id": 1,
+    "user": {"login": "qwen-code-review-bot"},
+    "body": "<!-- qwen-triage:verify -->\\r\\n<!-- qwen-triage:verify-state=running -->\\r\\n<!-- qwen-triage:verify-run=2001 -->\\r\\n\\r\\nRunning"
+  }
+]
+JSON
+    exit 0
+  fi
   cat <<'JSON'
 [
   {
@@ -750,6 +937,10 @@ fi
 if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/jobs.*#\\1#')"
   if [ "$rid" = "1012" ]; then exit 1; fi
+  if [ "$rid" = "1001" ] && [ -n "\${STUB_INSPECT_JOBS_BLIP_ONCE:-}" ]; then
+    printf 'x\\n' >> "$INSPECT_BLIP"
+    if [ "$(wc -l < "$INSPECT_BLIP" | tr -d ' ')" = "1" ]; then exit 1; fi
+  fi
   case "$rid" in
     1001|2001|2009|1010|1013|1014) echo '{"jobs":[{"name":"authorize","status":"completed"},{"name":"verify","status":"in_progress"}]}' ;;
     1002|1007) echo '{"jobs":[{"name":"authorize","status":"completed"},{"name":"verify","status":"queued"}]}' ;;
@@ -761,10 +952,17 @@ if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
 fi
 if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/force-cancel.*#\\1#')"
-  if [ "$rid" = "2001" ] && [[ "\${STUB_FORCE_THEN_403:-}\${STUB_FORCE_THEN_500:-}" != "" ]]; then
+  printf '%s\\n' "$rid" >> "$FORCE_ATTEMPTS_LOG"
+  if [ "$rid" = "2001" ] && [[ "\${STUB_FORCE_THEN_403:-}\${STUB_FORCE_THEN_500:-}\${STUB_FORCE_500_THEN_THROTTLE:-}" != "" ]]; then
     printf '%s\\n' "$rid" >> "$FORCE_BLIP"
     n="$(grep -c "^$rid$" "$FORCE_BLIP" || true)"
-    if [ "$n" = "1" ]; then
+    if [ -n "\${STUB_FORCE_500_THEN_THROTTLE:-}" ]; then
+      if [ "$n" -le 2 ]; then
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+      else
+        echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >&2
+      fi
+    elif [ "$n" = "1" ]; then
       echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >&2
     elif [ -n "\${STUB_FORCE_THEN_403:-}" ]; then
       echo "gh: Resource not accessible by integration (HTTP 403)" >&2
@@ -812,11 +1010,18 @@ if [[ "$all" == *"actions/runs/"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+).*#\\1#')"
   if [ "$rid" = "1006" ] && [ "\${STUB_RUN_STATUS_MODE:-}" = "gone_blip" ] && [[ "$all" == *"--jq .status"* ]]; then
     printf '%s\\n' "$rid" >> "$STATUS_READS"
-    if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" = "1" ]; then exit 1; fi
+    if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" = "1" ]; then
+      echo '{"message":"Bad Gateway"}'
+      exit 1
+    fi
     echo completed
     exit 0
   fi
   if [ "$rid" = "1013" ]; then exit 1; fi
+  if [ "$rid" = "1001" ] && [ -n "\${STUB_INSPECT_RUN_BLIP_ONCE:-}" ] && [[ "$all" != *"--jq .status"* ]]; then
+    printf 'x\\n' >> "$INSPECT_BLIP"
+    if [ "$(wc -l < "$INSPECT_BLIP" | tr -d ' ')" = "1" ]; then exit 1; fi
+  fi
   if [ "$rid" = "1020" ]; then
     echo '{"id":1020,"event":"pull_request_target","created_at":"2026-11-29T10:53:05Z","path":".github/workflows/qwen-triage.yml","status":"completed"}'
     exit 0
@@ -836,14 +1041,23 @@ if [[ "$all" == *"actions/runs/"* ]]; then
         else
           echo in_progress
         fi ;;
-      never) echo in_progress ;;
-      unreadable) exit 1 ;;
+      never)
+        printf '%s\\n' "$rid" >> "$STATUS_READS"
+        echo in_progress ;;
+      unreadable)
+        echo '{"message":"Bad Gateway"}'
+        exit 1 ;;
       late_land)
         printf '%s\\n' "$rid" >> "$STATUS_READS"
         if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" -ge 5 ]; then echo completed; else echo in_progress; fi ;;
       readable_then_fail)
         printf '%s\\n' "$rid" >> "$STATUS_READS"
-        if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" -le 3 ]; then echo in_progress; else exit 1; fi ;;
+        if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" -le 3 ]; then
+          echo in_progress
+        else
+          echo '{"message":"Service Unavailable"}'
+          exit 1
+        fi ;;
       force409)
         printf '%s\\n' "$rid" >> "$STATUS_READS"
         if [ "$(grep -c "^$rid$" "$STATUS_READS" || true)" -le 1 ]; then echo in_progress; else echo completed; fi ;;
@@ -878,14 +1092,14 @@ exit 0
       const stateCalls = join(dir, 'state-calls.log');
       const cancel1019 = join(dir, 'cancel-1019.log');
       const forceLog = join(dir, 'force-cancel.log');
+      const forceAttemptsLog = join(dir, 'force-attempts.log');
       const patchLog = join(dir, 'comment-patch.log');
       const finalizeIds = join(dir, 'finalize-ids.txt');
       const forceBlip = join(dir, 'force-blip.log');
       const sleepLog = join(dir, 'sleep.log');
       const statusReads = join(dir, 'status-reads.log');
-      const patchBlip = join(dir, 'patch-blip.log');
-      const prStateCalls = join(dir, 'pr-state-calls.log');
-      const listCalls = join(dir, 'list-calls.log');
+      const commentListLog = join(dir, 'comment-list.log');
+      const inspectBlip = join(dir, 'inspect-blip.log');
       const invoke = (extraEnv = {}, expectedStatus = 0) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
@@ -893,14 +1107,14 @@ exit 0
         writeFileSync(stateCalls, '');
         writeFileSync(cancel1019, '');
         writeFileSync(forceLog, '');
+        writeFileSync(forceAttemptsLog, '');
         writeFileSync(patchLog, '');
         writeFileSync(finalizeIds, '');
         writeFileSync(forceBlip, '');
         writeFileSync(sleepLog, '');
         writeFileSync(statusReads, '');
-        writeFileSync(patchBlip, '');
-        writeFileSync(prStateCalls, '');
-        writeFileSync(listCalls, '');
+        writeFileSync(commentListLog, '');
+        writeFileSync(inspectBlip, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -912,19 +1126,21 @@ exit 0
             STATE_CALLS: stateCalls,
             CANCEL_1019: cancel1019,
             FORCE_LOG: forceLog,
+            FORCE_ATTEMPTS_LOG: forceAttemptsLog,
             PATCH_LOG: patchLog,
             FINALIZE_IDS: finalizeIds,
             FORCE_BLIP: forceBlip,
             SLEEP_LOG: sleepLog,
             STATUS_READS: statusReads,
-            PATCH_BLIP: patchBlip,
-            PR_STATE_CALLS: prStateCalls,
-            LIST_CALLS: listCalls,
+            COMMENT_LIST_LOG: commentListLog,
+            INSPECT_BLIP: inspectBlip,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
             PR_NUMBER: '42',
             PR_HEAD_REPO: 'QwenLM/qwen-code',
+            // Supplied deliberately as a decoy: production must never read
+            // PR_HEAD_BRANCH or fall back to matching unpinned legacy runs.
             PR_HEAD_BRANCH: 'feat/my-pr',
             PR_CLOSED_AT: T_CLOSE,
             VERIFY_BOT_LOGIN: 'qwen-code-review-bot',
@@ -943,6 +1159,10 @@ exit 0
             .trim()
             .split('\n')
             .filter(Boolean),
+          forceAttempts: readFileSync(forceAttemptsLog, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean),
           patchedIds: readFileSync(patchLog, 'utf8')
             .trim()
             .split('\n')
@@ -951,7 +1171,10 @@ exit 0
             .trim()
             .split('\n')
             .filter(Boolean),
-          sleepArgs: readFileSync(sleepLog, 'utf8').trim().split('\n'),
+          sleepArgs: readFileSync(sleepLog, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean),
           statusReads: readFileSync(statusReads, 'utf8')
             .trim()
             .split('\n')
@@ -963,16 +1186,25 @@ exit 0
           stdout: res.stdout,
         };
       };
+      fn(invoke, { cancel1019 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
 
-      // Same-repo closed PR. Cancel ATTEMPTS, in candidate order: legacy
-      // 1001/1002 (1002 deduped across statuses), 1014 (HTTP 500 -> warned,
-      // loop continues), 1006 (HTTP 409 -> tolerated), empty-pull_requests
-      // 1007, redirected-pull_requests 1010 (display_title pins PR 42), and
-      // comment run 2001. Five of the seven attempts succeed.
-      // Never attempted: triage-only 1003, other PR 1004/1011, near-miss
-      // #423 1015, commit-subject mention 1016, unattributed 1005, unrelated
-      // branch 1008, post-close 1009/2009, inspect-fail 1012/1013, finalized
-      // 2002, forged 2003, body-quoted 2004, ci.yml 2005.
+  it('cancels push, redirected-PR, empty-PR, and comment runs while protecting reopened PRs and rejecting forgeries', () => {
+    withSweepHarness((invoke, { cancel1019 }) => {
+      // Same-repo closed PR. Pinned PR #42 candidates plus Source 2 comment
+      // run 2001 are attempted (1002 deduped across statuses; 1019 retries 500;
+      // 1014/46409969008 exhaust plain cancel and still read back completed;
+      // 1006 returns 409 and reads back completed). 1020 is completed at
+      // inspect and handed off directly to FINALIZE_IDS. 1012/1013 fail
+      // inspect -> counted as failed (step exits 1).
+      // Never attempted: triage-only 1003 (pinned #42, verify skipped), other
+      // PR 1004/1011, near-miss #423 1015, commit-subject mention 1016, crafted
+      // prefix 1017, unpinned legacy 1021/1022, unattributed 1005, unrelated
+      // branch 1008, post-close 1009/2009, finalized 2002, forged 2003,
+      // body-quoted 2004, ci.yml 2005.
       const sameRepo = invoke({}, 1);
       expect(sameRepo.runListCalled).toBe(true);
       expect(sameRepo.cancelledIds).toEqual([
@@ -992,8 +1224,9 @@ exit 0
         '46409969008',
         '2001',
       ]);
+      expect(sameRepo.cancelledIds).not.toContain('1003');
       expect(sameRepo.summary).toContain(
-        'cancelled 10 active verify run(s) (checked 15, skipped 3, failed 2)',
+        'cancelled 10 active verify run(s) (checked 16, skipped 4, failed 2)',
       );
       // R3-5: the cancel itself retries — 1019 fails once with 500 then lands.
       expect(readFileSync(cancel1019, 'utf8').trim().split('\n').length).toBe(
@@ -1022,14 +1255,20 @@ exit 0
       expect(forkPr.cancelledIds).toEqual(['2001']);
       expect(forkPr.summary).toContain('cancelled 1 active verify run(s)');
 
-      // Delayed close job arriving AFTER the PR was reopened / unreadable state.
-      for (const state of ['open', 'fail']) {
+      // Delayed close job arriving AFTER the PR was reopened / unreadable state /
+      // unexpected non-enum HTTP-200 body (e.g. proxy HTML).
+      for (const state of ['open', 'fail', '<html>proxy</html>']) {
         const reopened = invoke(
           { STUB_PR_STATE: state },
-          state === 'fail' ? 1 : 0,
+          state === 'open' ? 0 : 1,
         );
         expect(reopened.cancelledIds, `state=${state}`).toEqual([]);
         expect(reopened.runListCalled, `state=${state}`).toBe(false);
+        if (state !== 'open') {
+          expect(reopened.summary, `state=${state}`).not.toContain(
+            'no longer closed',
+          );
+        }
       }
 
       // Zero candidates: both sources confirmed empty -> explicit summary line.
@@ -1063,16 +1302,59 @@ exit 0
         'No active verify runs found for closed PR #42',
       );
 
-      // R2-1 (Critical): two same-repo PRs share `feat/my-pr`, so GitHub lists
-      // BOTH numbers on each run. Closing PR 43 must NOT reach run 1010, whose
-      // title pins PR 42 and which is still A's in-flight round — the legacy
-      // `pull_requests` arm is gated off whenever a pin is present. The
-      // un-pinned legacy run 1007 (empty pull_requests, same branch) still goes.
+      // Non-empty drifted REVIEW_BOT_LOGIN: never trust/cancel another author's
+      // comments (anti-forgery), never exit 1 on untrusted comments (anti-DoS),
+      // yet do NOT falsely report "No active verify runs found" when running
+      // marker comments exist under another author.
+      const driftedBot = invoke({
+        PR_HEAD_REPO: 'external-user/qwen-code',
+        VERIFY_BOT_LOGIN: 'wrong-bot-name',
+      });
+      expect(driftedBot.cancelledIds).toEqual([]);
+      expect(driftedBot.stdout).toContain(
+        '::notice::Found verify-state=running',
+      );
+      expect(driftedBot.stdout).toContain('qwen-code-review-bot');
+      expect(driftedBot.summary).not.toContain(
+        'No active verify runs found for closed PR #42',
+      );
+      expect(driftedBot.summary).toContain('did not match VERIFY_BOT_LOGIN');
+
+      // Two same-repo PRs share `feat/my-pr`, so GitHub lists BOTH numbers on
+      // unpinned/redirected runs. Closing PR 43 must match NONE of PR 42's
+      // pinned runs and NONE of the unpinned legacy runs (1021/1022).
       const otherPr = invoke({ PR_NUMBER: '43' });
       expect(otherPr.cancelledIds).toEqual([]);
       expect(otherPr.summary).toContain(
         'No active verify runs found for closed PR #43',
       );
+
+      // Step 1 read resilience: transient 502s on run listing, comment listing,
+      // run inspect, and jobs inspect are retried, not fatal; a rate-limited
+      // PR state read uses the 20 s backoff; multi-page CRLF comment listings
+      // still extract Source 2 candidates from page 2.
+      const listRunsBlip = invoke({ STUB_LIST_RUNS_BLIP_ONCE: '1' }, 1);
+      expect(listRunsBlip.cancelledIds).toEqual(sameRepo.cancelledIds);
+      const listCommentsBlip = invoke({
+        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_LIST_COMMENTS_BLIP_ONCE: '1',
+      });
+      expect(listCommentsBlip.cancelledIds).toEqual(['2001']);
+      const multiPageSource2 = invoke({
+        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_MULTIPAGE_COMMENTS: '1',
+      });
+      expect(multiPageSource2.cancelledIds).toEqual(['2001']);
+      const inspectRunBlip = invoke({ STUB_INSPECT_RUN_BLIP_ONCE: '1' }, 1);
+      expect(inspectRunBlip.cancelledIds).toContain('1001');
+      const inspectJobsBlip = invoke({ STUB_INSPECT_JOBS_BLIP_ONCE: '1' }, 1);
+      expect(inspectJobsBlip.cancelledIds).toContain('1001');
+      const stateRateLimited = invoke({
+        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_STATE_RATE_LIMIT_ONCE: '1',
+      });
+      expect(stateRateLimited.cancelledIds).toEqual(['2001']);
+      expect(stateRateLimited.sleepArgs).toContain('20');
 
       // R2-4: one transient 5xx on the live-state read must be retried, not
       // reported as "the PR was reopened".
@@ -1107,6 +1389,54 @@ exit 0
       expect(midUnreadable.summary).not.toContain('reopened while cancelling');
       expect(midUnreadable.stateCalls).toBeGreaterThan(6);
 
+      // Plain failures still get a read-back; when it already says completed,
+      // an unnecessary force-cancel must NOT be sent. needs_force separately
+      // proves that the same failed requests do escalate while still live.
+      expect(sameRepo.forcedIds).toEqual([]);
+
+      // Attempted cancels (and 1020, already completed at inspect) are handed
+      // off to FINALIZE_IDS; Step 2's own `run_now == completed` gate decides
+      // whether each receipt may actually be PATCHed.
+      expect(sameRepo.finalizeIds).toEqual([
+        '1001',
+        '1002',
+        '1014',
+        '1006',
+        '1007',
+        '1010',
+        '1018',
+        '1019',
+        '1020',
+        '46409969008',
+        '2001',
+      ]);
+      expect(sameRepo.stdout).not.toContain(
+        'Run 46409969008 already finished or cancelled (HTTP 409).',
+      );
+      // R3-2: 1020 is `completed` at inspect, so it reaches FINALIZE_IDS
+      // through the hand-off, not through a cancel. Deleting that append reds.
+      expect(sameRepo.finalizeIds).toContain('1020');
+      // R1-8 regression: a PR reopened mid-sweep breaks the loop. Nothing
+      // may be recorded — those rounds are alive and their receipts are the
+      // only way a later close can find them.
+      expect(midReopen.finalizeIds).toEqual([]);
+      // 1020 was already completed at inspect, so its receipt is handed off
+      // before the per-candidate state read — a terminated round is finalizable
+      // regardless of whether the PR state could be confirmed.
+      expect(midUnreadable.finalizeIds).toEqual(['1020']);
+      // The sweep itself never PATCHes: it runs on github.token, which
+      // cannot edit the review bot's comment.
+      expect(sameRepo.patchedIds).toEqual([]);
+
+      // Malformed / empty PR_NUMBER must refuse without any cancel call.
+      const bad = invoke({ PR_NUMBER: '42; rm -rf /' }, 1);
+      expect(bad.cancelledIds).toEqual([]);
+      expect(bad.runListCalled).toBe(false);
+    });
+  });
+
+  it('escalates unlanded cancels to force-cancel and polls to completion across transient errors', () => {
+    withSweepHarness((invoke) => {
       // An accepted cancel is not evidence. When the run has not
       // terminated, escalate to force-cancel and only then count it.
       const needsForce = invoke({ STUB_RUN_STATUS_MODE: 'needs_force' }, 1);
@@ -1127,16 +1457,6 @@ exit 0
       expect(needsForce.summary).toContain('cancelled 10 active verify run(s)');
       expect(needsForce.summary).not.toContain('did not terminate');
 
-      // Neither cancel lands: warn, count as failed, never claim success.
-      const never = invoke({ STUB_RUN_STATUS_MODE: 'never' }, 1);
-      expect(never.summary).not.toContain('cancelled 10 active verify run(s)');
-      expect(never.summary).toContain('did not terminate after force-cancel');
-      expect(never.stdout).toContain(
-        '::warning::Run 1001 has not completed after the bounded cancel/force-cancel poll',
-      );
-      // Ten non-terminated candidates plus both failed inspections. Those
-      // two are operation failures, not ordinary "already done" skips.
-      expect(never.summary).toContain('failed 12');
       // R2-1: one transient 502 on the escalation must not abandon it.
       const forceBlipArm = invoke(
         {
@@ -1154,8 +1474,8 @@ exit 0
       );
       expect(forceBlipArm.finalizeIds).toContain('1001');
 
-      // R2-4: a 409 on force means the run ALREADY finished — it must be
-      // counted as cancelled, never as a refusal.
+      // R2-4: a 409 on force means the run ALREADY finished — break out of the
+      // retry ladder immediately (1 attempt, not 3) and let read-back confirm.
       const force409 = invoke(
         {
           STUB_RUN_STATUS_MODE: 'force409',
@@ -1163,26 +1483,15 @@ exit 0
         },
         1,
       );
+      expect(
+        force409.forceAttempts.filter((rid) => rid === '1001'),
+      ).toHaveLength(1);
       expect(force409.statusReads.filter((rid) => rid === '1001').length).toBe(
         2,
       );
       expect(force409.sleepArgs).toContain('5');
       expect(force409.summary).toContain('cancelled 10 active verify run(s)');
       expect(force409.stdout).not.toContain('force-cancel was REFUSED');
-
-      // R2-4: no readable status at all is reported as UNCONFIRMED, not as
-      // a definite "did not terminate" verdict.
-      const unreadableAll = invoke({ STUB_RUN_STATUS_MODE: 'unreadable' }, 1);
-      expect(unreadableAll.stdout).toContain(
-        '::warning::Could not confirm whether run 1001 terminated',
-      );
-      expect(unreadableAll.summary).toContain('termination unconfirmed');
-      expect(unreadableAll.summary).not.toContain(
-        'did not terminate after force-cancel',
-      );
-      // 1006 cannot be confirmed completed when every read fails, so it is NOT
-      // finalized now; only 1020, already completed at inspect, qualifies.
-      expect(unreadableAll.finalizeIds).toEqual(['1020']);
 
       // R3-4: a refused escalation must NOT abandon the poll — the accepted
       // plain cancel can still land, and only the read-back is evidence.
@@ -1199,27 +1508,19 @@ exit 0
       expect(refusedButLands.finalizeIds).toContain('1001');
 
       // R3-2: a landing after more than two probes must still count; a 10 s
-      // deadline would mis-grade a 25 s landing as stuck.
+      // deadline would mis-grade a 25 s landing as stuck. Force-cancel must
+      // still have been POSTed exactly ONCE per run (`if [ "$probe" = 1 ]`).
       const lateLand = invoke({ STUB_RUN_STATUS_MODE: 'late_land' }, 1);
       expect(lateLand.summary).toContain('cancelled 10 active verify run(s)');
       expect(lateLand.summary).not.toContain('did not terminate');
+      expect(lateLand.forceAttempts.filter((id) => id === '1001')).toHaveLength(
+        1,
+      );
+      expect(lateLand.forceAttempts).toHaveLength(10);
       expect(lateLand.statusReads.filter((rid) => rid === '1001').length).toBe(
         5,
       );
       expect(lateLand.sleepArgs).toContain('5');
-
-      // R3-3: readable early then unreadable to the deadline is UNCONFIRMED,
-      // not a definite "did not terminate" verdict.
-      const lateUnreadable = invoke(
-        {
-          STUB_RUN_STATUS_MODE: 'readable_then_fail',
-        },
-        1,
-      );
-      expect(lateUnreadable.summary).toContain('termination unconfirmed');
-      expect(lateUnreadable.summary).not.toContain(
-        'did not terminate after force-cancel',
-      );
 
       // R4-2: a 403 secondary RATE LIMIT is throttling, not permission
       // refusal: the bounded ladder must reach a later successful attempt.
@@ -1252,23 +1553,6 @@ exit 0
       expect(live409.forcedIds).toContain('1006');
       expect(live409.finalizeIds).toContain('1006');
 
-      // R3-3: earlier readable, final unreadable -> say THAT, not "nothing
-      // was ever readable".
-      const lateUnreadable2 = invoke(
-        {
-          STUB_RUN_STATUS_MODE: 'readable_then_fail',
-        },
-        1,
-      );
-      expect(lateUnreadable2.stdout).toContain(
-        'was readable earlier in the poll',
-      );
-      // Other candidates may be unreadable throughout, which is fine;
-      // run 1001 itself must not be described as never readable.
-      expect(lateUnreadable2.summary).not.toContain(
-        'Run 1001: status unreadable throughout the poll',
-      );
-
       // R4-4: the gone read-back retries; one transient 502 must not erase
       // a hand-cancelled round's receipt.
       const goneBlip = invoke({ STUB_RUN_STATUS_MODE: 'gone_blip' }, 1);
@@ -1277,6 +1561,79 @@ exit 0
       );
       expect(goneBlip.finalizeIds).toContain('1006');
       expect(goneBlip.stdout).not.toContain('not recording it as ended');
+    });
+  });
+
+  it('grades stuck, refused, throttled, mixed-failure, and unreadable outcomes without finalizing live runs', () => {
+    withSweepHarness((invoke) => {
+      // Neither cancel lands: warn, count as failed, never claim success.
+      const never = invoke({ STUB_RUN_STATUS_MODE: 'never' }, 1);
+      expect(never.summary).not.toContain('cancelled 10 active verify run(s)');
+      expect(never.summary).toContain('did not terminate after force-cancel');
+      expect(never.stdout).toContain(
+        '::warning::Run 1001 has not completed after the bounded cancel/force-cancel poll',
+      );
+      // Pin the single-POST force-cancel guard (`if [ "$probe" = 1 ]`) AND the
+      // full 12 x 5 s poll deadline so neither can silently collapse or spam.
+      expect(never.forceAttempts.filter((id) => id === '1001')).toHaveLength(1);
+      expect(never.forceAttempts).toHaveLength(10);
+      expect(never.statusReads.filter((id) => id === '1001')).toHaveLength(12);
+      expect(never.sleepArgs.filter((a) => a === '5')).toHaveLength(120);
+      // Ten non-terminated candidates plus both failed inspections. Those
+      // two are operation failures, not ordinary "already done" skips.
+      expect(never.summary).toContain('failed 12');
+
+      // R2-4: no readable status at all is reported as UNCONFIRMED, not as
+      // a definite "did not terminate" verdict.
+      const expectedAttemptedFinalize = [
+        '1001',
+        '1002',
+        '1014',
+        '1006',
+        '1007',
+        '1010',
+        '1018',
+        '1019',
+        '1020',
+        '46409969008',
+        '2001',
+      ];
+      const unreadableAll = invoke({ STUB_RUN_STATUS_MODE: 'unreadable' }, 1);
+      expect(unreadableAll.stdout).toContain(
+        '::warning::Could not confirm whether run 1001 terminated',
+      );
+      expect(unreadableAll.summary).toContain('termination unconfirmed');
+      expect(unreadableAll.summary).toContain('failed 12');
+      expect(unreadableAll.summary).not.toContain(
+        'did not terminate after force-cancel',
+      );
+      // R1-1: unconfirmed arms still hand off the run ids so finalize's own
+      // `run_now == completed` re-read can close out any late-landing cancel
+      // while leaving genuinely live runs untouched.
+      expect(unreadableAll.finalizeIds).toEqual(expectedAttemptedFinalize);
+
+      // R3-3: readable early then unreadable to the deadline is UNCONFIRMED,
+      // not a definite "did not terminate" verdict — and must say "was readable
+      // earlier in the poll", not "status unreadable throughout the poll".
+      const lateUnreadable = invoke(
+        {
+          STUB_RUN_STATUS_MODE: 'readable_then_fail',
+        },
+        1,
+      );
+      expect(lateUnreadable.summary).toContain('termination unconfirmed');
+      expect(lateUnreadable.summary).toContain('failed 12');
+      expect(lateUnreadable.summary).not.toContain(
+        'did not terminate after force-cancel',
+      );
+      expect(lateUnreadable.stdout).toContain(
+        'was readable earlier in the poll',
+      );
+      expect(lateUnreadable.summary).not.toContain(
+        'Run 1001: status unreadable throughout the poll',
+      );
+      expect(lateUnreadable.finalizeIds).toEqual(expectedAttemptedFinalize);
+
       // R4-2: a throttle on every force attempt has an explicit result.
       // One live run throttled (2001), the rest on primary 403. Only 2001 may be
       // classified as throttled — collapsing that outcome to generic 'refused' must fail here.
@@ -1293,7 +1650,17 @@ exit 0
       expect(throttledAll.summary).toContain(
         'Run 2001: force-cancel throttled on every attempt (secondary rate limit).',
       );
-      expect(throttledAll.sleepArgs).toContain('20');
+      expect(throttledAll.summary).toContain('failed 12');
+      expect(throttledAll.finalizeIds).toEqual(expectedAttemptedFinalize);
+      expect(
+        throttledAll.forceAttempts.filter((id) => id === '2001'),
+      ).toHaveLength(3);
+      expect(
+        throttledAll.forceAttempts.filter((id) => id === '1001'),
+      ).toHaveLength(1);
+      expect(throttledAll.sleepArgs.filter((arg) => arg === '20')).toHaveLength(
+        2,
+      );
       const throttleThenRefused = invoke(
         {
           STUB_RUN_STATUS_MODE: 'never',
@@ -1301,9 +1668,13 @@ exit 0
         },
         1,
       );
+      expect(
+        throttleThenRefused.forceAttempts.filter((id) => id === '2001'),
+      ).toHaveLength(2);
       expect(throttleThenRefused.summary).toContain(
         'force-cancel refused for run 2001',
       );
+      expect(throttleThenRefused.summary).toContain('failed 12');
       expect(throttleThenRefused.summary).not.toContain(
         'Run 2001: force-cancel throttled on every attempt',
       );
@@ -1314,12 +1685,41 @@ exit 0
         },
         1,
       );
+      expect(
+        throttleThen500.forceAttempts.filter((id) => id === '2001'),
+      ).toHaveLength(3);
+      expect(
+        throttleThen500.sleepArgs.filter((arg) => arg === '20'),
+      ).toHaveLength(1);
+      expect(throttleThen500.sleepArgs).toContain('2');
       expect(throttleThen500.summary).toContain(
         'force-cancel failed after retries for run 2001',
       );
+      expect(throttleThen500.summary).toContain('failed 12');
+      expect(throttleThen500.summary).not.toContain(
+        'Failed to cancel run 2001',
+      );
+      expect(throttleThen500.stdout).not.toContain('Failed to cancel run 2001');
       expect(throttleThen500.summary).not.toContain(
         'Run 2001: force-cancel throttled on every attempt',
       );
+      const fiveHundredThenThrottle = invoke(
+        {
+          STUB_RUN_STATUS_MODE: 'never',
+          STUB_FORCE_500_THEN_THROTTLE: '1',
+        },
+        1,
+      );
+      expect(
+        fiveHundredThenThrottle.forceAttempts.filter((id) => id === '2001'),
+      ).toHaveLength(3);
+      expect(fiveHundredThenThrottle.summary).toContain(
+        'Run 2001: force-cancel was still throttled on the final attempt.',
+      );
+      expect(fiveHundredThenThrottle.summary).not.toContain(
+        'Run 2001: force-cancel throttled on every attempt',
+      );
+      expect(fiveHundredThenThrottle.summary).toContain('failed 12');
 
       // R1-1: a REFUSED force-cancel is reported as refused, with its
       // stderr, and must not claim the POST was accepted.
@@ -1335,62 +1735,26 @@ exit 0
       );
       expect(refused.stdout).not.toContain('accepted cancel and force-cancel');
       expect(refused.summary).toContain('force-cancel refused for run 1001');
+      expect(refused.summary).toContain('failed 12');
 
-      // Plain failures still get a read-back; when it already says completed,
-      // an unnecessary force-cancel must NOT be sent. needs_force separately
-      // proves that the same failed requests do escalate while still live.
-      expect(sameRepo.forcedIds).toEqual([]);
-
-      // Only actual completed read-backs qualify, including when the client's
-      // POST failed. Client errors are notices, not termination evidence.
-      expect(sameRepo.finalizeIds).toEqual([
-        '1001',
-        '1002',
-        '1014',
-        '1006',
-        '1007',
-        '1010',
-        '1018',
-        '1019',
-        '1020',
-        '46409969008',
-        '2001',
-      ]);
-      expect(sameRepo.stdout).not.toContain(
-        'Run 46409969008 already finished or cancelled (HTTP 409).',
-      );
-      // R3-2: 1020 is `completed` at inspect, so it reaches FINALIZE_IDS
-      // through the hand-off, not through a cancel. Deleting that append reds.
-      expect(sameRepo.finalizeIds).toContain('1020');
-      // R1-8 regression: a PR reopened mid-sweep breaks the loop. Nothing
-      // may be recorded — those rounds are alive and their receipts are the
-      // only way a later close can find them.
-      expect(midReopen.finalizeIds).toEqual([]);
-      // A 409 alone no longer proves the round ended: these modes read back
-      // in_progress afterwards, so 1006 is still live and must not be finalized.
-      expect(never.finalizeIds).toEqual(['1020']);
-      expect(refused.finalizeIds).toEqual(['1020']);
-      // 1020 was already completed at inspect, so its receipt is handed off
-      // before the per-candidate state read — a terminated round is finalizable
-      // regardless of whether the PR state could be confirmed.
-      expect(midUnreadable.finalizeIds).toEqual(['1020']);
-      // The sweep itself never PATCHes: it runs on github.token, which
-      // cannot edit the review bot's comment.
-      expect(sameRepo.patchedIds).toEqual([]);
-
-      // Malformed / empty PR_NUMBER must refuse without any cancel call.
-      const bad = invoke({ PR_NUMBER: '42; rm -rf /' }, 1);
-      expect(bad.cancelledIds).toEqual([]);
-      expect(bad.runListCalled).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+      // R1-1: stuck and refused arms still record attempted run ids for the
+      // finalizer's own `run_now == completed` gate (re-verified end-to-end in
+      // the two-step stateful protocol test below).
+      expect(never.finalizeIds).toEqual(expectedAttemptedFinalize);
+      expect(refused.finalizeIds).toEqual(expectedAttemptedFinalize);
+    });
   });
 
-  it('executes the real cancel and finalize steps as one stateful protocol, protecting a later re-run', () => {
+  it('executes the real cancel and finalize steps as one stateful protocol, protecting a later re-run and closing late-landing cancels', () => {
     const cancelScript = doc.jobs['cancel-verify'].steps[0].run;
     const finalizeScript = doc.jobs['cancel-verify'].steps[1].run;
-    const execute = ({ reRun = false, removeRunGuard = false } = {}) => {
+    const execute = ({
+      reRun = false,
+      removeRunGuard = false,
+      stuckDuringPoll = false,
+      completesAfterPoll = false,
+      removeStuckHandoff = false,
+    } = {}) => {
       const dir = mkdtempSync(join(tmpdir(), 'verify-close-chain-'));
       try {
         const summary = join(dir, 'summary.md');
@@ -1427,7 +1791,9 @@ all="$*"
 dir="$(dirname "$0")"
 if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/force-cancel.*#\\1#')"
-  printf 'completed\\n' > "$dir/status-$rid"
+  if [ -z "\${STUB_STUCK_DURING_POLL:-}" ]; then
+    printf 'completed\\n' > "$dir/status-$rid"
+  fi
   echo '{}'
   exit 0
 fi
@@ -1503,17 +1869,37 @@ exit 0
           FINALIZE_IDS: ids,
           RUN_URL_BASE: 'https://github.com/QwenLM/qwen-code/actions/runs',
           SLEEP_LOG: sleepLog,
+          ...(stuckDuringPoll ? { STUB_STUCK_DURING_POLL: '1' } : {}),
         };
-        const cancelled = spawnSync('bash', ['-c', cancelScript], {
+        let step1 = cancelScript;
+        if (removeStuckHandoff) {
+          const anchor = [
+            '      echo "Run ${rid} did not terminate after force-cancel; still not completed." >> "$GITHUB_STEP_SUMMARY"',
+            '      # Still hand the id to finalize: if the cancel lands after the',
+            "      # poll window, finalize's own `run_now == completed` check will",
+            '      # close the receipt instead of stranding it; a genuinely live',
+            '      # run is still left untouched by that same guard.',
+            '      printf \'%s\\n\' "$rid" >> "$FINALIZE_IDS"',
+          ].join('\n');
+          expect(cancelScript.split(anchor)).toHaveLength(2);
+          step1 = cancelScript.replace(
+            anchor,
+            '      echo "Run ${rid} did not terminate after force-cancel; still not completed." >> "$GITHUB_STEP_SUMMARY"',
+          );
+          expect(step1).not.toBe(cancelScript);
+        }
+        const cancelled = spawnSync('bash', ['-c', step1], {
           cwd: dir,
           env,
           encoding: 'utf8',
         });
-        expect(cancelled.status, cancelled.stderr).toBe(0);
-        expect(readFileSync(ids, 'utf8').trim().split('\n')).toEqual([
-          '1001',
-          '2001',
-        ]);
+        expect(cancelled.status, cancelled.stderr).toBe(
+          stuckDuringPoll ? 1 : 0,
+        );
+        const recordedIds = readFileSync(ids, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean);
         let script = finalizeScript;
         if (removeRunGuard) {
           const anchor = '[ "$run_now" != \'completed\' ]';
@@ -1522,12 +1908,17 @@ exit 0
           expect(script).not.toBe(finalizeScript);
         }
         if (reRun) writeFileSync(join(dir, 'status-2001'), 'in_progress');
+        if (completesAfterPoll) {
+          writeFileSync(join(dir, 'status-2001'), 'completed');
+        }
         const finalized = spawnSync('bash', ['-c', script], {
           cwd: dir,
           env,
           encoding: 'utf8',
         });
         return {
+          cancelStatus: cancelled.status,
+          recordedIds,
           status: finalized.status,
           stdout: finalized.stdout,
           stderr: finalized.stderr,
@@ -1543,6 +1934,7 @@ exit 0
       }
     };
     const terminated = execute();
+    expect(terminated.recordedIds).toEqual(['1001', '2001']);
     expect(
       terminated.status,
       JSON.stringify({ stdout: terminated.stdout, stderr: terminated.stderr }),
@@ -1564,6 +1956,42 @@ exit 0
     expect(unsafe.status).toBe(0);
     expect(unsafe.patches).toEqual(['12']);
     expect(unsafe.body).not.toContain('verify-state=running');
+
+    // R1-1 acceptance test: stays in_progress for all 12 poll probes (`stuck`),
+    // then lands `completed` before Step 2 runs -> MUST be recorded in
+    // FINALIZE_IDS and closed out by Step 2 instead of orphaned forever.
+    const lateLanding = execute({
+      stuckDuringPoll: true,
+      completesAfterPoll: true,
+    });
+    expect(lateLanding.cancelStatus).toBe(1);
+    expect(lateLanding.recordedIds).toEqual(['1001', '2001']);
+    expect(lateLanding.status).toBe(0);
+    expect(lateLanding.patches).toEqual(['12']);
+    expect(lateLanding.body).not.toContain('verify-state=running');
+
+    // R1-1 safety pair: stays in_progress through Step 2 as well -> recorded
+    // in FINALIZE_IDS, yet Step 2's `run_now != completed` guard leaves its
+    // live receipt intact and fails Step 2.
+    const stillLiveAfterStuck = execute({
+      stuckDuringPoll: true,
+      completesAfterPoll: false,
+    });
+    expect(stillLiveAfterStuck.recordedIds).toEqual(['1001', '2001']);
+    expect(stillLiveAfterStuck.status).toBe(1);
+    expect(stillLiveAfterStuck.patches).toEqual([]);
+    expect(stillLiveAfterStuck.body).toContain('verify-state=running');
+
+    // R1-1 control arm: dropping the `stuck` hand-off strands receipt 12 even
+    // though the run already terminated before Step 2 ran.
+    const stranded = execute({
+      stuckDuringPoll: true,
+      completesAfterPoll: true,
+      removeStuckHandoff: true,
+    });
+    expect(stranded.recordedIds).toEqual([]);
+    expect(stranded.patches).toEqual([]);
+    expect(stranded.body).toContain('verify-state=running');
   });
 
   // Dekker interlock regressions (P1 & P2-1):
