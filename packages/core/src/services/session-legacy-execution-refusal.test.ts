@@ -177,12 +177,14 @@ describe('Legacy refusal of Managed-owned transcripts', () => {
     expect(await readFile(archivedPath, 'utf8')).toBe(before);
   });
 
-  it('keeps a legacy transcript whose glued tail merely carries marker text on the legacy paths', async () => {
+  it('keeps executing but refuses to rename a transcript whose glued tail merely carries marker text', async () => {
     // A torn append can glue unparseable marker-looking text onto a valid
-    // line; the marker is quoted evidence, not a Managed header record.
-    const transcriptPath = await writeTranscript(
-      `${owner('legacy')}\n${userMessage('hello')} and the raw bytes "subtype":"managed_session_header_v1" landed here\n`,
-    );
+    // line; the marker is quoted evidence, not a Managed header record, so
+    // Legacy execution remains allowed. A write is stricter: the fd-bound
+    // writer cannot verify ownership of the glued tail and must refuse the
+    // rename rather than append past it.
+    const content = `${owner('legacy')}\n${userMessage('hello')} and the raw bytes "subtype":"managed_session_header_v1" landed here\n`;
+    const transcriptPath = await writeTranscript(content);
 
     expect(isManagedSessionTranscriptSync(transcriptPath)).toBe(false);
     expect(isManagedExecutionTranscriptSync(transcriptPath)).toBe(false);
@@ -191,7 +193,8 @@ describe('Legacy refusal of Managed-owned transcripts', () => {
     ).not.toThrow();
     await expect(
       config.getSessionService().renameSession(SESSION_ID, 'renamed on Legacy'),
-    ).resolves.toBe(true);
+    ).rejects.toThrow(SessionExecutionEngineError);
+    expect(await readFile(transcriptPath, 'utf8')).toBe(content);
   });
 
   it('detects a Managed header whose subtype is written with JSON escapes', async () => {
@@ -276,12 +279,6 @@ describe('Legacy refusal of Managed-owned transcripts', () => {
       () => `${userMessage('hello')}\n{"type":"assistant","mess`,
     ],
     [
-      'an owner record that does not parse whole',
-      // Cut just before its closing braces, so the line still names the
-      // Managed engine.
-      () => `${userMessage('hello')}\n${owner('managed').slice(0, -2)}`,
-    ],
-    [
       'an owner record quoted in message text',
       () =>
         `${userMessage(owner('managed'))}\n${userMessage('"engine":"managed"')}\n`,
@@ -298,15 +295,6 @@ describe('Legacy refusal of Managed-owned transcripts', () => {
           },
         })}\n`,
     ],
-    [
-      'an owner-shaped record that is not a system record',
-      () =>
-        `${line({
-          type: 'user',
-          subtype: 'session_execution_engine',
-          systemPayload: { version: 1, engine: 'managed' },
-        })}\n${userMessage('hello')}\n`,
-    ],
   ])(
     'keeps executing and renaming a transcript with %s on Legacy',
     async (_name, content) => {
@@ -320,6 +308,40 @@ describe('Legacy refusal of Managed-owned transcripts', () => {
       await expect(
         service.renameSession(SESSION_ID, 'renamed on Legacy'),
       ).resolves.toBe(true);
+    },
+  );
+
+  it.each([
+    [
+      'a torn Managed owner',
+      // Cut just before its closing braces, so the line still names the
+      // Managed engine but cannot be verified as a complete owner record.
+      () => `${userMessage('hello')}\n${owner('managed').slice(0, -2)}`,
+    ],
+    [
+      'an owner-shaped record that is not a system record',
+      () =>
+        `${line({
+          type: 'user',
+          subtype: 'session_execution_engine',
+          systemPayload: { version: 1, engine: 'managed' },
+        })}\n${userMessage('hello')}\n`,
+    ],
+  ])(
+    'keeps executing but refuses to rename a transcript with %s',
+    async (_name, content) => {
+      const before = content();
+      const transcriptPath = await writeTranscript(before);
+      const service = config.getSessionService();
+
+      expect(isManagedExecutionTranscriptSync(transcriptPath)).toBe(false);
+      expect(() =>
+        service.assertLegacySessionExecution(SESSION_ID),
+      ).not.toThrow();
+      await expect(
+        service.renameSession(SESSION_ID, 'renamed on Legacy'),
+      ).rejects.toThrow(SessionExecutionEngineError);
+      expect(await readFile(transcriptPath, 'utf8')).toBe(before);
     },
   );
 

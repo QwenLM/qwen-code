@@ -37,12 +37,17 @@ import {
 } from './jsonl-utils.js';
 
 let tmpRoot: string;
+let originalUmask: number;
 
 beforeAll(() => {
+  // Pin the fixture environment: the owner-only creation assertions must not
+  // become vacuous on a hardened runner whose ambient umask is already 077.
+  originalUmask = process.umask(0o022);
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jsonl-utils-test-'));
 });
 
 afterAll(() => {
+  process.umask(originalUmask);
   fs.rmSync(tmpRoot, {
     recursive: true,
     force: true,

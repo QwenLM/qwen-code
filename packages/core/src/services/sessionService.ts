@@ -146,6 +146,7 @@ import {
   type SealedManagedMaintenanceLease,
   type SessionWriterProcessKind,
 } from './session-writer-lease.js';
+import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
 import {
   parseBranchCheckpointPayload,
   resolveBranchPoints,
@@ -5581,7 +5582,7 @@ export class SessionService {
       if (physicalSnapshot) {
         this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       }
-      jsonl.writeLineSync(filePath, titleRecord);
+      await appendLegacySessionTranscriptLine(filePath, sessionId, titleRecord);
       // This fallback path has no live recording service to mirror the write
       // into the list-label sidecar, so persist it here as well.
       writeSessionTitleSidecar(

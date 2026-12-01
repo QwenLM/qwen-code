@@ -3613,6 +3613,22 @@ describe('ChatRecordingService', () => {
     const transcriptPath = () =>
       '/test/project/root/.gemini/projects/test-project/chats/test-session-id.jsonl';
 
+    it('creates a missing conversation file with owner-only mode', async () => {
+      const service = new ChatRecordingService(mockConfig, undefined, false);
+
+      service.recordUserMessage([{ text: 'first' }]);
+      await service.flush();
+
+      // Directly pin the creation site named by the permissions bug. The
+      // writer's own O_EXCL branch cannot stand in here: ensureConversationFile
+      // has already created the empty file before the append is queued.
+      expect(vi.mocked(fs.writeFileSync)).toHaveBeenCalledWith(
+        transcriptPath(),
+        '',
+        expect.objectContaining({ flag: 'wx', encoding: 'utf8', mode: 0o600 }),
+      );
+    });
+
     it('writes Legacy records through the dedicated secure transcript writer', async () => {
       const service = new ChatRecordingService(mockConfig, undefined, false);
 

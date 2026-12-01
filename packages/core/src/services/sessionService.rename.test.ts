@@ -19,13 +19,18 @@ import { getProjectHash } from '../utils/paths.js';
 import { SessionService } from './sessionService.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import * as jsonl from '../utils/jsonl-utils.js';
+import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
 import { readRuntimeStatus } from '../utils/runtimeStatus.js';
 
 vi.mock('node:path');
 vi.mock('../utils/paths.js');
 vi.mock('../utils/jsonl-utils.js');
+vi.mock('./legacy-session-transcript-writer.js', () => ({
+  appendLegacySessionTranscriptLine: vi.fn(async () => undefined),
+}));
 vi.mock('../utils/runtimeStatus.js');
-// These renames use mocked JSONL and stat calls rather than actual paths.
+// These renames use a mocked transcript writer and stat calls rather than
+// actual paths.
 vi.mock('./session-archive-write-fence.js', () => ({
   acquireSessionArchiveWriteLock: vi.fn(async () => ({
     assertHeld: vi.fn(),
@@ -159,7 +164,9 @@ describe('SessionService - rename and custom title', () => {
         complete: true,
       }),
     );
-    vi.mocked(jsonl.writeLineSync).mockImplementation(() => undefined);
+    vi.mocked(appendLegacySessionTranscriptLine)
+      .mockReset()
+      .mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -173,10 +180,10 @@ describe('SessionService - rename and custom title', () => {
       expect(await sessionService.renameSession(sessionIdA, 'my-feature')).toBe(
         true,
       );
-      expect(jsonl.writeLineSync).toHaveBeenCalledOnce();
+      expect(appendLegacySessionTranscriptLine).toHaveBeenCalledOnce();
 
-      const written = vi.mocked(jsonl.writeLineSync).mock
-        .calls[0][1] as ChatRecord;
+      const written = vi.mocked(appendLegacySessionTranscriptLine).mock
+        .calls[0][2] as ChatRecord;
       expect(written.type).toBe('system');
       expect(written.subtype).toBe('custom_title');
       expect(written.systemPayload).toEqual({
@@ -197,9 +204,9 @@ describe('SessionService - rename and custom title', () => {
           'archived',
         ),
       ).toBe(true);
-      expect(vi.mocked(jsonl.writeLineSync).mock.calls[0][0]).toContain(
-        `/archive/${sessionIdA}.jsonl`,
-      );
+      expect(
+        vi.mocked(appendLegacySessionTranscriptLine).mock.calls[0][0],
+      ).toContain(`/archive/${sessionIdA}.jsonl`);
     });
 
     it('runs lifecycle mutation fences before appending the title', async () => {
@@ -230,9 +237,11 @@ describe('SessionService - rename and custom title', () => {
         'assertMaintainableSessionUnchanged',
       ).mockImplementation(() => undefined);
       const order: string[] = [];
-      vi.mocked(jsonl.writeLineSync).mockImplementation(() => {
-        order.push('write');
-      });
+      vi.mocked(appendLegacySessionTranscriptLine).mockImplementation(
+        async () => {
+          order.push('write');
+        },
+      );
 
       await expect(
         sessionService.renameSessionForLifecycle(
@@ -263,7 +272,7 @@ describe('SessionService - rename and custom title', () => {
           'test',
         ),
       ).toBe(false);
-      expect(jsonl.writeLineSync).not.toHaveBeenCalled();
+      expect(appendLegacySessionTranscriptLine).not.toHaveBeenCalled();
     });
 
     it('should return false for session from different project', async () => {
@@ -275,7 +284,7 @@ describe('SessionService - rename and custom title', () => {
       expect(await sessionService.renameSession(sessionIdA, 'my-feature')).toBe(
         false,
       );
-      expect(jsonl.writeLineSync).not.toHaveBeenCalled();
+      expect(appendLegacySessionTranscriptLine).not.toHaveBeenCalled();
     });
 
     it('should handle file not found error', async () => {
