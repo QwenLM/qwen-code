@@ -6,7 +6,11 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { performance } from 'node:perf_hooks';
+import {
+  listMergedSessions,
+  probeFirstRecordCwd,
+  type MergedSessionCatalogItem,
+} from './legacy-catalog.js';
 import { materializeLegacySession } from './legacy-converter.js';
 import {
   belongsToCurrentProject,
@@ -14,12 +18,8 @@ import {
   resolveLegacyAndHarnessConfigHomes,
   resolveProjectTranscriptDirs,
 } from './legacy-paths.js';
-import { parseJsonLineTolerant } from './legacy-reader.js';
-import type { LegacyTitleSidecar } from './types.js';
 
-export const DEFAULT_SYNC_MIGRATION_LIMIT = 20;
-export const DEFAULT_MAX_AUTO_MIGRATE_BYTES = 10 * 1024 * 1024; // 10 MiB
-export const DEFAULT_SYNC_BUDGET_MS = 150;
+export const DEFAULT_LARGE_SESSION_NOTICE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
 const UUID_PATTERN = /^[0-9a-fA-F-]{32,36}$/;
 
@@ -50,67 +50,35 @@ const VALUE_TAKING_FLAGS = new Set([
   '-w',
 ]);
 
-/** Non-chat subcommands that should never trigger interactive session migration. */
-const NON_CHAT_SUBCOMMANDS = new Set([
-  'mcp',
-  'serve',
-  'channel',
-  'auth',
-  'config',
-  'plugins',
-  'plugin',
-  'agents',
-  'hooks',
-  'skills',
-  'extensions',
-  'extension',
-  'migrate',
-  'update',
-  'doctor',
-  'insights',
-  'daemon',
-  'worker',
-]);
-
 export type MigrationIntent =
   | { readonly kind: 'resume-id'; readonly sessionId: string }
   | { readonly kind: 'resume-title'; readonly query: string }
   | { readonly kind: 'continue' }
-  | { readonly kind: 'skip-noninteractive' }
-  | { readonly kind: 'interactive' };
+  | { readonly kind: 'none' };
 
-export function parseMigrationIntent(
-  argv: readonly string[],
-  options: { readonly stdinIsTTY?: boolean } = {},
-): MigrationIntent {
+/**
+ * Only explicit CLI resume/continue flags trigger startup migration.
+ * Normal interactive startups do ZERO conversion — legacy sessions are
+ * discovered read-only in the custom `/resume` browser and converted on demand
+ * only when the user selects one.
+ */
+export function parseMigrationIntent(argv: readonly string[]): MigrationIntent {
   let resumeValue: string | undefined;
   let hasContinue = false;
-  let hasPromptInteractive = false;
-  let isExplicitNonInteractive = false;
-  let hasPositionalQuery = false;
-  let afterDoubleDash = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (!afterDoubleDash && arg === '--') {
-      afterDoubleDash = true;
-      continue;
+    if (arg === '--') {
+      break;
     }
-
-    if (afterDoubleDash) {
-      hasPositionalQuery = true;
-      continue;
-    }
-
     if (
       arg === '--version' ||
       arg === '-v' ||
       arg === '--help' ||
       arg === '-h'
     ) {
-      return { kind: 'skip-noninteractive' };
+      return { kind: 'none' };
     }
-
     if (arg === '--resume' || arg === '-r') {
       const next = argv[i + 1];
       if (next && next !== '--' && !next.startsWith('--')) {
@@ -127,50 +95,12 @@ export function parseMigrationIntent(
       hasContinue = true;
       continue;
     }
-    if (
-      arg === '-i' ||
-      arg === '--prompt-interactive' ||
-      arg.startsWith('--prompt-interactive=')
-    ) {
-      hasPromptInteractive = true;
-      if (arg === '-i' || arg === '--prompt-interactive') {
-        const next = argv[i + 1];
-        if (next && !next.startsWith('-')) i++;
-      }
-      continue;
-    }
-    if (
-      arg === '-p' ||
-      arg === '--prompt' ||
-      arg.startsWith('--prompt=') ||
-      arg === '--output-format' ||
-      arg.startsWith('--output-format=')
-    ) {
-      isExplicitNonInteractive = true;
-      if (arg === '-p' || arg === '--prompt' || arg === '--output-format') {
-        const next = argv[i + 1];
-        if (next && !next.startsWith('-')) i++;
-      }
-      continue;
-    }
-
     if (VALUE_TAKING_FLAGS.has(arg)) {
       const next = argv[i + 1];
       if (next && next !== '--' && !next.startsWith('--')) {
         i++;
       }
-      continue;
     }
-
-    if (arg.startsWith('-')) {
-      continue;
-    }
-
-    // First non-flag token: non-chat subcommand or positional one-shot prompt.
-    if (!hasPositionalQuery && NON_CHAT_SUBCOMMANDS.has(arg)) {
-      return { kind: 'skip-noninteractive' };
-    }
-    hasPositionalQuery = true;
   }
 
   if (resumeValue) {
@@ -182,57 +112,7 @@ export function parseMigrationIntent(
   if (hasContinue) {
     return { kind: 'continue' };
   }
-  if (isExplicitNonInteractive) {
-    return { kind: 'skip-noninteractive' };
-  }
-  if (hasPromptInteractive) {
-    return { kind: 'interactive' };
-  }
-  const stdinIsTTY = options.stdinIsTTY ?? true;
-  if (hasPositionalQuery || !stdinIsTTY) {
-    return { kind: 'skip-noninteractive' };
-  }
-  return { kind: 'interactive' };
-}
-
-interface LegacyFileCandidate {
-  readonly sessionId: string;
-  readonly srcPath: string;
-  readonly size: number;
-  readonly mtimeMs: number;
-}
-
-function listLegacyCandidates(chatsDir: string): LegacyFileCandidate[] {
-  if (!fs.existsSync(chatsDir)) {
-    return [];
-  }
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(chatsDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const candidates: LegacyFileCandidate[] = [];
-  for (const dirent of entries) {
-    if (!dirent.isFile() || !LEGACY_SESSION_FILE_PATTERN.test(dirent.name)) {
-      continue;
-    }
-    const srcPath = path.join(chatsDir, dirent.name);
-    try {
-      const stat = fs.statSync(srcPath);
-      candidates.push({
-        sessionId: dirent.name.slice(0, -'.jsonl'.length),
-        srcPath,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-      });
-    } catch {
-      // Skip unreadable file.
-    }
-  }
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return candidates;
+  return { kind: 'none' };
 }
 
 function getLatestHarnessMtimeMs(harnessProjectDir: string): number {
@@ -262,179 +142,13 @@ function getLatestHarnessMtimeMs(harnessProjectDir: string): number {
   return latest;
 }
 
-type CwdProbeResult =
-  | { readonly kind: 'cwd'; readonly cwd: string }
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'unreadable' };
-
-/**
- * Reads forward until at least one complete JSONL line is available (up to
- * `maxProbeBytes`). Returns:
- * - `{ kind: 'cwd', cwd }` when a record with `cwd` is found
- * - `{ kind: 'missing' }` when complete record(s) were parsed and none had `cwd`
- * - `{ kind: 'unreadable' }` when the first line exceeds `maxProbeBytes` or
- *   cannot be parsed (callers treat this as fail-closed so colliding buckets
- *   never leak foreign sessions).
- */
-export function probeFirstRecordCwd(
-  filePath: string,
-  maxProbeBytes: number = DEFAULT_MAX_AUTO_MIGRATE_BYTES,
-): CwdProbeResult {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const chunkSize = 8192;
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let sawNewline = false;
-
-    while (totalBytes < maxProbeBytes) {
-      const toRead = Math.min(chunkSize, maxProbeBytes - totalBytes);
-      const buf = Buffer.allocUnsafe(toRead);
-      const bytesRead = fs.readSync(fd, buf, 0, toRead, totalBytes);
-      if (bytesRead <= 0) {
-        // Reached EOF: entire file is in `chunks`.
-        sawNewline = true;
-        break;
-      }
-      const slice = buf.subarray(0, bytesRead);
-      chunks.push(slice);
-      totalBytes += bytesRead;
-      if (slice.includes(0x0a)) {
-        sawNewline = true;
-        break;
-      }
-    }
-
-    if (!sawNewline || totalBytes === 0) {
-      return { kind: 'unreadable' };
-    }
-
-    const head = Buffer.concat(chunks).toString('utf8');
-    const lines = head.split(/\r?\n/);
-    let parsedAnyRecord = false;
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      const objs = parseJsonLineTolerant(line);
-      for (const obj of objs) {
-        parsedAnyRecord = true;
-        if (typeof obj['cwd'] === 'string' && obj['cwd'].trim()) {
-          return { kind: 'cwd', cwd: obj['cwd'] };
-        }
-      }
-      if (parsedAnyRecord) {
-        break;
-      }
-    }
-    return parsedAnyRecord ? { kind: 'missing' } : { kind: 'unreadable' };
-  } catch {
-    return { kind: 'unreadable' };
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close error.
-      }
-    }
-  }
-}
-
-function candidateBelongsToProject(
-  candidate: LegacyFileCandidate,
-  cwd: string,
-  platform: NodeJS.Platform,
-  maxProbeBytes: number,
-): boolean {
-  const probe = probeFirstRecordCwd(candidate.srcPath, maxProbeBytes);
-  if (probe.kind === 'unreadable') {
-    return false;
-  }
-  if (probe.kind === 'missing') {
-    return true;
-  }
-  return belongsToCurrentProject(probe.cwd, cwd, platform);
-}
-
-function readLegacyCandidateTitle(
-  candidate: LegacyFileCandidate,
-  chatsDir: string,
-): string | undefined {
-  // Fast path: check `.title.json` sidecar first.
-  const sidecarPath = path.join(chatsDir, `${candidate.sessionId}.title.json`);
-  try {
-    if (fs.existsSync(sidecarPath)) {
-      const parsed = JSON.parse(
-        fs.readFileSync(sidecarPath, 'utf8'),
-      ) as LegacyTitleSidecar;
-      if (typeof parsed.displayName === 'string' && parsed.displayName.trim()) {
-        return parsed.displayName.trim();
-      }
-    }
-  } catch {
-    // Fall back to tail scan.
-  }
-
-  // Fallback: read last 64 KiB of transcript for `custom_title` record.
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(candidate.srcPath, 'r');
-    const tailSize = Math.min(65536, candidate.size);
-    if (tailSize <= 0) return undefined;
-    const buf = Buffer.allocUnsafe(tailSize);
-    const bytesRead = fs.readSync(
-      fd,
-      buf,
-      0,
-      tailSize,
-      candidate.size - tailSize,
-    );
-    const text = buf.toString('utf8', 0, bytesRead);
-    const lines = text.split(/\r?\n/);
-    let found: string | undefined;
-    for (const line of lines) {
-      if (!line.includes('"custom_title"')) continue;
-      for (const obj of parseJsonLineTolerant(line)) {
-        if (obj['type'] === 'system' && obj['subtype'] === 'custom_title') {
-          const payload = obj['systemPayload'];
-          if (
-            typeof payload === 'object' &&
-            payload !== null &&
-            typeof (payload as Record<string, unknown>)['customTitle'] ===
-              'string'
-          ) {
-            const title = (
-              (payload as Record<string, unknown>)['customTitle'] as string
-            ).trim();
-            if (title) found = title;
-          }
-        }
-      }
-    }
-    return found;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close error.
-      }
-    }
-  }
-}
-
 export interface PrepareLegacyTranscriptsOptions {
   readonly argv?: readonly string[];
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-  readonly stdinIsTTY?: boolean;
-  readonly syncLimit?: number;
-  readonly maxAutoMigrateBytes?: number;
-  readonly syncBudgetMs?: number;
+  readonly largeSessionNoticeBytes?: number;
   readonly stderrWrite?: (msg: string) => void;
 }
 
@@ -442,36 +156,36 @@ export interface PrepareLegacyTranscriptsSummary {
   readonly intent: MigrationIntent['kind'];
   readonly migratedCount: number;
   readonly skippedCount: number;
+  readonly resolvedSessionId?: string;
 }
 
 /**
- * Product-layer preheat hook executed in `packages/qwen/src/main.ts` before
- * `runCli()`. Stateless: uses target `<harnessProjectDir>/<sessionId>.jsonl`
- * existence to deduplicate and never modifies legacy `chats/` files.
+ * On-demand single-session materialization by UUID or title, shared between
+ * CLI `--resume <target>` and in-TUI `/resume <target>`.
  */
-export function prepareLegacyTranscripts(
+export function materializeLegacySessionByTarget(
+  target: string,
   options: PrepareLegacyTranscriptsOptions = {},
-): PrepareLegacyTranscriptsSummary {
+): {
+  readonly sessionId?: string;
+  readonly migrated: boolean;
+} {
+  const trimmed = target.trim();
+  if (!trimmed) {
+    return { migrated: false };
+  }
+
   const argv = options.argv ?? process.argv.slice(2);
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const stdinIsTTY = options.stdinIsTTY ?? Boolean(process.stdin.isTTY);
-  const syncLimit = options.syncLimit ?? DEFAULT_SYNC_MIGRATION_LIMIT;
-  const maxAutoBytes =
-    options.maxAutoMigrateBytes ?? DEFAULT_MAX_AUTO_MIGRATE_BYTES;
-  const syncBudgetMs = options.syncBudgetMs ?? DEFAULT_SYNC_BUDGET_MS;
+  const noticeBytes =
+    options.largeSessionNoticeBytes ?? DEFAULT_LARGE_SESSION_NOTICE_BYTES;
   const stderrWrite =
     options.stderrWrite ?? ((msg: string) => process.stderr.write(msg));
 
   const { legacyRuntimeDir, harnessConfigHomeDir } =
     resolveLegacyAndHarnessConfigHomes(argv, env, options.homeDir, cwd);
-  const intent = parseMigrationIntent(argv, { stdinIsTTY });
-
-  if (intent.kind === 'skip-noninteractive') {
-    return { intent: intent.kind, migratedCount: 0, skippedCount: 0 };
-  }
-
   const dirs = resolveProjectTranscriptDirs(
     legacyRuntimeDir,
     cwd,
@@ -479,22 +193,23 @@ export function prepareLegacyTranscripts(
     harnessConfigHomeDir,
   );
 
-  if (intent.kind === 'resume-id') {
-    const srcPath = path.join(dirs.legacyChatsDir, `${intent.sessionId}.jsonl`);
-    const dstPath = path.join(
-      dirs.harnessProjectDir,
-      `${intent.sessionId}.jsonl`,
-    );
+  // Fast path: exact UUID match
+  if (UUID_PATTERN.test(trimmed)) {
+    const srcPath = path.join(dirs.legacyChatsDir, `${trimmed}.jsonl`);
+    const dstPath = path.join(dirs.harnessProjectDir, `${trimmed}.jsonl`);
     if (!fs.existsSync(srcPath)) {
-      return { intent: intent.kind, migratedCount: 0, skippedCount: 1 };
+      return {
+        sessionId: fs.existsSync(dstPath) ? trimmed : undefined,
+        migrated: false,
+      };
     }
     const stat = fs.statSync(srcPath);
-    if (!fs.existsSync(dstPath) && stat.size > maxAutoBytes) {
+    if (!fs.existsSync(dstPath) && stat.size > noticeBytes) {
       const mb = (stat.size / (1024 * 1024)).toFixed(1);
       stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
     }
     const res = materializeLegacySession({
-      sessionId: intent.sessionId,
+      sessionId: trimmed,
       srcPath,
       dstPath,
       legacyChatsDir: dirs.legacyChatsDir,
@@ -503,150 +218,208 @@ export function prepareLegacyTranscripts(
       fallbackCwd: cwd,
     });
     return {
-      intent: intent.kind,
-      migratedCount: res.status === 'migrated' ? 1 : 0,
-      skippedCount: res.status === 'migrated' ? 0 : 1,
+      sessionId: trimmed,
+      migrated: res.status === 'migrated',
     };
   }
 
-  const candidates = listLegacyCandidates(dirs.legacyChatsDir);
-  if (candidates.length === 0) {
-    return { intent: intent.kind, migratedCount: 0, skippedCount: 0 };
+  // Title or prefix match via read-only merged catalog
+  const catalog = listMergedSessions({
+    argv,
+    cwd,
+    env,
+    homeDir: options.homeDir,
+    platform,
+  });
+  const queryLower = trimmed.toLowerCase();
+  const match =
+    catalog.find((item) => item.displayName.toLowerCase() === queryLower) ??
+    catalog.find((item) => item.sessionId.toLowerCase().startsWith(queryLower));
+
+  if (!match) {
+    return { migrated: false };
+  }
+  if (match.source === 'harness') {
+    return { sessionId: match.sessionId, migrated: false };
+  }
+
+  if (!fs.existsSync(match.dstPath) && match.size > noticeBytes) {
+    const mb = (match.size / (1024 * 1024)).toFixed(1);
+    stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
+  }
+  const res = materializeLegacySession({
+    sessionId: match.sessionId,
+    srcPath: match.srcPath,
+    dstPath: match.dstPath,
+    legacyChatsDir: match.legacyChatsDir,
+    legacySubagentsDir: match.legacySubagentsDir,
+    harnessProjectDir: match.harnessProjectDir,
+    fallbackCwd: cwd,
+  });
+  return {
+    sessionId: match.sessionId,
+    migrated: res.status === 'migrated',
+  };
+}
+
+/**
+ * Materializes one catalog item on demand when selected in the custom `/resume`
+ * browser dialog.
+ */
+export function materializeCatalogItem(
+  item: MergedSessionCatalogItem,
+  fallbackCwd: string,
+): boolean {
+  if (item.source === 'harness') {
+    return false;
+  }
+  const res = materializeLegacySession({
+    sessionId: item.sessionId,
+    srcPath: item.srcPath,
+    dstPath: item.dstPath,
+    legacyChatsDir: item.legacyChatsDir,
+    legacySubagentsDir: item.legacySubagentsDir,
+    harnessProjectDir: item.harnessProjectDir,
+    fallbackCwd,
+  });
+  return res.status === 'migrated' || res.status === 'skipped-exists';
+}
+
+/**
+ * Lightweight startup hook executed in `packages/qwen/src/main.ts` before
+ * `runCli()`:
+ * 1. Aligns `QWEN_HOME` / `QWEN_RUNTIME_DIR` to `QWEN_CONFIG_DIR` when unset.
+ * 2. Converts ONLY the single target session when `--resume <id|title>` or
+ *    `--continue` is explicitly passed.
+ * 3. Does ZERO conversion on normal interactive or headless startups.
+ */
+export function prepareLegacyTranscripts(
+  options: PrepareLegacyTranscriptsOptions = {},
+): PrepareLegacyTranscriptsSummary {
+  const argv = options.argv ?? process.argv.slice(2);
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const noticeBytes =
+    options.largeSessionNoticeBytes ?? DEFAULT_LARGE_SESSION_NOTICE_BYTES;
+  const stderrWrite =
+    options.stderrWrite ?? ((msg: string) => process.stderr.write(msg));
+
+  const { legacyRuntimeDir, harnessConfigHomeDir } =
+    resolveLegacyAndHarnessConfigHomes(argv, env, options.homeDir, cwd);
+  const intent = parseMigrationIntent(argv);
+
+  if (intent.kind === 'none') {
+    return { intent: 'none', migratedCount: 0, skippedCount: 0 };
+  }
+
+  if (intent.kind === 'resume-id') {
+    const res = materializeLegacySessionByTarget(intent.sessionId, options);
+    return {
+      intent: 'resume-id',
+      migratedCount: res.migrated ? 1 : 0,
+      skippedCount: res.migrated ? 0 : 1,
+      resolvedSessionId: res.sessionId,
+    };
   }
 
   if (intent.kind === 'resume-title') {
-    const queryLower = intent.query.trim().toLowerCase();
-    for (const candidate of candidates) {
-      if (
-        !candidateBelongsToProject(
-          candidate,
-          cwd,
-          platform,
-          Math.max(maxAutoBytes, DEFAULT_MAX_AUTO_MIGRATE_BYTES),
-        )
-      ) {
-        continue;
-      }
-      const title = readLegacyCandidateTitle(candidate, dirs.legacyChatsDir);
-      if (!title || title.toLowerCase() !== queryLower) {
-        continue;
-      }
-      const dstPath = path.join(
-        dirs.harnessProjectDir,
-        `${candidate.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(dstPath) && candidate.size > maxAutoBytes) {
-        const mb = (candidate.size / (1024 * 1024)).toFixed(1);
-        stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
-      }
-      const res = materializeLegacySession({
-        sessionId: candidate.sessionId,
-        srcPath: candidate.srcPath,
-        dstPath,
-        legacyChatsDir: dirs.legacyChatsDir,
-        legacySubagentsDir: dirs.legacySubagentsDir,
-        harnessProjectDir: dirs.harnessProjectDir,
-        fallbackCwd: cwd,
-      });
-      return {
-        intent: intent.kind,
-        migratedCount: res.status === 'migrated' ? 1 : 0,
-        skippedCount: res.status === 'migrated' ? 0 : 1,
-      };
-    }
-    return { intent: intent.kind, migratedCount: 0, skippedCount: 0 };
+    const res = materializeLegacySessionByTarget(intent.query, options);
+    return {
+      intent: 'resume-title',
+      migratedCount: res.migrated ? 1 : 0,
+      skippedCount: res.migrated ? 0 : 1,
+      resolvedSessionId: res.sessionId,
+    };
   }
 
-  if (intent.kind === 'continue') {
-    const latestHarnessMtime = getLatestHarnessMtimeMs(dirs.harnessProjectDir);
-    for (const candidate of candidates) {
-      if (candidate.mtimeMs <= latestHarnessMtime) {
-        return { intent: intent.kind, migratedCount: 0, skippedCount: 1 };
-      }
-      if (
-        !candidateBelongsToProject(
-          candidate,
-          cwd,
-          platform,
-          Math.max(maxAutoBytes, DEFAULT_MAX_AUTO_MIGRATE_BYTES),
-        )
-      ) {
-        continue;
-      }
-      const dstPath = path.join(
-        dirs.harnessProjectDir,
-        `${candidate.sessionId}.jsonl`,
-      );
-      if (!fs.existsSync(dstPath) && candidate.size > maxAutoBytes) {
-        const mb = (candidate.size / (1024 * 1024)).toFixed(1);
-        stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
-      }
-      const res = materializeLegacySession({
-        sessionId: candidate.sessionId,
-        srcPath: candidate.srcPath,
-        dstPath,
-        legacyChatsDir: dirs.legacyChatsDir,
-        legacySubagentsDir: dirs.legacySubagentsDir,
-        harnessProjectDir: dirs.harnessProjectDir,
-        fallbackCwd: cwd,
-      });
-      return {
-        intent: intent.kind,
-        migratedCount: res.status === 'migrated' ? 1 : 0,
-        skippedCount: res.status === 'migrated' ? 0 : 1,
-      };
-    }
-    return { intent: intent.kind, migratedCount: 0, skippedCount: 0 };
+  // `--continue`: migrate ONLY the single newest legacy session if newer than Harness.
+  const dirs = resolveProjectTranscriptDirs(
+    legacyRuntimeDir,
+    cwd,
+    platform,
+    harnessConfigHomeDir,
+  );
+  if (!fs.existsSync(dirs.legacyChatsDir)) {
+    return { intent: 'continue', migratedCount: 0, skippedCount: 0 };
   }
 
-  // Interactive startup: filter to current project BEFORE applying `syncLimit`
-  // so foreign sessions in a colliding bucket cannot starve own sessions.
-  const t0 = performance.now();
-  let migratedCount = 0;
-  let skippedCount = 0;
-  let consideredOwnCount = 0;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirs.legacyChatsDir, { withFileTypes: true });
+  } catch {
+    return { intent: 'continue', migratedCount: 0, skippedCount: 0 };
+  }
 
+  const candidates: Array<{
+    sessionId: string;
+    srcPath: string;
+    size: number;
+    mtimeMs: number;
+  }> = [];
+  for (const dirent of entries) {
+    if (!dirent.isFile() || !LEGACY_SESSION_FILE_PATTERN.test(dirent.name)) {
+      continue;
+    }
+    const srcPath = path.join(dirs.legacyChatsDir, dirent.name);
+    try {
+      const stat = fs.statSync(srcPath);
+      candidates.push({
+        sessionId: dirent.name.slice(0, -'.jsonl'.length),
+        srcPath,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      });
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const latestHarnessMtime = getLatestHarnessMtimeMs(dirs.harnessProjectDir);
   for (const candidate of candidates) {
-    if (consideredOwnCount >= syncLimit) {
-      break;
+    if (candidate.mtimeMs <= latestHarnessMtime) {
+      return { intent: 'continue', migratedCount: 0, skippedCount: 1 };
     }
-    if (candidate.size > maxAutoBytes) {
-      skippedCount++;
+    const probe = probeFirstRecordCwd(candidate.srcPath);
+    if (probe.kind === 'unreadable') continue;
+    if (
+      probe.kind === 'cwd' &&
+      !belongsToCurrentProject(probe.cwd, cwd, platform)
+    ) {
       continue;
     }
-    if (!candidateBelongsToProject(candidate, cwd, platform, maxAutoBytes)) {
-      skippedCount++;
-      continue;
-    }
-    consideredOwnCount++;
-
     const dstPath = path.join(
       dirs.harnessProjectDir,
       `${candidate.sessionId}.jsonl`,
     );
-    if (migratedCount > 0 && performance.now() - t0 >= syncBudgetMs) {
-      skippedCount++;
-      continue;
+    if (!fs.existsSync(dstPath) && candidate.size > noticeBytes) {
+      const mb = (candidate.size / (1024 * 1024)).toFixed(1);
+      stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
     }
-    try {
-      const res = materializeLegacySession({
-        sessionId: candidate.sessionId,
-        srcPath: candidate.srcPath,
-        dstPath,
-        legacyChatsDir: dirs.legacyChatsDir,
-        legacySubagentsDir: dirs.legacySubagentsDir,
-        harnessProjectDir: dirs.harnessProjectDir,
-        fallbackCwd: cwd,
-      });
-      if (res.status === 'migrated') {
-        migratedCount++;
-      } else {
-        skippedCount++;
-      }
-    } catch {
-      skippedCount++;
-    }
+    const res = materializeLegacySession({
+      sessionId: candidate.sessionId,
+      srcPath: candidate.srcPath,
+      dstPath,
+      legacyChatsDir: dirs.legacyChatsDir,
+      legacySubagentsDir: dirs.legacySubagentsDir,
+      harnessProjectDir: dirs.harnessProjectDir,
+      fallbackCwd: cwd,
+    });
+    return {
+      intent: 'continue',
+      migratedCount: res.status === 'migrated' ? 1 : 0,
+      skippedCount: res.status === 'migrated' ? 0 : 1,
+      resolvedSessionId: candidate.sessionId,
+    };
   }
 
-  return { intent: intent.kind, migratedCount, skippedCount };
+  return { intent: 'continue', migratedCount: 0, skippedCount: 0 };
 }
+
+export {
+  listMergedSessions,
+  filterMergedSessions,
+  probeFirstRecordCwd,
+  type MergedSessionCatalogItem,
+} from './legacy-catalog.js';

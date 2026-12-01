@@ -9,6 +9,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  filterMergedSessions,
+  listMergedSessions,
+  materializeCatalogItem,
+  materializeLegacySessionByTarget,
   parseMigrationIntent,
   prepareLegacyTranscripts,
   probeFirstRecordCwd,
@@ -29,6 +33,7 @@ function writeSampleLegacySession(
     parentUuid: null,
     sessionId,
     cwd,
+    gitBranch: 'feat/demo',
     timestamp: mtime.toISOString(),
     type: 'user',
     message: {
@@ -40,7 +45,7 @@ function writeSampleLegacySession(
   fs.utimesSync(filePath, mtime, mtime);
 }
 
-describe('prepareLegacyTranscripts', () => {
+describe('prepareLegacyTranscripts & on-demand catalog', () => {
   let tmpDir: string;
   let configHome: string;
   let projectCwd: string;
@@ -56,7 +61,7 @@ describe('prepareLegacyTranscripts', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('parses CLI migration intents accurately including non-interactive, positional, non-TTY, and title resume (R1-11, R1-12)', () => {
+  it('only triggers startup migration on explicit --resume or --continue', () => {
     const id = '11111111-1111-1111-1111-111111111111';
     expect(parseMigrationIntent(['--resume', id])).toEqual({
       kind: 'resume-id',
@@ -71,225 +76,195 @@ describe('prepareLegacyTranscripts', () => {
       query: 'My Custom Title',
     });
     expect(parseMigrationIntent(['--continue'])).toEqual({ kind: 'continue' });
-    expect(parseMigrationIntent(['-p', 'hello'])).toEqual({
-      kind: 'skip-noninteractive',
-    });
-    expect(parseMigrationIntent(['fix the typo'])).toEqual({
-      kind: 'skip-noninteractive',
-    });
-    expect(parseMigrationIntent(['--version'])).toEqual({
-      kind: 'skip-noninteractive',
-    });
-    expect(parseMigrationIntent(['mcp', 'list'])).toEqual({
-      kind: 'skip-noninteractive',
-    });
-    expect(parseMigrationIntent([], { stdinIsTTY: false })).toEqual({
-      kind: 'skip-noninteractive',
-    });
-    expect(
-      parseMigrationIntent(['-i', 'hello'], { stdinIsTTY: false }),
-    ).toEqual({ kind: 'interactive' });
-    expect(parseMigrationIntent([], { stdinIsTTY: true })).toEqual({
-      kind: 'interactive',
-    });
+    expect(parseMigrationIntent([])).toEqual({ kind: 'none' });
+    expect(parseMigrationIntent(['-p', 'hello'])).toEqual({ kind: 'none' });
+    expect(parseMigrationIntent(['--version'])).toEqual({ kind: 'none' });
   });
 
-  it('migrates recent sessions in interactive mode, skips >maxAutoBytes and existing targets, and leaves source untouched', () => {
+  it('does ZERO conversion on normal startup while aligning QWEN_HOME', () => {
     const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
-    const id1 = '11111111-1111-1111-1111-111111111111';
-    const id2 = '22222222-2222-2222-2222-222222222222';
-    const id3 = '33333333-3333-3333-3333-333333333333';
-
-    const src1 = path.join(dirs.legacyChatsDir, `${id1}.jsonl`);
-    const src2 = path.join(dirs.legacyChatsDir, `${id2}.jsonl`);
-    const src3 = path.join(dirs.legacyChatsDir, `${id3}.jsonl`);
-
+    const id = '11111111-1111-1111-1111-111111111111';
     writeSampleLegacySession(
-      src1,
-      id1,
+      path.join(dirs.legacyChatsDir, `${id}.jsonl`),
+      id,
       projectCwd,
-      'normal',
+      'should not auto migrate',
       new Date('2026-11-29T10:00:00Z'),
     );
-    writeSampleLegacySession(
-      src2,
-      id2,
-      projectCwd,
-      'huge',
-      new Date('2026-11-29T11:00:00Z'),
-      2048,
-    );
-    writeSampleLegacySession(
-      src3,
-      id3,
-      projectCwd,
-      'existing',
-      new Date('2026-11-29T12:00:00Z'),
-    );
-    fs.mkdirSync(dirs.harnessProjectDir, { recursive: true });
-    const dst3 = path.join(dirs.harnessProjectDir, `${id3}.jsonl`);
-    fs.writeFileSync(dst3, '{"sentinel":true}\n', 'utf8');
 
-    const src1Original = fs.readFileSync(src1, 'utf8');
     const env: NodeJS.ProcessEnv = { QWEN_HOME: configHome };
-
     const summary = prepareLegacyTranscripts({
       argv: [],
       cwd: projectCwd,
       env,
-      stdinIsTTY: true,
-      maxAutoMigrateBytes: 1024,
     });
 
     expect(summary).toEqual({
-      intent: 'interactive',
-      migratedCount: 1,
-      skippedCount: 2,
+      intent: 'none',
+      migratedCount: 0,
+      skippedCount: 0,
     });
     expect(env['QWEN_CONFIG_DIR']).toBe(path.resolve(configHome));
+    expect(
+      fs.existsSync(path.join(dirs.harnessProjectDir, `${id}.jsonl`)),
+    ).toBe(false);
+  });
+
+  it('lists Harness and Legacy sessions read-only, deduplicates, filters by search, and converts only on demand', () => {
+    const siblingCwd = path.join(tmpDir, 'foo_bar');
+    fs.mkdirSync(siblingCwd, { recursive: true });
+    const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
+
+    const legacyId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const foreignId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const harnessId = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+    const legacyPath = path.join(dirs.legacyChatsDir, `${legacyId}.jsonl`);
+    writeSampleLegacySession(
+      legacyPath,
+      legacyId,
+      projectCwd,
+      'Fix auth bug in login',
+      new Date('2026-11-29T10:00:00Z'),
+    );
+    fs.writeFileSync(
+      path.join(dirs.legacyChatsDir, `${legacyId}.title.json`),
+      JSON.stringify({
+        version: 1,
+        displayName: 'Auth Login Fix',
+        source: 'manual',
+      }),
+      'utf8',
+    );
+
+    // Foreign colliding cwd (with >12 KiB first line) must be excluded
+    const foreignPath = path.join(dirs.legacyChatsDir, `${foreignId}.jsonl`);
+    writeSampleLegacySession(
+      foreignPath,
+      foreignId,
+      siblingCwd,
+      'foreign session',
+      new Date('2026-11-29T12:00:00Z'),
+      12_000,
+    );
+    expect(probeFirstRecordCwd(foreignPath)).toEqual({
+      kind: 'cwd',
+      cwd: siblingCwd,
+    });
+    expect(probeFirstRecordCwd(foreignPath, 4096)).toEqual({
+      kind: 'unreadable',
+    });
+
+    // Harness native session
+    fs.mkdirSync(dirs.harnessProjectDir, { recursive: true });
+    const harnessPath = path.join(dirs.harnessProjectDir, `${harnessId}.jsonl`);
+    fs.writeFileSync(
+      harnessPath,
+      [
+        JSON.stringify({
+          type: 'user',
+          uuid: 'hu1',
+          parentUuid: null,
+          isSidechain: false,
+          userType: 'external',
+          cwd: projectCwd,
+          sessionId: harnessId,
+          version: '1.0.0',
+          timestamp: '2026-11-30T10:00:00Z',
+          message: { role: 'user', content: 'Refactor router' },
+        }),
+        JSON.stringify({
+          type: 'custom-title',
+          sessionId: harnessId,
+          customTitle: 'Router Refactor',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const items = listMergedSessions({
+      argv: [],
+      cwd: projectCwd,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+
+    // Pure read-only: legacy file was NOT converted yet
+    expect(
+      fs.existsSync(path.join(dirs.harnessProjectDir, `${legacyId}.jsonl`)),
+    ).toBe(false);
+    expect(items.map((i) => ({ id: i.sessionId, source: i.source }))).toEqual([
+      { id: harnessId, source: 'harness' },
+      { id: legacyId, source: 'legacy' },
+    ]);
+
+    // Search filters across both Harness and legacy sessions
+    expect(filterMergedSessions(items, 'auth').map((i) => i.sessionId)).toEqual(
+      [legacyId],
+    );
+    expect(
+      filterMergedSessions(items, 'router').map((i) => i.sessionId),
+    ).toEqual([harnessId]);
+
+    // Convert ONLY when user selects the legacy item
+    const legacyItem = items.find((i) => i.sessionId === legacyId)!;
+    expect(materializeCatalogItem(legacyItem, projectCwd)).toBe(true);
+    expect(
+      fs.existsSync(path.join(dirs.harnessProjectDir, `${legacyId}.jsonl`)),
+    ).toBe(true);
+
+    // After materialization, listing deduplicates and shows it as Harness
+    const afterItems = listMergedSessions({
+      argv: [],
+      cwd: projectCwd,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(afterItems.find((i) => i.sessionId === legacyId)?.source).toBe(
+      'harness',
+    );
+  });
+
+  it('migrates only the targeted session on --resume <uuid> or --resume <title>', () => {
+    const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
+    const id1 = '11111111-1111-1111-1111-111111111111';
+    const id2 = '22222222-2222-2222-2222-222222222222';
+    writeSampleLegacySession(
+      path.join(dirs.legacyChatsDir, `${id1}.jsonl`),
+      id1,
+      projectCwd,
+      'first',
+      new Date('2026-11-28T10:00:00Z'),
+    );
+    writeSampleLegacySession(
+      path.join(dirs.legacyChatsDir, `${id2}.jsonl`),
+      id2,
+      projectCwd,
+      'second',
+      new Date('2026-11-29T10:00:00Z'),
+    );
+    fs.writeFileSync(
+      path.join(dirs.legacyChatsDir, `${id1}.title.json`),
+      JSON.stringify({
+        version: 1,
+        displayName: 'Target Title',
+        source: 'manual',
+      }),
+      'utf8',
+    );
+
+    const byTitle = materializeLegacySessionByTarget('Target Title', {
+      cwd: projectCwd,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(byTitle).toEqual({ sessionId: id1, migrated: true });
     expect(
       fs.existsSync(path.join(dirs.harnessProjectDir, `${id1}.jsonl`)),
     ).toBe(true);
     expect(
       fs.existsSync(path.join(dirs.harnessProjectDir, `${id2}.jsonl`)),
     ).toBe(false);
-    expect(fs.readFileSync(dst3, 'utf8')).toBe('{"sentinel":true}\n');
-    expect(fs.readFileSync(src1, 'utf8')).toBe(src1Original);
-
-    // Explicit --resume <id2> bypasses auto limit and prints notice
-    const notices: string[] = [];
-    const resumeSummary = prepareLegacyTranscripts({
-      argv: ['--resume', id2],
-      cwd: projectCwd,
-      env,
-      stdinIsTTY: true,
-      maxAutoMigrateBytes: 1024,
-      stderrWrite: (m) => notices.push(m),
-    });
-    expect(resumeSummary).toEqual({
-      intent: 'resume-id',
-      migratedCount: 1,
-      skippedCount: 0,
-    });
-    expect(notices.length).toBe(1);
-    expect(
-      fs.existsSync(path.join(dirs.harnessProjectDir, `${id2}.jsonl`)),
-    ).toBe(true);
   });
 
-  it('filters out colliding sibling cwd even when first record exceeds 8 KiB, and filters before syncLimit (R1-9, R1-17, R1-20)', () => {
-    const siblingCwd = path.join(tmpDir, 'foo_bar');
-    fs.mkdirSync(siblingCwd, { recursive: true });
-    const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
-
-    // 3 newer foreign sessions (including one with >12 KiB first line) + 1 older own session
-    const ownId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    writeSampleLegacySession(
-      path.join(dirs.legacyChatsDir, `${ownId}.jsonl`),
-      ownId,
-      projectCwd,
-      'my own session',
-      new Date('2026-11-28T10:00:00Z'),
-    );
-    const bigForeignId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1';
-    const bigForeignPath = path.join(
-      dirs.legacyChatsDir,
-      `${bigForeignId}.jsonl`,
-    );
-    writeSampleLegacySession(
-      bigForeignPath,
-      bigForeignId,
-      siblingCwd,
-      'foreign big',
-      new Date('2026-11-29T10:00:00Z'),
-      12_000,
-    );
-    // Verify probeFirstRecordCwd reads past 8 KiB
-    expect(probeFirstRecordCwd(bigForeignPath)).toEqual({
-      kind: 'cwd',
-      cwd: siblingCwd,
-    });
-    // And returns unreadable when capped smaller than first line
-    expect(probeFirstRecordCwd(bigForeignPath, 4096)).toEqual({
-      kind: 'unreadable',
-    });
-
-    for (let i = 2; i <= 3; i++) {
-      const fId = `bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb${i}`;
-      writeSampleLegacySession(
-        path.join(dirs.legacyChatsDir, `${fId}.jsonl`),
-        fId,
-        siblingCwd,
-        `foreign ${i}`,
-        new Date(`2026-11-29T1${i}:00:00Z`),
-      );
-    }
-
-    // syncLimit = 1: foreign sessions must NOT starve the 1 own session
-    const summary = prepareLegacyTranscripts({
-      argv: [],
-      cwd: projectCwd,
-      env: { QWEN_CONFIG_DIR: configHome, QWEN_HOME: configHome },
-      stdinIsTTY: true,
-      syncLimit: 1,
-    });
-    expect(summary.migratedCount).toBe(1);
-    expect(
-      fs.existsSync(path.join(dirs.harnessProjectDir, `${ownId}.jsonl`)),
-    ).toBe(true);
-    expect(
-      fs.existsSync(path.join(dirs.harnessProjectDir, `${bigForeignId}.jsonl`)),
-    ).toBe(false);
-  });
-
-  it('migrates a titled legacy session outside the 20-newest window on --resume <title> (R1-12)', () => {
-    const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
-    const titledId = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
-    writeSampleLegacySession(
-      path.join(dirs.legacyChatsDir, `${titledId}.jsonl`),
-      titledId,
-      projectCwd,
-      'old titled session',
-      new Date('2026-11-01T10:00:00Z'),
-    );
-    fs.writeFileSync(
-      path.join(dirs.legacyChatsDir, `${titledId}.title.json`),
-      JSON.stringify({
-        version: 1,
-        displayName: 'My Custom Title',
-        source: 'manual',
-      }),
-      'utf8',
-    );
-    // Add 3 newer sessions and set syncLimit=2 to prove title scan is uncapped
-    for (let i = 1; i <= 3; i++) {
-      const id = `dddddddd-dddd-dddd-dddd-ddddddddddd${i}`;
-      writeSampleLegacySession(
-        path.join(dirs.legacyChatsDir, `${id}.jsonl`),
-        id,
-        projectCwd,
-        `newer ${i}`,
-        new Date(`2026-11-2${i}T10:00:00Z`),
-      );
-    }
-
-    const summary = prepareLegacyTranscripts({
-      argv: ['--resume', 'My Custom Title'],
-      cwd: projectCwd,
-      env: { QWEN_CONFIG_DIR: configHome, QWEN_HOME: configHome },
-      syncLimit: 2,
-    });
-    expect(summary).toEqual({
-      intent: 'resume-title',
-      migratedCount: 1,
-      skippedCount: 0,
-    });
-    expect(
-      fs.existsSync(path.join(dirs.harnessProjectDir, `${titledId}.jsonl`)),
-    ).toBe(true);
-  });
-
-  it('respects --continue mtime guard when Harness already has a newer session (R1-17)', () => {
+  it('respects --continue mtime guard when Harness already has a newer session', () => {
     const dirs = resolveProjectTranscriptDirs(configHome, projectCwd);
     const legacyId = '66666666-6666-6666-6666-666666666666';
     writeSampleLegacySession(
@@ -323,7 +298,7 @@ describe('prepareLegacyTranscripts', () => {
     ).toBe(false);
   });
 
-  it('migrates from QWEN_HOME into separate QWEN_CONFIG_DIR when both are set (R1-10)', () => {
+  it('migrates from QWEN_HOME into separate QWEN_CONFIG_DIR on --continue', () => {
     const legacyHome = path.join(tmpDir, 'legacy-home');
     const harnessHome = path.join(tmpDir, 'harness-home');
     const dirs = resolveProjectTranscriptDirs(
@@ -342,12 +317,16 @@ describe('prepareLegacyTranscripts', () => {
     );
 
     const summary = prepareLegacyTranscripts({
-      argv: [],
+      argv: ['--continue'],
       cwd: projectCwd,
       env: { QWEN_HOME: legacyHome, QWEN_CONFIG_DIR: harnessHome },
-      stdinIsTTY: true,
     });
-    expect(summary.migratedCount).toBe(1);
+    expect(summary).toEqual({
+      intent: 'continue',
+      migratedCount: 1,
+      skippedCount: 0,
+      resolvedSessionId: id,
+    });
     expect(
       fs.existsSync(path.join(dirs.harnessProjectDir, `${id}.jsonl`)),
     ).toBe(true);
