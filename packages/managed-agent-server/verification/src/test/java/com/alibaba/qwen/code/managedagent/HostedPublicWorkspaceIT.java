@@ -102,6 +102,7 @@ class HostedPublicWorkspaceIT {
     private static final String PARK_INPUT = "G0_PARK_ACTION";
     private static final String WORK_POLL = "/internal/managed-harness-work/v1/poll";
     private static final String WORK_REPLY = "/internal/managed-harness-work/v1/requests/";
+    private static final String WORK_ABANDON = "/internal/managed-harness-work/v1/claims:abandon";
     private static final Duration PULL_ONLY_CLAIM_DEADLINE = Duration.ofSeconds(20);
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
@@ -129,6 +130,8 @@ class HostedPublicWorkspaceIT {
     private boolean firstPlacement;
     // P5.1: Java configures no pool member, so both Harnesses reach it only through their polls.
     private boolean pullOnly;
+    // A pull-only claim deadline shorter than the default, for a case that waits it out.
+    private Duration claimDeadline;
     // P3.0 latency baseline: push with streams, push with ingest, or pull, on the same fixture and load.
     private boolean latency;
     private boolean latencyIngest;
@@ -536,6 +539,7 @@ class HostedPublicWorkspaceIT {
     @Test
     @Timeout(300)
     void aPoolWithoutMembersServesThroughPollsAndBoundsAnUnclaimedWaitOnMySql() throws Exception {
+        claimDeadline = PULL_ONLY_CLAIM_DEADLINE;
         bootPullOnly();
 
         // A new Session is placed by B's claim, and its later Turn reaches B through its poll as well.
@@ -1006,13 +1010,18 @@ class HostedPublicWorkspaceIT {
      * Session through the next Turn's demand, as a second puller would. Each checkpoint prints both placements,
      * the writer, the Session's Runtime Sessions and bindings, both Harnesses' own counts and the next Turn.
      * It asserts only the safety controls: B's late commit is refused, and the next Turn ends at most once.
+     * With zero members (P5.4), A is a poller like B and Java has no member to fall back to.
      * Run with -Dqwen.p5.recovery=true.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"stalled", "drained"})
+    @CsvSource({"stalled,false", "drained,false", "stalled,true", "drained,true"})
     @EnabledIfSystemProperty(named = "qwen.p5.recovery", matches = "true")
     @Timeout(900)
-    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String arm) throws Exception {
+    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String mode, boolean withoutMembers)
+            throws Exception {
+        String arm = withoutMembers ? mode + "/zero-members" : mode;
+        firstPlacement = withoutMembers;
+        pullOnly = withoutMembers;
         poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
         poolSuccessorPort = reservePort();
         latency = true;
@@ -1024,15 +1033,27 @@ class HostedPublicWorkspaceIT {
         durableClose = true;
         boot();
         register("workspace-0", "storage-0");
+        if (withoutMembers) {
+            // Either replica may dispatch the first Turn, so both must have seen B with a free slot.
+            int replicaPort = pullReplica.getWebServer().getPort();
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            });
+        }
         var placements = spring.getBean(HarnessPlacementStore.class);
         var timings = new ConcurrentHashMap<String, List<Long>>();
         String session = latencySession("p5");
         try (var events = new LatencyEvents(pullReplica.getWebServer().getPort(), session)) {
-            holdByClaim(session, timings);
+            // Without members, B places the Session by its first claim and keeps it, parked questions included.
+            if (!withoutMembers) {
+                holdByClaim(session, timings);
+            }
             latencyRound(events, session, "_p5", timings);
+            assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-b");
             String holder = placements.get(tenant, session).bootId();
             recoveryCheckpoint(arm, "held", session, null);
-            if ("stalled".equals(arm)) {
+            if ("stalled".equals(mode)) {
                 latencyPollsBlocked = true;
                 await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
                         .until(() -> !placements.holder(tenant, session).live());
@@ -3166,6 +3187,8 @@ class HostedPublicWorkspaceIT {
                     storeRelay.createContext(WORK_POLL, this::relayWorkPoll);
                     // A holder answers the requests its poll delivered on the same work URL.
                     storeRelay.createContext(WORK_REPLY, this::relayWorkReply);
+                    // A draining Harness gives back a claim it refused there as well.
+                    storeRelay.createContext(WORK_ABANDON, this::relayWorkAbandon);
                 }
                 storeRelay.start();
             }
@@ -3670,9 +3693,8 @@ class HostedPublicWorkspaceIT {
                     "--qwen.managed-agent.event-ingest.enabled=" + pullOutOfPool,
                     "--server.shutdown=immediate",
                     "--qwen.managed-agent.event-transport.enabled=false"));
-            if (pullOnly) {
-                arguments.add("--qwen.managed-agent.harness-pull.claim-deadline="
-                        + PULL_ONLY_CLAIM_DEADLINE.toSeconds() + "s");
+            if (claimDeadline != null) {
+                arguments.add("--qwen.managed-agent.harness-pull.claim-deadline=" + claimDeadline.toSeconds() + "s");
             }
         }
         if (latency && !pullQuestion) {
@@ -4432,6 +4454,28 @@ class HostedPublicWorkspaceIT {
             }
         } catch (IOException failure) {
             // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency) {
+                modelFailure.compareAndSet(null, failure);
+            }
+        } catch (Exception | AssertionError failure) {
+            modelFailure.compareAndSet(null, failure);
+        }
+    }
+
+    /** Any Java instance can lapse a refused claim; the record shows each one the relay passed on. */
+    private void relayWorkAbandon(HttpExchange exchange) {
+        try (exchange) {
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + WORK_ABANDON))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
+                    HttpResponse.BodyHandlers.discarding());
+            System.out.println("P5_ABANDON status=" + reply.statusCode() + " "
+                    + new String(body, StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(reply.statusCode(), -1);
+        } catch (IOException failure) {
             if (!latency) {
                 modelFailure.compareAndSet(null, failure);
             }

@@ -202,6 +202,25 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
+        var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
+        for (Runnable refused : List.<Runnable>of(
+                () -> work.abandon("wrong-token", refusal),
+                () -> work.abandon(null, refusal),
+                () -> work.abandon("test-token", new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", null)))) {
+            assertThatThrownBy(refused::run).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+        verify(placements, never()).abandonClaim(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        // A refusal of a claim already consumed or superseded is answered the same way.
+        work.abandon("test-token", refusal);
+        when(placements.abandonClaim("t", "s", "pod-b", "boot-b", 3)).thenReturn(true);
+        work.abandon("test-token", refusal);
+        verify(placements, times(2)).abandonClaim("t", "s", "pod-b", "boot-b", 3);
+    }
+
+    @Test
     void reoffersLiveClaimsThenClaimsOldestDemandWithinFreeSlots() throws Exception {
         var held = claim("held", 4);
         var live = candidate("live", 2);
