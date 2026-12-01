@@ -66,7 +66,11 @@ import type {
 import { partToString } from '../../utils/partUtils.js';
 import { AuthType } from '../../core/contentGenerator.js';
 import type { HookSystem } from '../../hooks/hookSystem.js';
-import { PermissionMode } from '../../hooks/types.js';
+import {
+  PermissionMode,
+  StopHookOutput,
+  type HookOutput,
+} from '../../hooks/types.js';
 import {
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
@@ -4480,14 +4484,8 @@ describe('AgentTool', () => {
 
     const stopOutput = (
       reason: string,
-      isBlockingDecision = vi.fn().mockReturnValue(true),
-      shouldStopExecution = vi.fn().mockReturnValue(false),
-    ) =>
-      ({
-        isBlockingDecision,
-        shouldStopExecution,
-        getEffectiveReason: vi.fn().mockReturnValue(reason),
-      }) as never;
+      data: Partial<HookOutput> = { decision: 'block' },
+    ) => new StopHookOutput({ reason, ...data }) as never;
     /** fireSubagentStopEvent args; foreground runs pass a composed signal. */
     const stopArgs = (stopHookActive: boolean) => [
       expect.stringContaining('file-search-'),
@@ -4510,11 +4508,9 @@ describe('AgentTool', () => {
       Object.assign(mockAgent, {
         continuationBlockedReason: 'Codex agents are one-shot.',
       });
-      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue({
-        isBlockingDecision: () => true,
-        shouldStopExecution: () => false,
-        getEffectiveReason: () => 'Continue working',
-      } as never);
+      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue(
+        stopOutput('Continue working'),
+      );
       const result = await invoke(
         fg({ description: 'Inspect files', prompt: 'Inspect' }),
       ).execute();
@@ -4525,12 +4521,7 @@ describe('AgentTool', () => {
     it('should re-execute subagent when stop hook returns blocking decision', async () => {
       // First call blocks, second allows (no output).
       vi.mocked(mockHookSystem.fireSubagentStopEvent)
-        .mockResolvedValueOnce(
-          stopOutput(
-            'Continue working on the task',
-            vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false),
-          ),
-        )
+        .mockResolvedValueOnce(stopOutput('Continue working on the task'))
         .mockResolvedValueOnce(undefined as never);
       await runFg();
       // Run + re-run, each followed by the hook (the second stopHookActive).
@@ -4544,15 +4535,31 @@ describe('AgentTool', () => {
 
     it('lets the subagent stop when the stop hook returns continue: false without a block', async () => {
       vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValueOnce(
-        stopOutput(
-          'Output is incomplete',
-          vi.fn().mockReturnValue(false),
-          vi.fn().mockReturnValue(true),
-        ),
+        stopOutput('Output is incomplete', { continue: false }),
       );
       await runFg();
       expect(mockAgent.execute).toHaveBeenCalledTimes(1);
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-executes the subagent with a stop hook additionalContext', async () => {
+      vi.mocked(mockHookSystem.fireSubagentStopEvent)
+        .mockResolvedValueOnce(
+          stopOutput('', {
+            hookSpecificOutput: {
+              hookEventName: 'SubagentStop',
+              additionalContext: 'Also list the test files.',
+            },
+          }),
+        )
+        .mockResolvedValueOnce(undefined as never);
+      const state = newContextState();
+      await runFg();
+      expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(state.set).toHaveBeenCalledWith(
+        'task_prompt',
+        'Also list the test files.',
+      );
     });
 
     it('does not restart a subagent stopped by a tool hook', async () => {

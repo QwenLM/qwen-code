@@ -203,6 +203,16 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
 
+`artifact.renderActions(info)` 可自定义消息末尾产物卡片右侧的操作区域（支持主会话、分屏、嵌套会话和 `WebShellTranscript`，不影响文件变更卡片、定时任务卡片及右侧面板）：
+
+- 返回 `undefined`：保持内置操作按钮；
+- 返回 `null` 或 `false`：显式隐藏右侧操作区；
+- 返回自定义 `ReactNode`：替换操作区内容。`info` 同时提供完整的 `defaultActions`、独立的内置节点 `defaultDownloadAction`（不可下载时为 `null`）与 `defaultOpenAction`，以及 `open()`、`download()`、`canOpen`、`openBlockedReason`、`isPreview`、`externalUrl`、`canDownload`、`isDownloading` 等上下文，方便按产物自由组合或接管。为避免列表不必要重渲染，建议保持 `renderActions` 函数引用稳定。
+
+`openBlockedReason` 在工作区产物不可用时提供本地化说明。
+
+使用只读 `WebShellTranscript` 时，通过 `turnArtifacts` 传入产物，键为开始该轮对话的 transcript block ID。产物未变化时复用同一个 map，更新时传入新的 map。只读组件提供外部链接打开能力，工作区或托管产物可由宿主通过自定义按钮处理。文档模式忽略 `turnArtifacts`。
+
 ```tsx
 <WebShell
   {...connectionProps}
@@ -212,6 +222,36 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
     return true;
   }}
   filterArtifact={(artifact) => artifact.id !== hiddenArtifactId}
+  artifact={{
+    renderActions: ({
+      artifact,
+      defaultActions,
+      defaultDownloadAction,
+      open,
+    }) => {
+      if (artifact.metadata?.['readonly']) return null;
+      if (artifact.kind === 'html') {
+        return (
+          <>
+            {defaultDownloadAction}
+            <button type="button" disabled={!open} onClick={open}>
+              Host Open
+            </button>
+          </>
+        );
+      }
+      if (artifact.storage === 'workspace') {
+        return (
+          <>
+            <button type="button" onClick={() => shareArtifact(artifact)}>
+              Share
+            </button>
+            {defaultActions}
+          </>
+        );
+      }
+    },
+  }}
 />
 ```
 

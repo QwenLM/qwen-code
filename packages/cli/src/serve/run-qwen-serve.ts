@@ -2247,6 +2247,12 @@ export interface RunQwenServeDeps {
    * Internal serve fast-path mode: keep bootstrap /health responsive before
    * starting the heavier runtime graph. A fallback timer still starts runtime
    * when no health probe arrives. Only applies with resolveOnListen.
+   *
+   * This also moves the failure surface: the discovery record exists before
+   * the runtime is built, so a runtime startup failure after this point exits
+   * non-zero instead of leaving a listener that never serves. A launcher that
+   * waits on the child (`qwen daemon start`) relies on that to fail loud
+   * rather than reporting a daemon that is gone.
    */
   deferRuntimeUntilFirstHealth?: boolean;
   /**
@@ -2500,6 +2506,8 @@ function currentServeFeaturesForRunQwenServe(
       ? { writerIdleTimeoutMs: opts.writerIdleTimeoutMs }
       : {}),
     persistSettingAvailable: true,
+    modelPreferencesAvailable:
+      opts.profile !== 'hosted-harness' && !opts.experimentalPairedEngines,
     userSkillActivationAvailable: true,
     sessionShellCommandEnabled,
     sessionArtifactsPersistenceAvailable,
@@ -6192,8 +6200,17 @@ async function runQwenServeImpl(
       (workspaceRegistryForPersistence.current === undefined &&
         workspace === boundWorkspace &&
         trustedWorkspace);
-    const loadSettingsForPersistence = (workspace: string) => {
+    const loadSettingsForPersistence = (
+      workspace: string,
+      snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
+    ) => {
       const trusted = isWorkspaceTrustedForPersistence(workspace);
+      if (snapshotEnvironment !== undefined) {
+        return settingsRuntime.settings.readSettingsSnapshot(workspace, {
+          environment: snapshotEnvironment,
+          workspaceTrusted: trusted,
+        });
+      }
       return settingsRuntime.settings.loadSettings(workspace, {
         skipLoadEnvironment: true,
         skipWorkspaceSettings: !trusted,
@@ -6534,10 +6551,14 @@ async function runQwenServeImpl(
       workspace: string,
       requestedWrites: WorkspaceSettingsWrites,
       assertGenerationOpen?: () => void,
+      snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
     ): Promise<void> =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
-        const fresh = loadSettingsForPersistence(workspace);
+        const fresh = loadSettingsForPersistence(
+          workspace,
+          snapshotEnvironment,
+        );
         const writes =
           typeof requestedWrites === 'function'
             ? requestedWrites(fresh)
@@ -6573,7 +6594,9 @@ async function runQwenServeImpl(
           const message = `persistSettings partial failure (workspace=${workspace}, committed=${committed}/${writes.length}, failedKey=${failedWrite?.key ?? '<unknown>'}, failedScope=${failedWrite?.scope ?? '<unknown>'}): ${
             err instanceof Error ? err.message : String(err)
           }`;
-          writeStderrLine(`qwen serve: ${message}`);
+          if (snapshotEnvironment === undefined) {
+            writeStderrLine(`qwen serve: ${message}`);
+          }
           throw new runtime.WorkspaceSettingsPartialPersistError(
             message,
             writes.filter((write) => committedScopes.has(write.scope)),
@@ -11796,6 +11819,15 @@ async function runQwenServeImpl(
       // Keep the lifecycle listener and add persistent runtime diagnostics.
       server.on('error', (err) => {
         daemonLog.error('server error', err instanceof Error ? err : null);
+      });
+      // A failed runtime start is terminal either way. A launcher waiting for
+      // the child (the deferred fast path, `qwen daemon start`) learns it from
+      // this marker; without one it would only see the published listener and
+      // report a daemon that is already past the point of serving.
+      process.on('exit', () => {
+        if (runtimeStartupError !== undefined && !process.exitCode) {
+          process.exitCode = 1;
+        }
       });
       const preparedRuntimeApp = runtimeApp ?? runtimeAppForCleanup;
       if (preparedRuntimeApp && bridgeRef && deps.bridge) {

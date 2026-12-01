@@ -5,6 +5,7 @@
  */
 
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
+import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -95,7 +96,9 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import lockfile from 'proper-lockfile';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
@@ -394,6 +397,7 @@ import {
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
+import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import type { SessionAttachmentReference } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -2699,6 +2703,9 @@ export class Session implements SessionContext {
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
   private sessionReasoningSelection?: ReasoningSelection;
+  private pendingWorkspaceModelPreferences?: NonNullable<
+    LoadedSettings['merged']['model']
+  >;
   private readonly restoredHistoryGaps?: HistoryGap[];
   private historySnapshotBoundary?: { hash: string; prefixLength: number };
   /**
@@ -2739,6 +2746,9 @@ export class Session implements SessionContext {
     ) => void,
     /** The Mod row sites the client draws. */
     private readonly modRowSites: readonly ModRenderSite[] = [],
+    private readonly setCommandReasoningEffort?: (
+      effort: ReasoningEffort,
+    ) => Promise<void>,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -6538,6 +6548,7 @@ export class Session implements SessionContext {
     let promptFailureMessage: string | undefined;
     if (turnRecording) turnRecording.startedAt = Date.now();
     try {
+      this.applyPendingWorkspaceModelPreferences();
       const reasoningMeta = (params as { _meta?: Record<string, unknown> })
         ._meta;
       if (
@@ -7560,6 +7571,9 @@ export class Session implements SessionContext {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
                   },
+                  ...(!channelTurn && this.setCommandReasoningEffort
+                    ? { setReasoningEffort: this.setCommandReasoningEffort }
+                    : {}),
                   ...(!isRetry &&
                   !channelTurn &&
                   modelPrompt === undefined &&
@@ -9976,8 +9990,9 @@ export class Session implements SessionContext {
           await this.messageEmitter.emitAgentMessage(stopOutput.systemMessage);
         }
 
-        if (stopOutput?.isBlockingDecision()) {
-          externalReason = stopOutput.getEffectiveReason();
+        const stopContinuation = stopOutput?.getContinuationReason();
+        if (stopContinuation !== undefined) {
+          externalReason = stopContinuation;
           stopHookIterationCount++;
           stopHookReasons = [...stopHookReasons, externalReason];
           stopHookCount = response.stopHookCount ?? 1;
@@ -15861,6 +15876,26 @@ export class Session implements SessionContext {
     return getDefaultReasoningConfig(this.config, this.settings);
   }
 
+  reloadWorkspaceModelPreferences(
+    model: LoadedSettings['merged']['model'],
+  ): boolean {
+    this.pendingWorkspaceModelPreferences = model ?? {};
+    if (!this.isIdle()) return false;
+    this.applyPendingWorkspaceModelPreferences();
+    return true;
+  }
+
+  private applyPendingWorkspaceModelPreferences(): void {
+    const model = this.pendingWorkspaceModelPreferences;
+    if (!model) return;
+    this.pendingWorkspaceModelPreferences = undefined;
+    this.config.setWorkspaceModelPreferences?.(
+      copyModelPreferences(model.preferences),
+      model.reasoningEffort,
+      this.sessionReasoningSelection !== undefined,
+    );
+  }
+
   reloadReasoningSelection(): void {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
@@ -15877,6 +15912,54 @@ export class Session implements SessionContext {
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
     return this.sessionReasoningSelection;
+  }
+
+  seedReasoningDefault(effort: ReasoningEffort): boolean {
+    if (
+      this.requiresManagedConversationBinding ||
+      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
+      this.config.getExecutionEnvironment?.()
+    ) {
+      return false;
+    }
+
+    try {
+      const userSettingsPath = this.settings.user.path;
+      mkdirSync(path.dirname(userSettingsPath), { recursive: true });
+      // Workspace daemons may share the same user default across processes.
+      const unlock = lockfile.lockSync(userSettingsPath, { realpath: false });
+      try {
+        if (
+          !this.settings.reloadScopesFromDiskAtomically([
+            SettingScope.User,
+            SettingScope.Workspace,
+          ])
+        ) {
+          return false;
+        }
+        const model = this.settings.merged.model;
+        const modelKey = this.config.getModelPreferenceKey({
+          includeInactive: true,
+        });
+        if (
+          model?.reasoningEffort !== undefined ||
+          (model?.generationConfig && 'reasoning' in model.generationConfig) ||
+          (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
+        ) {
+          return false;
+        }
+        this.writeReasoningSelection(
+          getPersistScopeForModelSelection(this.settings),
+          effort,
+        );
+        return true;
+      } finally {
+        unlock();
+      }
+    } catch (error) {
+      debugLogger.debug('Could not initialize the reasoning default:', error);
+      return false;
+    }
   }
 
   persistReasoningSelection(selection: ReasoningSelection): void {
@@ -15936,7 +16019,11 @@ export class Session implements SessionContext {
     modelId: string,
     options: { persist: boolean },
   ): void {
-    const rawSelection = this.settings.merged.model?.reasoningEffort;
+    const hasWorkspacePreference =
+      this.config.hasWorkspaceModelReasoningPreference?.();
+    const rawSelection = hasWorkspacePreference
+      ? undefined
+      : this.settings.merged.model?.reasoningEffort;
     let hasSessionSelection = this.sessionReasoningSelection !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
@@ -15968,6 +16055,7 @@ export class Session implements SessionContext {
       hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
       this.sessionReasoningSelection = undefined;
+      if (hasWorkspacePreference) return;
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
       supported = supportsPreference(selection);

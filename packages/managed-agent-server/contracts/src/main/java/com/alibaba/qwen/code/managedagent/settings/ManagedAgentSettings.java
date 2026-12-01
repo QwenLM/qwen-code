@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.settings;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -8,6 +10,35 @@ public interface ManagedAgentSettings {
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
+    /** Full execution on a registered external Worker; never inferred from files alone. */
+    public default boolean isExternalWorkspaceExecutionConfigured() {
+        return "external-workspace".equals(getRuntimeBroker().getProvisioner())
+                && getRuntimeBroker().isEnabled() && getHarness().isEnabled() && getSessionStore().isEnabled()
+                && getHarness().isWorkspaceFilesEnabled() && getHarness().isWorkspaceShellEnabled()
+                && getManagedExtensions().isEnabled()
+                && "developer-process-group".equals(getManagedExtensions().getMode())
+                && isAbsolutePath(getManagedExtensions().getCacheDirectory())
+                && getExtensions().isEnabled() && getToolPublication().isEnabled()
+                && "session".equals(getRuntimeBroker().getIsolationClass())
+                && ("session".equals(getRuntimeBroker().getBoundSessionIsolationClass())
+                        || "workspace".equals(getRuntimeBroker().getBoundSessionIsolationClass()));
+    }
+
+    private static boolean isAbsolutePath(String directory) {
+        try {
+            return directory != null && Path.of(directory).isAbsolute();
+        } catch (InvalidPathException invalid) {
+            return false;
+        }
+    }
+    /**
+     * Static configuration eligibility for the external foreground-Shell
+     * profile (#15512 slice C). Separate from the files verdict: it requires
+     * its own explicit switch, so enabling files never enables Shell.
+     */
+    public default boolean isExternalWorkspaceShellConfigured() {
+        return false;
+    }
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
@@ -42,6 +73,15 @@ public interface ManagedAgentSettings {
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public boolean isWorkspaceShellEnabled();
+        /**
+         * Explicit switch for the external foreground-Shell profile (#15512
+         * slice C). Deliberately separate from {@link #isWorkspaceShellEnabled()},
+         * which enables the local Workspace Shell surface (background
+         * commands, monitors) that external workers must never gain.
+         */
+        public default boolean isExternalWorkspaceShellEnabled() {
+            return false;
+        }
         public String getBaseUrl();
         public String getToken();
         public String getCapabilityDigest();

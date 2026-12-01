@@ -305,11 +305,11 @@ The LLM must return JSON with the following structure:
 }
 ```
 
-| Field               | Description                                                                |
-| :------------------ | :------------------------------------------------------------------------- |
-| `ok`                | `true` to allow/continue, `false` to block/stop                            |
-| `reason`            | Required when `ok` is `false`. Shown to the model to explain the block     |
-| `additionalContext` | Optional. Additional context to inject into the conversation when allowing |
+| Field               | Description                                                                                                                            |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working |
+| `reason`            | Required when `ok` is `false`. Shown to the model to explain the block                                                                 |
+| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`   |
 
 **Supported Events:**
 
@@ -519,11 +519,11 @@ Hook output is returned via `stdout` (command) or HTTP response body (http) as J
 
 **Exit Code Behavior (Command Hooks):**
 
-| Exit Code | Behavior                                                                                                                                                                                                                                                                                                                                                                       |
-| :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
-| `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                          |
-| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues.                                                                                                                                                                                                                                                                                                    |
+| Exit Code | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, used as summary instructions on `PreCompact`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
+| `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                                                                        |
+| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues.                                                                                                                                                                                                                                                                                                                                                  |
 
 Adding plain text to the model context applies only to a command hook's `stdout`. An HTTP hook's response body is read as JSON only when its `Content-Type` is `application/json`; any other non-empty body becomes a `systemMessage` on every event. An HTTP hook that adds context must return JSON with `hookSpecificOutput.additionalContext`.
 
@@ -1005,7 +1005,7 @@ The hook uses the deleting runtime's normal session fields (`session_id`, `trans
 
 ```json
 {
-  "stop_hook_active": "true when this turn is continuing because a stop hook blocked the previous stop check (still true after tool calls made during that continuation); false on the first check and again once the stop is allowed, the blocking cap is reached, the user steers or sends new input, or a new turn, retry or goal turn starts",
+  "stop_hook_active": "true while the turn is continuing because a Stop hook returned a blocking decision or additionalContext, including across tool calls. It starts false and resets when the hook allows the stop, the cap is reached, the user steers or sends new input, or a new turn, retry or goal turn starts",
   "last_assistant_message": "the last message from the assistant",
   "context_usage": "ratio of context window used (may exceed 1 when tokens exceed window; optional)",
   "context_limit": "context window size in tokens (optional)",
@@ -1023,11 +1023,11 @@ The `context_usage`, `context_limit`, and `input_tokens` fields allow hook scrip
 - `reason`: the instruction Qwen continues with when the hook blocks
 - `continue`: `false` ends the turn. When the hook also blocks, the block wins and Qwen keeps working
 - When the hook blocks, `stopReason` takes precedence over `reason`. With `continue: false` and no block, the interactive CLI and non-interactive text mode show the reason as a notice. ACP sends the reason in `_meta.stopReason` on an empty `agent_message_chunk` with `_meta.source` set to `stop_hook_notice`.
-- `hookSpecificOutput.additionalContext`: additional context information
+- `hookSpecificOutput.additionalContext`: guidance that keeps Qwen working without returning a block, such as "Run the test suite before finishing". Qwen continues with this text as its next instruction, with `<` and `>` escaped. It counts toward the blocking cap like a block and sets `stop_hook_active` on the next check, so a hook should return it only when `stop_hook_active` is false or the work is still missing. A block's `reason` takes precedence over feedback. With no block, `continue: false` ends the turn even when feedback is present.
 
 **Note**: Since StopOutput extends HookOutput, all standard fields are available but the stopReason field is particularly relevant for this event.
 
-**Blocking cap**: consecutive blocking decisions are counted per prompt and keep counting across tool round trips, so a hook that blocks on every check ends the turn after `stopHookBlockingCap` blocks (default 8; `QWEN_CODE_STOP_HOOK_BLOCK_CAP` overrides it for one run). The count and `stop_hook_active` share the same record: both restart when the stop is allowed, when you steer or send new input, when a turn is retried, when a goal turn starts, and when the turn ends abnormally. In non-interactive text mode, Stop hook messages and cap warnings are written to stderr; JSON output is unchanged.
+**Blocking cap**: consecutive requests to continue count per prompt across tool round trips. Qwen ends the turn after `stopHookBlockingCap` such requests. The default is 8, and `QWEN_CODE_STOP_HOOK_BLOCK_CAP` overrides it for one run. The count and `stop_hook_active` reset when the stop is allowed, when you steer or send new input, when a turn is retried, when a goal turn starts, and when the turn ends abnormally. In non-interactive text mode, Stop hook messages and cap warnings are written to stderr. JSON output is unchanged.
 
 **Example Output**:
 
@@ -1134,7 +1134,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 ```json
 {
   "permission_mode": "default | plan | auto_edit | auto | yolo",
-  "stop_hook_active": "false on the first stop check; true when the subagent is continuing because a SubagentStop hook blocked its previous stop",
+  "stop_hook_active": "false on the first stop check. True while the subagent is continuing because a SubagentStop hook returned a blocking decision or additionalContext",
   "agent_id": "identifier for the subagent",
   "agent_type": "type of agent",
   "agent_transcript_path": "path to the subagent's transcript",
@@ -1150,6 +1150,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 - `reason`: the instruction the subagent continues with when the hook blocks
 - `stopReason`: when the hook blocks, used instead of `reason`
 - `continue`: `false` without a block lets the subagent stop
+- `hookSpecificOutput.additionalContext`: keeps the subagent working with this text as its next instruction, the same way as on [Stop](#stop)
 
 **Example Output**:
 
@@ -1175,7 +1176,8 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: context to include before compaction
+- `hookSpecificOutput.additionalContext`: extra instructions for the summary, added after any `/compress` instructions. A command hook that exits 0 with plain-text `stdout` has that text used the same way. `<` and `>` are escaped, and the instructions from all hooks together are cut to 4,000 characters.
+- `decision`: `"block"` or `"deny"` stops the compaction, and so does exit code 2. A manual `/compress` then fails with the hook's `reason` (or `stderr` for exit code 2). An automatic compaction is skipped this time without counting as a failed compaction, and runs again the next time the context is over the threshold; if the conversation no longer fits the context window, the request can fail.
 - Standard hook output fields
 
 **Example Output**:
@@ -1183,8 +1185,18 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 ```json
 {
   "hookSpecificOutput": {
-    "additionalContext": "Compacting conversation to maintain optimal context window."
+    "hookEventName": "PreCompact",
+    "additionalContext": "Keep the list of files changed so far."
   }
+}
+```
+
+To keep a session from being compacted while a long-running task is in progress:
+
+```json
+{
+  "decision": "block",
+  "reason": "A deployment is in progress; compact after it finishes."
 }
 ```
 

@@ -3998,7 +3998,7 @@ export function App({
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
-  artifact,
+  artifact: artifactProp,
   fileDropAction,
   renderToolHeaderExtra,
   alignManagedChatWithHost,
@@ -4405,6 +4405,7 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
   const standalone = useContext(StandaloneContext);
@@ -4591,6 +4592,11 @@ export function App({
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const transcriptHistory = useTranscriptHistory();
   const workspace = useWorkspace();
+  const modelPreferencesSupported =
+    standalone &&
+    workspace.capabilities?.features?.includes(
+      'workspace_model_preferences',
+    ) === true;
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -16396,6 +16402,15 @@ export function App({
     )
       ? settingsWorkspaceCwd
       : undefined;
+  const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
+  const modelPreferencesWorkspaceCwd =
+    modelPreferencesSupported &&
+    ordinaryWorkspaces.some(
+      (entry) =>
+        entry.cwd === preferenceWorkspace && entry.trusted && !entry.ssh,
+    )
+      ? preferenceWorkspace
+      : undefined;
   const secondarySettingsReloadRef = useRef<
     (() => Promise<unknown>) | undefined
   >(undefined);
@@ -24863,7 +24878,8 @@ export function App({
       }
       return sessionActions
         .setReasoningEffort(value, {
-          persist: connectionRef.current.sessionContext?.kind !== 'standalone',
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -28031,6 +28047,9 @@ export function App({
                                   }
                                 />
                               ) : undefined
+                            }
+                            modelPreferencesWorkspaceCwd={
+                              modelPreferencesWorkspaceCwd
                             }
                             modelManagementSectionProps={
                               projectFeaturesAvailable

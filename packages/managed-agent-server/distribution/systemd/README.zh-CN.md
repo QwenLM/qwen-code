@@ -120,3 +120,7 @@ cgroup-v2 子树。管理员必须为服务委派 cgroup；普通可写目录不
 macOS 原生 LOCAL 必须显式选择 `developer-process-group` 且清空 cgroup root。
 该模式的回执仅证明已登记进程组，不证明已脱离进程组的后代被回收，不属于生产进程树监管配置。
 持久 owner journal 或停止证明缺失、不确定时，恢复继续保留 hold。
+
+不存在其他模式：仅在 worker 上提供包内容、不执行任何进程的 content-only 扩展执行尚未接线
+（#17424）。只提供文件能力的 external-workspace 部署仅需
+`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` 即可管理扩展包；缓存目录仅在扩展执行时需要。
