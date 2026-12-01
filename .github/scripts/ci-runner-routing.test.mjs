@@ -1339,7 +1339,9 @@ describe('credential-free jobs on the disposable pool', () => {
     // Chromium still downloading at 36m48s), so the hosted 45-minute cap
     // cancels the job before any render. The ceiling is routed like
     // runs-on — runner.environment is not available in timeout-minutes —
-    // keyed off the same switch term: self-hosted (not disabled) 90, else 45.
+    // keyed off the same switch term: self-hosted (not disabled) 120, else 45.
+    // Both attempts of run 46587695887 finished their head capture and base
+    // install before cancellation during base capture at the old 90-minute cap.
     // Unlike managed-host it deliberately does NOT split on trust: only the
     // pool image bakes Chromium, so the fleet arm can pay a browser download the
     // pool skips and needs the same headroom. Splitting it here would price the
@@ -1347,7 +1349,7 @@ describe('credential-free jobs on the disposable pool', () => {
     // 61m31s end to end, so that ceiling would have cancelled it.
     assert.equal(
       String(doc.jobs.capture['timeout-minutes']),
-      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
+      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 120 || 45 }}",
     );
     // Unpinned workers size Chromium from the HOST's cores inside a 4-CPU
     // container: the first pooled run lost its runner to CPU/memory
