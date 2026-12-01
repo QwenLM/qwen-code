@@ -138,6 +138,9 @@ class HostedPublicWorkspaceIT {
     // B stays alive but its polls stop reaching Java; the last reply it received starts its stall.
     private volatile boolean latencyPollsBlocked;
     private volatile long latencyLastPoll;
+    private boolean takeoverExperiment;
+    private volatile boolean takeoverPeerCanClaim;
+    private final AtomicReference<TakeoverCommit> takeoverCommit = new AtomicReference<>();
     private final AtomicInteger successorPolls = new AtomicInteger();
     private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
@@ -708,6 +711,153 @@ class HostedPublicWorkspaceIT {
                 events.close();
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"poll-stall", "drain"})
+    @EnabledIfSystemProperty(named = "qwen.p5.takeoverCompare", matches = "true")
+    @Timeout(460)
+    void comparesStalledAndDrainedHolderTakeoverOnMySql(String mode) throws Exception {
+        takeoverExperiment = true;
+        latency = true;
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        boot();
+        register("workspace-0", "storage-0");
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        int replicaPort = pullReplica.getWebServer().getPort();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort));
+
+        String session = latencySession("takeover");
+        String initialTurn = latencyTurn(session, "P3_TEXT_before_takeover");
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, initialTurn)))
+                .untilAsserted(() -> assertThat(turnStatus(session, initialTurn)).isEqualTo("COMPLETED"));
+        var original = placements.holder(tenant, session);
+        assertThat(original.live() && original.pullHeld()).isTrue();
+        assertThat(original.placement().instanceId()).isEqualTo("pool-b");
+        var captured = takeoverCommit.get();
+        assertThat(captured).as("a successful original writer commit").isNotNull();
+        assertThat(captured.request().uri().getPath()).contains("/sessions/" + session + "/");
+        assertThat(captured.body().path("writerId").asText()).isEqualTo(original.placement().bootId());
+        assertThat(http.send(captured.request(), HttpResponse.BodyHandlers.discarding()).statusCode())
+                .as("unchanged old commit replays successfully before the intervention").isEqualTo(200);
+
+        long started = System.nanoTime();
+        try (var old = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + poolSuccessorPort))
+                .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+            takeoverSnapshot(mode, "before", session, initialTurn, started, old.readInstance());
+            try {
+                if ("drain".equals(mode)) {
+                    old.drainInstance(UUID.randomUUID().toString());
+                    await().atMost(Duration.ofSeconds(120)).until(() -> "DRAINED".equals(old.readInstance().get("state")));
+                } else {
+                    latencyPollsBlocked = true;
+                    await().atMost(Duration.ofSeconds(155)).until(() -> !placements.holder(tenant, session).live());
+                }
+            } finally {
+                takeoverSnapshot(mode, "eligibility-check", session, null, started, old.readInstance());
+            }
+            var oldPlacement = placements.get(tenant, session);
+            var oldState = old.readInstance();
+            assertThat(poolSuccessor.isAlive()).isTrue();
+            assertThat(oldPlacement.epoch()).isEqualTo(original.placement().epoch());
+            assertThat(oldPlacement.state()).isEqualTo("drain".equals(mode) ? "RELEASED" : "ACTIVE");
+            assertThat(oldState.get("state")).isEqualTo("drain".equals(mode) ? "DRAINED" : "ACCEPTING");
+
+            takeoverPeerCanClaim = true;
+            String nextTurn = latencyTurn(session, "P3_TEXT_after_takeover");
+            takeoverSnapshot(mode, "next-accepted", session, nextTurn, started, old.readInstance());
+            var terminalEvents = new AtomicReference<List<String>>(List.of());
+            try {
+                await().atMost(Duration.ofSeconds(135)).pollInterval(Duration.ofMillis(250)).until(() -> {
+                    terminalEvents.set(jdbc.queryForList("""
+                            SELECT event_type FROM ma_public_event
+                            WHERE tenant_id = ? AND session_id = ? AND turn_id = ? AND is_terminal = 1
+                            ORDER BY sequence_id
+                            """, String.class, tenant, session, nextTurn));
+                    return !terminalEvents.get().isEmpty();
+                });
+            } catch (org.awaitility.core.ConditionTimeoutException ignored) {
+                // Collect the snapshot and try the fence even if the Turn did not settle.
+            }
+            takeoverSnapshot(mode, "next-outcome", session, nextTurn, started, old.readInstance());
+
+            boolean changedEpoch = placements.get(tenant, session).epoch() > original.placement().epoch();
+            HttpRequest late = captured.request();
+            if (!changedEpoch && "ACTIVE".equals(placements.get(tenant, session).state())) {
+                // A duplicate can replay within the same placement. A new command
+                // exercises the expired journal lease before any journal mutation.
+                var stale = captured.body().deepCopy().put("commandId", UUID.randomUUID().toString())
+                        .put("transactionId", UUID.randomUUID().toString());
+                late = HttpRequest.newBuilder(late, (key, value) -> true)
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(stale))).build();
+            }
+            var response = http.send(late, HttpResponse.BodyHandlers.ofString());
+            String code = json.readTree(response.body()).at("/error/code").asText();
+            System.out.println("TAKEOVER_FENCE " + json.writeValueAsString(Map.of("mode", mode,
+                    "oldEpoch", original.placement().epoch(), "currentEpoch", placements.get(tenant, session).epoch(),
+                    "changedEpoch", changedEpoch, "status", response.statusCode(), "code", code)));
+            if (changedEpoch) {
+                assertThat(response.statusCode()).isEqualTo(403);
+                assertThat(code).isEqualTo("writer_credential_invalid");
+            } else {
+                assertThat(response.statusCode()).isEqualTo(409);
+                assertThat(code).isIn("managed_session_writer_conflict", "harness_placement_released");
+            }
+            assertThat(terminalEvents.get()).as("public terminal event for %s", nextTurn).hasSize(1);
+            assertThat(modelFailure.get()).isNull();
+        }
+    }
+
+    private record TakeoverCommit(HttpRequest request, ObjectNode body) {
+    }
+
+    private void takeoverSnapshot(String mode, String step, String session, String turn, long started,
+            Map<String, Object> oldInstance) throws Exception {
+        var data = new LinkedHashMap<String, Object>();
+        data.put("mode", mode);
+        data.put("step", step);
+        data.put("elapsedMillis", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        data.put("oldInstanceState", oldInstance.get("state"));
+        data.put("oldInstanceCounters", oldInstance.get("counters"));
+        data.put("session", session);
+        data.put("placement", jdbc.queryForMap("""
+                SELECT harness_instance_id, harness_owner_boot_id, harness_placement_epoch, harness_placement_state,
+                       is_harness_pull_held, harness_claim_requested_at, harness_claim_reserved_until
+                FROM ma_session WHERE tenant_id = ? AND session_id = ?
+                """, tenant, session));
+        data.put("writer", jdbc.queryForList("""
+                SELECT writer_id, writer_generation, writer_lease_until, journal_revision, state,
+                       CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS UNSIGNED) AS database_now
+                FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'
+                """, tenant, session));
+        data.put("bindings", jdbc.queryForList("""
+                SELECT b.binding_id, b.runtime_generation, b.binding_state, b.runtime_instance_id,
+                       b.is_drain_requested, b.drain_receipt_json IS NOT NULL AS has_drain_receipt,
+                       s.active_binding_id, s.last_generation
+                FROM ma_runtime_binding b JOIN ma_runtime_slot s ON b.request_id = s.request_id
+                WHERE b.tenant_id = ? ORDER BY b.id
+                """, tenant));
+        data.put("runtimeSessions", jdbc.queryForList("""
+                SELECT runtime_session_id, binding_id, runtime_generation, session_state, turn_kind
+                FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ? ORDER BY id
+                """, tenant, session));
+        if (turn != null) {
+            data.put("turn", jdbc.queryForMap("""
+                    SELECT turn_id, status, error_code, is_submission_attempted, retry_count, completed_at
+                    FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?
+                    """, tenant, session, turn));
+            data.put("events", jdbc.queryForList("""
+                    SELECT event_type, sequence_id, is_terminal, gmt_create
+                    FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND turn_id = ?
+                    ORDER BY sequence_id
+                    """, tenant, session, turn));
+        }
+        System.out.println("TAKEOVER_CHECKPOINT " + json.writeValueAsString(data));
     }
 
     private String latencySession(String key) throws Exception {
@@ -3520,7 +3670,7 @@ class HostedPublicWorkspaceIT {
         if (pullQuestion) {
             environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + storeRelay.getAddress().getPort());
         }
-        if (parkedShellOutcome != null || pullQuestion) {
+        if (!takeoverExperiment && (parkedShellOutcome != null || pullQuestion)) {
             environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor ? "60000" : "3000");
         }
         if (shellLifecycleV2) {
@@ -3983,7 +4133,9 @@ class HostedPublicWorkspaceIT {
             if (!successor) {
                 // Keep A accepting push calls while making B the only poller with a free slot.
                 assertThat(poll.path("instanceId").asText()).isEqualTo("pool-a");
-                poll.put("freeSlots", 0);
+                if (!takeoverPeerCanClaim) {
+                    poll.put("freeSlots", 0);
+                }
             }
             // After dropping B's reply, send its retry to the other Java replica.
             boolean retryLostClaim = dropPullClaim && firstPullClaim.get() != null;
@@ -4143,6 +4295,9 @@ class HostedPublicWorkspaceIT {
             if (pullQuestion && response.statusCode() == 200
                     && exchange.getRequestURI().getPath().contains("/transactions:commit")) {
                 predecessorCommit.compareAndSet(null, request);
+                if (takeoverExperiment && !takeoverPeerCanClaim) {
+                    takeoverCommit.set(new TakeoverCommit(request, (ObjectNode) fields));
+                }
             }
             String storePath = exchange.getRequestURI().getPath();
             if (latency && response.statusCode() == 200 && storePath.endsWith("/writers:acquire")) {
