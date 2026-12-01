@@ -1,8 +1,7 @@
-// tui-parity.yml and qwen-triage.yml each carry a hand copy of the Harness
-// file set so they can skip without a checkout. They may skip less than
-// ci.yml's harness_only profile, never more.
+// tui-parity.yml carries a hand copy of the Harness file set so it can skip
+// without a checkout. It may skip less than ci.yml's harness_only profile,
+// never more.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
@@ -67,39 +66,9 @@ async function tuiSkips(files) {
   );
 }
 
-const triageCondition = readFileSync(
-  '.github/workflows/qwen-triage.yml',
-  'utf8',
-).match(/if (grep -q '\^packages\/\\\(harness[\s\S]*?); then/)?.[1];
-
-function triageSkips(files) {
-  const paths = files
-    .flatMap((file) => [file.filename, file.previous_filename])
-    .filter(Boolean)
-    .join('\n');
-  return (
-    execFileSync('bash', ['-c', `if ${triageCondition}; then echo skip; fi`], {
-      encoding: 'utf8',
-      env: { ...process.env, pr_paths: paths },
-    }).trim() === 'skip'
-  );
-}
-
-test('finds the Harness skip condition in qwen-triage.yml', () => {
-  assert.ok(triageCondition, 'Harness pre-screen not found');
-});
-
-test('both copies skip a pure Harness change and its dependency sync', async () => {
+test('TUI skips a pure Harness change and its dependency sync', async () => {
   for (const files of CASES.slice(0, 2).map(toFiles)) {
     assert.equal(await tuiSkips(files), true, JSON.stringify(files));
-    assert.equal(triageSkips(files), true, JSON.stringify(files));
-  }
-});
-
-test('triage never skips verify for a change the classifier keeps off harness_only', () => {
-  for (const files of CASES.map(toFiles)) {
-    if (classifyChangedFiles(files) === 'harness_only') continue;
-    assert.equal(triageSkips(files), false, JSON.stringify(files));
   }
 });
 

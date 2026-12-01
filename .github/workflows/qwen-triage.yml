@@ -323,14 +323,6 @@ jobs:
                   [ "$file_count" -lt 3000 ]; then
                   pr_paths="$(jq -sr '.[][] | .filename, (.previous_filename // empty)' <<< "$pr_files_raw" 2>/dev/null || true)"
                   if [ -n "$pr_paths" ]; then
-                    # Harness PRs run Harness CI instead; /verify still reaches
-                    # them on request. A subset of ci.yml's harness_only
-                    # profile, pinned by harness-skip-parity.test.mjs.
-                    if grep -q '^packages/\(harness\|qwen\)/' <<< "$pr_paths" &&
-                      [ -z "$(grep -vE '^(packages/(harness|qwen)/|pnpm-lock\.yaml$|\.pnpmfile\.mjs$)' <<< "$pr_paths")" ]; then
-                      echo "Automatic verify skipped: PR #${PR_NUMBER} changes packages/harness or packages/qwen only (${file_count} file(s))." >> "$GITHUB_STEP_SUMMARY"
-                      exit 0
-                    fi
                     if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$pr_paths"; then
                       :
                     elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$pr_paths"; then
