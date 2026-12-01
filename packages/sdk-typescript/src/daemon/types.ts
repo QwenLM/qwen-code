@@ -758,6 +758,23 @@ export interface DaemonGitHubPullRequestCreateResult {
   number: number | null;
 }
 
+/** Response from `GET /workspaces/:workspace/github/prs/resolve`. */
+export type DaemonGitHubPullRequestResolution =
+  | {
+      v: 1;
+      workspaceCwd: string;
+      status: 'pr';
+      number: number;
+      url: string;
+      state: 'open' | 'merged' | 'closed';
+    }
+  | {
+      v: 1;
+      workspaceCwd: string;
+      status: 'error';
+      reason: 'unavailable' | 'timeout' | 'failed';
+    };
+
 /**
  * Web Shell product branding returned from `GET /brand`, resolved from the
  * operator settings scopes only (system defaults, user, system). Every field is
@@ -1979,6 +1996,12 @@ export interface DaemonSessionSummary {
   baseCommit?: string;
   /** Present when GitHub PRs have been bound to the session (last = latest). */
   prs?: DaemonSessionPrInfo[];
+  /**
+   * True on `GET /session/:id/status` when the persisted PR sidecar is corrupt
+   * or unreadable and no live in-memory bindings are present, so callers can
+   * distinguish unreadable bindings from an authoritative empty list.
+   */
+  prsUnreadable?: boolean;
   /**
    * Session artifact count, present when non-zero. Live sessions carry the
    * live public count; there, absent means ZERO — the in-memory store is
@@ -3959,6 +3982,7 @@ export interface DaemonSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface DaemonSessionMonitorTaskStatus {
@@ -4265,6 +4289,8 @@ export interface DaemonSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: DaemonSessionShellTaskRuntime | null;
+  /** Reconstructed terminal shell task metadata when evicted from memory. */
+  task?: DaemonSessionShellTaskStatus;
 }
 
 export interface DaemonSessionAgentsStatus {
@@ -4412,6 +4438,8 @@ export interface DaemonSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
