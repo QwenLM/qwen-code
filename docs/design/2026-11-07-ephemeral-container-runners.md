@@ -425,7 +425,7 @@ Three things follow from joining the fleet:
 - The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
   bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
   browser download the pool skips on top of the same two render passes. Both
-  self-hosted arms use 120 and hosted keeps 45; the first fleet run confirmed
+  self-hosted arms use 90 and hosted keeps 45; the first fleet run confirmed
   that pricing (measured below).
 - The capture inherits the fleet's reused workspace, so it adopts the standard
   pre-checkout pair and joins the checkout matrix. Adding that row exposed a
@@ -510,17 +510,24 @@ its base already renders the current touch action sheet and non-inline Pin
 layout, not the older inline/menu expectations. The staging step backports
 that corrected fixture only when the base already has the touch action-sheet
 component and hook integration and the PR has no Web Shell production-source
-delta outside its e2e tree. Otherwise, the original before-side fixture stays
-untouched, and injection of missing scenarios is unchanged. This is a narrow
-compatibility backport verified with four real temporary-worktree cases, not a
-blanket overwrite of historical scenarios or removal of layout and interaction
+delta outside this capture recipe, its meta-test and the accompanying
+runner-design notes and README. Runtime aliases can cross package boundaries,
+so every other repository input must match the installed base. Otherwise,
+the original before-side fixture stays untouched, and injection of missing
+scenarios is unchanged. The target spec must be the only e2e change; staging
+copies only that spec, so coupled helper revisions stay out of the base. A
+deleted head scenario leaves the historical base fixture intact. This is a narrow
+compatibility backport verified
+with 14 real cases using independently shallow-cloned bases, not a blanket
+overwrite of historical scenarios or removal of layout and interaction
 assertions.
 
 The base is an independent shallow checkout rather than a linked worktree that
 shares the head object store. Before the comparison, the staging step imports
 the PR head object locally, so a missing object is not misread as no production
-delta. The regression fixture likewise uses two independent shallow clones
-rather than validating only linked worktrees with shared objects.
+delta. The regression fixture likewise uses a full head repository and a base
+independently cloned from it at depth 1, rather than a linked worktree with
+shared objects.
 
 ## References
 

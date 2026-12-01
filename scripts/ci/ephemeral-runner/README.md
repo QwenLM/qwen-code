@@ -403,7 +403,12 @@ for the repeated 90-minute cancellations and the job-level guard rationale.
 
 The base is independently shallow-cloned, so its staging step imports the PR
 head object locally before comparing the production tree; a missing head object
-is not mistaken for a production no-delta.
+is not mistaken for a production no-delta. Except for the capture recipe, its
+meta-test and accompanying docs, every other repository input must match the
+base, including aliased runtime dependencies in other packages. A compatible
+backport copies only the corrected spec when that is the sole e2e change;
+coupled helper changes preserve the base files, and a head deletion preserves
+the historical fixture.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

@@ -1383,6 +1383,9 @@ describe('credential-free jobs on the disposable pool', () => {
       hasActionSheet,
       hasTouchHook,
       hasProductionDelta,
+      e2eSupportChange = false,
+      headDeletesFixture = false,
+      runtimeDeltaPath,
       label,
     }) => {
       const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
@@ -1437,6 +1440,12 @@ describe('credential-free jobs on the disposable pool', () => {
         };
         run('git', ['init', '--quiet'], head);
         write(fixture, 'historical fixture');
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'original density helper';\n",
+          );
+        }
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
           hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions',
@@ -1448,11 +1457,40 @@ describe('credential-free jobs on the disposable pool', () => {
           );
         }
         write('packages/web-shell/client/other-feature.ts', 'base UI');
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'base runtime input\n');
+        }
         commit('base');
         const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
-        write(fixture, 'corrected fixture');
+        const scenarioContents = e2eSupportChange
+          ? [
+              "import { density } from '../utils/sessionListDensityFixture.ts';",
+              "import { dependency } from './sessionListDependency.mjs';",
+              "if (density !== 'updated density helper') throw new Error('stale helper');",
+              "if (dependency !== 'staged') throw new Error('stale dependency');",
+              '',
+            ].join('\n')
+          : 'corrected fixture';
+        if (headDeletesFixture) {
+          run('git', ['rm', '--quiet', fixture], head);
+        } else {
+          write(fixture, scenarioContents);
+        }
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+            "export const dependency = 'staged';\n",
+          );
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'updated density helper';\n",
+          );
+        }
         if (hasProductionDelta) {
           write('packages/web-shell/client/other-feature.ts', 'changed UI');
+        }
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'changed runtime input\n');
         }
         commit('head');
         const headCommit = run('git', ['rev-parse', 'HEAD'], head);
@@ -1489,13 +1527,31 @@ describe('credential-free jobs on the disposable pool', () => {
           hasActionSheet && hasTouchHook,
           `${label}: the compatible base obtains the PR head object before comparing`,
         );
+        const shouldBackport =
+          !headDeletesFixture &&
+          !e2eSupportChange &&
+          hasActionSheet &&
+          hasTouchHook &&
+          !hasProductionDelta &&
+          !runtimeDeltaPath;
         assert.equal(
           readFileSync(join(base, fixture), 'utf8'),
-          hasActionSheet && hasTouchHook && !hasProductionDelta
-            ? 'corrected fixture'
-            : 'historical fixture',
+          shouldBackport ? scenarioContents : 'historical fixture',
           label,
         );
+        if (e2eSupportChange) {
+          assert.equal(
+            readFileSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+            "export const density = 'original density helper';\n",
+            `${label}: coupled e2e changes must preserve the base helpers`,
+          );
+        }
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -1524,6 +1580,38 @@ describe('credential-free jobs on the disposable pool', () => {
       hasProductionDelta: true,
       label: 'a real Web Shell production delta preserves historical fixtures',
     });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      headDeletesFixture: true,
+      label: 'a deleted head scenario preserves its historical base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      label: 'coupled e2e changes preserve the base scenario and helpers',
+    });
+    for (const runtimeDeltaPath of [
+      'package.json',
+      'pnpm-lock.yaml',
+      'packages/web-shell/package.json',
+      'packages/web-shell/playwright.visuals.config.ts',
+      'packages/web-shell/tsconfig.json',
+      'packages/web-shell/vite.config.ts',
+      'packages/web-shell/pierre-build.ts',
+      'packages/sdk-typescript/src/daemon/standalone-sessions.ts',
+    ]) {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        runtimeDeltaPath,
+        label: `${runtimeDeltaPath} changes preserve the historical base runtime`,
+      });
+    }
     // Both passes write to FIXED paths under runner.temp, which on the
     // persistent fleet outlives the job. Derive the dir set from the captures'
     // own env rather than hardcoding a pair, so a renamed or newly added output
