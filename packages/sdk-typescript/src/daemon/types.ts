@@ -4619,6 +4619,12 @@ export const DAEMON_REASONING_SELECTIONS = [
 
 export type ReasoningSelection = (typeof DAEMON_REASONING_SELECTIONS)[number];
 
+export interface ReasoningSelectionOptions {
+  persist?: boolean;
+  /** Set an initial default for an explicit tier when no default exists. */
+  persistIfUnset?: boolean;
+}
+
 export interface DaemonSessionConfigOptionResult {
   configOptions: unknown[];
   /** For workflow_mode, confirms session persistence; reasoning_effort retains settings persistence semantics. */
