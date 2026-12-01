@@ -385,6 +385,12 @@ public class SurfaceAdmissionAcceptanceTest {
             belowReadAndBelowFamilyProbesFollowTheRuleClass(SurfaceRegistry entry)
                     throws Exception {
         switch (entry.ruleClass()) {
+            case ACP_ACTOR -> {
+                expect(entry, null, 401, "actor_required");
+                if (entry != SurfaceRegistry.PUBLIC_ACP_POST) {
+                    expect(entry, READER, 404, "acp_connection_not_found");
+                }
+            }
             case SIDE_QUERY_OPERATOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -1912,6 +1918,9 @@ public class SurfaceAdmissionAcceptanceTest {
             default -> post(path);
         };
         request.header(TenantContextFilter.HEADER, headerTenant);
+        if (entry.capabilities().contains(Capability.MANAGED_ACP)) {
+            request.header("Acp-Connection-Id", "probe-connection");
+        }
         if (entry == SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_LOOKUP) {
             request.header("Idempotency-Key", nextKey());
         }
@@ -1968,6 +1977,7 @@ public class SurfaceAdmissionAcceptanceTest {
         Capability capability = entry.capabilities().iterator().next();
         boolean publicSurface = entry.surface() == Surface.PUBLIC;
         return switch (capability) {
+            case MANAGED_ACP -> "{\"jsonrpc\":\"2.0\",\"method\":\"session/new\",\"id\":1}";
             case SIDE_QUERY_CREATE -> publicSurface ? "{\"kind\":\"btw\",\"question\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"kind\":\"btw\",\"question\":\"probe\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT -> "{\"sessionId\":\"" + session + "\"}";

@@ -637,7 +637,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_move_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session into another Workspace',
   ),
-  workspace_qualified_acp: LEGACY_ONLY('no ACP in Managed'),
+  workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',
   ),
@@ -800,6 +800,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'EXTENSION_PUBLISH',
   'EXTENSION_SETTINGS_GET',
   'EXTENSION_SETTINGS_SET',
+  'MANAGED_ACP',
   'MEMORY_STORE_CREATE',
   'MEMORY_STORE_LIST',
   'RUNTIME_SKILL_IMPORT',

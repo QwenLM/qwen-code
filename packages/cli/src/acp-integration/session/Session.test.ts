@@ -37,6 +37,7 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { UserTurnInput } from '@qwen-code/qwen-code-core/core/client.js';
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
@@ -19732,7 +19733,11 @@ describe('Session', () => {
                     : { blob: 'AP8B' }),
                 },
               };
-        attachment._meta = { 'qwen.daemon.attachmentContext': context };
+        const absolutePath = path.join(os.tmpdir(), 'attached-file');
+        attachment._meta = {
+          'qwen.daemon.attachmentContext': context,
+          'qwen.daemon.attachmentPath': absolutePath,
+        };
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -19749,13 +19754,37 @@ describe('Session', () => {
         });
 
         expect(firstSentMessage()).toContainEqual({ text: context });
+        expect(
+          firstSentMessage().filter(
+            (part) => part.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+          ),
+        ).toEqual(
+          kind === 'text'
+            ? [
+                {
+                  text: 'File: attachment:///file.txt\ncontents',
+                  partMetadata: {
+                    [TEXT_ATTACHMENT_METADATA]: {
+                      uri: 'attachment:///file.txt',
+                      absolutePath,
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
         if (kind === 'image') {
           expect(firstSentMessage()).toContainEqual({
             inlineData: { data: 'AQID', mimeType: 'image/png' },
           });
         }
         expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-          userText,
+          kind === 'text'
+            ? [
+                { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+                { text: userText },
+              ]
+            : userText,
           undefined,
           expect.objectContaining({
             displayText: userText,
@@ -26409,6 +26438,7 @@ describe('Session', () => {
         message: Array<Record<string, unknown>>;
       };
       const parts = request.message;
+      expect(parts.every((part) => !part['partMetadata'])).toBe(true);
       expect(
         parts.some(
           (p) =>
@@ -26425,6 +26455,57 @@ describe('Session', () => {
             (p['text'] as string).includes('@attachment:///app.log'),
         ),
       ).toBe(true);
+    });
+
+    it('preserves stored text attachment metadata through custom commands', async () => {
+      const absolutePath = path.join(os.tmpdir(), 'report.txt');
+      vi.mocked(
+        nonInteractiveCliCommands.handleSlashCommand,
+      ).mockResolvedValueOnce({
+        type: 'submit_prompt',
+        content: [{ text: 'Inspect the attached report.' }],
+        resolvedCommand: { name: 'inspect', kind: CommandKind.FILE },
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [
+          { type: 'text', text: '/inspect' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'attachment:///report.txt',
+              mimeType: 'text/plain',
+              text: 'report contents',
+            },
+            _meta: { 'qwen.daemon.attachmentPath': absolutePath },
+          },
+        ],
+      });
+      expect(firstSentMessage()).toContainEqual({
+        text: 'File: attachment:///report.txt\nreport contents',
+        partMetadata: {
+          [TEXT_ATTACHMENT_METADATA]: {
+            uri: 'attachment:///report.txt',
+            absolutePath,
+          },
+        },
+      });
+      expect(textParts(firstSentMessage())).toContain(
+        'Inspect the attached report.',
+      );
+      expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+        [
+          { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+          { text: '/inspect' },
+        ],
+        undefined,
+        expect.objectContaining({ displayText: '/inspect' }),
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('degrades an oversized inline image to a text placeholder before sending to the model', async () => {
@@ -30521,6 +30602,12 @@ describe('Session', () => {
                     mimeType: 'text/plain',
                     text: 'private attachment contents',
                   },
+                  _meta: {
+                    'qwen.daemon.attachmentPath': path.join(
+                      os.tmpdir(),
+                      'notes.txt',
+                    ),
+                  },
                 },
               ],
               displayText: 'inspect notes',
@@ -30604,6 +30691,15 @@ describe('Session', () => {
         );
         expect(secondCall?.[1].message).toContainEqual({
           text: 'Attachment absolutePath: /tmp/image-2.png',
+        });
+        expect(secondCall?.[1].message).toContainEqual({
+          text: 'File: attachment:///notes.txt\nprivate attachment contents',
+          partMetadata: {
+            [TEXT_ATTACHMENT_METADATA]: {
+              uri: 'attachment:///notes.txt',
+              absolutePath: path.join(os.tmpdir(), 'notes.txt'),
+            },
+          },
         });
         expect(runVisionBridgeSpy).not.toHaveBeenCalled();
         expect(secondCall?.[1].message).not.toEqual(
@@ -30694,6 +30790,11 @@ describe('Session', () => {
           mockChatRecordingService.recordMidTurnUserMessage,
         ).toHaveBeenCalledWith(
           [
+            {
+              text: expect.stringContaining(
+                JSON.stringify(path.join(os.tmpdir(), 'notes.txt')),
+              ),
+            },
             {
               text: '\n[User message received during tool execution]: inspect notes@attachment:///notes.txt',
             },

@@ -48,6 +48,10 @@ public interface HarnessPlacementStore {
     public record DemandMark(long count, long latest) {
     }
 
+    /** Claimable active Sessions with unreserved demand and the age of the oldest in database time, 0 when none. */
+    public record DemandBacklog(long count, long oldestAgeMillis) {
+    }
+
     public Placement get(String tenant, String session);
 
     /** The placement with its pull-held state; a null placement when the Session has none. */
@@ -115,6 +119,8 @@ public interface HarnessPlacementStore {
     public Set<SessionKey> findLivePullHeld(Collection<SessionKey> sessions);
 
     public DemandMark unreservedDemand();
+
+    public DemandBacklog demandBacklog();
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;
