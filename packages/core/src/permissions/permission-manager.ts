@@ -124,12 +124,11 @@ interface CommandRulePartition {
 
 interface OuterCwdState {
   baseCwd: string;
-  latestCwd: string;
   cwds: Set<string>;
   cwdUnknown: boolean;
 }
 
-const MAX_TRACKED_POSSIBLE_CWDS = 8;
+const MAX_TRACKED_POSSIBLE_CWDS = 16;
 const SYNTHETIC_DYNAMIC_CD = 'cd "$__QWEN_DYNAMIC_CD__"';
 
 /**
@@ -240,10 +239,19 @@ function advanceStrictOuterCwdState(
   outerChunk: string,
 ): void {
   if (!outerChunk.trim()) return;
+  let prevTerminator: string | undefined;
   for (const { command, terminator } of splitCompoundCommandSegments(
     outerChunk,
   )) {
-    if (terminator === '&' || terminator === '|' || terminator === '|&') {
+    const prev = prevTerminator;
+    prevTerminator = terminator;
+    if (
+      terminator === '&' ||
+      terminator === '|' ||
+      terminator === '|&' ||
+      prev === '|' ||
+      prev === '|&'
+    ) {
       continue;
     }
     const parsed = parseStrictOuterCdSegment(command);
@@ -252,11 +260,13 @@ function advanceStrictOuterCwdState(
       state.cwdUnknown = true;
       continue;
     }
-    const bases =
-      state.latestCwd === state.baseCwd
-        ? [state.baseCwd]
-        : [state.latestCwd, state.baseCwd];
-    state.latestCwd = path.resolve(state.latestCwd, parsed.target);
+    // Resolve against every reachable cwd so a skipped or failed intermediate
+    // `cd` cannot hide an earlier directory; resolve `baseCwd` last so it is
+    // never evicted during the same step when hitting MAX_TRACKED_POSSIBLE_CWDS.
+    const bases = [
+      ...[...state.cwds].filter((c) => c !== state.baseCwd),
+      state.baseCwd,
+    ];
     for (const base of bases) {
       const resolved = path.resolve(base, parsed.target);
       if (state.cwds.has(resolved)) continue;
@@ -460,7 +470,6 @@ function partitionBashHeredocs(
 
   const cwdState: OuterCwdState = {
     baseCwd,
-    latestCwd: baseCwd,
     cwds: new Set([baseCwd]),
     cwdUnknown: false,
   };

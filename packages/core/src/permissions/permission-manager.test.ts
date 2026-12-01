@@ -2749,6 +2749,27 @@ describe('PermissionManager', () => {
           );
         }
 
+        // Multi-hop outer `cd` retains intermediate directories even across
+        // skipped, failed, or pipeline-RHS `cd` segments.
+        const denySubQwenWrite = makeShellPm('bash', {
+          permissionsAllow: ['Bash'],
+          permissionsDeny: ['Write(a/.qwen/settings.json)'],
+          cwd: '/repo',
+          projectRoot: '/repo',
+        });
+        for (const cmd of [
+          "cd a && false && cd other; cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd a; cd /nonexistent; cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "cd a && echo hi | cd /tmp && cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ]) {
+          expect(await denySubQwenWrite.evaluate(sh(cmd, '/repo'))).toBe(
+            'deny',
+          );
+          expect(denySubQwenWrite.findMatchingDenyRule(sh(cmd, '/repo'))).toBe(
+            'Write(a/.qwen/settings.json)',
+          );
+        }
+
         // All four public methods honor both `ctx.cwd` (absolute rules) AND
         // `process.cwd()` fallback (relative rules, matching `matchesRule` when
         // `pathCtx === undefined`) whenever `getProjectRoot` or `getCwd` is omitted.
