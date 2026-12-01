@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-状态：设计提案，2026-11-30，2026-12-01 修订。P5.0、P5.1、P5.2、P5.3、P5.4 和 P5.5 的 gauge 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§6 记录了 P5.2 的实现方式，§7 和 §8 记录了 P5.3 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 gauge 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§7 和 §8 中的现状对照 `56a5c36cb2` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
+状态：设计提案，2026-11-30，2026-12-01 修订。P5.0 到 P5.5 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§6 记录了 P5.2 的实现方式，§7 和 §8 记录了 P5.3 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 P5.5 的 gauge 和参考 chart 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§7 和 §8 中的现状对照 `56a5c36cb2` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
 
 ## 1. 问题与现状
 
@@ -307,7 +307,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ### 部署
 
-- `deploy/kubernetes/chart/templates/deployment.yaml`、`deploy/kubernetes/chart/values.yaml` 以及 `deploy/kubernetes/README.md` 及其中文版：去掉成员列表，设置 pull 开关、work URL，并把 `harnessContract` 加入 readiness 分组。
+- `deploy/kubernetes/chart/templates/deployment.yaml` 以及 `deploy/kubernetes/README.md` 及其中文版：去掉成员列表，设置 pull 开关、work URL，并把 `harnessContract` 加入 readiness 分组。该模式不可配置，因此 values 文件无需修改。
 
 ### Harness
 
