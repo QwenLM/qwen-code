@@ -53,7 +53,7 @@ The session success rate is not a headline figure. The Models board summary stat
 
 - The bar splits attributed time into API and tools.
   - API time is the sum of every model's `api.totalLatencyMs`.
-  - Ordinary tools contribute their recorded call duration, including any wait for approval, minus prompt hook time already recorded as API latency. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
+  - Ordinary tools contribute their recorded call duration, including any wait for approval, minus prompt hook and AUTO classifier time already recorded as API latency. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
 - The board summary is the time bar; the open board starts with the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
 - Tool rows show their call count and highlight unsuccessful calls, including cancellations. Opening a tool row shows the wire name, average recorded call duration and successes.
@@ -84,7 +84,7 @@ The optional `tools.byName[*].timing` fields describe measured parts of a tool c
 - A foreground external agent contributes the time spent running the external executor. The surrounding agent hooks and approval wait stay unallocated. Any prompt hook requests are still counted by the API metrics.
 - A native `agent`, `workflow` or `advisor` call can include model requests and tool calls that appear independently. Without measured overlap, its wrapper duration stays visible as unallocated. The API and tool rows still include any independently recorded work.
 - The shared scheduler and legacy ACP Code Mode paths subtract the union of recorded child tool and prompt hook API intervals within the parent `exec` execution window. The shared scheduler leaves any remaining nested `PostToolBatch` hook time unallocated. An `exec` call without child tool calls contributes its full measured execution window.
-- An ordinary tool's raw duration can include a prompt hook request. Its Time row excludes the part also recorded as API latency, including when the tool is nested in `exec`.
+- Prompt hooks and AUTO classifier requests can overlap a tool's raw duration, including for tools nested in `exec`. The Time board counts the overlap under API. Session replay restores classifier metrics with the owning call and turn. The saved metrics omit the classifier reply and provider error text.
 
 ### Why the denominator is API plus tools
 

@@ -19,8 +19,8 @@ import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-i
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
   getToolDurationAttribution,
-  getToolHookDurationOverlap,
-  runWithToolHookApiTiming,
+  getToolApiDurationOverlap,
+  runWithToolApiTiming,
   type ToolTimeRange,
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import {
@@ -17566,7 +17566,7 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
-    const hookApiRanges: ToolTimeRange[] = [];
+    const apiRanges: ToolTimeRange[] = [];
     let codeModeTiming:
       | { execution: ToolTimeRange; children: ToolTimeRange[] }
       | undefined;
@@ -17574,13 +17574,13 @@ export class Session implements SessionContext {
       const call: ToolTimeRange = [startTime, startTime + durationMs];
       if (durationMs > 0) codeModeContext?.recordChildTiming(call);
       const attributed = builtInvocation?.getAttributedDurationMs?.();
-      const hookOverlap = getToolHookDurationOverlap(name, call, hookApiRanges);
+      const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
       return {
         duration_ms: durationMs,
         started_at_ms: startTime,
-        ...(hookOverlap === undefined
+        ...(apiOverlap === undefined
           ? {}
-          : { duration_overlap_ms: hookOverlap }),
+          : { duration_overlap_ms: apiOverlap }),
         ...(codeModeTiming
           ? getToolDurationAttribution(
               call,
@@ -17937,8 +17937,11 @@ export class Session implements SessionContext {
       promptId,
     );
     const runInToolContext = <T>(run: () => Promise<T>): Promise<T> =>
-      runWithToolHookApiTiming(this.config.getSessionId(), hookApiRanges, () =>
-        runInToolSpanContext(toolSpan, run),
+      runWithToolApiTiming(
+        this.config.getSessionId(),
+        apiRanges,
+        { prompt_id: promptId, call_id: callId },
+        () => runInToolSpanContext(toolSpan, run),
       );
     try {
       return await runInToolContext(async () => {

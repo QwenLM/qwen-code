@@ -96,8 +96,8 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
 import {
   getToolDurationAttribution,
-  getToolHookDurationOverlap,
-  runWithToolHookApiTiming,
+  getToolApiDurationOverlap,
+  runWithToolApiTiming,
   type ToolTimeRange,
 } from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
@@ -488,7 +488,7 @@ interface CodeModeTiming {
   unallocated: ToolTimeRange[];
 }
 
-interface ToolHookApiTiming {
+interface ToolApiTiming {
   ranges: ToolTimeRange[];
   executionStartedAt?: number;
 }
@@ -2093,10 +2093,10 @@ export class CoreToolScheduler {
     ToolCallRequestInfo,
     CodeModeTiming
   >();
-  private readonly toolHookApiTimings = new Map<string, ToolHookApiTiming>();
+  private readonly toolApiTimings = new Map<string, ToolApiTiming>();
   private toolTimingSink?: (
     event: ToolCallEvent,
-    hookApiRanges: readonly ToolTimeRange[],
+    apiRanges: readonly ToolTimeRange[],
   ) => void;
   private batchHookTimingSink?: (
     calls: CompletedToolCall[],
@@ -2203,14 +2203,14 @@ export class CoreToolScheduler {
     this.nestedToolScheduler = scheduler;
     scheduler.toolTimingSink = (
       { call_id, started_at_ms, duration_ms },
-      hookApiRanges,
+      apiRanges,
     ) => {
       const timing = call_id
         ? this.nestedResolvers.get(call_id)?.timing
         : undefined;
       if (!timing) return;
       // PreToolUse can run before the child duration starts, inside exec.
-      timing.children.push(...hookApiRanges);
+      timing.children.push(...apiRanges);
       if (started_at_ms !== undefined && duration_ms > 0) {
         timing.children.push([started_at_ms, started_at_ms + duration_ms]);
       }
@@ -3403,7 +3403,7 @@ export class CoreToolScheduler {
     ).catch((error: unknown) => {
       for (const item of items) {
         this.hookOwners.delete(item.callId);
-        this.toolHookApiTimings.delete(item.callId);
+        this.toolApiTimings.delete(item.callId);
         this.preToolUseContexts.delete(item.callId);
         this.nestedHookContexts.delete(item.callId);
         this.failureContextsForParent.delete(item.callId);
@@ -4546,19 +4546,21 @@ export class CoreToolScheduler {
               llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
             const trustedUserAnswers =
               llmClient?.getTrustedUserAnswers?.() ?? [];
-            const decision = await runInRequestGoalContext(reqInfo, () =>
-              evaluateAutoMode({
-                ctx: pmCtx,
-                pmForcedAsk,
-                toolParams,
-                messages,
-                trustedUserAnswers,
-                config: this.config,
-                signal,
-                skipClassifierReason: fallback.fallback
-                  ? fallback.reason
-                  : undefined,
-              }),
+            const decision = await this.withToolApiTiming(reqInfo, () =>
+              runInRequestGoalContext(reqInfo, () =>
+                evaluateAutoMode({
+                  ctx: pmCtx,
+                  pmForcedAsk,
+                  toolParams,
+                  messages,
+                  trustedUserAnswers,
+                  config: this.config,
+                  signal,
+                  skipClassifierReason: fallback.fallback
+                    ? fallback.reason
+                    : undefined,
+                }),
+              ),
             );
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
@@ -4577,7 +4579,7 @@ export class CoreToolScheduler {
               shouldFirePermissionDeniedForAutoMode(decision, outcome)
             ) {
               try {
-                await this.withToolHookApiTiming(reqInfo.callId, async () =>
+                await this.withToolApiTiming(reqInfo, async () =>
                   runInRequestGoalContext(reqInfo, () =>
                     this.config
                       .getHookSystem?.()
@@ -4955,7 +4957,7 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await this.withToolHookApiTiming(reqInfo.callId, () =>
+                  : await this.withToolApiTiming(reqInfo, () =>
                       runInRequestGoalContext(reqInfo, () =>
                         firePermissionRequestHook(
                           messageBus,
@@ -6163,20 +6165,21 @@ export class CoreToolScheduler {
     if (failure) throw failure.error;
   }
 
-  private withToolHookApiTiming<T>(
-    callId: string,
+  private withToolApiTiming<T>(
+    { callId, prompt_id }: ToolCallRequestInfo,
     run: () => Promise<T>,
     executionStartedAt?: number,
   ): Promise<T> {
-    let timing = this.toolHookApiTimings.get(callId);
+    let timing = this.toolApiTimings.get(callId);
     if (!timing) {
       timing = { ranges: [] };
-      this.toolHookApiTimings.set(callId, timing);
+      this.toolApiTimings.set(callId, timing);
     }
     timing.executionStartedAt ??= executionStartedAt;
-    return runWithToolHookApiTiming(
+    return runWithToolApiTiming(
       this.config.getSessionId(),
       timing.ranges,
+      { prompt_id, call_id: callId },
       run,
     );
   }
@@ -6259,8 +6262,8 @@ export class CoreToolScheduler {
         },
         () =>
           runInToolSpanContext(toolSpan, () =>
-            this.withToolHookApiTiming(
-              callId,
+            this.withToolApiTiming(
+              scheduledCall.request,
               () => this._executeToolCallBody(scheduledCall, signal, toolSpan),
               Date.now(),
             ),
@@ -6348,7 +6351,7 @@ export class CoreToolScheduler {
         this.withHookSpan(
           { hookEvent: 'PreToolUse', toolName: canonicalName, toolUseId },
           () =>
-            this.withToolHookApiTiming(callId, () =>
+            this.withToolApiTiming(reqInfo, () =>
               firePreToolUseHook(
                 messageBus,
                 canonicalName,
@@ -8781,9 +8784,9 @@ export class CoreToolScheduler {
         // A cancelled batch can settle after /clear rotates this Config.
         const ownsTelemetry =
           this.activeSessionId === this.config.getSessionId();
-        const batchHookApiRanges = completedCalls.flatMap(
+        const batchApiRanges = completedCalls.flatMap(
           ({ request }) =>
-            this.toolHookApiTimings.get(request.callId)?.ranges ?? [],
+            this.toolApiTimings.get(request.callId)?.ranges ?? [],
         );
         for (const call of completedCalls) {
           const provenance =
@@ -8811,8 +8814,8 @@ export class CoreToolScheduler {
           this.runtimeContentGeneratorViews.delete(call.request.callId);
           const timing = this.codeModeTimings.get(call.request);
           this.codeModeTimings.delete(call.request);
-          const hookTiming = this.toolHookApiTimings.get(call.request.callId);
-          const hookApiRanges = hookTiming?.ranges ?? [];
+          const apiTiming = this.toolApiTimings.get(call.request.callId);
+          const apiRanges = apiTiming?.ranges ?? [];
           // A call its owner refused to launch never ran.
           if (
             !this.launchRefusedCallIds.delete(call.request.callId) &&
@@ -8834,23 +8837,23 @@ export class CoreToolScheduler {
                     event.started_at_ms + event.duration_ms,
                   ],
                   [timing.startTime, timing.endTime],
-                  [...timing.children, ...hookApiRanges],
+                  [...timing.children, ...apiRanges],
                   timing.unallocated,
                 ),
               );
             } else if (
               event.started_at_ms !== undefined &&
-              batchHookApiRanges.length > 0
+              batchApiRanges.length > 0
             ) {
               const end = event.started_at_ms + event.duration_ms;
-              // A tool can wait for its siblings' hooks before it starts.
-              const queuedUntil = hookTiming?.executionStartedAt ?? end;
-              const overlap = getToolHookDurationOverlap(
+              // A tool can wait for its siblings' hooks and approvals.
+              const queuedUntil = apiTiming?.executionStartedAt ?? end;
+              const overlap = getToolApiDurationOverlap(
                 event.function_name,
                 [event.started_at_ms, end],
                 [
-                  ...hookApiRanges,
-                  ...batchHookApiRanges
+                  ...apiRanges,
+                  ...batchApiRanges
                     .filter(([start]) => start < queuedUntil)
                     .map(
                       ([start, end]): ToolTimeRange => [
@@ -8863,7 +8866,7 @@ export class CoreToolScheduler {
               if (overlap !== undefined) event.duration_overlap_ms = overlap;
             }
             logToolCall(this.config, event);
-            this.toolTimingSink?.(event, hookApiRanges);
+            this.toolTimingSink?.(event, apiRanges);
           }
         }
 
@@ -8890,7 +8893,7 @@ export class CoreToolScheduler {
           // for PostToolBatch open when one of them throws.
           for (const call of completedCalls) {
             this.hookOwners.delete(call.request.callId);
-            this.toolHookApiTimings.delete(call.request.callId);
+            this.toolApiTimings.delete(call.request.callId);
             this.preToolUseContexts.delete(call.request.callId);
             this.hookStopReasons.delete(call.request.callId);
             this.nestedHookContexts.delete(call.request.callId);
@@ -9241,21 +9244,23 @@ export class CoreToolScheduler {
           const messages =
             llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
           const trustedUserAnswers = llmClient?.getTrustedUserAnswers?.() ?? [];
-          const decision = await runInRequestGoalContext(
+          const decision = await this.withToolApiTiming(
             pendingTool.request,
             () =>
-              evaluateAutoMode({
-                ctx: pmCtx,
-                pmForcedAsk,
-                toolParams,
-                messages,
-                trustedUserAnswers,
-                config: this.config,
-                signal,
-                skipClassifierReason: fallback.fallback
-                  ? fallback.reason
-                  : undefined,
-              }),
+              runInRequestGoalContext(pendingTool.request, () =>
+                evaluateAutoMode({
+                  ctx: pmCtx,
+                  pmForcedAsk,
+                  toolParams,
+                  messages,
+                  trustedUserAnswers,
+                  config: this.config,
+                  signal,
+                  skipClassifierReason: fallback.fallback
+                    ? fallback.reason
+                    : undefined,
+                }),
+              ),
           );
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
@@ -9276,25 +9281,23 @@ export class CoreToolScheduler {
             shouldFirePermissionDeniedForAutoMode(decision, outcome)
           ) {
             try {
-              await this.withToolHookApiTiming(
-                pendingTool.request.callId,
-                async () =>
-                  runInRequestGoalContext(pendingTool.request, () =>
-                    runWithHookExecutionOwner(
-                      this.hookOwners.get(pendingTool.request.callId),
-                      () =>
-                        this.config
-                          .getHookSystem?.()
-                          ?.firePermissionDeniedEvent(
-                            pendingTool.request.name,
-                            toolParams,
-                            pendingTool.request.callId,
-                            getAutoModePermissionDeniedReason(decision),
-                            signal,
-                            pendingTool.request.callId,
-                          ),
-                    ),
+              await this.withToolApiTiming(pendingTool.request, async () =>
+                runInRequestGoalContext(pendingTool.request, () =>
+                  runWithHookExecutionOwner(
+                    this.hookOwners.get(pendingTool.request.callId),
+                    () =>
+                      this.config
+                        .getHookSystem?.()
+                        ?.firePermissionDeniedEvent(
+                          pendingTool.request.name,
+                          toolParams,
+                          pendingTool.request.callId,
+                          getAutoModePermissionDeniedReason(decision),
+                          signal,
+                          pendingTool.request.callId,
+                        ),
                   ),
+                ),
               );
             } catch (hookError) {
               debugLogger.warn(

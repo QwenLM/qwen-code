@@ -8,12 +8,14 @@ import { AsyncResource } from 'node:async_hooks';
 import { describe, expect, it } from 'vitest';
 import {
   PROMPT_HOOK_ID,
-  recordToolHookApiTiming,
-  runWithToolHookApiTiming,
+  recordToolApiTiming,
+  runWithToolApiTiming,
   type ToolTimeRange,
 } from './tool-duration.js';
 
-describe('tool hook API timing', () => {
+describe('tool API timing', () => {
+  const owner = { prompt_id: 'turn', call_id: 'tool-call' };
+
   it.each(['fulfillment', 'rejection'] as const)(
     'stops recording from detached work after %s',
     async (outcome) => {
@@ -22,15 +24,16 @@ describe('tool hook API timing', () => {
       const activeRanges: ToolTimeRange[] = [];
       const failure = new Error('tool failed');
       const record = () =>
-        recordToolHookApiTiming(sessionId, {
+        recordToolApiTiming(sessionId, {
           prompt_id: PROMPT_HOOK_ID,
           duration_ms: 5,
         });
       let recordFromFinishedScope: (() => void) | undefined;
 
-      const run = runWithToolHookApiTiming(
+      const run = runWithToolApiTiming(
         sessionId,
         finishedRanges,
+        owner,
         async () => {
           record();
           recordFromFinishedScope = AsyncResource.bind(record);
@@ -41,7 +44,7 @@ describe('tool hook API timing', () => {
       if (outcome === 'rejection') await expect(run).rejects.toBe(failure);
       else await expect(run).resolves.toBe('done');
 
-      await runWithToolHookApiTiming(sessionId, activeRanges, async () => {
+      await runWithToolApiTiming(sessionId, activeRanges, owner, async () => {
         expect(recordFromFinishedScope).toBeDefined();
         recordFromFinishedScope?.();
         record();

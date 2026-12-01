@@ -14,7 +14,7 @@ import * as outputTruncation from '../tools/truncation.js';
 import * as sizeLoggers from '../telemetry/loggers.js';
 import {
   PROMPT_HOOK_ID,
-  recordToolHookApiTiming,
+  recordToolApiTiming,
 } from '../telemetry/tool-duration.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
@@ -5315,16 +5315,29 @@ describe('CoreToolScheduler', () => {
     expectFailedToolSpan(ToolNames.SHELL, 'auto-denied', 'permission_denied');
   });
 
-  it('records API overlap for a PermissionDenied prompt hook', async () => {
-    queueClassifierBlocks('blocked by classifier');
+  it('records API overlap for the AUTO classifier and PermissionDenied hook', async () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const logged = vi.spyOn(sizeLoggers, 'logToolCall');
     const harness = hookedAutoScheduler(askingTool());
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        now += 1_000;
+        recordToolApiTiming('test-session-id', {
+          prompt_id: 'side-query:permission_classifier_stage1',
+          duration_ms: 1_000,
+        });
+        return { shouldBlock: true };
+      })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'blocked by classifier',
+        thinking: 'confirmed',
+      });
     harness.hookSystem.firePermissionDeniedEvent.mockImplementationOnce(
       async () => {
         now += 2_000;
-        recordToolHookApiTiming('test-session-id', {
+        recordToolApiTiming('test-session-id', {
           prompt_id: PROMPT_HOOK_ID,
           duration_ms: 2_000,
         });
@@ -5341,8 +5354,8 @@ describe('CoreToolScheduler', () => {
         expect.objectContaining({
           call_id: 'denied-with-prompt-hook',
           status: 'error',
-          duration_ms: 2_000,
-          duration_overlap_ms: 2_000,
+          duration_ms: 3_000,
+          duration_overlap_ms: 3_000,
         }),
       );
     } finally {

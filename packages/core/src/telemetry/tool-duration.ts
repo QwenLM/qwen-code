@@ -12,57 +12,68 @@ export type ToolTimeRange = readonly [startMs: number, endMs: number];
 
 export const PROMPT_HOOK_ID = 'prompt_hook';
 
-interface ToolHookApiTiming {
+const PERMISSION_CLASSIFIER_PROMPT_IDS = new Set([
+  'side-query:permission_classifier_stage1',
+  'side-query:permission_classifier_stage2',
+  'side-query:permission_classifier_main',
+]);
+
+interface ToolApiTiming {
   sessionId: string;
+  owner: { prompt_id: string; call_id: string };
   ranges: ToolTimeRange[] | undefined;
 }
 
-const toolHookApiTiming = new AsyncLocalStorage<ToolHookApiTiming>();
+const toolApiTiming = new AsyncLocalStorage<ToolApiTiming>();
 
-export async function runWithToolHookApiTiming<T>(
+export async function runWithToolApiTiming<T>(
   sessionId: string,
   ranges: ToolTimeRange[],
+  owner: ToolApiTiming['owner'],
   run: () => Promise<T>,
 ): Promise<T> {
-  const timing: ToolHookApiTiming = { sessionId, ranges };
+  const timing: ToolApiTiming = { sessionId, ranges, owner };
   try {
-    return await toolHookApiTiming.run(timing, run);
+    return await toolApiTiming.run(timing, run);
   } finally {
     // Detached async resources can keep the timing scope alive after the call.
     timing.ranges = undefined;
   }
 }
 
-export function recordToolHookApiTiming(
+export function recordToolApiTiming(
   sessionId: string,
   event: { prompt_id: string; duration_ms: number },
-): void {
-  if (event.prompt_id !== PROMPT_HOOK_ID || event.duration_ms <= 0) return;
-  const timing = toolHookApiTiming.getStore();
-  if (timing?.sessionId === sessionId && timing.ranges) {
+): ToolApiTiming['owner'] | undefined {
+  const classifier = PERMISSION_CLASSIFIER_PROMPT_IDS.has(event.prompt_id);
+  if (!classifier && event.prompt_id !== PROMPT_HOOK_ID) return undefined;
+  const timing = toolApiTiming.getStore();
+  if (timing?.sessionId !== sessionId || !timing.ranges) return undefined;
+  if (event.duration_ms > 0) {
     const end = Date.now();
     timing.ranges.push([end - event.duration_ms, end]);
   }
+  return classifier ? timing.owner : undefined;
 }
 
-export function getToolHookDurationOverlap(
+export function getToolApiDurationOverlap(
   name: string,
   call: ToolTimeRange,
-  hookApiRanges: readonly ToolTimeRange[],
+  apiRanges: readonly ToolTimeRange[],
 ): number | undefined {
-  if (hookApiRanges.length === 0) return undefined;
+  if (apiRanges.length === 0) return undefined;
   switch (canonicalToolName(name)) {
     case ToolNames.AGENT:
     case ToolNames.WORKFLOW:
     case ToolNames.ADVISOR:
     case ToolNames.EXEC:
-      // Wrapper timings already exclude outer hooks.
+      // Wrapper timings already exclude work outside their execution window.
       return undefined;
     default: {
       const overlap = getToolDurationAttribution(
         call,
         call,
-        hookApiRanges,
+        apiRanges,
       ).duration_overlap_ms;
       return overlap || undefined;
     }
