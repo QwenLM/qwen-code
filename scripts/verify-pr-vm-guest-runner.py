@@ -310,10 +310,11 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
         "LC_ALL": "C.UTF-8",
     }
 
-    def run_git(args):
+    def run_git(args, stdin_text=None):
         res = subprocess.run(
             ["git", "-C", str(repo_dir), *args],
             env=git_env,
+            input=stdin_text,
             text=True,
             capture_output=True,
             timeout=120,
@@ -326,6 +327,34 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
 
     run_git(["init", "-q"])
     run_git(["bundle", "unbundle", str(bundle_path)])
+    all_objs = run_git(
+        ["cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)"]
+    )
+    commit_oids = {
+        parts[1]
+        for line in all_objs.splitlines()
+        for parts in [line.split()]
+        if len(parts) == 2 and parts[0] == "commit" and OID_RE.fullmatch(parts[1])
+    }
+    if commit_oids:
+        parent_lines = run_git(
+            ["log", "--no-walk=unsorted", "--stdin", "--format=%H %P"],
+            stdin_text="\n".join(sorted(commit_oids)) + "\n",
+        )
+        shallow_roots = []
+        for line in parent_lines.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            oid, parents = parts[0], parts[1:]
+            if any(p not in commit_oids for p in parents):
+                shallow_roots.append(oid)
+        if shallow_roots:
+            shallow_path = repo_dir / ".git" / "shallow"
+            shallow_path.write_text(
+                "\n".join(sorted(set(shallow_roots))) + "\n", encoding="utf-8"
+            )
+            os.chmod(shallow_path, 0o644)
     resolved_base = run_git(["rev-parse", "--verify", f"{base_oid}^{{commit}}"])
     resolved_head = run_git(["rev-parse", "--verify", f"{head_oid}^{{commit}}"])
     if resolved_base != base_oid or resolved_head != head_oid:

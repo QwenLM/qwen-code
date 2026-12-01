@@ -1663,9 +1663,25 @@ export async function runLocalMicrovmRound({
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
         return `${flag} must be an https:// URL without embedded credentials`;
       }
+      const defaultHostsForOrigin = [];
+      for (const builtin of Object.values(DEFAULT_ALLOWED_MIRRORS)) {
+        try {
+          if (new URL(builtin.baseUrl).origin === parsed.origin) {
+            defaultHostsForOrigin.push(...builtin.allowedHosts);
+          }
+        } catch {
+          // Ignore malformed custom mirror entries.
+        }
+      }
       mirrors[key] = {
         baseUrl: rawUrl,
-        allowedHosts: [parsed.hostname, ...depAllowedHosts],
+        allowedHosts: [
+          ...new Set([
+            parsed.hostname,
+            ...defaultHostsForOrigin,
+            ...depAllowedHosts,
+          ]),
+        ],
       };
       return null;
     };

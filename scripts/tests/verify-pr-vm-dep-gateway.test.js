@@ -1296,4 +1296,56 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
     },
     20_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'falls back across all verified DNS addresses via Happy Eyeballs when the first address family is unreachable',
+    async () => {
+      // Bind IPv4-only upstream listener so IPv6 ::1 refuses while 127.0.0.1 succeeds
+      const ipv4Only = http.createServer((req, res) => {
+        if (req.url === '/yaml') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"name":"yaml","ok":true}');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const port = await listenServer(ipv4Only);
+      const tok = 'tok-dualstack-1234567890abcdef';
+      let lookupCalls = 0;
+      const gw = createDependencyGateway({
+        token: tok,
+        nonce: 'nonce-dualstack',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts: new Set([port]),
+        mirrors: {
+          npm: {
+            baseUrl: `http://dualstack.mirror.test:${port}`,
+            allowedHosts: ['dualstack.mirror.test'],
+          },
+        },
+        resolveHost: async () => {
+          lookupCalls += 1;
+          return [
+            { address: '::1', family: 6 },
+            { address: '127.0.0.1', family: 4 },
+          ];
+        },
+      });
+      try {
+        const gwPort = await listenServer(gw);
+        const res = await fetch(`http://127.0.0.1:${gwPort}/t/${tok}/npm/yaml`);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ name: 'yaml', ok: true });
+        expect(lookupCalls).toBe(1);
+        expect(gw.getStats().acceptedRequests).toBe(1);
+        expect(gw.getStats().upstreamErrors).toBe(0);
+      } finally {
+        gw.close();
+        ipv4Only.close();
+      }
+    },
+    15_000,
+  );
 });

@@ -3159,4 +3159,150 @@ try {
       expect(pyManifest.prContext.title).toBe('feat: add workload');
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'bundles shallow clones and truncates history at merge-base while recording guest .git/shallow so git log succeeds cleanly',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'vc-shallow-'));
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const originDir = join(root, 'origin');
+      const shallowDir = join(root, 'shallow-clone');
+      mkdirSync(originDir, { recursive: true });
+
+      const g = (cwd, args) => {
+        const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+        if (res.status !== 0) {
+          throw new Error(
+            `git ${args.join(' ')} failed (${res.status}): ${res.stderr}`,
+          );
+        }
+        return res.stdout.trim();
+      };
+      g(originDir, ['init', '-b', 'main']);
+      g(originDir, ['config', 'user.email', 'test@example.com']);
+      g(originDir, ['config', 'user.name', 'Test']);
+      writeFileSync(join(originDir, 'a.txt'), 'c0\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'c0']);
+      const c0 = g(originDir, ['rev-parse', 'HEAD']);
+      writeFileSync(join(originDir, 'a.txt'), 'c1\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'c1']);
+      writeFileSync(join(originDir, 'a.txt'), 'base\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+      const baseRefOid = g(originDir, ['rev-parse', 'HEAD']);
+      writeFileSync(join(originDir, 'a.txt'), 'head\n');
+      g(originDir, ['add', '.']);
+      g(originDir, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'head']);
+      const headRefOid = g(originDir, ['rev-parse', 'HEAD']);
+
+      // Shallow clone depth=2 drops c0 and c1
+      const cloneRes = spawnSync(
+        'git',
+        ['clone', '--depth=2', `file://${originDir}`, shallowDir],
+        { encoding: 'utf8' },
+      );
+      expect(cloneRes.status, cloneRes.stderr).toBe(0);
+      expect(existsSync(join(shallowDir, '.git', 'shallow'))).toBe(true);
+
+      // 1. Shallow clone bundles cleanly
+      const shallowBundlePath = join(root, 'shallow.bundle');
+      const sb = createRoundInputBundle({
+        repoDir: shallowDir,
+        baseRefOid,
+        headRefOid,
+        outPath: shallowBundlePath,
+      });
+      expect(sb.bundleBytes).toBeGreaterThan(0);
+
+      // 2. Full clone also truncates at mergeBase (baseRefOid), excluding pre-merge-base c0
+      const fullBundlePath = join(root, 'full-truncated.bundle');
+      const fb = createRoundInputBundle({
+        repoDir: originDir,
+        baseRefOid,
+        headRefOid,
+        outPath: fullBundlePath,
+      });
+      expect(fb.bundleBytes).toBeGreaterThan(0);
+
+      // 3. Node materializeTwoOidWorktrees writes .git/shallow so git log & diff succeed cleanly
+      const baseOut = join(root, 'mat-base');
+      const headOut = join(root, 'mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: shallowBundlePath,
+        baseRefOid,
+        headRefOid,
+        baseDir: baseOut,
+        headDir: headOut,
+      });
+      expect(existsSync(join(headOut, '.git', 'shallow'))).toBe(true);
+      expect(readFileSync(join(headOut, '.git', 'shallow'), 'utf8')).toContain(
+        baseRefOid,
+      );
+      expect(g(headOut, ['log', '--oneline', '-n', '5'])).toContain('head');
+      expect(g(headOut, ['diff', '--name-only', baseRefOid, headRefOid])).toBe(
+        'a.txt',
+      );
+      // Pre-merge-base commit c0 is excluded from the truncated full bundle too
+      const fullBaseOut = join(root, 'full-mat-base');
+      const fullHeadOut = join(root, 'full-mat-head');
+      materializeTwoOidWorktrees({
+        bundlePath: fullBundlePath,
+        baseRefOid,
+        headRefOid,
+        baseDir: fullBaseOut,
+        headDir: fullHeadOut,
+      });
+      expect(() => g(fullHeadOut, ['cat-file', '-t', c0])).toThrow();
+      expect(g(fullHeadOut, ['log', '--oneline', '-n', '5'])).toContain('head');
+
+      // 4. Python verify-pr-vm-guest-runner.py materialize_bundle also writes .git/shallow
+      const pyRepoDir = join(root, 'py-mat-repo');
+      const guestRunnerPy = fileURLToPath(
+        new URL('../verify-pr-vm-guest-runner.py', import.meta.url),
+      );
+      const pyRes = spawnSync(
+        'python3',
+        [
+          '-c',
+          [
+            'import importlib.util, sys',
+            'spec = importlib.util.spec_from_file_location("gr", sys.argv[1])',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'mod.materialize_bundle(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])',
+          ].join('\n'),
+          guestRunnerPy,
+          shallowBundlePath,
+          pyRepoDir,
+          baseRefOid,
+          headRefOid,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(pyRes.status, pyRes.stderr).toBe(0);
+      expect(existsSync(join(pyRepoDir, '.git', 'shallow'))).toBe(true);
+      expect(
+        readFileSync(join(pyRepoDir, '.git', 'shallow'), 'utf8'),
+      ).toContain(baseRefOid);
+      expect(g(pyRepoDir, ['log', '--oneline', '-n', '5'])).toContain('head');
+      expect(
+        g(pyRepoDir, ['diff', '--name-only', baseRefOid, headRefOid]),
+      ).toBe('a.txt');
+
+      // 5. Guest PID-1 init links /dev/fd and /dev/std{in,out,err} for bash process substitution
+      const guestInitSh = readFileSync(
+        fileURLToPath(
+          new URL('../verify-pr-vm-guest-init.sh', import.meta.url),
+        ),
+        'utf8',
+      );
+      expect(guestInitSh).toContain('ln -snf /proc/self/fd /dev/fd');
+      expect(guestInitSh).toContain('ln -snf /proc/self/fd/0 /dev/stdin');
+      expect(guestInitSh).toContain('ln -snf /proc/self/fd/1 /dev/stdout');
+      expect(guestInitSh).toContain('ln -snf /proc/self/fd/2 /dev/stderr');
+    },
+    20_000,
+  );
 });
