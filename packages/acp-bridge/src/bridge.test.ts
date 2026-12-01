@@ -20360,6 +20360,9 @@ describe('createAcpSessionBridge', () => {
       try {
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const sessionDir = `session-${encodeURIComponent(session.sessionId)}`;
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(false);
         await fsp.mkdir(path.join(fallbackRoot, sessionDir), {
           recursive: true,
         });
@@ -20375,6 +20378,13 @@ describe('createAcpSessionBridge', () => {
         );
         expect(read?.data.toString()).toBe('legacy attachment');
         expect(read?.mimeType).toBe('text/plain');
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
+        await bridge.closeSession(session.sessionId);
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
       } finally {
         await bridge.shutdown();
         await fsp.rm(mainRoot, { recursive: true, force: true });

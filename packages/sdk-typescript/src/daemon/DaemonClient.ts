@@ -80,6 +80,7 @@ import type {
   DaemonSession,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
+  DaemonSessionMoveResult,
   DaemonSessionArchiveState,
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
@@ -4423,6 +4424,40 @@ export class DaemonClient {
         return (await res.json()) as DaemonWorktreeHandoffResult;
       },
       this.resolveSessionSpawnTimeoutMs(),
+    );
+  }
+
+  /**
+   * Move an idle session into another registered workspace
+   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
+   * names the source workspace of a persisted session, as for `loadSession`.
+   * The session is closed if live, then listed and loadable only in
+   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
+   * (`session_move_unsupported`).
+   */
+  async moveSession(
+    sessionId: string,
+    req: { targetCwd: string; workspaceCwd?: string },
+  ): Promise<DaemonSessionMoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/move`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          targetCwd: req.targetCwd,
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/move');
+        }
+        return (await res.json()) as DaemonSessionMoveResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+      'rest',
     );
   }
 
