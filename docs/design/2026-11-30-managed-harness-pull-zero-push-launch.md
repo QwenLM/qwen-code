@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-Status: proposed design, 2026-11-30, amended 2026-12-01. P5.0, P5.1, P5.2, P5.3, P5.4 and the P5.5 gauges are implemented. §4, §5 and §12 describe the P5.1 implementation, §6 describes P5.2, §7 and §8 describe P5.3, §10 describes P5.4, and §11 and §15 describe the gauges. Current-state claims are checked against `main` at `1948bd1f21`, those in §7 and §8 at `56a5c36cb2`, and §10's at `b686d0837a`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
+Status: proposed design, 2026-11-30, amended 2026-12-01. P5.0 to P5.5 are implemented. §4, §5 and §12 describe the P5.1 implementation, §6 describes P5.2, §7 and §8 describe P5.3, §10 describes P5.4, and §11 and §15 describe P5.5's gauges and reference chart. Current-state claims are checked against `main` at `1948bd1f21`, those in §7 and §8 at `56a5c36cb2`, and §10's at `b686d0837a`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
 
 ## 1. Problem and current state
 
@@ -307,7 +307,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Deployment
 
-- `deploy/kubernetes/chart/templates/deployment.yaml`, `deploy/kubernetes/chart/values.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags, the work URL and `harnessContract` in the readiness group.
+- `deploy/kubernetes/chart/templates/deployment.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags, the work URL and `harnessContract` in the readiness group. The values file needs no change, because the mode is not configurable.
 
 ### Harness
 
