@@ -621,16 +621,16 @@ class HostedPublicWorkspaceIT {
     }
 
     /**
-     * P5.2: with no pool member, a Session no Harness holds is archived, and another deleted: a poller claims each
+     * P5.2: with no pool member, a Session no Harness holds is closed, and another deleted: a poller claims each
      * under its operation's claim without loading it, and the operation's own calls reach the claimer through its poll.
      */
     @Test
     @Timeout(300)
-    void aPoolWithoutMembersArchivesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
+    void aPoolWithoutMembersClosesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
         bootPullOnly();
         var placements = spring.getBean(HarnessPlacementStore.class);
         Map<String, String> sessions = new LinkedHashMap<>();
-        for (String kind : List.of("ARCHIVE", "DELETE")) {
+        for (String kind : List.of("CLOSE", "DELETE")) {
             String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                     "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
                     "pull-only-" + kind + "-session", "actor", 202).path("id").asText();
@@ -655,8 +655,8 @@ class HostedPublicWorkspaceIT {
             String session = entry.getValue();
             String route = "/v1/agents/sessions/" + session;
             long released = placements.get(tenant, session).epoch();
-            String operation = ("ARCHIVE".equals(kind)
-                    ? request("POST", route + "/archive", null, "pull-only-" + kind, "actor", 202)
+            String operation = ("CLOSE".equals(kind)
+                    ? request("POST", route + "/close", null, "pull-only-" + kind, "actor", 202)
                     : request("DELETE", route, null, "pull-only-" + kind, "actor", 202)).path("id").asText();
             await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
                 assertThat(modelFailure.get()).isNull();
@@ -664,7 +664,7 @@ class HostedPublicWorkspaceIT {
                         .path("status").asText()).isEqualTo("completed");
             });
             assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
-                    String.class, tenant, session)).isEqualTo("ARCHIVE".equals(kind) ? "ARCHIVED" : "DELETED");
+                    String.class, tenant, session)).isEqualTo("CLOSE".equals(kind) ? "CLOSED" : "DELETED");
             assertThat(placements.get(tenant, session).epoch()).isGreaterThan(released);
         }
         assertThat(directPullSessionCalls).isEmpty();
