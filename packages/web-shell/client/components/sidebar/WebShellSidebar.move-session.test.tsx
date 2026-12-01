@@ -230,6 +230,21 @@ describe('WebShellSidebar move session', () => {
     expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
   });
 
+  it('replaces the current history entry when following a move', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, true);
+    await flushSidebar();
+    const completeMove = await startPendingMove();
+    await act(async () => completeMove());
+
+    expect(loadSession).toHaveBeenCalledExactlyOnceWith(
+      's1',
+      OTHER_CWD,
+      undefined,
+      'replace',
+    );
+  });
+
   it('leaves a newer open session selected after a pending move completes', async () => {
     connection.sessionId = 's1';
     renderSidebar();

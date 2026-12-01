@@ -274,6 +274,85 @@ describe('navigation ownership', () => {
     expect(push).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    'replaces the source history entry when the current session moves (source closed=%s)',
+    (sourceClosed) => {
+      history.replaceState(
+        null,
+        '',
+        '/agentic-code/session/a?workspace=source',
+      );
+      render();
+      act(() => notify('a', 'source', '/source'));
+      const push = vi.spyOn(history, 'pushState');
+      const replace = vi.spyOn(history, 'replaceState');
+      const releaseSource = controller!.holdSessionForMove('a')!;
+
+      if (sourceClosed) {
+        act(() => notify(undefined));
+        expect(location.search).toBe('?workspace=source');
+        expect(target.sessionId).toBe('a');
+      }
+
+      act(() => {
+        expect(releaseSource(true)).toBe(true);
+        controller!.beginSessionNavigation(
+          'a',
+          'destination',
+          { kind: 'workspace', cwd: '/destination' },
+          'replace',
+        );
+      });
+      if (!sourceClosed) act(() => notify(undefined));
+      act(() => notify('a', 'destination', '/destination'));
+
+      expect(location.pathname).toBe('/agentic-code/session/a');
+      expect(location.search).toBe('?workspace=destination');
+      expect(target).toMatchObject({
+        sessionId: 'a',
+        workspaceId: 'destination',
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('reports a deferred close if the move finishes without following', () => {
+    history.replaceState(null, '', '/agentic-code/session/a?workspace=source');
+    render();
+    act(() => notify('a', 'source'));
+    const releaseSource = controller!.holdSessionForMove('a')!;
+    act(() => notify(undefined));
+    expect(target.sessionId).toBe('a');
+
+    act(() => {
+      releaseSource(false);
+    });
+    expect(location.pathname).toBe('/agentic-code');
+    expect(target.sessionId).toBeUndefined();
+  });
+
+  it('discards a deferred close when Back supersedes the move', () => {
+    history.replaceState(null, '', '/agentic-code/session/a?workspace=source');
+    render();
+    act(() => notify('a', 'source'));
+    const releaseSource = controller!.holdSessionForMove('a')!;
+    act(() => notify(undefined));
+    history.replaceState(
+      null,
+      '',
+      '/agentic-code/session/previous?workspace=source',
+    );
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    act(() => notify('previous', 'source'));
+
+    act(() => {
+      expect(releaseSource(false)).toBe(false);
+    });
+    expect(location.pathname).toBe('/agentic-code/session/previous');
+    expect(target.sessionId).toBe('previous');
+  });
+
   it('does not let a host echo of the reported session replace an open page', () => {
     window.history.replaceState(
       null,

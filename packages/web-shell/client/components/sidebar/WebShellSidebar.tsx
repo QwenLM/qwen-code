@@ -753,6 +753,7 @@ interface WebShellSidebarProps {
     sessionId: string,
     workspaceCwd?: string,
     artifactCount?: number,
+    historyMode?: 'replace',
   ) => Promise<void> | void;
   /**
    * Opens a session listed by a fan-out host group (#13727): the caller
@@ -4397,7 +4398,12 @@ export function WebShellSidebar({
   );
 
   const handleLoadSession = useCallback(
-    (sessionId: string, workspaceCwd?: string, artifactCount?: number) => {
+    (
+      sessionId: string,
+      workspaceCwd?: string,
+      artifactCount?: number,
+      historyMode?: 'replace',
+    ) => {
       const sessionIdentity = getSessionIdentity(
         sessionId,
         workspaceCwd || primaryWorkspaceCwd,
@@ -4419,7 +4425,14 @@ export function WebShellSidebar({
           // Preserve the two-argument call shape when no count is known:
           // embedders (and their tests) pin the exact argument list, and an
           // explicit undefined third argument is a different call.
-          if (artifactCount !== undefined) {
+          if (historyMode) {
+            await onLoadSession(
+              sessionId,
+              workspaceCwd,
+              artifactCount,
+              historyMode,
+            );
+          } else if (artifactCount !== undefined) {
             await onLoadSession(sessionId, workspaceCwd, artifactCount);
           } else {
             await onLoadSession(sessionId, workspaceCwd);
@@ -4445,7 +4458,7 @@ export function WebShellSidebar({
   );
 
   const moveFollowState = {
-    historyRevision: useWebShellNavigation()?.historyRevision,
+    navigation: useWebShellNavigation(),
     currentSessionIdentity,
     handleLoadSession,
     lockedWorkspaceCwd,
@@ -4458,10 +4471,16 @@ export function WebShellSidebar({
     async (session: DaemonSessionSummary, targetCwd: string) => {
       const sessionId = session.sessionId;
       const sourceCwd = getSessionWorkspaceCwd(session);
-      const { client, historyRevision } = moveFollowStateRef.current;
+      const {
+        client,
+        navigation,
+        currentSessionIdentity: startingIdentity,
+      } = moveFollowStateRef.current;
       const sourceIdentity = getIdentityForSession(session);
-      const wasCurrent =
-        moveFollowStateRef.current.currentSessionIdentity === sourceIdentity;
+      const wasCurrent = startingIdentity === sourceIdentity;
+      const releaseSource = wasCurrent
+        ? navigation?.holdSessionForMove(sessionId)
+        : undefined;
       setMoveSubmitting(true);
       setMoveError(undefined);
       try {
@@ -4477,11 +4496,17 @@ export function WebShellSidebar({
           sidebarMountedRef.current &&
           !current.lockedWorkspaceCwd &&
           current.client === client &&
-          current.historyRevision === historyRevision &&
+          current.navigation?.historyRevision === navigation?.historyRevision &&
           (current.currentSessionIdentity === sourceIdentity ||
-            current.currentSessionIdentity === null)
+            current.currentSessionIdentity === null) &&
+          (releaseSource === undefined || releaseSource(true))
         ) {
-          current.handleLoadSession(sessionId, result.workspaceCwd);
+          current.handleLoadSession(
+            sessionId,
+            result.workspaceCwd,
+            undefined,
+            releaseSource ? 'replace' : undefined,
+          );
         }
       } catch (err) {
         const body = (err as { body?: { code?: unknown } } | null)?.body;
@@ -4493,6 +4518,7 @@ export function WebShellSidebar({
               : t('sidebar.moveToWorkspaceFailed'),
         );
       } finally {
+        releaseSource?.(false);
         setMoveSubmitting(false);
         bumpWorkspaceReload();
         for (const cwd of [sourceCwd, targetCwd]) {

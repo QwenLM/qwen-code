@@ -53,7 +53,11 @@ interface NavigationController {
     sessionId?: string,
     workspaceId?: string,
     sessionContext?: DaemonProductSessionContext,
+    historyMode?: 'replace',
   ) => void;
+  holdSessionForMove: (
+    sessionId: string,
+  ) => ((follow: boolean) => boolean) | undefined;
   cancelSessionNavigation: () => void;
   finishNewChat: (context?: DaemonProductSessionContext) => void;
 }
@@ -142,6 +146,13 @@ export function WebShellNavigationBoundary({
   const pendingSession = useRef<{ sessionId?: string } | undefined>({
     sessionId: state.target.sessionId,
   });
+  const movingSession = useRef<
+    | {
+        isCurrent: () => boolean;
+        reportClose?: () => void;
+      }
+    | undefined
+  >(undefined);
   const userSessionNavigation = useRef(false);
   const restoringHistory = useRef(false);
   const externalKey = JSON.stringify(externalTarget);
@@ -255,8 +266,25 @@ export function WebShellNavigationBoundary({
   const handleSessionChange = useCallback<
     NonNullable<WebShellProps['onSessionIdChange']>
   >(
-    (sessionId, workspaceId, workspaceCwd, sessionContext) => {
+    function reportSessionChange(
+      sessionId,
+      workspaceId,
+      workspaceCwd,
+      sessionContext,
+    ) {
       if (enabled) {
+        const move = movingSession.current;
+        if (sessionId === undefined && move?.isCurrent()) {
+          // The source attachment can close before the move response arrives.
+          move.reportClose = () =>
+            reportSessionChange(
+              sessionId,
+              workspaceId,
+              workspaceCwd,
+              sessionContext,
+            );
+          return;
+        }
         if (
           pendingSession.current &&
           pendingSession.current.sessionId !== sessionId
@@ -358,6 +386,7 @@ export function WebShellNavigationBoundary({
               sessionId,
               workspaceId,
               sessionContext,
+              historyMode,
             ) => {
               restoringHistory.current = false;
               userSessionNavigation.current = true;
@@ -365,8 +394,33 @@ export function WebShellNavigationBoundary({
               commit(
                 sessionRoute({ sessionId, workspaceId, sessionContext }),
                 current.current.target,
-                'push',
+                historyMode ?? 'push',
               );
+            },
+            holdSessionForMove: (sessionId) => {
+              const { route, revision } = current.current;
+              if (route.page !== 'chat' || route.sessionId !== sessionId)
+                return;
+              const move: NonNullable<typeof movingSession.current> = {
+                isCurrent: () => {
+                  const latest = current.current;
+                  return (
+                    latest.revision === revision &&
+                    latest.route.page === 'chat' &&
+                    latest.route.sessionId === sessionId &&
+                    latest.route.workspaceId === route.workspaceId &&
+                    latest.route.context === route.context
+                  );
+                },
+              };
+              movingSession.current = move;
+              return (follow) => {
+                if (movingSession.current !== move) return false;
+                movingSession.current = undefined;
+                if (!move.isCurrent()) return false;
+                if (!follow) move.reportClose?.();
+                return true;
+              };
             },
           }
         : undefined,
