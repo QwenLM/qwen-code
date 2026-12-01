@@ -144,9 +144,18 @@ export class LeadingThinkingBlockDemoter {
       return released ? [{ text: released }] : [];
     }
 
-    const parts: Part[] = scan.thoughts
-      .filter((thought) => thought.length > 0)
-      .map((thought) => ({ text: thought, thought: true }));
+    // The scan starts past leading whitespace; release it as its own visible
+    // part so a demoted response does not silently drop bytes that preceded
+    // the first block.
+    const leadingWhitespace = released.slice(
+      0,
+      released.length - released.trimStart().length,
+    );
+    const parts: Part[] = [];
+    if (leadingWhitespace) parts.push({ text: leadingWhitespace });
+    for (const thought of scan.thoughts) {
+      if (thought.length > 0) parts.push({ text: thought, thought: true });
+    }
     if (scan.answer) parts.push({ text: scan.answer });
     return parts;
   }

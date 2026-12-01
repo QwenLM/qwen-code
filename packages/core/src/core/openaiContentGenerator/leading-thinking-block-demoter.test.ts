@@ -55,6 +55,14 @@ describe('LeadingThinkingBlockDemoter', () => {
     ]);
   });
 
+  it('keeps whitespace that precedes the first block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(
+      demoter.parse('\n\n<thinking>hidden</thinking>Answer', true),
+    ).toEqual([textPart('\n\n'), thoughtPart('hidden'), textPart('Answer')]);
+  });
+
   it('buffers a block split across calls', () => {
     const demoter = new LeadingThinkingBlockDemoter();
 

@@ -1151,6 +1151,16 @@ describe('OpenAIContentConverter', () => {
         ]);
       });
 
+      it('keeps whitespace that precedes the first block', () => {
+        expect(
+          nonStreamingParts('\n\n<thinking>hidden</thinking>Answer'),
+        ).toEqual([
+          { text: '\n\n' },
+          thoughtPart('hidden'),
+          { text: 'Answer' },
+        ]);
+      });
+
       it('produces the same parts on the streaming path', () => {
         const stream = contentOnlyStream();
         const first = send(stream, {
