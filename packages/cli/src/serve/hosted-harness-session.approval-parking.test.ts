@@ -2263,7 +2263,7 @@ describe('idle suspension', () => {
         true,
         undefined,
         true,
-        parks ? { idleSuspendMs: 150 } : undefined,
+        parks ? { idleSuspendMs: 500 } : undefined,
       );
       const clientId = await promptPublicShellApproval(
         original,
