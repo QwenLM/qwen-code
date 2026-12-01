@@ -256,16 +256,30 @@ export async function getRuntimeStatusPathState(
   statusPath: string,
   sessionId: string,
 ): Promise<RuntimeStatusPathState> {
-  const status = await readRuntimeStatus(statusPath);
+  return classifyRuntimeStatus(
+    statusPath,
+    sessionId,
+    await readRuntimeStatus(statusPath),
+  );
+}
+
+export async function classifyRuntimeStatus(
+  statusPath: string,
+  sessionId: string,
+  status: RuntimeStatus | null,
+): Promise<RuntimeStatusPathState> {
   if (!status) {
     try {
       await fs.lstat(statusPath);
       return 'unknown';
     } catch (error) {
-      return isNodeError(error) && error.code === 'ENOENT' ? 'missing' : 'unknown';
+      return isNodeError(error) && error.code === 'ENOENT'
+        ? 'missing'
+        : 'unknown';
     }
   }
-  if (status.sessionId.toLowerCase() !== sessionId.toLowerCase()) return 'unknown';
+  if (status.sessionId.toLowerCase() !== sessionId.toLowerCase())
+    return 'unknown';
   if (status.hostname !== os.hostname()) return 'unknown';
   if (status.pidNs !== null && status.pidNs !== readPidNamespaceId()) {
     return 'unknown';

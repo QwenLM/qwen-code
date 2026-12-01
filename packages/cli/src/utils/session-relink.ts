@@ -32,25 +32,22 @@ export type ResumeSessionRelinkResult =
 
 function blockedMessage(result: SessionRelinkLookupResult): string {
   if (result.status === 'ambiguous') {
-    const directories = [
-      ...new Set(
-        result.matches
-          .map((match) => match.recordedCwd)
-          .filter((cwd): cwd is string => cwd !== undefined),
-      ),
-    ];
-    const locations =
-      directories.length > 0
-        ? ` Recorded project directories: ${directories.join(', ')}.`
-        : '';
-    return (
-      'More than one saved session has this ID in another project. ' +
-      'Qwen Code did not move any files; remove the duplicate or resume from the original directory.' +
-      locations
-    );
+    const locations = result.matches
+      .map(({ transcriptPath, recordedCwd }) =>
+        recordedCwd
+          ? `${transcriptPath} (recorded project: ${recordedCwd})`
+          : transcriptPath,
+      )
+      .sort();
+    return [
+      'Multiple stored sessions match this ID. No files were moved.',
+      ...locations,
+    ].join('\n');
   }
   if (result.status !== 'blocked') return '';
   switch (result.reason) {
+    case 'writer_status_unknown':
+      return `Cannot verify whether the saved session still has a writer. Runtime record: ${result.detail}. Check the original host or container and close the session there before retrying.`;
     case 'active_writer':
       return 'The saved session appears to be active in another Qwen Code process, so it cannot be reattached.';
     case 'invalid_transcript':

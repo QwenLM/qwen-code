@@ -51,6 +51,8 @@ worktree path fields are remapped only when they are inside the old project.
 
 ## Writer and transcript safety
 
+An unverifiable writer blocks recovery. The diagnostic identifies the runtime record and any readable host and PID namespace. Check the original host or container and close the session before retrying. A corrupt newline-terminated record also blocks recovery so the source bytes remain intact. Only an unfinished final line may be partially recovered.
+
 Runtime liveness uses hostname, PID namespace, PID start token, PID liveness,
 and zombie detection. `active` and `unknown` both block recovery; only `dead`
 or `missing` allow it. This prevents a process in another PID namespace from

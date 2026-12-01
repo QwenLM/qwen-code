@@ -134,12 +134,32 @@ describe('resume session relinking', () => {
     expect(service.relinkSession).not.toHaveBeenCalled();
   });
 
+  it('identifies an unverifiable writer and its runtime record', async () => {
+    const service = serviceWithLookup({
+      status: 'blocked',
+      reason: 'writer_status_unknown',
+      detail: '/data/session.runtime.json, host: old-host',
+    });
+    const result = await maybeRelinkResumeSession({
+      sessionId: SESSION_ID,
+      cwd: '/new',
+      interactive: true,
+      service,
+    });
+    if (result.status !== 'blocked') throw new Error('expected refusal');
+    expect(result.message).toContain('Cannot verify');
+    expect(result.message).toContain(
+      '/data/session.runtime.json, host: old-host',
+    );
+    expect(service.relinkSession).not.toHaveBeenCalled();
+  });
+
   it('reports ambiguous matches without prompting', async () => {
     const service = serviceWithLookup({
       status: 'ambiguous',
       matches: [
         { transcriptPath: '/one', recordedCwd: '/workspace/one' },
-        { transcriptPath: '/two', recordedCwd: '/workspace/two' },
+        { transcriptPath: '/two', recordedCwd: '/workspace/one' },
         { transcriptPath: '/three' },
       ],
     });
@@ -154,7 +174,11 @@ describe('resume session relinking', () => {
     expect(result).toMatchObject({ status: 'blocked' });
     if (result.status !== 'blocked') throw new Error('expected blocked result');
     expect(result.message).toContain('/workspace/one');
-    expect(result.message).toContain('/workspace/two');
+    expect(result.message.split('\n').slice(1)).toEqual([
+      '/one (recorded project: /workspace/one)',
+      '/three',
+      '/two (recorded project: /workspace/one)',
+    ]);
     expect(result.message).not.toContain('undefined');
     expect(confirm).not.toHaveBeenCalled();
   });

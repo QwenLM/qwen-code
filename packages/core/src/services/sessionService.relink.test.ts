@@ -321,7 +321,7 @@ describe('SessionService project relinking', () => {
     ).resolves.toMatchObject({ status: 'blocked', reason: 'active_writer' });
   });
 
-  it('treats a runtime writer from another host as active', async () => {
+  it('reports the recorded host when writer status is unknown', async () => {
     const fixture = makeFixture();
     fs.writeFileSync(
       path.join(fixture.oldChatsDir, `${SESSION_ID}.runtime.json`),
@@ -339,10 +339,14 @@ describe('SessionService project relinking', () => {
 
     await expect(
       fixture.service.findRelinkCandidate(SESSION_ID),
-    ).resolves.toMatchObject({ status: 'blocked', reason: 'active_writer' });
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'writer_status_unknown',
+      detail: expect.stringContaining('another-host.example'),
+    });
   });
 
-  it('treats a runtime writer from another PID namespace as active', async () => {
+  it('reports a foreign PID namespace as unknown', async () => {
     const fixture = makeFixture();
     fs.writeFileSync(
       path.join(fixture.oldChatsDir, `${SESSION_ID}.runtime.json`),
@@ -362,7 +366,11 @@ describe('SessionService project relinking', () => {
 
     await expect(
       fixture.service.findRelinkCandidate(SESSION_ID),
-    ).resolves.toMatchObject({ status: 'blocked', reason: 'active_writer' });
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'writer_status_unknown',
+      detail: expect.stringContaining('PID namespace: -1'),
+    });
   });
 
   it('does not treat a recycled PID as the original writer', async () => {
@@ -481,6 +489,74 @@ describe('SessionService project relinking', () => {
     expect(
       fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
     ).toBe(false);
+  });
+
+  it.each(['interior', 'terminated tail'])(
+    'refuses a corrupt %s without changing source bytes',
+    async (shape) => {
+      const fixture = makeFixture();
+      const original = fs.readFileSync(fixture.transcriptPath, 'utf8');
+      const damaged =
+        shape === 'interior'
+          ? original.replace('\n', '\n{broken\n')
+          : original + '{broken\n';
+      fs.writeFileSync(fixture.transcriptPath, damaged);
+      fs.rmdirSync(fixture.oldCwd);
+      await expect(
+        fixture.service.findRelinkCandidate(SESSION_ID),
+      ).resolves.toMatchObject({
+        status: 'blocked',
+        reason: 'invalid_transcript',
+      });
+      expect(fs.readFileSync(fixture.transcriptPath)).toEqual(
+        Buffer.from(damaged),
+      );
+      expect(
+        fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
+      ).toBe(false);
+    },
+  );
+
+  it('identifies an unreadable runtime record without claiming a live writer', async () => {
+    const fixture = makeFixture();
+    const statusPath = path.join(
+      fixture.oldChatsDir,
+      `${SESSION_ID}.runtime.json`,
+    );
+    fs.writeFileSync(statusPath, '{broken');
+    fs.rmdirSync(fixture.oldCwd);
+    await expect(
+      fixture.service.findRelinkCandidate(SESSION_ID),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'writer_status_unknown',
+      detail: statusPath,
+    });
+  });
+
+  it('retains each complete record from a glued line', async () => {
+    const fixture = makeFixture();
+    const original = fs.readFileSync(fixture.transcriptPath, 'utf8');
+    fs.writeFileSync(fixture.transcriptPath, original.replace('\n', ''));
+    fs.rmdirSync(fixture.oldCwd);
+    const lookup = await fixture.service.findRelinkCandidate(SESSION_ID);
+    if (lookup.status !== 'candidate') throw new Error('expected candidate');
+    await expect(
+      fixture.service.relinkSession(lookup.candidate),
+    ).resolves.toEqual({ status: 'relinked' });
+    const moved = fs.readFileSync(
+      fixture.service.getSessionTranscriptPath(SESSION_ID),
+      'utf8',
+    );
+    expect(
+      moved
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line).uuid),
+    ).toEqual(['first', 'second', 'third']);
+    await expect(
+      fixture.service.loadSession(SESSION_ID),
+    ).resolves.toBeDefined();
   });
 
   it('recovers the same truncated tail that normal session loading tolerates', async () => {

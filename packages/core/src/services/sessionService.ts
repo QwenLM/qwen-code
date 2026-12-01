@@ -69,7 +69,7 @@ import {
 } from '../utils/no-follow-open.js';
 import {
   clearRuntimeStatus,
-  getRuntimeStatusPathState,
+  classifyRuntimeStatus,
   readRuntimeStatus,
 } from '../utils/runtimeStatus.js';
 import {
@@ -202,6 +202,7 @@ const SESSION_RELINK_ARTIFACT_SUFFIXES = [
 
 export type SessionRelinkBlockedReason =
   | 'active_writer'
+  | 'writer_status_unknown'
   | 'invalid_transcript'
   | 'managed_session'
   | 'source_directory_exists'
@@ -1720,11 +1721,25 @@ export class SessionService {
       }
     }
 
-    const runtimeStatusState = await getRuntimeStatusPathState(
-      path.join(match.chatsDir, `${sessionId}.runtime.json`),
+    const statusPath = path.join(match.chatsDir, `${sessionId}.runtime.json`);
+    const runtimeStatus = await readRuntimeStatus(statusPath);
+    const runtimeStatusState = await classifyRuntimeStatus(
+      statusPath,
       sessionId,
+      runtimeStatus,
     );
-    if (runtimeStatusState === 'active' || runtimeStatusState === 'unknown') {
+    if (runtimeStatusState === 'unknown') {
+      const details = [statusPath];
+      if (runtimeStatus) details.push(`host: ${runtimeStatus.hostname}`);
+      if (runtimeStatus?.pidNs != null)
+        details.push(`PID namespace: ${runtimeStatus.pidNs}`);
+      return {
+        status: 'blocked',
+        reason: 'writer_status_unknown',
+        detail: details.join(', '),
+      };
+    }
+    if (runtimeStatusState === 'active') {
       return {
         status: 'blocked',
         reason: 'active_writer',
@@ -2017,11 +2032,13 @@ export class SessionService {
     | { recordedCwd: string; records: Array<Record<string, unknown>> }
     | undefined {
     const records: Array<Record<string, unknown>> = [];
-    for (const line of contents.split('\n')) {
+    const lines = contents.split('\n');
+    for (const [index, line] of lines.entries()) {
       if (!line.trim()) continue;
       const parsed = jsonl.parseLineTolerantWithIntegrity<
         Record<string, unknown>
       >(line, transcriptPath);
+      if (!parsed.complete && index !== lines.length - 1) return undefined;
       for (const record of parsed.records) {
         if (!record || typeof record !== 'object' || Array.isArray(record)) {
           return undefined;
