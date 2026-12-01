@@ -4717,7 +4717,7 @@ describe('AgentTool', () => {
     });
   });
 
-  describe('IDE diff-tab confirmation clears pendingConfirmation', () => {
+  describe('foreground subagent tool events', () => {
     let mockAgent: AgentHeadless;
 
     // Captured so execute() can emit on the invocation's eventEmitter.
@@ -4746,6 +4746,30 @@ describe('AgentTool', () => {
 
       return capturedInvocation;
     }
+
+    it('shows a pending timeout in task activity before the tool settles', async () => {
+      const message = 'Tool write_file timed out. Waiting for it to stop.';
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'pending-write',
+          outputChunk: message,
+          pendingTimeout: { toolName: 'write_file', message },
+          timestamp: 42,
+        });
+      });
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(
+        config.getBackgroundTaskRegistry().appendActivity,
+      ).toHaveBeenCalledWith(expect.any(String), {
+        name: 'write_file',
+        description: message,
+        at: 42,
+      });
+    });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.
     const emitCall = (

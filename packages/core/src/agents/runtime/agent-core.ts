@@ -3081,6 +3081,20 @@ export class AgentCore {
           const remove = () => pendingToolWork.delete(work);
           void work.then(remove, remove);
         },
+        onToolTimeoutPending: ({ callId, name }, timeoutMs) => {
+          if (isFinished?.() || emittedCallIds.has(callId)) return;
+          const message =
+            `Tool ${name} timed out after ${timeoutMs} ms. ` +
+            'Waiting for it to stop before the agent can continue.';
+          this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: this.subagentId,
+            round: currentRound,
+            callId,
+            outputChunk: message,
+            pendingTimeout: { toolName: name, message },
+            timestamp: Date.now(),
+          });
+        },
       }),
       onToolExecutionStarted: (callId, epoch) => {
         if (isFinished?.()) return;

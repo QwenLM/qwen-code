@@ -1638,6 +1638,10 @@ interface CoreToolSchedulerOptions {
    * After a synthetic timeout, also wait for the actual tool invocation.
    */
   trackToolSettlement?: (work: Promise<unknown>) => void;
+  onToolTimeoutPending?: (
+    request: ToolCallRequestInfo,
+    timeoutMs: number,
+  ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
   config: Config;
   outputUpdateHandler?: OutputUpdateHandler;
@@ -6634,8 +6638,10 @@ export class CoreToolScheduler {
       return;
     }
 
+    let awaitingTimedOutInvocation = false;
     const liveOutputCallback = scheduledCall.tool.canUpdateOutput
       ? (outputChunk: ToolResultDisplay) => {
+          if (awaitingTimedOutInvocation) return;
           if (isShellProgressData(outputChunk)) {
             // Liveness heartbeat, not display content: forward to the
             // outputUpdateHandler (stream-json progress events) but keep it
@@ -6965,8 +6971,19 @@ export class CoreToolScheduler {
           schedulerTimeoutResultSelected &&
           this.schedulerOptions.trackToolSettlement
         ) {
-          // Keep the selected timeout result but wait for the tool to stop
-          // before running failure hooks or releasing its workspace.
+          awaitingTimedOutInvocation = true;
+          if (schedulerTimeoutWon) {
+            try {
+              this.schedulerOptions.onToolTimeoutPending?.(
+                scheduledCall.request,
+                toolExecutionTimeoutMs,
+              );
+            } catch (error) {
+              debugLogger.warn('Tool timeout observer failed:', error);
+            }
+          }
+          // The owner cannot run failure hooks or reuse the workspace until
+          // the timed-out invocation stops.
           await Promise.allSettled([promise]);
         }
       } else {

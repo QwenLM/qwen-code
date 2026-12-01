@@ -3025,9 +3025,11 @@ describe('subagent.ts', () => {
         [ApprovalMode.DEFAULT, 'kernel', 'failure hook'],
         [ApprovalMode.DEFAULT, 'kernel', 'tool timeout'],
         [ApprovalMode.DEFAULT, 'kernel', 'timeout before cancellation'],
+        [ApprovalMode.DEFAULT, 'kernel', 'timeout only'],
+        [ApprovalMode.DEFAULT, 'procedural', 'timeout only'],
         [ApprovalMode.DEFAULT, 'kernel', 'unanswered approval'],
       ])(
-        'settles an interactive cancellation before the queued follow-up (%s, %s, %s)',
+        'settles interactive tool work before the queued follow-up (%s, %s, %s)',
         async (approvalMode, loop, scenario) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
           vi.stubEnv(
@@ -3036,8 +3038,9 @@ describe('subagent.ts', () => {
           );
           const timeoutBeforeCancel =
             scenario === 'timeout before cancellation';
+          const timeoutOnly = scenario === 'timeout only';
           const toolTimeout =
-            scenario === 'tool timeout' || timeoutBeforeCancel;
+            scenario === 'tool timeout' || timeoutBeforeCancel || timeoutOnly;
           vi.stubEnv(
             'QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS',
             toolTimeout ? '1000' : undefined,
@@ -3087,6 +3090,8 @@ describe('subagent.ts', () => {
             },
             scope.getCore(),
           );
+          const toolResults = vi.fn();
+          agent.getEventEmitter().on(AgentEventType.TOOL_RESULT, toolResults);
           let startWrite!: () => void;
           const writeStarted = new Promise<void>((resolve) => {
             startWrite = resolve;
@@ -3113,21 +3118,25 @@ describe('subagent.ts', () => {
             },
           );
           let contentsAtFollowUp: string | undefined;
-          mockSendMessageStream
-            .mockResolvedValueOnce(
-              streamOf(
-                writeCall('pending-write', {
-                  file_path: filePath,
-                  content: 'written',
-                }),
-              ),
-            )
-            .mockImplementationOnce(async () => {
-              contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
-                () => undefined,
-              );
-              return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
-            });
+          mockSendMessageStream.mockResolvedValueOnce(
+            streamOf(
+              writeCall('pending-write', {
+                file_path: filePath,
+                content: 'written',
+              }),
+            ),
+          );
+          if (timeoutOnly) {
+            mockSendMessageStream.mockResolvedValueOnce(
+              streamOf(partsChunk([{ text: 'The tool timed out.' }], 'STOP')),
+            );
+          }
+          mockSendMessageStream.mockImplementationOnce(async () => {
+            contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
+              () => undefined,
+            );
+            return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
+          });
           let approval: Promise<void> | undefined;
           try {
             await agent.start(new ContextState());
@@ -3152,11 +3161,39 @@ describe('subagent.ts', () => {
               expect(fileSystem.writeTextFile).toHaveBeenCalledOnce();
             }
             if (!toolTimeout) vi.useFakeTimers();
-            if (timeoutBeforeCancel) {
-              await vi.advanceTimersByTimeAsync(1_000);
+            agent.enqueueMessage('inspect the file');
+            if (timeoutBeforeCancel || timeoutOnly) {
+              await vi.advanceTimersByTimeAsync(999);
+              expect(agent.getLiveOutputs().get('pending-write')).not.toEqual(
+                expect.stringContaining('timed out'),
+              );
+              await vi.advanceTimersByTimeAsync(1);
+              expect(agent.getLiveOutputs().get('pending-write')).toEqual(
+                expect.stringContaining(
+                  'timed out after 1000 ms. Waiting for it to stop',
+                ),
+              );
+              expect(toolResults).not.toHaveBeenCalled();
               expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
             }
-            agent.enqueueMessage('inspect the file');
+            if (timeoutOnly) {
+              await vi.advanceTimersByTimeAsync(10_000);
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+              expect(toolResults).not.toHaveBeenCalled();
+              releaseWrite();
+              await agent.waitForCompletion();
+              expect(toolResults).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                  callId: 'pending-write',
+                  success: false,
+                  error: expect.stringContaining('timed out'),
+                }),
+              );
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(3);
+              expect(contentsAtFollowUp).toBe('written');
+              expect(agent.getLiveOutputs().has('pending-write')).toBe(false);
+              return;
+            }
             agent.cancelCurrentRound();
             expect(agent.getMessages()).toContainEqual(
               expect.objectContaining({ content: 'Agent round cancelled.' }),

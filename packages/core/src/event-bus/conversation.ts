@@ -70,8 +70,8 @@ export class ConversationHandler {
         return;
       }
       case 'loop.cancelled': {
-        // The handlers stop at the cancelled signal; a run they have not
-        // settled within the cap ends here, and its late work is dropped.
+        // End an unsettled run at the cap unless the host needs its active
+        // tool batch to finish before it can safely reuse the workspace.
         state.settleTimer ??= setTimeout(() => {
           if (state.input.waitForCancelledToolBatch && state.batch) return;
           const finish = () =>
