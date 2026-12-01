@@ -5,16 +5,17 @@
  */
 
 import { existsSync, realpathSync, promises as fsp } from 'node:fs';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import {
+  Agent,
   createServer,
   request as httpRequest,
   ServerResponse,
   type Server,
 } from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
@@ -497,12 +498,49 @@ const nonTrustedEmbedOpts: ServeOptions = {
   hostname: '0.0.0.0',
 };
 
-// Supertest owns its temporary sockets. Each direct app still owns its runtime.
-const createdApps = new Map<express.Application, Server | undefined>();
+// Supertest connects to 127.0.0.1 even when its default listener binds `::`.
+// On macOS a different IPv4 listener can own the same port and answer instead.
+const createdApps = new Map<
+  express.Application,
+  { server: Server; agent: Agent } | undefined
+>();
+
+function listenForRequests(app: express.Application) {
+  const server = createServer(app);
+  getServeAppLifecycle(app).bindServer(server);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  server.unref();
+  // An explicit host binds asynchronously. Preserve Supertest's synchronous
+  // request builder while delaying the first connection until its port exists.
+  const agent = Object.assign(new Agent(), {
+    createConnection(
+      _options: unknown,
+      done: (error: Error | null, socket?: Socket) => void,
+    ) {
+      void listening.then(() => {
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+          done(new Error('Fixture listener closed before the request'));
+          return;
+        }
+        done(null, connect(address.port, address.address));
+      }, done);
+    },
+  });
+  const fixture = { server, agent };
+  createdApps.set(app, fixture);
+  return fixture;
+}
 
 function request(target: Parameters<typeof supertest>[0]) {
-  const server = createdApps.get(target as express.Application);
-  return supertest(server ?? target);
+  const app = target as express.Application;
+  if (!createdApps.has(app)) return supertest(target);
+  const { server, agent } = createdApps.get(app) ?? listenForRequests(app);
+  if (server.listening) return supertest(server);
+  return supertest
+    .agent('http://127.0.0.1')
+    .use((req: supertest.Test) => req.agent(agent));
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
@@ -518,15 +556,8 @@ function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
         }
       : deps,
   );
-  let server: Server | undefined;
-  if (deps?.liveConversationWorkspace) {
-    const lifecycle = getServeAppLifecycle(app);
-    server = createServer(app);
-    lifecycle.bindServer(server);
-    server.listen(0);
-    server.unref();
-  }
-  createdApps.set(app, server);
+  createdApps.set(app, undefined);
+  if (deps?.liveConversationWorkspace) listenForRequests(app);
   return app;
 }
 
@@ -573,6 +604,38 @@ it('drains direct app fixtures even without a bound listener', async () => {
   await stopCreatedApps();
 
   expect(bridge.shutdownCalls).toBe(1);
+});
+
+it('keeps simultaneous requests on their own fixture listener until teardown', async () => {
+  const publicApp = createServeApp(baseOpts);
+  const privateApp = createServeApp({ ...baseOpts, token: 'secret' });
+  const requests = [publicApp, privateApp, publicApp, privateApp].map((app) =>
+    request(app).get('/capabilities').set('Host', `127.0.0.1:${baseOpts.port}`),
+  );
+  const responses = await Promise.all(requests);
+  expect(responses.map((response) => response.status)).toEqual([
+    200, 401, 200, 401,
+  ]);
+  const listeners = [
+    createdApps.get(publicApp)!.server,
+    createdApps.get(privateApp)!.server,
+  ];
+  const addresses = listeners.map((server) => server.address() as AddressInfo);
+  expect(addresses.map((address) => address.address)).toEqual([
+    '127.0.0.1',
+    '127.0.0.1',
+  ]);
+  expect(addresses[0].port).not.toBe(addresses[1].port);
+  const contender = createServer();
+  try {
+    const bound = once(contender, 'listening');
+    contender.listen(addresses[0].port, '127.0.0.1');
+    await expect(bound).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  } finally {
+    if (contender.listening) await contender[Symbol.asyncDispose]();
+  }
+  await stopCreatedApps();
+  expect(listeners.map((server) => server.listening)).toEqual([false, false]);
 });
 
 it('disposes app-owned resources during direct lifecycle shutdown', async () => {
