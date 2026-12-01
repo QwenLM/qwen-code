@@ -162,6 +162,11 @@ export function defaultModalities(model: string): InputModalities {
   if (/(?:^|[/:])gemma-?3:1b(?:-|$)/i.test(model.trim())) {
     return fromCatalog;
   }
+  // Ollama's Gemma 4 E-size tags (`gemma4:e4b`) are not size tags to
+  // normalize(), which keeps only `e4b`, so the family row never sees them.
+  if (/(?:^|[/:])gemma-?4:e\d+b(?:-|$)/i.test(model.trim())) {
+    return { ...fromCatalog, image: true };
+  }
   for (const [regex, modalities] of MODALITY_PATTERNS) {
     if (regex.test(norm)) {
       return { ...fromCatalog, ...modalities };

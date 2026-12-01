@@ -305,6 +305,9 @@ describe('defaultModalities', () => {
       ['gemma-3-12b-it', IMAGE, 'google/gemma-3-12b-it'],
       ['gemma-4-E4B-it', IMAGE, 'google/gemma-4-E4B-it'],
       ['gemma4 (Ollama)', IMAGE, 'gemma4:31b'],
+      ['gemma4:e4b (Ollama)', IMAGE, 'gemma4:e4b'],
+      ['gemma4:e2b (Ollama)', IMAGE, 'gemma4:e2b'],
+      ['gemma4:e4b quantized (Ollama)', IMAGE, 'gemma4:e4b-it-q4_K_M'],
     ]);
 
     casesFor('returns text-only for', [
@@ -321,7 +324,8 @@ describe('defaultModalities', () => {
       ['gemma3:1b QAT (Ollama)', TEXT_ONLY, 'gemma3:1b-it-qat'],
       ['gemma3:1b behind an auth prefix', TEXT_ONLY, 'ollama:gemma3:1b'],
       ['gemma-3:1b', TEXT_ONLY, 'gemma-3:1b'],
-      ['gemma3n (not Gemma 3)', TEXT_ONLY, 'google/gemma-3n-E4B-it'],
+      ['gemma3:270m (Ollama)', TEXT_ONLY, 'gemma3:270m'],
+      ['gemma3:270m QAT (Ollama)', TEXT_ONLY, 'gemma3:270m-it-qat'],
       ['Gemma 2', TEXT_ONLY, 'google/gemma-2-9b-it'],
     ]);
   });
