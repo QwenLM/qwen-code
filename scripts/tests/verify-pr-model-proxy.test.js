@@ -2192,6 +2192,7 @@ describe('local container recipe pins', () => {
       const documentedDataGlobs = new Set([
         '**',
         '**Boundary.**',
+        '**Transform.**',
         '[^*\\n]+?',
         '*verify*',
         'AWS_*',
@@ -10406,9 +10407,14 @@ describe('local container recipe pins', () => {
       expect(document).toContain(boundaryLine);
       const result = checkArtifacts({
         files: {
-          report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n${boundaryLine}\n${executionFacts}\n`,
+          report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n${boundaryLine}\n**Transform.** none.\n${executionFacts}\n`,
           verdict: 'merge-ready\n',
-          assertions: JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+          assertions: JSON.stringify({
+            pass: 1,
+            fail: 0,
+            total: 1,
+            transform: 'none',
+          }),
           boundary: JSON.stringify(boundary),
         },
         evidence: ['01-ab.png'],
@@ -10424,9 +10430,14 @@ describe('local container recipe pins', () => {
     };
     const vmResult = checkArtifacts({
       files: {
-        report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** attested VM, no host mounts or credentials; approval recorded by prepare.\n`,
+        report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** attested VM, no host mounts or credentials; approval recorded by prepare.\n**Transform.** none.\n`,
         verdict: 'merge-ready\n',
-        assertions: JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        assertions: JSON.stringify({
+          pass: 1,
+          fail: 0,
+          total: 1,
+          transform: 'none',
+        }),
         boundary: JSON.stringify(vmBoundary),
       },
       evidence: ['01-ab.png'],
@@ -10462,9 +10473,14 @@ describe('local container recipe pins', () => {
     ).toEqual([]);
     const gatedResult = checkArtifacts({
       files: {
-        report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n${examples[0][1]}\n${examples[0][2]}\n`,
+        report: `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n${examples[0][1]}\n**Transform.** none.\n${examples[0][2]}\n`,
         verdict: 'merge-ready\n',
-        assertions: JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        assertions: JSON.stringify({
+          pass: 1,
+          fail: 0,
+          total: 1,
+          transform: 'none',
+        }),
         boundary: JSON.stringify(boundary),
         boundaryGate: gateText,
       },

@@ -6983,7 +6983,7 @@ jobs:
           # runs the consistency checker. Echoes ok | refused | error.
           run_artifact_check() {
             local dir="$1" word="$2" check_log check_status=0
-            local pub_ctx_dir pub_ctx_sha pub_rev_sha
+            local pub_ctx_dir pub_ctx_sha pub_rev_sha review_fetch_failed=0
             local -a check_extra_args=()
             check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
             rm -rf -- "$dir/boundary.json"
@@ -6998,6 +6998,7 @@ jobs:
               rm -rf -- "$pub_ctx_dir"
               mkdir -p "$pub_ctx_dir"
               if ! node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID" 2>"$pub_ctx_dir/fetch.err"; then
+                review_fetch_failed=1
                 echo "::warning::publish-verify review-state helper failed; refusing merge-ready fail-closed." >&2
                 head -n 8 "$pub_ctx_dir/fetch.err" 2>/dev/null | cut -c1-300 >&2 || true
                 printf '{"repo":"%s","pr":%s,"headRefOid":"%s","reviewSha256":null}\n' "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID" > "$pub_ctx_dir/pr.json"
@@ -7016,8 +7017,16 @@ jobs:
             case "${check_status}:$(tail -n 1 "$check_log")" in
               "0:  ok: verdict=${word} ("*) printf 'ok' ;;
               '1:  failed: verdict='*)
-                printf 'refused'
                 grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
+                # When publish-time review-state fetch failed and the ONLY
+                # refusal was the resulting reviewSha256=null, classify as
+                # `error` (checker could not fetch live state) rather than
+                # falsely blaming the round's own artifacts.
+                if [ "$review_fetch_failed" = '1' ] && grep -q '^  error ' "$check_log" && ! grep '^  error ' "$check_log" | grep -vq 'reviewSha256=null'; then
+                  printf 'error'
+                else
+                  printf 'refused'
+                fi
                 ;;
               *)
                 printf 'error'

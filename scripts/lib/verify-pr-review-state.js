@@ -251,5 +251,16 @@ if (isEntryPoint(import.meta.url, process.argv[1])) {
     );
     process.exit(2);
   }
-  writePublishReviewContext(outDir, repo, prStr, headOid);
+  const { reviewSha256 } = writePublishReviewContext(
+    outDir,
+    repo,
+    prStr,
+    headOid,
+  );
+  if (reviewSha256 === null) {
+    process.stderr.write(
+      'verify-pr review-state: failed to fetch live review snapshot (wrote reviewSha256=null)\n',
+    );
+    process.exit(1);
+  }
 }

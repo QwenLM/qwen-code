@@ -130,7 +130,7 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
 const NEGATED_TAG_CUE_RE =
   /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有|无任何|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking)\s+)*$/iu;
 const VISIBLE_BLOCKING_SEVERITY_RE =
-  /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])/giu;
+  /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])|(?<![无非不未没])(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?=\s*[:：—–-]|】|\])/giu;
 const ZERO_BEFORE_SEVERITY_RE =
   /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real)\s+)*$/i;
 const MISSING_OR_ZERO_FIX_AFTER_RE =
@@ -197,7 +197,7 @@ function stripUrlsForSeverityScan(line) {
 }
 
 const CLAUSE_SPLIT_RE =
-  /(?:[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)|[,，]\s*(?:(?:but|however|while|yet|still)\b|但|但是|不过|然而|仍))/gi;
+  /(?:[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)|(?:[,，]\s*|\s+)(?:but|however|while|yet|still)\b|(?:[,，]\s*|\s*)(?:但是|不过|然而|但|仍))/gi;
 
 function computeClauseBreaks(text) {
   const breaks = [];
@@ -232,19 +232,26 @@ function findUnexemptedBlockingSeverityMatches(
   const sanitized = stripUrlsForSeverityScan(line);
   const matches = [];
   const re = new RegExp(VISIBLE_BLOCKING_SEVERITY_RE.source, 'giu');
+  const hasCompletedFixCue = COMPLETED_FIX_CONFIRMATION_RE.test(sanitized);
   let clauseBreaks = null;
   for (const m of sanitized.matchAll(re)) {
-    const before = sanitized.slice(0, m.index);
-    const after = sanitized.slice(m.index + m[0].length);
-    // Mid-sentence Markdown link `[P1](url)` without a following colon/dash
-    // references external documentation; line/list-leading `[P1](url) bug` or
-    // `[P0](url): bug` stays blocking.
+    const mEnd = m.index + m[0].length;
+    const before =
+      m.index > 240
+        ? sanitized.slice(m.index - 240, m.index)
+        : sanitized.slice(0, m.index);
+    const after = sanitized.slice(mEnd, mEnd + 240);
+    // Only exempt a mid-sentence Markdown link `[P1](url)` when it is an
+    // explicit documentation/reference mention (`See [P1](url)`, `per [P1](url)`)
+    // with NO active/unfixed defect cue on the line (`same [P1](url) ... NOT
+    // fixed` stays blocking).
     const isMarkdownLink =
       /(?:\[|【)\s*$/.test(before) && /^\s*(?:\]|】)\(/.test(after);
     if (isMarkdownLink) {
       const beforeLink = before.replace(/(?:\[|【)\s*$/, '');
       const afterLink = after.replace(/^\s*(?:\]|】)\([^)]*\)/, '');
       const startsLineOrList =
+        m.index <= 240 &&
         /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\[[ xX]\]\s+)?(?:\*\*|__|[*_]|<(?:b|strong|em|i)>)*\s*$/i.test(
           beforeLink,
         );
@@ -252,7 +259,16 @@ function findUnexemptedBlockingSeverityMatches(
         /^\s*(?:\*\*|__|[*_]|<\/(?:b|strong|em|i)>)*\s*[:：—–-]/i.test(
           afterLink,
         );
-      if (!startsLineOrList && !introducesDefect) {
+      const explicitDocRef =
+        /\b(?:see|per|under|from|about|for|link(?:ed)?\s+to|docs?\s+for)\s+$/i.test(
+          beforeLink,
+        );
+      if (
+        !startsLineOrList &&
+        !introducesDefect &&
+        explicitDocRef &&
+        !ACTIVE_DEFECT_RE.test(sanitized)
+      ) {
         continue;
       }
     }
@@ -289,7 +305,11 @@ function findUnexemptedBlockingSeverityMatches(
       continue;
     }
     // Bare dotted heading with no defect statement (`### P1.`).
-    if (/^\s*(?:>\s*)*#{1,6}\s+$/.test(before) && /^\.\s*$/.test(after)) {
+    if (
+      m.index <= 240 &&
+      /^\s*(?:>\s*)*#{1,6}\s+$/.test(before) &&
+      /^\.\s*$/.test(sanitized.slice(mEnd))
+    ) {
       continue;
     }
     // Completed-fix / approval confirmation clause (`All P1 issues are
@@ -298,7 +318,7 @@ function findUnexemptedBlockingSeverityMatches(
     // the same sentence (`..., but the exploit still works`) carries an active
     // defect cue.
     const inParenCompletedFix = unformatted || /(?:[(（])\s*$/.test(before);
-    if (inParenCompletedFix) {
+    if (hasCompletedFixCue && inParenCompletedFix) {
       if (clauseBreaks === null) clauseBreaks = computeClauseBreaks(sanitized);
       const { clause, end: clauseEnd } = localClauseAroundIndex(
         sanitized,
@@ -313,14 +333,23 @@ function findUnexemptedBlockingSeverityMatches(
         sentenceEndIdx === -1
           ? restOfLine
           : restOfLine.slice(0, sentenceEndIdx);
-      const trailingHasContrastiveActiveDefect =
-        /^\s*[,，]\s*(?:(?:but|however|while|yet|still|though)\b|但|但是|不过|然而|仍)/i.test(
+      const trailingIsContrastive =
+        /^\s*(?:[,，]\s*)?(?:(?:but|however|while|yet|still|though)\b|但|但是|不过|然而|仍)/i.test(
+          trailingSameSentence,
+        );
+      // Fail closed on ANY contrastive clause (`fixed but the auth bypass
+      // works.`, `fixed, but the server crashes`) unless it exclusively notes
+      // non-blocking P2/P3/nit/suggestion items with no active-defect cue.
+      const trailingIsBenignNonBlockingAside =
+        /(?:\b(?:p[2-9]|nits?|suggestions?|minor|style|cosmetic|docs?|follow[- ]?ups?)\b|建议|轻微|非阻塞)/i.test(
           trailingSameSentence,
         ) &&
-        (ACTIVE_DEFECT_RE.test(trailingSameSentence) ||
-          /\b(?:crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|bypass(?:es|ed|ing)?|deadlocks?|drops?\s+\w+|regressions?)\b|崩溃|泄漏|绕过|丢失|损坏|死锁/i.test(
-            trailingSameSentence,
-          ));
+        !ACTIVE_DEFECT_RE.test(trailingSameSentence) &&
+        !/\b(?:bypass(?:es|ed|ing)?|crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|deadlocks?|exploits?|vuln\w*|broken|fail\w*)\b|崩溃|泄漏|绕过|丢失|损坏|死锁/i.test(
+          trailingSameSentence,
+        );
+      const trailingHasContrastiveActiveDefect =
+        trailingIsContrastive && !trailingIsBenignNonBlockingAside;
       if (
         !COMPLETED_FIX_NEGATION_OR_OPEN_RE.test(clause) &&
         COMPLETED_FIX_CONFIRMATION_RE.test(clause) &&
@@ -365,11 +394,11 @@ const LIST_P0_P1_TAG_RE = new RegExp(
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文摘要|中文译文|中文|Chinese(?:\s+(?:summary|translation))?)(?:\s*(?:[—–\-:：].*|[（(][^）)]*[）)]))?\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)))`,
+  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（))|${EMPHASIS_OPEN_SOURCE}(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?:\\*\\*|__|${'`'}|\\*)?\\s*[:：—–-])`,
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
-  `${String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers|Blocking)(?:\s+(?:issues?|findings?|items?))?(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：.]?\s*$`}|${String.raw`^\s*(?:>\s*)*(?:#{1,6}\s+)?(?:阻塞|缺陷|严重|关键)(?:问题|项|发现|缺陷|清单)\s*[:：]?\s*$`}`,
+  `${String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers|Blocking)(?:\s+(?:issues?|findings?|items?))?(?:\*\*|__)?(?:\s*[（(]\s*[1-9]\d*(?:\s*(?:open|remaining|blocking|unresolved|new|issues?|findings?|items?|blockers?|条|项|个))?\s*[）)])?\s*[:：.]?\s*$`}|${String.raw`^\s*(?:>\s*)*(?:#{1,6}\s+)?(?:阻塞|缺陷|严重|关键)(?:问题|项|发现|缺陷|清单)(?:\s*[（(]\s*[1-9]\d*(?:\s*(?:open|remaining|blocking|条|项|个))?\s*[）)])?\s*[:：]?\s*$`}`,
   'iu',
 );
 const EMPTY_BLOCKING_PARAGRAPH_RE =
@@ -460,11 +489,13 @@ const REVIEW_ANCHOR_TOKEN_RE =
   /(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?:\/(?:files|changes|commits\/[0-9a-f]{7,40})(?:\?[^)#\s]*)?#r|(?<![\w/])#r)\d{6,}(?!\d)/g;
 const THEMATIC_BREAK_LINE_RE =
   /^\s*(?:>\s*)*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
-const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them|this|that|those|these)\b)`;
+const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them)\b|\b(?:this|that|these|those)\b(?![ \t]+[a-z]))`;
 const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|include|quote|report|discuss|list|audit|inspect)`;
 const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|skipped|ignores?|ignored|excludes?|excluded|leaves?\s+out|left\s+out)`;
+const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
+const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|testing|including)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)?(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|不)\s*(?!复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查|审阅|查看|打开)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
@@ -1925,6 +1956,128 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
   return warnings;
 }
 
+/**
+ * Extracts structured `**Transform.** <value>` (or `**Transform:** <value>`)
+ * declarations from the report's visible `Methodology` section (ignoring fenced
+ * and indented code blocks and HTML comments). Returns `{ present, raw,
+ * normalized, conflicting }` so `merge-ready` can verify exact agreement
+ * between `report.md` and `assertions.json transform`.
+ */
+function extractMethodologyTransform(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  const { lines, fenced } = scanMarkdownVisibility(normalizeNewlines(text));
+  const normalizeHeading = (line) =>
+    line
+      .trim()
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^\d+[.)]\s+/, '')
+      .replace(/^[-*•]\s+/, '')
+      .replace(/^\*{1,2}|_{1,2}/g, '')
+      .replace(/^\d+[.)]\s+/, '')
+      .trim();
+  const isMethodologyOpening = (line, i) => {
+    if (fenced[i]) return false;
+    if (!/^Methodology\b/i.test(normalizeHeading(line))) return false;
+    const trimmed = line.trim();
+    return (
+      /^#{1,6}\s+/.test(trimmed) ||
+      /\*\*Methodology/i.test(trimmed) ||
+      /^\d+[.)]\s+/.test(trimmed) ||
+      /^[-*•]\s+Methodology\s*$/i.test(trimmed)
+    );
+  };
+  let startIdx = lines.findIndex((line, i) => isMethodologyOpening(line, i));
+  let sectionLevel = 0;
+  if (startIdx === -1) {
+    startIdx = lines.findIndex(
+      (line, i) =>
+        !fenced[i] &&
+        /^Methodology\s*$/i.test(line.trim()) &&
+        i + 1 < lines.length &&
+        !fenced[i + 1] &&
+        /^(?:={3,}|-{3,})\s*$/.test(lines[i + 1].trim()),
+    );
+    if (startIdx !== -1) {
+      sectionLevel = lines[startIdx + 1].trim().startsWith('=') ? 1 : 2;
+    }
+  } else {
+    const m = /^(\s*)(#{1,6})\s+/.exec(lines[startIdx]);
+    sectionLevel = m ? m[2].length : 2;
+  }
+  if (startIdx === -1) {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  const sectionLines = [lines[startIdx]];
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    if (fenced[i]) continue;
+    const trimmed = lines[i].trim();
+    const atx = /^(#{1,6})\s+/.exec(trimmed);
+    if (atx && atx[1].length <= sectionLevel) break;
+    if (
+      i + 1 < lines.length &&
+      !fenced[i + 1] &&
+      trimmed !== '' &&
+      /^(?:={3,}|-{3,})\s*$/.test(lines[i + 1].trim())
+    ) {
+      const nextLvl = lines[i + 1].trim().startsWith('=') ? 1 : 2;
+      if (nextLvl <= sectionLevel && i > startIdx) break;
+    }
+    sectionLines.push(lines[i]);
+  }
+  const found = [];
+  // Require **Transform.** at line start (optional bullet/numbering) or after
+  // the Methodology opening label (`8. **Methodology** — **Boundary.** ...
+  // **Transform.** none.`) — never accept incidental mid-sentence prose like
+  // "The checker requires **Transform.** none on clean rounds." or inline code.
+  const lineStartTokenRe =
+    /^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_-]+)`?/i;
+  const openingLineTokenRe =
+    /(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_-]+)`?/gi;
+  for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
+    const line = sectionLines[sIdx];
+    if (/^\s*>/.test(line)) continue;
+    // Strip inline code spans that wrap the label itself (`` `**Transform.**` ``),
+    // while keeping `` **Transform.** `none` `` intact.
+    const cleanLine = line.replace(/`[^`]*\*\*Transform[^`]*`/gi, ' ');
+    if (sIdx === 0) {
+      for (const m of cleanLine.matchAll(openingLineTokenRe)) {
+        const raw = m[1];
+        found.push({
+          raw,
+          normalized: raw
+            .trim()
+            .toLowerCase()
+            .replace(/[\s_]+/g, '-'),
+        });
+      }
+    } else {
+      const m = lineStartTokenRe.exec(cleanLine);
+      if (m) {
+        const raw = m[1];
+        found.push({
+          raw,
+          normalized: raw
+            .trim()
+            .toLowerCase()
+            .replace(/[\s_]+/g, '-'),
+        });
+      }
+    }
+  }
+  if (found.length === 0) {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  const distinct = new Set(found.map((f) => f.normalized));
+  return {
+    present: true,
+    raw: found[0].raw,
+    normalized: found[0].normalized,
+    conflicting: distinct.size > 1,
+  };
+}
+
 function parseGuardTimestamp(value) {
   if (typeof value !== 'string' || !GUARD_ISO_UTC_RE.test(value)) return null;
   const ms = Date.parse(value);
@@ -2675,6 +2828,20 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     return false;
   };
 
+  const findLastClosingDetails = (text) => {
+    // Match `</details>` directly on the original string rather than slicing
+    // by offsets from `.toLowerCase()` — characters like U+0130 (`İ`) expand
+    // from 1 to 2 UTF-16 code units under `.toLowerCase()`, which would shift
+    // the slice past `</details>` and swallow a trailing `[P1]` tag.
+    let last = null;
+    for (const m of text.matchAll(/<\/details>/gi)) {
+      last = m;
+    }
+    return last
+      ? { start: last.index, end: last.index + last[0].length }
+      : null;
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (fenced[i]) {
@@ -2703,17 +2870,13 @@ function splitTranslationDetailsBlocks(lines, fenced) {
         const { opens, closes } = countDetailsTagDelta(restAfterSummary);
         const netAfterLine = 1 + opens - closes;
         if (netAfterLine <= 0) {
-          const lastClose = restAfterSummary
-            .toLowerCase()
-            .lastIndexOf('</details>');
-          const beforeClose =
-            lastClose >= 0
-              ? restAfterSummary.slice(0, lastClose)
-              : restAfterSummary;
-          const afterClose =
-            lastClose >= 0
-              ? restAfterSummary.slice(lastClose + '</details>'.length)
-              : '';
+          const closeSpan = findLastClosingDetails(restAfterSummary);
+          const beforeClose = closeSpan
+            ? restAfterSummary.slice(0, closeSpan.start)
+            : restAfterSummary;
+          const afterClose = closeSpan
+            ? restAfterSummary.slice(closeSpan.end)
+            : '';
           if (beforeClose.trim() !== '') {
             translationLines.push(`${quotePrefix}${beforeClose}`);
             translationSectionStates.push(false);
@@ -2771,12 +2934,12 @@ function splitTranslationDetailsBlocks(lines, fenced) {
       if (inTranslationDepth <= 0) {
         inTranslationDepth = 0;
         // Preserve any trailing text after the closing `</details>` on the same line.
-        const lastClose = unquoted.toLowerCase().lastIndexOf('</details>');
-        const beforeClose = lastClose > 0 ? unquoted.slice(0, lastClose) : '';
-        const afterClose =
-          lastClose !== -1
-            ? unquoted.slice(lastClose + '</details>'.length)
+        const closeSpan = findLastClosingDetails(unquoted);
+        const beforeClose =
+          closeSpan && closeSpan.start > 0
+            ? unquoted.slice(0, closeSpan.start)
             : '';
+        const afterClose = closeSpan ? unquoted.slice(closeSpan.end) : '';
         if (beforeClose.trim() !== '') {
           translationLines.push(`${quotePrefix}${beforeClose}`);
           translationSectionStates.push(false);
@@ -3954,15 +4117,39 @@ function extractBlockingFindingsFromSection(
           );
         return hasTerminalDisposition && !ACTIVE_DEFECT_RE.test(cleanItem);
       };
-      // One item per blocking tag on the line: `- [P1] A. [P1] B.` states two
-      // blockers, and a single record would let one citation cover both.
+      // One item per distinct blocking tag on the line: `- [P1] A. [P1] B.`
+      // and `- **P1** A. **P0** B.` each state two blockers, while `- [P1]
+      // Critical auth bypass` (redundant labels in one sentence) stays one.
+      const strippedLineForTags = normalizeFullwidthSeverity(
+        stripInlineCodeSpans(line),
+      );
+      const unexemptedOnLine =
+        findUnexemptedBlockingSeverityMatches(strippedLineForTags);
+      const sanitizedForTags = stripUrlsForSeverityScan(strippedLineForTags);
+      const bracketTagCount = unexemptedOnLine.filter((m) => {
+        const b = sanitizedForTags.slice(0, m.index);
+        const a = sanitizedForTags.slice(m.index + m[0].length);
+        return /(?:\[|【)\s*$/.test(b) && /^\s*(?:\]|】)/.test(a);
+      }).length;
+      const formattedTagCount = unexemptedOnLine.filter((m) => {
+        const b = sanitizedForTags.slice(0, m.index);
+        const a = sanitizedForTags.slice(m.index + m[0].length);
+        return /(?:\*\*|__)$/.test(b) && /^(?:\*\*|__)/.test(a);
+      }).length;
+      const sentenceTagCount = strippedLineForTags
+        .split(/(?:[;；。!?！？]+|(?<![A-Za-z]\.[A-Za-z])\.(?=\s+))/)
+        .filter(
+          (part) =>
+            part.trim() !== '' &&
+            stripLeadingSeverity(part) !== '' &&
+            findUnexemptedBlockingSeverityMatches(part, { limit: 1 }).length >
+              0,
+        ).length;
       const tagCount = Math.max(
         1,
-        (
-          normalizeFullwidthSeverity(stripInlineCodeSpans(line)).match(
-            new RegExp(BRACKET_BLOCKING_TAG_RE.source, 'giu'),
-          ) ?? []
-        ).length,
+        bracketTagCount,
+        formattedTagCount,
+        sentenceTagCount,
       );
       if (
         isList ||
@@ -4007,13 +4194,18 @@ const FIX_MODIFIER_TOKEN_SOURCE =
   String.raw`(?:` +
   '`[^`\\n]+`' +
   String.raw`|(?:[^\s,.;:!?—–)）\]】<]|\.(?!\s|$))+)`;
+const FIX_VERB_NON_CLOSED_EN_SOURCE = String.raw`(?:fixed|resolved|addressed|verified|superseded|landed|merged|remediated|patched|mitigated)`;
 const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
   [
     // English with auxiliary or completion adverb: `was fixed`, `already resolved`.
     String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // English terse form (`R1-8: fixed.`, `R1-8: fixed last round.`, `R1-8: fixed in legacy.ts.`):
-    // must end at a clause boundary after at most a brief status modifier (preposition/time adverb + 0-3 words).
-    String.raw`^\s*${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    // keep bare `closed` restricted to explicit resolution context (`closed.`,
+    // `closed in commit/round/PR`, `closed last round`, `closed upstream`) so
+    // runtime participle clauses (`R2-1: Closed on the main thread; the worker
+    // leaks handles.`) never lose their finding ID.
+    String.raw`^\s*${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    String.raw`^\s*closed(?![\w-])(?:\s+(?:in\s+(?:commit|pr|round|r\d+|#?\d+|head|main)|at\s+[0-9a-f]{7,40}|(?:last|previous|earlier)\s+round|previously|already|now|upstream|above|here)\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,2})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // CJK must carry a completion/prior-round prefix and reach a clause boundary
     // right after the completion verb (so `已关闭的会话…` / `已关闭会话时…` never match).
     String.raw`^\s*(?:均已|都已|已经|已|在上一轮|上一轮(?:已|已经)?|上轮(?:已|已经)?|此前(?:已|已经)?|之前(?:已|已经)?|原(?:本)?已)(?:\s*(?:在|于|由|被)\s*(?:` +
@@ -5287,7 +5479,48 @@ export function extractBlockingReviewItems(
       truncations.push(msg);
       hardTruncations.push(msg);
     }
-    for (const comment of thread.comments) {
+    // Detect whether a later maintainer reply in this thread re-asserts that
+    // the blocker still reproduces or adds another blocking finding: resolving
+    // the thread afterwards must not let `no-defect-claimed` dismiss it.
+    const threadReassertedAfter = (idx) => {
+      for (let later = idx + 1; later < thread.comments.length; later++) {
+        const reply = thread.comments[later];
+        if (!isPlainObject(reply)) continue;
+        if (!MAINTAINER_ASSOCIATIONS.has(reply.association)) continue;
+        if (typeof reply.body !== 'string') continue;
+        if (extractBlockingFindings(reply.body, { verifiedHead }).length > 0) {
+          return true;
+        }
+        const { lines: rLines, fenced: rFenced } = scanMarkdownVisibility(
+          reply.body,
+        );
+        const visibleReply = rLines
+          .filter((_, li) => !rFenced[li])
+          .join('\n')
+          // Strip explicit non-reproduction statements ("no longer reproduces",
+          // "does not reproduce", "did not reproduce") before testing active
+          // defect cues so a maintainer confirming a fix does not reopen it.
+          .replace(
+            /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+reproduc\w*\b/gi,
+            ' ',
+          );
+        if (
+          ACTIVE_DEFECT_RE.test(visibleReply) ||
+          /\bstill\s+(?:works|happens|occurs|hits|triggers|exists|an\s+issue)\b/i.test(
+            visibleReply,
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (
+      let commentIdx = 0;
+      commentIdx < thread.comments.length;
+      commentIdx++
+    ) {
+      const comment = thread.comments[commentIdx];
       if (!isPlainObject(comment)) {
         errors.push(
           '--review-threads snapshot thread comments must be objects',
@@ -5317,8 +5550,14 @@ export function extractBlockingReviewItems(
       }
       const commentReview =
         typeof comment.review === 'string' ? comment.review.trim() : '';
+      // A blocking maintainer comment after the thread's opening comment
+      // (`commentIdx > 0`) or an opening blocker followed by a later maintainer
+      // re-assertion stays OPEN regardless of `thread.resolved`, so only fresh
+      // `not-reproduced` evidence + published citations can discharge it.
       const resolvedWithoutStandingCr =
+        commentIdx === 0 &&
         thread.resolved === true &&
+        !threadReassertedAfter(commentIdx) &&
         (commentReview === '' || !standingChangeRequestUrls.has(commentReview));
       pushFindings('thread', commentUrl, comment.author, comment.body, {
         resolved: resolvedWithoutStandingCr,
@@ -5711,12 +5950,20 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
         }
         if (cut > 0) forward = forward.slice(0, cut);
       }
-      // If the text between the previous foreign anchor and this anchor carries
-      // its own predicate (`— did not verify`, `/ verified`, `(did not verify `),
-      // use THAT local predicate instead of propagating the leading predicate
-      // from before the first anchor.
+      // Only carry the tail of `betweenPrev` AFTER its last clause separator
+      // (`and`, `but`, `—`, `/`, `(`, `;`) so a completed clause owned by the
+      // previous anchor (`<B> findings 1 and 2 were verified and <A> ...`)
+      // never leaks B's finding numbers onto A.
       if (prevOtherIdx >= 0 && INTERVENING_PREDICATE_RE.test(betweenPrev)) {
-        kept.push(`${betweenPrev}${forward}`);
+        const localBetween = betweenPrev.replace(
+          /^[\s\S]*(?:\b(?:and|but|however|while|whereas|yet)\b|[—–/(（;；])\s*/i,
+          '',
+        );
+        kept.push(
+          INTERVENING_PREDICATE_RE.test(localBetween)
+            ? `${localBetween}${forward}`
+            : forward,
+        );
       } else {
         kept.push(leadPredicate ? `${leadPredicate}${forward}` : forward);
       }
@@ -6600,6 +6847,8 @@ export function checkArtifacts({
   let notCoveredEntries = null;
   let fidelityAxes = null;
   let fidelityAxesMalformed = false;
+  let fidelityAxesHead = null;
+  let fidelityAxesHeadError = null;
   let transform = null;
   let transformError = null;
   if (files.assertions && files.assertions.trim() !== '') {
@@ -6640,6 +6889,17 @@ export function checkArtifacts({
           errors.push(
             'assertions.json fidelityAxes must be an array of { axis, measured, logicalBytes } entries',
           );
+        }
+      }
+      if (parsed.fidelityAxesHead !== undefined) {
+        if (
+          typeof parsed.fidelityAxesHead === 'string' &&
+          OID.test(parsed.fidelityAxesHead.trim())
+        ) {
+          fidelityAxesHead = parsed.fidelityAxesHead.trim();
+        } else {
+          fidelityAxesHeadError = `assertions.json fidelityAxesHead must be a 7-40 hex commit OID (got ${JSON.stringify(parsed.fidelityAxesHead)})`;
+          errors.push(fidelityAxesHeadError);
         }
       }
       if (parsed.transform !== undefined) {
@@ -7086,53 +7346,11 @@ export function checkArtifacts({
     (boundaryBackend === 'provider-vm' ||
       executionRecord?.backend === 'provider-vm');
 
-  if (
-    boundaryMode === 'container' &&
-    files.boundaryGate &&
-    files.boundaryGate.trim() !== ''
-  ) {
-    try {
-      const parsedGate = JSON.parse(files.boundaryGate);
-      // Root execution is a gap on EVERY lane, the CI lane included: it is the
-      // lane that publishes the claim, so exempting it would hide exactly the
-      // ownership paths this gate family exists to prove.
-      if (isPlainObject(parsedGate) && parsedGate.uid === 0) {
-        warnings.push(
-          'boundary-gate.json records uid=0 (root) inside the verification container: root bypasses non-root permission, chown, and ownership-warning code paths (such as debugfs rdump ownership warnings); run the container with --user "$(id -u):$(id -g)" or explicitly exercise non-root paths and record any root-only coverage under Not covered',
-        );
-        // Root execution stays permitted (documented non-goal), but it silently
-        // skips the ownership paths this PR family exists to prove, so the round
-        // must declare that gap structurally before it can be merge-ready.
-        // Every `kind: "root-only"` entry must name an exact canonical non-sparse
-        // axis with a non-empty detail — one valid entry cannot mask an invalid
-        // sibling entry (`sparse-layout` or an unknown axis).
-        const rootOnlyEntries = Array.isArray(notCoveredEntries)
-          ? notCoveredEntries.filter(
-              (e) => isPlainObject(e) && e.kind === 'root-only',
-            )
-          : [];
-        const invalidRootOnly = rootOnlyEntries.filter(
-          (e) =>
-            typeof e.axis !== 'string' ||
-            !FIDELITY_AXES.includes(e.axis) ||
-            e.axis === 'sparse-layout' ||
-            typeof e.detail !== 'string' ||
-            e.detail.trim() === '',
-        );
-        if (verdict === 'merge-ready' && invalidRootOnly.length > 0) {
-          errors.push(
-            'assertions.json notCovered root-only entries must each carry an exact non-sparse axis (file-type | inode-topology | metadata | content) and a non-empty detail string',
-          );
-        } else if (verdict === 'merge-ready' && rootOnlyEntries.length === 0) {
-          errors.push(
-            'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis, detail } in assertions.json notCovered for each unmeasured non-sparse-axis: root skips non-root permission, chown and ownership-warning paths; sparse-layout must be measured with real sparse bytes on every lane',
-          );
-        }
-      }
-    } catch {
-      // Malformed boundary-gate.json is reported by checkBoundary above.
-    }
-  }
+  const effectiveHead =
+    expectedHead ??
+    (FULL_OID_RE.test(executionRecord?.headRefOid ?? '')
+      ? executionRecord.headRefOid
+      : null);
 
   // Validate every entry in assertions.json fidelityAxes strictly whenever the
   // array is present: reject non-objects, non-canonical/unknown axis names,
@@ -7175,33 +7393,151 @@ export function checkArtifacts({
     }
   }
 
-  const claimsFidelityTransform =
-    reportClaimsFidelityTransform(readableReportText) ||
-    (Array.isArray(fidelityAxes) && fidelityAxes.length > 0);
+  // Root execution (uid=0) skips non-root permission, chown, and ownership-
+  // warning paths (`metadata`, and optionally `file-type` / `inode-topology`).
+  // `content` is unaffected by root and CANNOT discharge the gate; `sparse-layout`
+  // must be measured with real sparse bytes on every lane; and an axis cannot
+  // simultaneously be certified `measured: true` and disclosed `kind: "root-only"`.
+  const ROOT_AFFECTED_AXES = ['metadata', 'file-type', 'inode-topology'];
+  // Enforce mutual exclusion on ANY lane/uid: an axis cannot simultaneously be
+  // certified `measured: true` in fidelityAxes and disclosed as `kind: "root-only"`.
+  if (verdict === 'merge-ready' && Array.isArray(notCoveredEntries)) {
+    for (const e of notCoveredEntries) {
+      if (
+        isPlainObject(e) &&
+        e.kind === 'root-only' &&
+        typeof e.axis === 'string' &&
+        declaredAxes.get(e.axis)?.measured === true
+      ) {
+        errors.push(
+          `assertions.json contradicts itself: axis ${JSON.stringify(e.axis)} cannot be both measured:true in fidelityAxes and disclosed as kind:"root-only" in notCovered`,
+        );
+      }
+    }
+  }
   if (
-    verdict === 'merge-ready' &&
-    claimsFidelityTransform &&
-    !fidelityAxesMalformed
+    boundaryMode === 'container' &&
+    files.boundaryGate &&
+    files.boundaryGate.trim() !== ''
   ) {
+    try {
+      const parsedGate = JSON.parse(files.boundaryGate);
+      if (isPlainObject(parsedGate) && parsedGate.uid === 0) {
+        warnings.push(
+          'boundary-gate.json records uid=0 (root) inside the verification container: root bypasses non-root permission, chown, and ownership-warning code paths (such as debugfs rdump ownership warnings); run the container with --user "$(id -u):$(id -g)" or explicitly exercise non-root paths and record any root-only coverage under Not covered',
+        );
+        const rootOnlyEntries = Array.isArray(notCoveredEntries)
+          ? notCoveredEntries.filter(
+              (e) => isPlainObject(e) && e.kind === 'root-only',
+            )
+          : [];
+        if (verdict === 'merge-ready') {
+          const validRootOnlyAxes = new Set();
+          for (const e of rootOnlyEntries) {
+            const hasDetail =
+              typeof e.detail === 'string' && e.detail.trim() !== '';
+            if (
+              typeof e.axis !== 'string' ||
+              !ROOT_AFFECTED_AXES.includes(e.axis) ||
+              !hasDetail
+            ) {
+              errors.push(
+                `assertions.json notCovered root-only entry for axis ${JSON.stringify(e.axis)} is invalid: root-only entries must each carry a root-affected axis (${ROOT_AFFECTED_AXES.join(' | ')}) and a non-empty detail string (content cannot discharge the root-only gate; sparse-layout must be measured on every lane)`,
+              );
+              continue;
+            }
+            if (declaredAxes.get(e.axis)?.measured === true) {
+              continue;
+            }
+            validRootOnlyAxes.add(e.axis);
+          }
+          if (rootOnlyEntries.length === 0) {
+            errors.push(
+              'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis: "metadata", detail } in assertions.json notCovered for each unmeasured root-affected axis (metadata required; file-type/inode-topology when affected): root skips non-root permission, chown and ownership-warning paths; sparse-layout must be measured with real sparse bytes on every lane',
+            );
+          } else if (!validRootOnlyAxes.has('metadata')) {
+            errors.push(
+              'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis: "metadata", detail } in assertions.json notCovered because root unconditionally bypasses non-root ownership and permission paths',
+            );
+          }
+        }
+      }
+    } catch {
+      // Malformed boundary-gate.json is reported by checkBoundary above.
+    }
+  }
+
+  // R6-1: Every merge-ready round must explicitly declare `transform` in
+  // assertions.json ("none" | "extract-repack" | "full-differential-oracle")
+  // AND a matching structured `**Transform.** <value>` line in report.md's
+  // Methodology section. Prose transform scanning is advisory (warning only)
+  // when transform="none", eliminating both silent opt-outs and prose over-blocks.
+  if (verdict === 'merge-ready' && !fidelityAxesMalformed) {
     if (transformError === null && transform === null) {
       errors.push(
-        'merge-ready on an extract-repack or fidelity-preserving round requires assertions.json transform="extract-repack" (or "full-differential-oracle") with five-axis fidelityAxes measurements',
+        'merge-ready requires assertions.json transform ("none" | "extract-repack" | "full-differential-oracle")',
       );
-    } else if (transform === 'none') {
+    }
+    const reportTransform = extractMethodologyTransform(readableReportText);
+    if (!reportTransform.present) {
       errors.push(
-        'assertions.json declares transform="none", but the report or assertions claim an extract-repack or image-derivation transform',
+        'report.md Methodology must include a **Transform.** line declaring none | extract-repack | full-differential-oracle matching assertions.json transform',
       );
+    } else if (reportTransform.conflicting) {
+      errors.push(
+        'report.md Methodology contains conflicting **Transform.** declarations',
+      );
+    } else if (
+      !['none', 'extract-repack', 'full-differential-oracle'].includes(
+        reportTransform.normalized,
+      )
+    ) {
+      errors.push(
+        `report.md **Transform.** declares unknown transform ${JSON.stringify(reportTransform.raw)}: expected none | extract-repack | full-differential-oracle`,
+      );
+    } else if (transform !== null && reportTransform.normalized !== transform) {
+      errors.push(
+        `report.md **Transform.** declares "${reportTransform.normalized}" but assertions.json declares transform="${transform}"`,
+      );
+    }
+    if (transform === 'none') {
+      if (Array.isArray(fidelityAxes) && fidelityAxes.length > 0) {
+        errors.push(
+          'assertions.json declares transform="none", but also carries non-empty fidelityAxes',
+        );
+      } else if (reportClaimsFidelityTransform(readableReportText)) {
+        warnings.push(
+          'assertions.json declares transform="none", but report.md prose mentions extract-repack or image-derivation tooling: confirm no transform occurred or set transform="extract-repack" with five-axis fidelityAxes',
+        );
+      }
     }
   }
 
   // Both transform protocols (`extract-repack` and `full-differential-oracle`)
-  // prove image fidelity, so neither label may waive the five-axis measurements.
+  // prove image fidelity, so neither label may waive the five-axis measurements
+  // or head binding (`measuredAt` / `fidelityAxesHead` matching verified head).
   if (
     verdict === 'merge-ready' &&
     !fidelityAxesMalformed &&
     fidelityAxesEntriesValid &&
     (transform === 'extract-repack' || transform === 'full-differential-oracle')
   ) {
+    const reportLeadText = readableReportText
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .slice(0, 10)
+      .join('\n');
+    const reportLeadOids = [
+      ...new Set(
+        (
+          reportLeadText.match(
+            /\b(?:[0-9a-f]{40}|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39})\b/gi,
+          ) ?? []
+        ).map((oid) => oid.toLowerCase()),
+      ),
+    ];
+    const bindingHead =
+      effectiveHead ?? (reportLeadOids.length === 1 ? reportLeadOids[0] : null);
     const missing = FIDELITY_AXES.filter((axis) => {
       const row = declaredAxes.get(axis);
       if (!row || row.measured !== true) return true;
@@ -7225,6 +7561,42 @@ export function checkArtifacts({
         `merge-ready on a ${transform} round requires assertions.json fidelityAxes to measure a real difference on every axis (including sparse-layout); missing or vacuous: ${missing.join(', ')}`,
       );
     }
+    if (fidelityAxesHeadError === null) {
+      for (const axis of FIDELITY_AXES) {
+        const row = declaredAxes.get(axis);
+        if (!row) continue;
+        const axisHead =
+          row.measuredAt !== undefined ? row.measuredAt : fidelityAxesHead;
+        if (axisHead === null || axisHead === undefined) {
+          errors.push(
+            `merge-ready on a ${transform} round requires fidelityAxes axis ${JSON.stringify(axis)} to carry measuredAt (or top-level fidelityAxesHead) bound to the verified head`,
+          );
+          continue;
+        }
+        if (typeof axisHead !== 'string' || !OID.test(axisHead.trim())) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} has invalid measuredAt ${JSON.stringify(axisHead)}: expected 7-40 hex commit OID`,
+          );
+          continue;
+        }
+        const trimmedHead = axisHead.trim();
+        if (
+          fidelityAxesHead !== null &&
+          row.measuredAt !== undefined &&
+          !sameCommit(fidelityAxesHead, trimmedHead)
+        ) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} measuredAt ${trimmedHead} disagrees with fidelityAxesHead ${fidelityAxesHead}`,
+          );
+          continue;
+        }
+        if (bindingHead !== null && !sameCommit(bindingHead, trimmedHead)) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} is bound to ${trimmedHead}, which does not match verified head ${bindingHead}`,
+          );
+        }
+      }
+    }
   }
 
   // Disclose the coordinate-check downgrade: a waiver/vm whose approval
@@ -7240,12 +7612,6 @@ export function checkArtifacts({
       "the waiver's approval target was not compared against this PR: no trusted repo/pr coordinates were available, so only the approval permalink's URL shape was checked",
     );
   }
-
-  const effectiveHead =
-    expectedHead ??
-    (FULL_OID_RE.test(executionRecord?.headRefOid ?? '')
-      ? executionRecord.headRefOid
-      : null);
 
   if (files.report && files.report.trim() !== '') {
     const report = normalizeNewlines(files.report);

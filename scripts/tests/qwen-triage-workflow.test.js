@@ -2304,10 +2304,11 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain(
       "A standing change request's body or any formal review body that carries one of those blocking tags requires its own `reviewCoverage` entry and blocks `merge-ready` while `not-measured`",
     );
-    // R2-5: resolved maintainer threads whose blocking comment belongs to a
-    // standing CHANGES_REQUESTED review are reclassified as open blocking items.
+    // R2-5 & R8-2: resolved maintainer threads tied to a standing
+    // CHANGES_REQUESTED review, carrying a non-opening blocking reply, or
+    // followed by a maintainer re-assertion are treated as open blocking items.
     expect(flat).toContain(
-      'A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review is reclassified as an **open** blocking item',
+      "A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review, appears after the thread's opening comment, or is followed by a later maintainer reply re-asserting that the defect still reproduces is treated as an **open** blocking item",
     );
     expect(flat).toContain(
       'a finding the previous-finding table already carries keeps that row instead of a second one here',
@@ -8870,7 +8871,10 @@ describe('qwen-triage verify publish fidelity', () => {
       rmSync(reportFile, { force: true });
       reportRemovedByHelper = true;
     } else if (reportRemovedByHelper) {
-      writeFileSync(reportFile, '## real report\n');
+      writeFileSync(
+        reportFile,
+        '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n',
+      );
       reportRemovedByHelper = false;
     }
     // The publish lane now refuses merge-ready without a host context (R5-12),
@@ -8946,10 +8950,13 @@ describe('qwen-triage verify publish fidelity', () => {
     );
     const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
     mkdirSync(art, { recursive: true });
-    writeFileSync(join(art, 'report.md'), '## real report\n');
+    writeFileSync(
+      join(art, 'report.md'),
+      '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n',
+    );
     writeFileSync(
       join(art, 'assertions.json'),
-      '{"pass":10,"fail":0,"total":10}',
+      '{"pass":10,"fail":0,"total":10,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'work', 'verify-results', 'prepare.log'),
@@ -9144,31 +9151,49 @@ describe('qwen-triage verify publish fidelity', () => {
     // 1. Uncovered open maintainer [P1] must refuse merge-ready.
     const uncovered = runCase({
       graphqlBody: makeReviewPages(),
-      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      assertions: JSON.stringify({ pass: 10, fail: 0, total: 10 }),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
     });
     expect(uncovered.err).toMatch(/merge-ready omits open blocking/);
     expect(uncovered.body).not.toContain('merge-ready (agent verdict)');
     expect(uncovered.body).toContain('was not trusted');
 
-    // 2. GraphQL fetch failure records reviewSha256=null and refuses merge-ready.
+    // 2. GraphQL fetch failure records reviewSha256=null, fires the helper
+    //    warning branch (exit 1), refuses merge-ready, and classifies as
+    //    checker-error rather than blaming the round's own artifacts.
     const fetchFail = runCase({
       graphqlBody: '',
       graphqlExit: 1,
-      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      assertions: JSON.stringify({ pass: 10, fail: 0, total: 10 }),
-    });
-    expect(`${fetchFail.log}${fetchFail.err}`).toMatch(/reviewSha256=null/);
-    expect(fetchFail.body).not.toContain('merge-ready (agent verdict)');
-
-    // 3. Covered + cited blocking item passes merge-ready cleanly.
-    const covered = runCase({
-      graphqlBody: makeReviewPages(),
-      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
       assertions: JSON.stringify({
         pass: 10,
         fail: 0,
         total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(`${fetchFail.log}${fetchFail.err}`).toMatch(/reviewSha256=null/);
+    expect(`${fetchFail.log}${fetchFail.err}`).toMatch(
+      /publish-verify review-state helper failed/,
+    );
+    expect(fetchFail.body).not.toContain('merge-ready (agent verdict)');
+    expect(fetchFail.body).toContain('could not run on its artifacts');
+    expect(fetchFail.body).not.toContain('fail the consistency check');
+
+    // 3. Covered + cited blocking item passes merge-ready cleanly.
+    const covered = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
         reviewCoverage: [
           {
             url: BLOCKER_URL,
@@ -9461,7 +9486,10 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(invalidAssert).toContain(
         'recorded no usable tally, so that claim was not trusted',
       );
-      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+      writeFileSync(
+        assertFile,
+        '{"pass":10,"fail":0,"total":10,"transform":"none"}',
+      );
       const agreed = render(dir, {
         NAME: 'rec-agreed',
         VERIFY_RESULT: 'failure',
@@ -9735,7 +9763,7 @@ describe('qwen-triage verify publish fidelity', () => {
             'prA-verify-1',
             'assertions.json',
           ),
-          assertions ?? '{"pass":10,"fail":0,"total":10}',
+          assertions ?? '{"pass":10,"fail":0,"total":10,"transform":"none"}',
         );
         const body = render(dir, { NAME: `hl${i}`, AGENT_VERDICT: '', ...env });
         expect(body).toContain(`**Sandboxed verification: ${en}**`);
@@ -9891,7 +9919,7 @@ describe('qwen-triage verify publish fidelity', () => {
       // body, not even as an untrusted one.
       writeFileSync(
         join(round, 'assertions.json'),
-        '{"pass":10,"fail":0,"total":10}',
+        '{"pass":10,"fail":0,"total":10,"transform":"none"}',
       );
       const unknown = publish(dir, { NAME: 'unk', AGENT_VERDICT: 'shipit' });
       expect(unknown.body).toContain(
@@ -10381,7 +10409,7 @@ describe('qwen-triage verify publish fidelity', () => {
       'prA-verify-1',
       'assertions.json',
     );
-    const counts = { pass: 10, fail: 0, total: 10 };
+    const counts = { pass: 10, fail: 0, total: 10, transform: 'none' };
     const publishWith = (name, assertions) => {
       writeFileSync(file, JSON.stringify(assertions));
       return render(dir, { NAME: name, AGENT_VERDICT: 'merge-ready' });
@@ -10534,7 +10562,7 @@ describe('qwen-triage verify publish fidelity', () => {
       'prA-verify-1',
       'assertions.json',
     );
-    const triple = '"pass":10,"fail":0,"total":10';
+    const triple = '"pass":10,"fail":0,"total":10,"transform":"none"';
     const withGates = (gates) => `{${triple},"gates":${gates}}`;
     // Raw literals, not JSON.stringify: 1e309 would serialize to null and
     // hide the overflow that jq clamps to a finite double.
@@ -10657,7 +10685,7 @@ describe('qwen-triage verify publish fidelity', () => {
         writeFileSync(file, f.text);
         const result = checkArtifacts({
           files: {
-            report: `merge-ready · 10 passed · 0 failed · 10 total · ${'b'.repeat(40)}\n\n# Report\n`,
+            report: `merge-ready · 10 passed · 0 failed · 10 total · ${'b'.repeat(40)}\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n`,
             verdict: 'merge-ready\n',
             assertions: f.text,
             boundary: JSON.stringify({
@@ -10816,7 +10844,7 @@ describe('qwen-triage verify publish fidelity', () => {
     try {
       writeFileSync(
         join(dir, 'work', 'verify-results', 'prA-verify-1', 'assertions.json'),
-        '{"pass":10.0,"fail":0.0,"total":10}',
+        '{"pass":10.0,"fail":0.0,"total":10,"transform":"none"}',
       );
       const body = render(dir, {
         NAME: 'float',

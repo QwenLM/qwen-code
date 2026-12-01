@@ -529,12 +529,12 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
       writeFileSync(join(artifactDir, 'evidence', '01-ab.png'), 'png');
       writeFileSync(
         join(artifactDir, 'report.md'),
-        `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** ${prose}\n`,
+        `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** ${prose}\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifactDir, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifactDir, 'assertions.json'),
-        JSON.stringify({ pass: 2, fail: 0, total: 2 }),
+        JSON.stringify({ pass: 2, fail: 0, total: 2, transform: 'none' }),
       );
 
       const revPath = join(root, 'review-threads.json');

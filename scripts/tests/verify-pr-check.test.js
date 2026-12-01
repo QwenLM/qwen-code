@@ -162,9 +162,14 @@ function localTrustApproval(overrides = {}) {
 
 function validFiles(overrides = {}) {
   return {
-    report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** node:22-bookworm, --network none, credential-free.\n`,
+    report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** node:22-bookworm, --network none, credential-free.\n**Transform.** none.\n`,
     verdict: 'merge-ready\n',
-    assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+    assertions: JSON.stringify({
+      pass: 4,
+      fail: 0,
+      total: 4,
+      transform: 'none',
+    }),
     boundary: JSON.stringify({
       mode: 'container',
       detail: 'node:22-bookworm, --network none, credential-free',
@@ -270,7 +275,10 @@ describe('checkArtifacts', () => {
   it('requires the four verdict words and nothing else', () => {
     for (const word of ['merge-ready', 'findings', 'blocked', 'inconclusive']) {
       expect(
-        check({ verdict: `${word}\n`, report: `${word} · ${HEAD}\n` }).errors,
+        check({
+          verdict: `${word}\n`,
+          report: `${word} · ${HEAD}\n\n## Methodology\n\n**Boundary.** test.\n**Transform.** none.\n`,
+        }).errors,
       ).toEqual([]);
     }
     expect(check({ verdict: 'PASS\n' }).errors.join('\n')).toMatch(
@@ -466,7 +474,13 @@ describe('failures ledger', () => {
 
   it('accepts an empty ledger on a clean round', () => {
     const result = check({
-      assertions: JSON.stringify({ pass: 4, fail: 0, total: 4, failures: [] }),
+      assertions: JSON.stringify({
+        pass: 4,
+        fail: 0,
+        total: 4,
+        transform: 'none',
+        failures: [],
+      }),
     });
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
@@ -478,8 +492,13 @@ describe('failures ledger', () => {
 // field of their own, and the triple counts what the round wrote.
 describe('gates', () => {
   const GATES_ERROR = /gates must be an array of \{ suite, pass, fail \}/;
-  const withGates = (gates, counts = { pass: 4, fail: 0, total: 4 }) =>
-    check({ assertions: JSON.stringify({ ...counts, gates }) });
+  const withGates = (
+    gates,
+    counts = { pass: 4, fail: 0, total: 4, transform: 'none' },
+  ) =>
+    check({
+      assertions: JSON.stringify({ transform: 'none', ...counts, gates }),
+    });
 
   it("accepts suite counts beside the round's own", () => {
     const result = withGates([
@@ -525,7 +544,7 @@ describe('gates', () => {
     // overflow that the publisher's jq clamps to a finite double.
     const raw = (pass) =>
       check({
-        assertions: `{"pass":4,"fail":0,"total":4,"gates":[{"suite":"x","pass":${pass},"fail":0}]}`,
+        assertions: `{"pass":4,"fail":0,"total":4,"transform":"none","gates":[{"suite":"x","pass":${pass},"fail":0}]}`,
       });
     for (const pass of ['1e309', '1e308', '9007199254740992']) {
       expect(raw(pass).errors.join('\n')).toMatch(GATES_ERROR);
@@ -547,14 +566,24 @@ describe('gates', () => {
 
   it('warns when a suite-sized total comes with no gate results', () => {
     const big = check({
-      assertions: JSON.stringify({ pass: 1001, fail: 0, total: 1001 }),
+      assertions: JSON.stringify({
+        pass: 1001,
+        fail: 0,
+        total: 1001,
+        transform: 'none',
+      }),
     });
     expect(big.errors).toEqual([]);
     expect(big.warnings.join('\n')).toMatch(
       /counts 1001 assertions and records no gate results/,
     );
     const edge = check({
-      assertions: JSON.stringify({ pass: 1000, fail: 0, total: 1000 }),
+      assertions: JSON.stringify({
+        pass: 1000,
+        fail: 0,
+        total: 1000,
+        transform: 'none',
+      }),
     });
     expect(edge.warnings.join('\n')).not.toMatch(/records no gate results/);
     const split = withGates([{ suite: 'cli', pass: 1292, fail: 0 }], {
@@ -991,7 +1020,14 @@ describe('checkBoundary', () => {
 describe('boundary line in the report', () => {
   it('warns when there is no Methodology section', () => {
     const result = check({
-      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n`,
+      verdict: 'findings\n',
+      assertions: JSON.stringify({
+        pass: 3,
+        fail: 1,
+        total: 4,
+        failures: [{ id: 'a1', attribution: 'pr' }],
+      }),
+      report: `findings · 3 passed · 1 failed · 4 total · ${HEAD}\n\n# Report\n`,
     });
     expect(result.errors).toEqual([]);
     expect(result.warnings.join('\n')).toMatch(/has no Methodology section/);
@@ -999,7 +1035,7 @@ describe('boundary line in the report', () => {
 
   it('warns when the Methodology does not open with the Boundary line', () => {
     const result = check({
-      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\nWe ran the battery.\n`,
+      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\nWe ran the battery.\n**Transform.** none.\n`,
     });
     expect(result.errors).toEqual([]);
     expect(result.warnings.join('\n')).toMatch(
@@ -1085,7 +1121,9 @@ describe('verdict line shape', () => {
   const shippedLead = `# PR 15984 round 3 verification — **Verdict: merge-ready** — 63/63 scripted assertions passed, 0 failed. Verified head: \`${HEAD}\`.`;
 
   it('warns when the verdict paragraph is a heading, without failing the round', () => {
-    const result = check({ report: `${shippedLead}\n` });
+    const result = check({
+      report: `${shippedLead}\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n`,
+    });
     expect(result.errors).toEqual([]);
     expect(result.warnings.join('\n')).toMatch(
       /report\.md opens with a heading carrying the verdict/,
@@ -1094,7 +1132,7 @@ describe('verdict line shape', () => {
 
   it('accepts the same line as a plain paragraph', () => {
     const result = check({
-      report: `${shippedLead.slice(2)}\n\n## Methodology\n\n**Boundary.** test boundary.\n`,
+      report: `${shippedLead.slice(2)}\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n`,
     });
     expect(result.warnings).toEqual([]);
   });
@@ -1106,7 +1144,8 @@ describe('verdict line shape', () => {
     const lead = shippedLead
       .slice(2)
       .replace('**Verdict: merge-ready**', '**Verdict: ✅ merge-ready**');
-    const methodology = '\n\n## Methodology\n\n**Boundary.** test boundary.\n';
+    const methodology =
+      '\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n';
     const report = check({ report: `${lead}${methodology}` });
     expect(report.errors).toEqual([]);
     expect(report.warnings).toEqual([]);
@@ -1414,7 +1453,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
     writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(artifacts, 'assertions.json'),
-      JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+      JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
     );
     writeFileSync(
       join(artifacts, 'boundary.json'),
@@ -1427,7 +1466,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
     );
     writeFileSync(
       join(artifacts, 'report.md'),
-      `merge-ready · 1 passed · 0 failed · 1 total · ${base}\n`,
+      `merge-ready · 1 passed · 0 failed · 1 total · ${base}\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n`,
     );
 
     const result = spawnSync(process.execPath, [SCRIPT, artifacts], {
@@ -1568,7 +1607,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
           approval,
           reason: 'Java battery needs the host JDK',
         }),
-        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver for the Java battery.\n`,
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver for the Java battery.\n**Transform.** none.\n`,
       });
     const dir = makeArtifactDir(
       waiver('https://github.com/torvalds/linux/issues/1#issuecomment-1'),
@@ -1657,12 +1696,12 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
         mkdirSync(join(dir, 'evidence'), { recursive: true });
         writeFileSync(
           join(dir, 'report.md'),
-          `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n`,
+          `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n**Transform.** none.\n`,
         );
         writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
         writeFileSync(
           join(dir, 'assertions.json'),
-          JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+          JSON.stringify({ pass: 4, fail: 0, total: 4, transform: 'none' }),
         );
         writeFileSync(join(dir, 'boundary.json'), JSON.stringify(approval));
         writeFileSync(join(dir, 'evidence', '01-ab.png'), 'png');
@@ -1915,7 +1954,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
         validFiles({
           boundary: JSON.stringify(approval),
           boundaryGate: undefined,
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** attested VM, no host mounts or credentials.\n`,
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** attested VM, no host mounts or credentials.\n**Transform.** none.\n`,
         }),
         ['01-ab-cells.png'],
       );
@@ -2053,7 +2092,7 @@ describe('Boundary disclosure content', () => {
         approval: APPROVAL,
         reason: 'why',
       }),
-      report: `${lead}## Methodology\n\n**Boundary.** node:22-bookworm, --network none, credential-free.\n`,
+      report: `${lead}## Methodology\n\n**Boundary.** node:22-bookworm, --network none, credential-free.\n**Transform.** none.\n`,
     });
     expect(result.errors).toEqual([]);
     expect(result.warnings.join('\n')).toMatch(
@@ -2542,7 +2581,7 @@ describe('round-10 witnesses', () => {
     writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(dir, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}',
     );
     const approval = commentApproval({
       approval: 'https://github.com/QwenLM/qwen-code/pull/999#issuecomment-123',
@@ -2605,12 +2644,12 @@ describe('round-10 witnesses', () => {
         mkdirSync(join(dir, 'evidence'), { recursive: true });
         writeFileSync(
           join(dir, 'report.md'),
-          `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n`,
+          `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n**Transform.** none.\n`,
         );
         writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
         writeFileSync(
           join(dir, 'assertions.json'),
-          JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+          JSON.stringify({ pass: 4, fail: 0, total: 4, transform: 'none' }),
         );
         writeFileSync(join(dir, 'boundary.json'), JSON.stringify(approval));
         writeFileSync(join(dir, 'evidence', '01-ab.png'), 'png');
@@ -3117,7 +3156,7 @@ describe('round-13 witnesses', () => {
     writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(dir, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'boundary.json'),
@@ -3186,7 +3225,7 @@ describe('round-14 witnesses', () => {
     writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(dir, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'boundary.json'),
@@ -3281,7 +3320,7 @@ describe('round-14 witnesses', () => {
     writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(dir, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'boundary.json'),
@@ -3333,7 +3372,7 @@ describe('round-15 witnesses', () => {
     writeFileSync(join(dir, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(dir, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'boundary.json'),
@@ -4206,7 +4245,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     const recSha = sha256(recText);
     const result = checkArtifacts({
       files: validFiles({
-        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n`,
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n**Transform.** none.\n`,
         boundary: JSON.stringify(makeMicrovmBoundary(rec, recText)),
         boundaryGate: null,
       }),
@@ -4275,7 +4314,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     const recText = JSON.stringify(rec);
     const result = checkArtifacts({
       files: validFiles({
-        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Disposable Aliyun provider-vm (hardware-isolated).\n`,
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Disposable Aliyun provider-vm (hardware-isolated).\n**Transform.** none.\n`,
         boundary: JSON.stringify(makeMicrovmBoundary(rec, recText)),
         boundaryGate: null,
       }),
@@ -4475,7 +4514,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     writeFileSync(join(dir, 'evidence', '01-ab.png'), 'png');
 
     const files = validFiles({
-      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n`,
+      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n**Transform.** none.\n`,
       boundaryGate: undefined,
     });
     writeFileSync(join(dir, 'report.md'), files.report);
@@ -4848,7 +4887,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     const providerRecPath = join(base, 'provider-execution-record.json');
     writeFileSync(providerRecPath, providerRecText);
     const providerFiles = validFiles({
-      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Disposable Aliyun provider-vm (hardware-isolated).\n`,
+      report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** Disposable Aliyun provider-vm (hardware-isolated).\n**Transform.** none.\n`,
       boundary: JSON.stringify(
         makeMicrovmBoundary(providerRec, providerRecText),
       ),
@@ -6282,12 +6321,13 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
           '## Methodology',
           '',
           '**Boundary.** Ran inside a credential-free `node:22` container with `--network none`.',
+          '**Transform.** none.',
         ].join('\n');
         writeFileSync(join(roundDir, 'report.md'), reportMd);
         writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
         writeFileSync(
           join(roundDir, 'assertions.json'),
-          JSON.stringify({ total: 2, pass: 2, fail: 0 }),
+          JSON.stringify({ total: 2, pass: 2, fail: 0, transform: 'none' }),
         );
         writeFileSync(
           join(roundDir, 'boundary.json'),
@@ -6689,12 +6729,12 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
 
           writeFileSync(
             join(vaultDir, 'report.md'),
-            `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** ${variant.boundaryNote}\n`,
+            `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** ${variant.boundaryNote}\n**Transform.** none.\n`,
           );
           writeFileSync(join(vaultDir, 'verdict.txt'), 'merge-ready\n');
           writeFileSync(
             join(vaultDir, 'assertions.json'),
-            JSON.stringify({ total: 4, pass: 4, fail: 0 }),
+            JSON.stringify({ total: 4, pass: 4, fail: 0, transform: 'none' }),
           );
           writeFileSync(
             join(vaultDir, 'boundary.json'),
@@ -6875,6 +6915,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '## Methodology',
         '',
         '**Boundary.** Ran inside a detached container.',
+        '**Transform.** none.',
         '',
         '## Existing review findings',
         '',
@@ -6883,7 +6924,12 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '- Verified pullrequestreview-900001 on current head.',
       ].join('\n'),
       verdict: 'merge-ready\n',
-      assertions: JSON.stringify({ pass: 10, fail: 0, total: 10 }),
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
       boundary: JSON.stringify({
         mode: 'container',
         detail: 'docker node:22-bookworm',
@@ -7323,6 +7369,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
           '## Methodology',
           '',
           '**Boundary.** Non-root container.',
+          '**Transform.** none.',
           '',
         ].join('\n'),
         comment: [
@@ -7333,6 +7380,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
           '## Methodology',
           '',
           '**Boundary.** Non-root container.',
+          '**Transform.** none.',
           '',
           '_— test-model via Qwen Code /verify-pr (v0.1.2; skill 0123456789ab)_',
           '',
@@ -7341,6 +7389,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
           pass: 10,
           fail: 0,
           total: 10,
+          transform: 'none',
           reviewCoverage: [
             {
               url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
@@ -7466,7 +7515,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(roundDir, 'report.md'),
-        `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n**Boundary.** Container.\n\nChecked issuecomment-7239376491.\n`,
+        `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nChecked issuecomment-7239376491.\n`,
       );
       writeFileSync(
         join(roundDir, 'boundary.json'),
@@ -7494,6 +7543,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
           pass: 5,
           fail: 0,
           total: 5,
+          transform: 'none',
           reviewCoverage: [
             {
               url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
@@ -7913,7 +7963,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         },
       ],
     });
-    const baseReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\nVerified issuecomment-7231584332 findings 1 and 2.`;
+    const baseReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified issuecomment-7231584332 findings 1 and 2.`;
     const validComment = `${baseReport}\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
 
     // 1. A bare { url } without finding index cannot cover a multi-finding comment.
@@ -7990,6 +8040,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       pass: 10,
       fail: 0,
       total: 10,
+      transform: 'none',
       reviewCoverage: [
         {
           url: multiUrl,
@@ -8551,6 +8602,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       pass: 10,
       fail: 0,
       total: 10,
+      transform: 'none',
       reviewCoverage: [
         {
           url: multiUrl,
@@ -8566,7 +8618,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         },
       ],
     });
-    const fullReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\nVerified ${multiUrl} (findings 1 and 2).`;
+    const fullReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified ${multiUrl} (findings 1 and 2).`;
 
     const missingFinding2InComment = checkArtifacts({
       files: makePassingFiles({
@@ -9812,11 +9864,12 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     // R1-9: Closed non-blocking thread recorded `not-measured` passes merge-ready when all open blockers are `not-reproduced`.
     const r9Check = checkArtifacts({
       files: makePassingFiles({
-        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\nVerified ${u2}.`,
+        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified ${u2}.`,
         assertions: JSON.stringify({
           pass: 10,
           fail: 0,
           total: 10,
+          transform: 'none',
           reviewCoverage: [
             { url: u2, status: 'not-reproduced', evidence: 'verified' },
             {
@@ -11209,6 +11262,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
           pass: 4,
           fail: 0,
           total: 4,
+          transform: 'none',
           notCovered: [
             {
               kind: 'reviews',
@@ -11350,6 +11404,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
           pass: 4,
           fail: 0,
           total: 4,
+          transform: 'none',
           reviewCoverage: [
             {
               url: resolvedUrl,
@@ -11681,6 +11736,7 @@ describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
           pass: 4,
           fail: 0,
           total: 4,
+          transform: 'none',
           reviewCoverage: [
             {
               url: resolvedUrl,
@@ -11761,9 +11817,14 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       ...over,
     });
   const passingFiles = (over = {}) => ({
-    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
     verdict: 'merge-ready\n',
-    assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+    assertions: JSON.stringify({
+      pass: 4,
+      fail: 0,
+      total: 4,
+      transform: 'none',
+    }),
     boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
     boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
     ...over,
@@ -11960,6 +12021,7 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
             pass: 4,
             fail: 0,
             total: 4,
+            transform: 'none',
             notCovered: [
               {
                 kind: 'issueComments',
@@ -11983,11 +12045,12 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       expect(
         checkArtifacts({
           files: passingFiles({
-            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
               total: 4,
+              transform: 'none',
               notCovered: [
                 { kind: 'issueComments', detail: '104 comments; latest 100' },
               ],
@@ -12034,6 +12097,7 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
             pass: 4,
             fail: 0,
             total: 4,
+            transform: 'none',
             reviewCoverage: [{ url, status: 'no-defect-claimed', reason }],
           }),
         }),
@@ -12065,9 +12129,14 @@ describe('review 6111651489 (round 5) witnesses', () => {
     zh +
     '\n\n</details>';
   const files = (over = {}) => ({
-    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
     verdict: 'merge-ready\n',
-    assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+    assertions: JSON.stringify({
+      pass: 4,
+      fail: 0,
+      total: 4,
+      transform: 'none',
+    }),
     boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
     boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
     ...over,
@@ -12185,6 +12254,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             pass: 4,
             fail: 0,
             total: 4,
+            transform: 'none',
             notCovered: [
               {
                 kind: 'issueComments',
@@ -12541,6 +12611,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             pass: 4,
             fail: 0,
             total: 4,
+            transform: 'none',
             notCovered: [
               {
                 kind: 'root-only',
@@ -12630,7 +12701,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
       reviewThreadsText: rev(),
     };
-    const report = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract-repack via debugfs rdump then repack.\n`;
+    const report = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract-repack via debugfs rdump then repack.\n**Transform.** extract-repack.\n`;
+    const oracleReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Full differential oracle.\n**Transform.** full-differential-oracle.\n`;
     expect(
       checkArtifacts({
         ...CTX,
@@ -12655,6 +12727,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ].map((axis) => ({
       axis,
       measured: true,
+      measuredAt: HEAD_OID,
       logicalBytes: 1000 + Math.abs(1000 - 64),
       ...(axis === 'sparse-layout' ? { sparse: true, sparseBytes: 64 } : {}),
     }));
@@ -12699,7 +12772,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         ...CLEAN,
         publishLane: true,
         files: files({
-          report,
+          report: oracleReport,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12714,7 +12787,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         ...CLEAN,
         publishLane: true,
         files: files({
-          report,
+          report: oracleReport,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12771,11 +12844,18 @@ describe('review 6111651489 (round 5) witnesses', () => {
         ...CLEAN,
         publishLane: true,
         files: files({
-          report: report.replace(
-            'Extract-repack via debugfs rdump then repack.',
-            'direct source inspection.',
-          ),
-          assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+          report: report
+            .replace(
+              'Extract-repack via debugfs rdump then repack.',
+              'direct source inspection.',
+            )
+            .replace('**Transform.** extract-repack.', '**Transform.** none.'),
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
         }),
         evidence: ['01.png'],
       }).errors,
@@ -12931,29 +13011,35 @@ describe('review 6111651489 (round 5) witnesses', () => {
       ),
     ).toHaveLength(1);
 
-    // R6-1 & verify #7305763806 F1 & R7-3: real image-derivation phrasing
-    // (including #18581 incident wording) requires transform + five axes;
-    // honest "No extract-repack was performed" passes without lying; non-array
-    // fidelityAxes fails closed.
+    // R6-1 & verify #7305763806 F1 & R7-3: merge-ready requires explicit
+    // assertions.json transform + matching Methodology **Transform.** line;
+    // prose claims under transform="none" emit a warning while honest denials
+    // stay completely clean; non-array fidelityAxes fails closed.
     const CLEAN = {
       hasHostContext: true,
       publishLane: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
       reviewThreadsText: rev(),
     };
-    const e2fsReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Real e2fsprogs derivation (debugfs + mkfs.ext4) in container.\n`;
+    const e2fsReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Real e2fsprogs derivation (debugfs + mkfs.ext4) in container.\n**Transform.** none.\n`;
     expect(
       checkArtifacts({
         ...CLEAN,
-        files: files({ report: e2fsReport }),
+        files: files({
+          report: e2fsReport,
+          assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+        }),
         evidence: ['01.png'],
       }).errors.join('\n'),
     ).toMatch(/requires assertions\.json transform/);
-    const incidentReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract with \`debugfs rdump\`, reassemble with \`mkfs.ext4 -d\`.\n`;
+    const incidentReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract with \`debugfs rdump\`, reassemble with \`mkfs.ext4 -d\`.\n**Transform.** none.\n`;
     expect(
       checkArtifacts({
         ...CLEAN,
-        files: files({ report: incidentReport }),
+        files: files({
+          report: incidentReport,
+          assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+        }),
         evidence: ['01.png'],
       }).errors.join('\n'),
     ).toMatch(/requires assertions\.json transform/);
@@ -12970,9 +13056,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
           }),
         }),
         evidence: ['01.png'],
-      }).errors.join('\n'),
+      }).warnings.join('\n'),
     ).toMatch(/declares transform="none"/);
-    const honestDenialReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n- No extract-repack was performed on this docs-only diff.\n\n## Methodology\n\n**Boundary.** Container.\n`;
+    const honestDenialReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n- No extract-repack was performed on this docs-only diff.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
     expect(
       checkArtifacts({
         ...CLEAN,
@@ -13061,7 +13147,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
       reviewThreadsText: rev(),
     };
-    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`;
+    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
     const VALID_AXES = [
       { axis: 'file-type', measured: true, logicalBytes: 128 },
       { axis: 'inode-topology', measured: true, logicalBytes: 256 },
@@ -13242,10 +13328,10 @@ describe('review 6111651489 (round 5) witnesses', () => {
       ),
     ).toHaveLength(2);
 
-    // R6-1 & R7-3: clause-level denial prevents same-line splicing bypass,
-    // reverse word order & flags caught, honest table/inline-code denials allowed,
-    // duplicate/unknown/non-object/empty fidelityAxes, mixed root-only, ci-lane uid:"0",
-    // and non-array notCovered rejected.
+    // R6-1 & R7-3: clause-level denial prevents same-line splicing bypass
+    // (advisory warning under transform="none"), honest denials emit neither
+    // error nor warning, and duplicate/unknown/non-object/empty fidelityAxes,
+    // mixed root-only, ci-lane uid:"0", and non-array notCovered are refused.
     for (const bypassReport of [
       `${CLEAN_REPORT}\n\nNo rdump fallback; ran extract-repack via debugfs + mkfs.ext4 -d.\n`,
       `${CLEAN_REPORT}\n\nBuilt image with mkfs.ext4 -d after extracting with debugfs.\n`,
@@ -13257,23 +13343,24 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ...CLEAN,
           files: files({ report: bypassReport }),
           evidence: ['01.png'],
-        }).errors.length,
+        }).warnings.join('\n'),
         bypassReport,
-      ).toBeGreaterThan(0);
+      ).toMatch(/declares transform="none"/);
     }
     for (const honestReport of [
       `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | N/A |\n`,
       `${CLEAN_REPORT}\n\nDid not run debugfs or mkfs.ext4.\n`,
       `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
     ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: honestReport }),
-          evidence: ['01.png'],
-        }).errors,
-        honestReport,
-      ).toEqual([]);
+      const honestRes = checkArtifacts({
+        ...CLEAN,
+        files: files({ report: honestReport }),
+        evidence: ['01.png'],
+      });
+      expect(honestRes.errors, honestReport).toEqual([]);
+      expect(honestRes.warnings.join('\n'), honestReport).not.toMatch(
+        /declares transform="none"/,
+      );
     }
     expect(
       checkArtifacts({
@@ -13344,7 +13431,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         }),
         evidence: ['01.png'],
       }).errors.join('\n'),
-    ).toMatch(/root-only entries must each carry an exact non-sparse axis/);
+    ).toMatch(/root-only entry for axis "sparse-layout" is invalid/);
     expect(
       checkArtifacts({
         ...CLEAN,
@@ -13434,7 +13521,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
       reviewThreadsText: rev(),
     };
-    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`;
+    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
 
     // Pass-2 A-C1: URL followed immediately by ASCII/CJK punctuation + [P1]/[P0]
     for (const urlTag of [
@@ -13587,7 +13674,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
     }
 
     // Pass-2 B-M1, B-M2, B-M3: context-aware inline-code stripping, column-header-aware
-    // table denial, and expanded honest denial verbs / parenthesized denials.
+    // table denial, and expanded honest denial verbs / parenthesized denials
+    // (advisory warning under transform="none").
     for (const bypass of [
       `${CLEAN_REPORT}\n\nPerformed \`extract-repack\` on rootfs.ext4.\n`,
       `${CLEAN_REPORT}\n\nWe used the \`extract-repack\` protocol to derive the image.\n`,
@@ -13599,9 +13687,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ...CLEAN,
           files: files({ report: bypass }),
           evidence: ['01.png'],
-        }).errors.length,
+        }).warnings.join('\n'),
         bypass,
-      ).toBeGreaterThan(0);
+      ).toMatch(/declares transform="none"/);
     }
     for (const honest of [
       `${CLEAN_REPORT}\n\nWe inspected the image with debugfs. We did not create any mkfs.ext4 image.\n`,
@@ -13610,14 +13698,15 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | No |\n`,
       `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
     ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: honest }),
-          evidence: ['01.png'],
-        }).errors,
-        honest,
-      ).toEqual([]);
+      const honestRes = checkArtifacts({
+        ...CLEAN,
+        files: files({ report: honest }),
+        evidence: ['01.png'],
+      });
+      expect(honestRes.errors, honest).toEqual([]);
+      expect(honestRes.warnings.join('\n'), honest).not.toMatch(
+        /declares transform="none"/,
+      );
     }
 
     // Pass-3 hardening: mid-line clean-report defect, attributive resolved/fixed
@@ -13683,9 +13772,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ...CLEAN,
           files: files({ report: fidelityBypass3 }),
           evidence: ['01.png'],
-        }).errors.length,
+        }).warnings.join('\n'),
         fidelityBypass3,
-      ).toBeGreaterThan(0);
+      ).toMatch(/declares transform="none"/);
     }
     for (const fidelityHonest3 of [
       `${CLEAN_REPORT}\n\n| Step | \`Used\` |\n| --- | --- |\n| extract-repack | No |\n`,
@@ -13694,14 +13783,15 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `${CLEAN_REPORT}\n\nVerified directly without extract-repack.\n`,
       `${CLEAN_REPORT}\n\nVerified directly without \`extract-repack\`.\n`,
     ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: fidelityHonest3 }),
-          evidence: ['01.png'],
-        }).errors,
-        fidelityHonest3,
-      ).toEqual([]);
+      const honestRes = checkArtifacts({
+        ...CLEAN,
+        files: files({ report: fidelityHonest3 }),
+        evidence: ['01.png'],
+      });
+      expect(honestRes.errors, fidelityHonest3).toEqual([]);
+      expect(honestRes.warnings.join('\n'), fidelityHonest3).not.toMatch(
+        /declares transform="none"/,
+      );
     }
 
     // Pass-4 hardening: comma-coordinated negation, `without verifying`, closed
@@ -13809,9 +13899,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ...CLEAN,
           files: files({ report: fidelityBypass4 }),
           evidence: ['01.png'],
-        }).errors.length,
+        }).warnings.join('\n'),
         fidelityBypass4,
-      ).toBeGreaterThan(0);
+      ).toMatch(/declares transform="none"/);
     }
 
     // ReDoS / O(N) guard: deeply nested blockquote prefixes and long repeated
@@ -13822,5 +13912,435 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ).toEqual([]);
     expect(extractBlockingFindings('P1, '.repeat(2500))).toHaveLength(1);
     expect(performance.now() - t0).toBeLessThan(1000);
+  });
+
+  it('R9 (review 6139399919): closes R1-1 (5 holes), R1-4 (verb inversion & A/B split), R1-5 (U+0130 details & Closed on main thread), R6-1 (mandatory transform + Methodology agreement), R8-1 (head-bound axes + root-only metadata/no-content/mutual-exclusion), and R8-2 (follow-up blocking thread replies stay open)', () => {
+    const A =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
+    const B =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
+    const HEAD_R9 = '2490bb3f' + 'a'.repeat(32);
+    const OLD_R9 = '253c0ae1' + 'b'.repeat(32);
+    const BASE_R9 = 'c'.repeat(40);
+    const CLEAN_REV = rev();
+    const CLEAN_R9 = {
+      hasHostContext: true,
+      publishLane: true,
+      expectedBase: BASE_R9,
+      expectedHead: HEAD_R9,
+      expectedReviewSha256: createHash('sha256')
+        .update(CLEAN_REV)
+        .digest('hex'),
+      reviewThreadsText: CLEAN_REV,
+    };
+
+    // R1-1 (5 witnesses + negative controls)
+    expect(
+      extractBlockingFindings(
+        'All P1 findings are fixed but the auth bypass works.',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        'All P1 issues are resolved, but there are 2 P2 suggestions.',
+      ),
+    ).toHaveLength(0);
+    expect(
+      extractBlockingFindings('### Blocking issues (2 open)\n- bug A\n- bug B'),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings('### Blocking issues (0 open)\n- benign note'),
+    ).toHaveLength(0);
+    expect(extractBlockingFindings('- **P1** A. **P0** B.')).toHaveLength(2);
+    expect(
+      extractBlockingFindings('- **P1** (0). **P0** real bug in auth.ts'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('- No **P1** issues; **P0** real bug in auth.ts'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('- [P1] Critical auth bypass in login.ts'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('阻塞项：认证绕过 in login.ts'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('发现阻塞项：认证绕过 in login.ts'),
+    ).toHaveLength(1);
+    expect(extractBlockingFindings('无阻塞项：已全部修复')).toHaveLength(0);
+    expect(
+      extractBlockingFindings(
+        'This is the same [P1](https://example.com/1) as last round and it is NOT fixed.',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        'See [P1](https://example.com/issue) for context.',
+      ),
+    ).toHaveLength(0);
+
+    // R1-4 (inverted first-person/report negation verbs + A/B finding split)
+    for (const neg of [
+      `We did not review ${A}`,
+      `I never opened the referenced thread ${A}`,
+      `I have not looked at the comment ${A} yet`,
+    ]) {
+      expect(reportMentionsReviewFinding(neg, A, 1, 1), neg).toBe(false);
+    }
+    expect(
+      reportMentionsReviewFinding(`We did not reproduce ${A}`, A, 1, 1),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}: we did not need to change auth.ts because HEAD already handles it.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}: we did not change this behavior.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}; we did not break it.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    const abSplit = `${B} findings 1 and 2 were verified and ${A} findings 3 and 4 were verified.`;
+    expect(
+      [1, 2, 3, 4].map((n) =>
+        reportMentionsReviewFinding(abSplit, A, n, 4, { knownUrls: [A, B] }),
+      ),
+    ).toEqual([false, false, true, true]);
+    expect(
+      [1, 2, 3, 4].map((n) =>
+        reportMentionsReviewFinding(abSplit, B, n, 4, { knownUrls: [A, B] }),
+      ),
+    ).toEqual([true, true, false, false]);
+
+    // R1-5 (U+0130 lowercase length expansion in </details> + bare Closed participle)
+    expect(
+      extractBlockingFindings(
+        '<details><summary>中文说明</summary> 中文İİİ</details> [P1] beta auth bypass',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '**[P1]** R2-1: Closed on the main thread; the worker leaks handles.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 主线程关闭后，worker 泄漏句柄。\n\n</details>',
+      ),
+    ).toHaveLength(1);
+
+    // R6-1 (mandatory transform + Methodology **Transform.** agreement + warning demotion)
+    const noTransformRes = checkArtifacts({
+      ...CLEAN_R9,
+      files: files({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+        assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+      }),
+      evidence: ['01.png'],
+    });
+    expect(noTransformRes.errors.join('\n')).toMatch(
+      /requires assertions\.json transform/,
+    );
+    expect(noTransformRes.errors.join('\n')).toMatch(/\*\*Transform\.\*\*/);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(
+      /declares "extract-repack" but assertions\.json declares transform="none"/,
+    );
+    const honestNone = checkArtifacts({
+      ...CLEAN_R9,
+      files: files({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nExtract-repack was not used in this round.\n`,
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          transform: 'none',
+        }),
+      }),
+      evidence: ['01.png'],
+    });
+    expect(honestNone.errors).toEqual([]);
+    expect(honestNone.warnings.join('\n')).not.toMatch(
+      /declares transform="none"/,
+    );
+    // Mid-sentence mention of **Transform.** is not a Transform declaration line.
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\nThe checker requires **Transform.** none on clean rounds.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/\*\*Transform\.\*\*/);
+
+    // R8-1 (head-bound fidelityAxes + root-only metadata/no-content/mutual-exclusion)
+    const mkAxes = (measuredAt) => [
+      {
+        axis: 'file-type',
+        measured: true,
+        logicalBytes: 64,
+        ...(measuredAt ? { measuredAt } : {}),
+      },
+      {
+        axis: 'inode-topology',
+        measured: true,
+        logicalBytes: 64,
+        ...(measuredAt ? { measuredAt } : {}),
+      },
+      {
+        axis: 'metadata',
+        measured: true,
+        logicalBytes: 64,
+        ...(measuredAt ? { measuredAt } : {}),
+      },
+      {
+        axis: 'content',
+        measured: true,
+        logicalBytes: 64,
+        ...(measuredAt ? { measuredAt } : {}),
+      },
+      {
+        axis: 'sparse-layout',
+        measured: true,
+        logicalBytes: 1048576,
+        sparse: true,
+        sparseBytes: 4096,
+        ...(measuredAt ? { measuredAt } : {}),
+      },
+    ];
+    const erReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`;
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(HEAD_R9),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(OLD_R9),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/does not match verified head/);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(null),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/measuredAt/);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          boundaryGate: JSON.stringify({
+            gate: 'ci-lane',
+            passed: true,
+            uid: 0,
+          }),
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+            notCovered: [
+              { kind: 'root-only', axis: 'content', detail: 'invalid axis' },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/content cannot discharge/);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          boundaryGate: JSON.stringify({
+            gate: 'ci-lane',
+            passed: true,
+            uid: 0,
+          }),
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(HEAD_R9),
+            notCovered: [
+              {
+                kind: 'root-only',
+                axis: 'metadata',
+                detail: 'root skips chown',
+              },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/contradicts itself/);
+
+    // R8-2 (resolved thread with follow-up maintainer blocking reply stays OPEN)
+    const r82Snap = rev({
+      threads: [
+        {
+          resolved: true,
+          outdated: false,
+          path: 'src/auth.ts',
+          line: 10,
+          originalLine: 10,
+          commentCount: 2,
+          comments: [
+            {
+              author: 'maint',
+              association: 'MEMBER',
+              url: A,
+              review: null,
+              body: '- [P1] Initial auth bypass.',
+            },
+            {
+              author: 'maint',
+              association: 'MEMBER',
+              url: B,
+              review: null,
+              body: '- [P1] Still reproduces at 1a2b3c4d: the bypass survives.',
+            },
+          ],
+        },
+      ],
+    });
+    const r82Items = extractBlockingReviewItems(JSON.parse(r82Snap)).items;
+    expect(r82Items).toHaveLength(2);
+    expect(r82Items.every((i) => i.resolved === false)).toBe(true);
+    // Negative control: fenced code or explicit "no longer reproduces" in a
+    // maintainer confirmation reply must NOT reopen a genuinely resolved thread.
+    for (const confirmBody of [
+      'Verified at HEAD: no longer reproduces, resolving.',
+      'Verified fixed! Test snippet:\n```\n// previously: still reproduces\n```',
+    ]) {
+      const confirmedItems = extractBlockingReviewItems({
+        threads: [
+          {
+            resolved: true,
+            path: 'src/auth.ts',
+            line: 10,
+            commentCount: 2,
+            comments: [
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: A,
+                review: null,
+                body: '- [P1] Initial auth bypass.',
+              },
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: B,
+                review: null,
+                body: confirmBody,
+              },
+            ],
+          },
+        ],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [],
+      }).items;
+      expect(confirmedItems).toHaveLength(1);
+      expect(confirmedItems[0].resolved).toBe(true);
+    }
+    expect(
+      checkArtifacts({
+        hasHostContext: true,
+        publishLane: true,
+        expectedBase: BASE_R9,
+        expectedHead: HEAD_R9,
+        expectedReviewSha256: createHash('sha256')
+          .update(r82Snap)
+          .digest('hex'),
+        reviewThreadsText: r82Snap,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+            reviewCoverage: [
+              {
+                url: A,
+                status: 'no-defect-claimed',
+                reason: 'commit 1a2b3c4d',
+              },
+              {
+                url: B,
+                status: 'no-defect-claimed',
+                reason: 'commit 1a2b3c4d',
+              },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/cannot dismiss open blocking/);
   });
 });

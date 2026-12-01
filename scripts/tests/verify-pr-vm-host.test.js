@@ -106,6 +106,7 @@ async function uploadMinimalValidReport(socketPath) {
     '## Methodology',
     '',
     '**Boundary.** Hardware-isolated microVM staged by verify-pr-vm-host.',
+    '**Transform.** none.',
     '',
   ].join('\n');
   const assertionsText = `${JSON.stringify(
@@ -113,6 +114,7 @@ async function uploadMinimalValidReport(socketPath) {
       pass: 1,
       fail: 0,
       total: 1,
+      transform: 'none',
     },
     null,
     2,

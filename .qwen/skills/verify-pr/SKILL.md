@@ -682,12 +682,17 @@ guard snapshots are never mounted into the container.
    artifacts — owned by the maintainer, not root. Keeping the non-root `--user`
    mapping above is also load-bearing for verification accuracy:
    `verify-pr-prepare.mjs` (under `--require-isolation`) records the container
-   process `uid` in `boundary-gate.json`, and `verify-pr-check.mjs` warns when
-   `uid` is `0` (root), because running as root silently bypasses non-root
-   permission, chown, and ownership-warning code paths (for example `debugfs`
-   `rdump` ownership warnings). Never certify `merge-ready` from a root-only
-   container run when the diff touches file permissions, ownership restoration,
-   or unprivileged tool invocation.
+   process `uid` in `boundary-gate.json`, and `verify-pr-check.mjs` warns and
+   unconditionally refuses `merge-ready` when `uid` is `0` (root) unless
+   `assertions.json` `notCovered` includes `{ kind: "root-only", axis: "metadata", detail }`
+   (accepting only root-affected axes `metadata`, `file-type`, or `inode-topology`,
+   refusing `content` and `sparse-layout`, and refusing any axis that is also
+   marked `measured: true` in `fidelityAxes`), because running as root silently
+   bypasses non-root permission, chown, and ownership-warning code paths (for
+   example `debugfs` `rdump` ownership warnings). Never certify `merge-ready`
+   from a root-only container run on an `extract-repack` or
+   `full-differential-oracle` round or when the diff depends on unprivileged
+   execution.
 
 4. **Point the provider at the proxy** in the container's fresh
    `$HOME/.qwen/settings.json`; the runtime reads the credential from
@@ -1922,31 +1927,30 @@ secondary claims. Budget by value:
      leaving both the symlink and newly injected `opt/poc/init` owned by the
      build user instead of `14001:14002` and `0:0`.
 
-   Set `"transform": "extract-repack"` (or `"full-differential-oracle"`) in
-   `assertions.json` when using this protocol, or `"transform": "none"` when
-   explicitly confirming no image/filesystem derivation ran. Values are
-   trimmed, lowercased and have `_` normalized to `-`; `none`,
-   `extract-repack`, and `full-differential-oracle` are the only accepted
-   kinds. Empty, non-string, or unknown values refuse the round. When the
-   report affirmatively describes extract-repack or image derivation
-   (`extract-repack`, `debugfs`/`e2fsprogs` + `mkfs`/`rdump`/`reassemble`) or
-   carries `fidelityAxes`, omitting `transform` or declaring `"none"` refuses;
-   an honest denial such as `"No extract-repack was performed"` in _Not
-   covered_ does not trigger the gate. Both `"extract-repack"` and
-   `"full-differential-oracle"` require `assertions.json` `fidelityAxes` to
-   measure all five exact checker axis identifiers — `file-type`,
-   `inode-topology`, `metadata`, `content`, and `sparse-layout` — each with
-   `{ axis, measured: true, logicalBytes }` where `logicalBytes > 0` comes from
-   the actual fixture measurement. `sparse-layout` additionally carries
-   `{ sparse: true, sparseBytes }`: positive and smaller than `logicalBytes`
-   (for example 64 / 1936), measured on the fixture itself. A non-array
-   `fidelityAxes`, a zero-hole input, `sparse: false`, another volume's
-   sparseness, or a raw count of regular files fails closed. A root-only
-   container run (`uid: 0`) still needs a per-axis
-   `{ kind: "root-only", axis, detail }` disclosure in `notCovered` naming a
-   non-sparse axis from that same identifier list; it does not waive
-   `sparse-layout` or replace an input protocol that requires non-root
-   execution.
+   Every `merge-ready` round MUST explicitly declare `"transform"` in
+   `assertions.json` — `"none"`, `"extract-repack"`, or
+   `"full-differential-oracle"` — AND a matching structured `**Transform.**`
+   line in `report.md`'s `Methodology` section. Values are trimmed, lowercased
+   and have `_` normalized to `-`; missing, conflicting, empty, non-string,
+   unknown, or mismatched values refuse `merge-ready`. Under `"transform": "none"`,
+   non-empty `fidelityAxes` is refused while prose mentions of extract-repack or
+   image derivation emit an advisory warning (never refusing honest denials).
+   Both `"extract-repack"` and `"full-differential-oracle"` require
+   `assertions.json` `fidelityAxes` to measure all five exact checker axis
+   identifiers — `file-type`, `inode-topology`, `metadata`, `content`, and
+   `sparse-layout` — each with `{ axis, measured: true, logicalBytes, measuredAt }`
+   (or top-level `fidelityAxesHead`, a 7–40 hex commit OID matching the verified
+   head) where `logicalBytes > 0` comes from the actual fixture measurement.
+   `sparse-layout` additionally carries `{ sparse: true, sparseBytes }`: positive
+   and smaller than `logicalBytes` (for example 64 / 1936), measured on the
+   fixture itself. A non-array, empty, duplicate, or unknown `fidelityAxes`
+   entry, a stale/missing head binding, a zero-hole input, `sparse: false`,
+   another volume's sparseness, or a raw count of regular files fails closed. A
+   root-only container run (`uid: 0`) unconditionally requires
+   `{ kind: "root-only", axis: "metadata", detail }` in `notCovered` (only
+   root-affected axes `metadata`, `file-type`, and `inode-topology` are accepted;
+   `content` and `sparse-layout` are refused, and an axis cannot be both
+   `measured: true` and `root-only`).
 
 2. **One or two wire-oracle harnesses** on the changed surface.
 3. **Targeted gates**: tests/typecheck of the affected workspace(s) only.
@@ -3400,11 +3404,13 @@ the report what the count holds.
    item — the maintainer withdrew it, so no `reviewCoverage` row is owed for it.
    A resolved maintainer
    thread whose blocking comment belongs to a standing `CHANGES_REQUESTED`
-   review is reclassified as an **open** blocking item (and cannot use
-   `no-defect-claimed` unless deduped against an already-verified blocker);
-   only a resolved maintainer blocking thread without a standing change request
-   accepts `no-defect-claimed` with a resolving-commit OID in `reason` or a
-   published citation in `report.md`. Each row gives the
+   review, appears after the thread's opening comment, or is followed by a later
+   maintainer reply re-asserting that the defect still reproduces is treated as
+   an **open** blocking item (and may never use `no-defect-claimed`);
+   only a resolved first-comment maintainer blocking thread without a standing
+   change request and without a later maintainer re-assertion accepts
+   `no-defect-claimed` with a resolving-commit OID (`commit <7-40 hex>` or a
+   full 40-hex SHA) in `reason` or a published citation in `report.md`. Each row gives the
    reviewer, the claim in a few words, and its status at the verified head:
    `reproduced` (a failed assertion attributed to `pr`, judged like any
    other), `not reproduced` (name the measurement), `not measured` (say
@@ -3555,10 +3561,12 @@ the report what the count holds.
    user stated), how each harness drove the code, where the raw logs live.
    Open it with a `**Boundary.**` line naming
    the boundary the round ran in — the image and network policy, or the
-   maintainer's recorded waiver. Write it from what you know at report
-   time: on the CI path and the container recipe the operator writes
-   `boundary.json` later, so the line names the boundary itself, not a file
-   that does not exist yet.
+   maintainer's recorded waiver — followed on `merge-ready` rounds by a
+   `**Transform.**` line declaring `none`, `extract-repack`, or
+   `full-differential-oracle` matching `assertions.json`'s `transform` field.
+   Write it from what you know at report time: on the CI path and the container
+   recipe the operator writes `boundary.json` later, so the line names the
+   boundary itself, not a file that does not exist yet.
 
 Throughout, label each claim as measured, inferred from code, or not run,
 and when the head moved during the round, label which SHA each result came

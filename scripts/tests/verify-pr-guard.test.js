@@ -1631,12 +1631,12 @@ esac
 
     writeFileSync(
       join(rd, 'report.md'),
-      `**Verdict: merge-ready** — head \`${HEAD}\`.\n\n## Methodology\n\n**Boundary.** Credential-free \`node:22\` container with \`--network none\`.\n`,
+      `**Verdict: merge-ready** — head \`${HEAD}\`.\n\n## Methodology\n\n**Boundary.** Credential-free \`node:22\` container with \`--network none\`.\n**Transform.** none.\n`,
     );
     writeFileSync(join(rd, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(rd, 'assertions.json'),
-      JSON.stringify({ total: 2, pass: 2, fail: 0 }),
+      JSON.stringify({ total: 2, pass: 2, fail: 0, transform: 'none' }),
     );
     writeFileSync(
       join(rd, 'boundary.json'),

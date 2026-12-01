@@ -792,9 +792,9 @@ sys.stderr.write(f"npm ERR! request to {reg}/missing failed (url={dep_url}) key=
 print(f"stdout trace registry={reg} auth={api_tok}")
 (out / "logs" / "npm-debug.log").write_text(f"fetch {reg}/tiny-pkg token={api_tok}\\n")
 (out / "verdict.txt").write_text("merge-ready\\n")
-(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1}) + "\\n")
-(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM with host allowlist dep-gateway (debug: {reg}).\\n")
-(out / "comment.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · \`{head}\`\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n\\n_— qwen3-coder-plus via Qwen Code /verify-pr (v0.29.0; skill 000000000000)_\\n")
+(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1, "transform": "none"}) + "\\n")
+(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM with host allowlist dep-gateway (debug: {reg}).\\n**Transform.** none.\\n")
+(out / "comment.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · \`{head}\`\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n**Transform.** none.\\n\\n_— qwen3-coder-plus via Qwen Code /verify-pr (v0.29.0; skill 000000000000)_\\n")
 `,
         { mode: 0o755 },
       );

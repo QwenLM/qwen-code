@@ -400,10 +400,13 @@ describe('verify-pr-vm-runner backend launch plans', () => {
       Buffer.concat([
         makeFrame('H', 'report-v1'),
         makeWholeFile('verdict.txt', 'merge-ready\n'),
-        makeWholeFile('assertions.json', '{"pass":2,"fail":0,"total":2}\n'),
+        makeWholeFile(
+          'assertions.json',
+          '{"pass":2,"fail":0,"total":2,"transform":"none"}\n',
+        ),
         makeWholeFile(
           'report.md',
-          `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n`,
+          `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n**Transform.** none.\n`,
         ),
         makeFrame('R'),
       ]),
@@ -1247,11 +1250,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":2,"fail":0,"total":2}\n',
+                '{"pass":2,"fail":0,"total":2,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM (hardware-isolated).\n`,
+                `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM (hardware-isolated).\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -1347,11 +1350,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       writeFileSync(join(vault, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(vault, 'assertions.json'),
-        '{"pass":1,"fail":0,"total":1}\n',
+        '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
       );
       writeFileSync(
         join(vault, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Aliyun provider-vm (hardware-isolated).\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Aliyun provider-vm (hardware-isolated).\n**Transform.** none.\n`,
       );
       const pvRes = await runHardwareRound({
         ...ctx,
@@ -1438,10 +1441,13 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
           Buffer.concat([
             makeFrame('H', 'report-v1'),
             makeWholeFile('verdict.txt', 'merge-ready\n'),
-            makeWholeFile('assertions.json', '{"pass":1,"fail":0,"total":1}\n'),
+            makeWholeFile(
+              'assertions.json',
+              '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
+            ),
             makeWholeFile(
               'report.md',
-              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
             ),
             makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
             makeFrame('R'),
@@ -1627,10 +1633,13 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
           Buffer.concat([
             makeFrame('H', 'report-v1'),
             makeWholeFile('verdict.txt', 'merge-ready\n'),
-            makeWholeFile('assertions.json', '{"pass":1,"fail":0,"total":1}\n'),
+            makeWholeFile(
+              'assertions.json',
+              '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
+            ),
             makeWholeFile(
               'report.md',
-              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
             ),
             makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
             makeFrame('R'),
@@ -1848,11 +1857,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -2188,11 +2197,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
     writeFileSync(join(vault, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(vault, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}\n',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
     );
     writeFileSync(
       join(vault, 'report.md'),
-      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Explicit hardware upgrade.\n`,
+      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Explicit hardware upgrade.\n**Transform.** none.\n`,
     );
     const upgraded = await runHardwareRound({
       ...upCtx,
@@ -2300,11 +2309,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
                 makeWholeFile('verdict.txt', 'merge-ready\n'),
                 makeWholeFile(
                   'assertions.json',
-                  '{"pass":1,"fail":0,"total":1}\n',
+                  '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
                 ),
                 makeWholeFile(
                   'report.md',
-                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
                 ),
                 makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
                 makeFrame('R'),
@@ -2398,11 +2407,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -2841,11 +2850,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit 3-port.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit 3-port.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -2933,11 +2942,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -3023,11 +3032,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -3120,11 +3129,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
                 makeWholeFile('verdict.txt', 'merge-ready\n'),
                 makeWholeFile(
                   'assertions.json',
-                  '{"pass":1,"fail":0,"total":1}\n',
+                  '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
                 ),
                 makeWholeFile(
                   'report.md',
-                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n`,
+                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n**Transform.** none.\n`,
                 ),
                 makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
                 makeFrame('R'),
@@ -3257,5 +3266,12 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
     );
     expect(unknown.status).toBe(2);
     expect(unknown.stderr).toMatch(/unknown option --bogus/);
+    const missingVal = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--review-threads'],
+      { encoding: 'utf8' },
+    );
+    expect(missingVal.status).toBe(2);
+    expect(missingVal.stderr).toMatch(/--review-threads requires a path/);
   });
 });

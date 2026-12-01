@@ -2978,9 +2978,24 @@ async function main(argv) {
     let configPath = null;
     let reviewThreadsFlag = null;
     for (let i = 1; i < argv.length; i += 1) {
-      if (argv[i] === '--config') configPath = argv[(i += 1)] ?? null;
-      else if (argv[i] === '--review-threads') {
-        reviewThreadsFlag = argv[(i += 1)] ?? null;
+      if (argv[i] === '--config') {
+        const val = argv[(i += 1)];
+        if (!val || val.startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --config requires a value\n',
+          );
+          return 2;
+        }
+        configPath = val;
+      } else if (argv[i] === '--review-threads') {
+        const val = argv[(i += 1)];
+        if (!val || val.startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --review-threads requires a path\n',
+          );
+          return 2;
+        }
+        reviewThreadsFlag = val;
       } else {
         process.stderr.write(
           `verify-pr vm-runner run: unknown option ${argv[i]}\n`,

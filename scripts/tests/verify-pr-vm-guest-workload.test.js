@@ -345,11 +345,12 @@ round_dir = Path(os.environ["QWEN_VERIFY_WORKSPACE"]) / "tmp" / "pr18590-verify-
 
 head_oid = os.environ["QWEN_VERIFY_HEAD_OID"]
 (round_dir / "verdict.txt").write_text("merge-ready\\n", encoding="utf-8")
-(round_dir / "assertions.json").write_text(json.dumps({"pass": 2, "fail": 0, "total": 2}) + "\\n", encoding="utf-8")
+(round_dir / "assertions.json").write_text(json.dumps({"pass": 2, "fail": 0, "total": 2, "transform": "none"}) + "\\n", encoding="utf-8")
 (round_dir / "report.md").write_text(
     "\\x1b[32mmerge-ready\\x1b[0m · 2 passed · 0 failed · 2 total · " + head_oid + "\\n\\n"
     "## Methodology\\n\\n"
-    "**Boundary.** Hardware-isolated microVM with loopback model proxy.\\n",
+    "**Boundary.** Hardware-isolated microVM with loopback model proxy.\\n"
+    "**Transform.** none.\\n",
     encoding="utf-8",
 )
 (round_dir / "comment.md").write_text(
@@ -565,8 +566,8 @@ out = Path(os.environ["QWEN_VERIFY_OUTPUT_DIR"])
 out.mkdir(parents=True, exist_ok=True)
 head_oid = os.environ["QWEN_VERIFY_HEAD_OID"]
 (out / "verdict.txt").write_text("merge-ready\\n")
-(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1}) + "\\n")
-(out / "report.md").write_text("merge-ready · 1 passed · 0 failed · 1 total · " + head_oid + "\\n\\n## Methodology\\n\\n**Boundary.** microVM.\\n")
+(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1, "transform": "none"}) + "\\n")
+(out / "report.md").write_text("merge-ready · 1 passed · 0 failed · 1 total · " + head_oid + "\\n\\n## Methodology\\n\\n**Boundary.** microVM.\\n**Transform.** none.\\n")
 `,
         { mode: 0o755 },
       );

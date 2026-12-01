@@ -1866,12 +1866,12 @@ describe.skipIf(process.platform === 'win32')(
       );
       writeFileSync(
         join(artifacts, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** ${declaration.mode === 'vm' ? 'attested VM, no host mounts or credentials' : 'host, maintainer-approved waiver'}.\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** ${declaration.mode === 'vm' ? 'attested VM, no host mounts or credentials' : 'host, maintainer-approved waiver'}.\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifacts, 'assertions.json'),
-        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
       );
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
       const contextPath =
@@ -2063,12 +2063,12 @@ describe.skipIf(process.platform === 'win32')(
       const declaration = JSON.parse(before[2].toString('utf8'));
       writeFileSync(
         join(artifacts, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifacts, 'assertions.json'),
-        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
       );
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
       const clonedReviewPath = join(
@@ -4387,7 +4387,7 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(artifacts, 'assertions.json'),
-      JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+      JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
     );
     writeFileSync(
       join(artifacts, 'boundary.json'),
@@ -4406,7 +4406,10 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     );
     writeFileSync(join(artifacts, 'harness.log'), 'container-nonce: nonce\n');
     const writeReport = (oid) =>
-      writeFileSync(join(artifacts, 'report.md'), `merge-ready · ${oid}\n`);
+      writeFileSync(
+        join(artifacts, 'report.md'),
+        `merge-ready · ${oid}\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n`,
+      );
     const check = () =>
       spawnSync(
         process.execPath,
