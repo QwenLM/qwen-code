@@ -428,6 +428,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       'hidden-acknowledgement',
       'draft-only-first-add',
       'false-save-first-add',
+      'add-on-commit',
       'delayed-undo-save',
       'undo-not-saved',
       'cold-history-loss',
@@ -524,9 +525,12 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
                   localStorage.setItem(key, JSON.stringify({ items, history, draft: event.target.value }));
                   report('saved');
                 }
+                // Enter-to-add cards also add when the draft loses focus.
+                if (mode === 'add-on-commit') byId('add').onclick();
               };
               byId('add').onclick = () => {
                 if (${JSON.stringify(mode)} === 'inert-add') return;
+                if (mode === 'add-on-commit' && !byId('new-item').value) return;
                 const first = !items.length;
                 history.push(snapshot());
                 items.push({ text: byId('new-item').value, done: false });

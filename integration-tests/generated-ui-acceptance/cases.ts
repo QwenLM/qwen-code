@@ -534,11 +534,16 @@ export async function runChecklist(
   const added = await checks.guard('add', 'case 2', async () => {
     await setValue(view, 'new-item', 'Agenda');
     const add = view.locator('#add');
-    // Commit any draft change before observing the Add click.
-    await add.focus();
-    await waitForStill(add);
-    firstAdd.outcome = await saveOutcome(card, () => add.click());
     const expected = [{ text: 'Agenda', checked: false }];
+    firstAdd.outcome = await saveOutcome(card, async (restart) => {
+      // Focusing Add commits the draft. A card that adds on that change has
+      // already saved the item; otherwise observe the Add click alone.
+      await add.focus();
+      await waitForStill(add);
+      if (sameState(await itemStates(view), expected)) return;
+      await restart();
+      await add.click();
+    });
     if (
       sameState(await readState(card, expected), expected) &&
       firstAdd.outcome === 'saved'

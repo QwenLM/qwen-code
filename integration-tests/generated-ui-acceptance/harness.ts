@@ -600,11 +600,12 @@ export async function waitForCardOn(
 /**
  * Observe the host's save bar before making a change and require a fresh,
  * visible outcome for a receipt. A pending write can delay the next change
- * even when the bar is hidden.
+ * even when the bar is hidden. A change that only learns part way through
+ * which action it observes calls `restart` to forget earlier outcomes.
  */
 export async function saveOutcome(
   card: Card,
-  change: () => Promise<void>,
+  change: (restart: () => Promise<void>) => Promise<void>,
   timeoutMs = 10_000,
 ): Promise<string | undefined> {
   let frame = card.view;
@@ -661,14 +662,20 @@ export async function saveOutcome(
     };
   });
   try {
-    const previous = await settle(
-      () => observation.evaluate((tracker) => tracker.status()),
-      (status) => status !== 'saving',
-      timeoutMs,
-    );
-    if (previous === 'saving') return 'saving';
-    await observation.evaluate((tracker) => tracker.reset());
-    await change();
+    let pending = false;
+    const restart = async () => {
+      const previous = await settle(
+        () => observation.evaluate((tracker) => tracker.status()),
+        (status) => status !== 'saving',
+        timeoutMs,
+      );
+      pending = previous === 'saving';
+      await observation.evaluate((tracker) => tracker.reset());
+    };
+    await restart();
+    if (pending) return 'saving';
+    await change(restart);
+    if (pending) return 'saving';
     const outcome = await settle(
       () => observation.evaluate((tracker) => tracker.outcome()),
       (status) => status !== undefined && status !== 'saving',
