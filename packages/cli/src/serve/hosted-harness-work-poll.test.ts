@@ -70,8 +70,21 @@ async function controlPlane(answer: (poll: number) => Reply) {
     body: Record<string, unknown>;
     at: number;
   }> = [];
+  const replies: Array<{
+    target: string;
+    authorization?: string;
+    body: unknown;
+  }> = [];
   const app = express();
   app.use(express.json());
+  app.post('/internal/managed-harness-work/v1/requests/:target', (req, res) => {
+    replies.push({
+      target: req.params.target,
+      authorization: req.get('authorization'),
+      body: req.body,
+    });
+    res.status(204).end();
+  });
   app.post('/internal/managed-harness-work/v1/poll', (req, res) => {
     polls.push({
       authorization: req.get('authorization'),
@@ -81,7 +94,7 @@ async function controlPlane(answer: (poll: number) => Reply) {
     const reply = answer(polls.length);
     if (reply) res.status(reply.status).json(reply.body);
   });
-  return { url: new URL(await listen(app)), polls };
+  return { url: new URL(await listen(app)), polls, replies };
 }
 
 async function harness(status = 200) {
@@ -104,15 +117,36 @@ async function harness(status = 200) {
     });
     res.status(status).json(status === 200 ? {} : { code: 'load_refused' });
   });
+  const calls: Array<{
+    authorization?: string;
+    bootId?: string;
+    body: unknown;
+  }> = [];
+  app.post('/session/:id/decision', (req, res) => {
+    calls.push({
+      authorization: req.get('authorization'),
+      bootId: req.get('x-qwen-harness-boot-id'),
+      body: req.body,
+    });
+    res.set('x-qwen-harness-boot-id', BOOT_ID).status(202).json({
+      accepted: true,
+    });
+  });
   const url = await listen(app);
-  return { selfUrl: () => url, loads };
+  return { selfUrl: () => url, loads, calls };
 }
 
 function start(
   workUrl: URL,
   selfUrl: () => string,
   freeSlots: () => number = () => 3,
-  delays: { pauseMs?: number; retryCapMs?: number; refusedMs?: number } = {},
+  delays: {
+    pauseMs?: number;
+    retryCapMs?: number;
+    refusedMs?: number;
+    stallMs?: number;
+  } = {},
+  stopWriterRenewal: (sessionId: string) => void = () => {},
 ) {
   const stop = startHostedHarnessWorkPoll({
     workUrl,
@@ -120,6 +154,8 @@ function start(
     token: 'harness-secret',
     contract,
     freeSlots,
+    owns: () => true,
+    stopWriterRenewal,
     pauseMs: 20,
     ...delays,
   });
@@ -152,6 +188,8 @@ describe('Hosted Harness work poll', () => {
       },
     });
     expect(contract.features).toContain('work-pull/1');
+    expect(contract.features).toContain('holder-channel/1');
+    expect(contract.features).toContain('first-placement/1');
     expect(self.loads[0]).toEqual({
       path: `/session/${SESSION_ID}/load`,
       headers: {
@@ -161,6 +199,27 @@ describe('Hosted Harness work poll', () => {
       },
       body: claim.load,
     });
+  });
+
+  it('sends its own capabilities with its polls once it can read them', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1 ? { status: 200, body: { claims: [] } } : undefined,
+    );
+    const document = { v: 1, features: ['hosted_harness_private_v1'] };
+    const reads: Array<string | undefined> = [];
+    const app = express();
+    app.get('/capabilities', (req, res) => {
+      reads.push(req.get('authorization'));
+      if (reads.length === 1) res.status(503).end();
+      else res.json(document);
+    });
+    const capabilitiesUrl = await listen(app);
+    start(java.url, () => capabilitiesUrl);
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    expect(java.polls[0]!.body).not.toHaveProperty('capabilities');
+    expect(java.polls[1]!.body['capabilities']).toEqual(document);
+    expect(reads).toEqual(['Bearer harness-secret', 'Bearer harness-secret']);
   });
 
   it('loads a re-offered claim once, leaves a failed load to lapse, and paces the re-offers', async () => {
@@ -227,6 +286,170 @@ describe('Hosted Harness work poll', () => {
     slots = 2;
     await vi.waitFor(() => expect(java.polls).toHaveLength(1));
     expect(java.polls[0]!.body['freeSlots']).toBe(2);
+  });
+
+  it('runs a delivered request through its own listener and posts the answer back', async () => {
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer forged',
+        'X-Qwen-Harness-Boot-Id': BOOT_ID,
+      },
+      body: Buffer.from('{"decision":"approve"}').toString('base64'),
+      deadline: 1_764_260_030_000,
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [request] } }
+        : undefined,
+    );
+    const self = await harness();
+    start(java.url, self.selfUrl);
+
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+    expect(self.calls).toEqual([
+      {
+        authorization: 'Bearer harness-secret',
+        bootId: BOOT_ID,
+        body: { decision: 'approve' },
+      },
+    ]);
+    expect(java.replies[0]).toEqual({
+      target: 'request-1:reply',
+      authorization: 'Bearer harness-secret',
+      body: {
+        tenantId: 'tenant-a',
+        instanceId: 'pod-a',
+        bootId: BOOT_ID,
+        status: 202,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'x-qwen-harness-boot-id': BOOT_ID,
+        },
+        body: Buffer.from('{"accepted":true}').toString('base64'),
+      },
+    });
+    // A reply with requests is followed by the next poll at once.
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+  });
+
+  it('keeps polling without a free slot while it holds a claimed Session, leaving re-offers unloaded', async () => {
+    const other = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      placementEpoch: 5,
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim] } }
+        : poll === 2
+          ? { status: 200, body: { claims: [other] } }
+          : undefined,
+    );
+    const self = await harness();
+    let calls = 0;
+    start(java.url, self.selfUrl, () => (calls++ === 0 ? 1 : 0));
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    expect(java.polls[1]!.body['freeSlots']).toBe(0);
+    expect(self.loads).toHaveLength(1);
+    expect(java.polls[2]!.at - java.polls[1]!.at).toBeGreaterThanOrEqual(20);
+  });
+
+  it('takes a placement-only claim without a load and keeps polling for its create without a free slot', async () => {
+    const placementOnly = { ...claim, load: null };
+    const create = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [placementOnly] } }
+        : poll === 2
+          ? {
+              status: 200,
+              body: { claims: [placementOnly], requests: [create] },
+            }
+          : undefined,
+    );
+    const self = await harness();
+    let calls = 0;
+    start(java.url, self.selfUrl, () => (calls++ === 0 ? 1 : 0));
+
+    // The create arrives in the second poll, and the Session it made is held.
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    expect(java.polls[1]!.body['freeSlots']).toBe(0);
+    expect(java.polls[2]!.body['freeSlots']).toBe(0);
+    expect(self.calls).toHaveLength(1);
+    expect(self.loads).toHaveLength(0);
+  });
+
+  it('stops writer renewal of a Session it received a request for once polls stall', async () => {
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [request] } }
+        : { status: 500, body: { code: 'unavailable' } },
+    );
+    const self = await harness();
+    const stopped = vi.fn();
+    start(
+      java.url,
+      self.selfUrl,
+      () => 1,
+      { retryCapMs: 40, stallMs: 150 },
+      stopped,
+    );
+
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(SESSION_ID));
+    expect(self.loads).toHaveLength(0);
+  });
+
+  it('stops writer renewal of its held Sessions once polls stall', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim] } }
+        : { status: 500, body: { code: 'unavailable' } },
+    );
+    const self = await harness();
+    const stopped = vi.fn();
+    let calls = 0;
+    start(
+      java.url,
+      self.selfUrl,
+      () => (calls++ === 0 ? 1 : 0),
+      { retryCapMs: 40, stallMs: 150 },
+      stopped,
+    );
+
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(SESSION_ID));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(self.loads).toHaveLength(1);
+    expect(logged()).toContain(
+      'qwen serve: Harness work poll stalled; stopped writer renewal of 1 held Session(s)',
+    );
   });
 
   it('backs off longer after a refusal than after a failure, logging each change once', async () => {

@@ -27,9 +27,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACK, GREETING } from '../verify-pr-vm-collector.mjs';
 import {
+  PROFILE_ROOTFS_FILENAMES,
   copyIsolatedAsset,
+  discoverLocalVmDefaults,
   probeHostCapabilities,
   probeSeatbeltEnforcement,
+  profileSatisfies,
   renderVfkitSeatbeltProfile,
   stageLocalVmRound,
   verifyFirecrackerDiskConfig,
@@ -1696,6 +1699,258 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         }),
       ).toThrow(/exceeds Firecracker jailer maxFsizeBytes/);
       expect(existsSync(tinyLimitPlan.jailRoot)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'discoverLocalVmDefaults resolves env overrides, PATH/standard non-symlink binaries, golden assets + manifest digest, and VMM UID/GID',
+    () => {
+      const root = makeTempDir('vh-disc-');
+      const pathDir = join(root, 'path-bin');
+      const stdDir = join(root, 'std-bin');
+      const assetsDir = join(root, 'vm-assets');
+      mkdirSync(pathDir, { mode: 0o755 });
+      mkdirSync(stdDir, { mode: 0o755 });
+      mkdirSync(assetsDir, { mode: 0o755 });
+
+      const fcReal = join(stdDir, 'firecracker');
+      const jailerReal = join(stdDir, 'jailer');
+      writeFileSync(fcReal, '#!/bin/sh\necho Firecracker v1.18.0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(jailerReal, '#!/bin/sh\necho Jailer v1.18.0\n', {
+        mode: 0o755,
+      });
+      // Symlink in PATH must be skipped in favor of real regular executable in standardBinDirs
+      symlinkSync(fcReal, join(pathDir, 'firecracker'));
+
+      const kernel = join(assetsDir, 'golden-vmlinuz-virt');
+      const rootfs = join(assetsDir, 'golden-node22.ext4');
+      const manifest = join(assetsDir, 'golden-node22.manifest.json');
+      writeFileSync(kernel, 'kernel-data', { mode: 0o444 });
+      writeFileSync(rootfs, 'rootfs-data', { mode: 0o444 });
+      const expectedDigest = 'a'.repeat(64);
+      writeFileSync(
+        manifest,
+        `${JSON.stringify({ imageSha256: expectedDigest })}\n`,
+        { mode: 0o444 },
+      );
+
+      const d1 = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        env: {
+          PATH: pathDir,
+          QWEN_VERIFY_VMM_UID: '65534',
+          QWEN_VERIFY_VMM_GID: '104',
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(d1.firecrackerBin).toBe(fcReal);
+      expect(d1.jailerBin).toBe(jailerReal);
+      expect(d1.vmmUid).toBe(65534);
+      expect(d1.vmmGid).toBe(104);
+      expect(d1.vmmGidSource).toBe('env');
+      expect(d1.kernelPath).toBe(kernel);
+      expect(d1.rootfsPath).toBe(rootfs);
+      expect(d1.manifestPath).toBe(manifest);
+      expect(d1.expectedRootfsSha256).toBe(expectedDigest);
+      expect(d1.manifestError).toBeNull();
+
+      // Malformed golden manifest surfaces explicit manifestError instead of failing open
+      const badManifest = join(root, 'bad-manifest.json');
+      writeFileSync(badManifest, '{bad-json', { mode: 0o444 });
+      const d2 = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        env: { PATH: '', QWEN_VERIFY_VM_MANIFEST: badManifest },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(d2.expectedRootfsSha256).toBeNull();
+      expect(d2.manifestError).toMatch(/not valid JSON/);
+
+      // Invalid QWEN_VERIFY_VMM_GID fails closed
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          env: { QWEN_VERIFY_VMM_GID: '0' },
+          homeDir: root,
+        }),
+      ).toThrow(/positive integer/);
+
+      // Profile-aware rootfs discovery, manifest profile parsing, and profileSatisfies matrix
+      expect(Object.keys(PROFILE_ROOTFS_FILENAMES)).toEqual(
+        expect.arrayContaining([
+          'standard',
+          'java',
+          'browser',
+          'full',
+          'minimal',
+        ]),
+      );
+      expect(profileSatisfies('full', 'java')).toBe(true);
+      expect(profileSatisfies('full', 'browser')).toBe(true);
+      expect(profileSatisfies('java', 'standard')).toBe(true);
+      expect(profileSatisfies('java', 'browser')).toBe(false);
+      expect(profileSatisfies('standard', 'java')).toBe(false);
+      expect(profileSatisfies('minimal', 'standard')).toBe(false);
+      expect(profileSatisfies(null, 'standard')).toBe(false);
+      // R1-10: prototype property names must never bypass profileSatisfies
+      expect(profileSatisfies('constructor', 'standard')).toBe(false);
+      expect(profileSatisfies('toString', 'java')).toBe(false);
+      expect(PROFILE_ROOTFS_FILENAMES.java).toEqual([
+        'golden-java21.ext4',
+        'golden-java.ext4',
+        'golden-full.ext4',
+      ]);
+      expect(PROFILE_ROOTFS_FILENAMES.browser).toEqual([
+        'golden-browser.ext4',
+        'golden-chromium.ext4',
+        'golden-full.ext4',
+      ]);
+
+      const javaImg = join(assetsDir, 'golden-java21.ext4');
+      const javaMan = join(assetsDir, 'golden-java21.manifest.json');
+      const fullImg = join(assetsDir, 'golden-full.ext4');
+      const fullMan = join(assetsDir, 'golden-full.manifest.json');
+      const javaSha = 'b'.repeat(64);
+      const fullSha = 'c'.repeat(64);
+      writeFileSync(javaImg, 'java-rootfs', { mode: 0o444 });
+      writeFileSync(
+        javaMan,
+        `${JSON.stringify({ profile: 'java', imageSha256: javaSha })}\n`,
+        { mode: 0o444 },
+      );
+      writeFileSync(fullImg, 'full-rootfs', { mode: 0o444 });
+      writeFileSync(
+        fullMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+
+      const dJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dJava.profile).toBe('java');
+      expect(dJava.rootfsPath).toBe(javaImg);
+      expect(dJava.manifestProfile).toBe('java');
+      expect(dJava.expectedRootfsSha256).toBe(javaSha);
+
+      // browser profile falls back to golden-full.ext4 when golden-browser.ext4 is absent
+      const dBrowser = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'browser',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dBrowser.rootfsPath).toBe(fullImg);
+      expect(dBrowser.manifestProfile).toBe('full');
+      expect(dBrowser.expectedRootfsSha256).toBe(fullSha);
+
+      // Profile-specific env override QWEN_VERIFY_VM_ROOTFS_JAVA takes precedence over generic env
+      const customJavaImg = join(root, 'custom-java.ext4');
+      writeFileSync(customJavaImg, 'custom-java', { mode: 0o444 });
+      const dEnvJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_JAVA: customJavaImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvJava.rootfsPath).toBe(customJavaImg);
+
+      // R1-4: QWEN_VERIFY_VM_ROOTFS_STANDARD works for profile 'standard'
+      const customStdImg = join(root, 'custom-std.ext4');
+      writeFileSync(customStdImg, 'custom-std', { mode: 0o444 });
+      const dEnvStd = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'standard',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_STANDARD: customStdImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvStd.rootfsPath).toBe(customStdImg);
+
+      // R1-16: generic QWEN_VERIFY_VM_ROOTFS outranks profile filename discovery when per-profile env is unset
+      const dGenericPrecedence = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dGenericPrecedence.rootfsPath).toBe(rootfs);
+
+      // R1-9: java profile falls back to golden-full.ext4 on a full-only host
+      const fullOnlyDir = join(root, 'full-only-assets');
+      mkdirSync(fullOnlyDir, { mode: 0o755 });
+      const fullOnlyImg = join(fullOnlyDir, 'golden-full.ext4');
+      const fullOnlyMan = join(fullOnlyDir, 'golden-full.manifest.json');
+      writeFileSync(fullOnlyImg, 'full-only', { mode: 0o444 });
+      writeFileSync(
+        fullOnlyMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+      const dJavaFallbackFull = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [fullOnlyDir],
+      });
+      expect(dJavaFallbackFull.rootfsPath).toBe(fullOnlyImg);
+      expect(dJavaFallbackFull.manifestProfile).toBe('full');
+
+      // Unknown and prototype-key profiles fail closed
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'unknown-profile',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'toString',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
     },
   );
 });

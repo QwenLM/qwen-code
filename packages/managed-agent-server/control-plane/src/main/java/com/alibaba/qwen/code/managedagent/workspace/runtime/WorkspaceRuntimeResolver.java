@@ -44,6 +44,7 @@ public final class WorkspaceRuntimeResolver {
     private final boolean privateRootEnabled;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
     // Optional: when wired, the capability hint also requires the Session's
     // recorded binding to already carry the terminal digest, so it never
@@ -71,6 +72,7 @@ public final class WorkspaceRuntimeResolver {
         this.ssh = ssh;
         this.externalRegistrations = externalRegistrations;
         this.managedExtensions = properties.getManagedExtensions();
+        this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
@@ -91,7 +93,9 @@ public final class WorkspaceRuntimeResolver {
                 || WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
                 || WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(
-                properties.getHarness().getCapabilityDigest())) {
+                properties.getHarness().getCapabilityDigest())
+                || WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST.equals(
+                        properties.getHarness().getCapabilityDigest())) {
             throw new IllegalStateException("Workspace execution profile is reserved");
         }
         if (!broker.getWorkspaceMounts().isEmpty()
@@ -152,9 +156,9 @@ public final class WorkspaceRuntimeResolver {
             if (confined) {
                 throw WorkspaceExecutionProfile.confinementDenied();
             }
-            if (hook || managedExtensions.isEnabled() || externalRegistrations == null
-                    || !java.util.Set.of("session", "workspace")
-                            .contains(boundSessionIsolationClass)) {
+            boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+            if (executable && !externalExecutionConfigured || hook && !executable
+                    || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             authority.authorizeExternal(session, lifecycle);
@@ -166,7 +170,8 @@ public final class WorkspaceRuntimeResolver {
             }
             return new Resolved(saved, new RuntimeScope(session.tenantId(), saved.getWorkspaceId(),
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
-                    WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                    executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                            : externalDigest(session.toolProfile()),
                     boundSessionIsolationClass)
                     .withLifecycleAuthority(lifecycle));
         }
@@ -279,6 +284,19 @@ public final class WorkspaceRuntimeResolver {
         } catch (RuntimeException error) {
             return false;
         }
+    }
+
+    /**
+     * The capability digest of a registered external placement, chosen from
+     * the Session's pinned tool profile. A Session pinned to files keeps the
+     * files digest for its whole life even after Shell is enabled, so its
+     * saved binding, handle and admission never change shape.
+     */
+    private static String externalDigest(String toolProfile) {
+        return com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                .isExternalShell(toolProfile)
+                ? WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
     }
 
     private String extensionDigest(String platform) {

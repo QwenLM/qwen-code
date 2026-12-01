@@ -224,6 +224,98 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void sessionDrainAttestsAndStopsTheOriginalUnleasedBinding() throws Exception {
+        verifySessionDrainResumesOriginal(newDataSource());
+    }
+
+    static void verifySessionDrainResumesOriginal(DataSource source) throws Exception {
+        try (var fixture = new Fixture(source, "session")) {
+            var original = fixture.bindings.findOrCreate(fixture.request());
+            assertNotNull(original.getProvisionSeed());
+            assertNull(original.getLease());
+            fixture.service.requestHarnessDrain("tenant", "harness");
+
+            var warm = fixture.bindings.claimOperation(original.getBindingId(), "other-broker", Duration.ofMinutes(1));
+            assertNotNull(warm);
+            var pending = assertThrows(CompletionException.class, fixture::drain);
+            assertEquals("runtime_close_claim_pending", ((RuntimeBrokerException) pending.getCause()).getCode());
+            assertTrue(fixture.events.isEmpty());
+            fixture.bindings.releaseOperation(original.getBindingId(), "other-broker", warm.getOperationGeneration());
+            fixture.drain();
+
+            var released = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
+            assertEquals(original.getProvisionSeed(), released.getProvisionSeed());
+            assertEquals(List.of(original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(List.of("ensure", "provision", "attest", "stop"), fixture.events);
+            assertEquals(fixture.lease(original.getProvisionSeed()).getLeaseId(), fixture.stopped.getLease().getLeaseId());
+            assertNotNull(released.getDrainReceipt());
+            assertTrue(released.getDrainReceipt().matches(released));
+            try (var connection = fixture.source.getConnection()) {
+                connection.setAutoCommit(false);
+                fixture.bindings.verifyHarnessStopped(connection, "tenant", "harness");
+                connection.rollback();
+            }
+            fixture.insertSession("other-session");
+            var other = fixture.service.acquire("other-session", "other-runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(RuntimeSessionRecord.State.READY, other.getState());
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+        }
+    }
+
+    @Test
+    void storageRetirementRetriesTheOriginalWhenAttestationFails() throws IOException {
+        verifyStorageRetirementResumesOriginal(newDataSource());
+    }
+
+    static void verifyStorageRetirementResumesOriginal(DataSource source) throws IOException {
+        try (var fixture = new Fixture(source, "workspace")) {
+            fixture.providerResponds(503);
+            assertThrows(CompletionException.class, () ->
+                    fixture.service.warm("harness").toCompletableFuture().join());
+            var original = fixture.binding();
+            assertNotNull(original.getResourceHandle());
+            assertTrue(HarnessOwnership.sharesRuntimeSessions(original.getRequest()));
+            fixture.events.clear();
+            fixture.provisionedSeeds.clear();
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.bindings.requestStorageFence("tenant", "workspace", "retire");
+            fixture.drain();
+            fixture.service.prepareHarnessResources("tenant", "harness", null).toCompletableFuture().join();
+            fixture.service.drainHarnessResources("tenant", "harness", null, false).toCompletableFuture().join();
+            assertTrue(fixture.events.isEmpty(), "Session cleanup cannot resume or stop a shared worker even with storage fenced");
+
+            var unavailable = assertThrows(CompletionException.class, () -> fixture.retire(original));
+            var providerFailure = (RuntimeBrokerException) unavailable.getCause();
+            assertEquals("runtime_external_provider_failed", providerFailure.getCode());
+            assertTrue(providerFailure.isRetryable());
+            assertNull(fixture.binding().getDrainReceipt());
+            fixture.providerClient = null;
+            fixture.failAttestation = true;
+
+            var error = assertThrows(CompletionException.class, () -> fixture.retire(original));
+            assertEquals("workspace_close_identity_unverified", ((RuntimeBrokerException) error.getCause()).getCode());
+            var pending = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
+            assertEquals(original.getResourceHandle(), pending.getResourceHandle());
+            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertNull(pending.getLease());
+            assertNull(pending.getOperationOwner());
+            assertNull(pending.getDrainReceipt());
+            assertNull(fixture.stopped);
+
+            fixture.failAttestation = false;
+            fixture.retire(original);
+            var released = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
+            assertEquals(original.getResourceHandle(), released.getResourceHandle());
+            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed(), original.getProvisionSeed()),
+                    fixture.provisionedSeeds);
+            assertTrue(released.getDrainReceipt().matches(released));
+        }
+    }
+
+    @Test
     void actualHostedDeferredProducerRejectsNonFileBeforeDispatch() {
         try (var fixture = new Fixture()) {
             fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
@@ -337,12 +429,11 @@ class RuntimeExternalWorkspaceDrainTest {
         }
     }
 
-    /** One UUID-named H2 database per fixture, kept alive for the JVM. */
+    /** One UUID-named database per H2 fixture, kept alive for the JVM. */
     private static JdbcDataSource newDataSource() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:external-drain-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
-        ManagedSchema.initialize(source);
         return source;
     }
 
@@ -396,39 +487,28 @@ class RuntimeExternalWorkspaceDrainTest {
 
     private static final class Fixture implements AutoCloseable {
         private final MutableClock clock = new MutableClock();
-        private final RuntimeScope scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
-        private final DataSource source = fakeClockDataSource(newDataSource(), clock);
-        private final JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
-                source, new AesGcmSecretProtector("test", new byte[32]), () -> "binding");
-        private RuntimeBindingRepository repository = bindings;
+        private final RuntimeScope scope;
+        private final DataSource source;
+        private int bindingCount;
+        private final JdbcRuntimeBindingRepository bindings;
+        private RuntimeBindingRepository repository;
         private final RuntimeLifecycleAuthority authority = new RuntimeLifecycleAuthority("close-operation", 1);
         private boolean lifecycleCurrent = true;
         private boolean expireAtCleanup;
         private RuntimeLifecycleAuthority cleanupAuthority;
         private CompletableFuture<Void> pendingAck;
-        private final JdbcRuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
-        private final JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(source);
-        private final ManagedSchemaJdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
-        private final DataSourceTransactionManager manager = new DataSourceTransactionManager(source);
-        private final JdbcWorkspaceExecutionStore ownership = new JdbcWorkspaceExecutionStore(jdbc, manager);
-        private final ExternalStorageRegistrationStore registrations = new ExternalStorageRegistrationStore(jdbc, manager);
+        private boolean failAttestation;
+        private final List<RuntimeProvisionSeed> provisionedSeeds = new ArrayList<>();
+        private RuntimeBindingRecord stopped;
+        private final JdbcRuntimeSessionRepository sessions;
+        private final JdbcToolExecutionRepository executions;
+        private final ManagedSchemaJdbcTemplate jdbc;
+        private final JdbcWorkspaceExecutionStore ownership;
         private final ContextBinding context = new ContextBinding("tenant", "workspace", 1, "workspace", ".",
                 WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         // The stopped-release ownership guard verifies the boot identity the real
         // provisioner derives from the registration, so the ensure step uses it.
-        private final ExternalWorkspaceProvisioner bootIdentity = new ExternalWorkspaceProvisioner(
-                new ExternalRuntimeClient() {
-                    public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No allocation in drain fixture"));
-                    }
-                    public CompletionStage<Map<String, Object>> observe(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No observation in drain fixture"));
-                    }
-                    public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No reattach in drain fixture"));
-                    }
-                }, registrations, "provider", Duration.ofSeconds(5));
+        private final ExternalWorkspaceProvisioner bootIdentity;
         private final List<String> events = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;
@@ -438,8 +518,19 @@ class RuntimeExternalWorkspaceDrainTest {
         private CompletableFuture<RuntimeDrainReceipt> pendingStop;
         private final RuntimeProvisioner provider = new RuntimeProvisioner() {
             public String kind() { return ExternalWorkspaceProvisioner.KIND; }
-            public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) { return request(); }
+            public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
+                return new RuntimeProvisionRequest(selected, isolation, kind(), "workspace");
+            }
             public boolean supportsDrainedStop() { return true; }
+            public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
+                return bootIdentity.supportsDrainedStop(binding);
+            }
+            public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+                return bootIdentity.drainProvisioner(binding) == null ? null : this;
+            }
+            public void reserveResource(RuntimeBindingRecord binding) {
+                bootIdentity.reserveResource(binding);
+            }
             public boolean supportsStartupRecovery(RuntimeResourceHandle handle) { return handle != null; }
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) { throw new AssertionError("Seed required"); }
             public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
@@ -449,6 +540,7 @@ class RuntimeExternalWorkspaceDrainTest {
             }
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
                 events.add("provision");
+                provisionedSeeds.add(seed);
                 return providerClient == null ? CompletableFuture.completedFuture(lease(seed))
                         : providerClient.provision(Map.of("protocolVersion", 1,
                                 "provisionRequestId", seed.getProvisionRequestId())).thenApply(ignored -> lease(seed));
@@ -462,13 +554,18 @@ class RuntimeExternalWorkspaceDrainTest {
             }
             public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
                 events.add("stop");
-                assertTrue(events.contains("ack"));
+                stopped = binding;
+                assertTrue(executions.findByIdempotencyKey("key") == null || events.contains("ack"));
                 return pendingStop == null ? CompletableFuture.completedFuture(receipt(binding)) : pendingStop;
             }
         };
         private final RuntimeTransport transport = new RuntimeTransport() {
             public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease, RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
                 events.add("attest");
+                if (failAttestation) {
+                    return CompletableFuture.failedFuture(new RuntimeBrokerException(422,
+                            "runtime_broker_attestation_conflict", "Original worker was not attested", false));
+                }
                 return CompletableFuture.completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(), seed.getGatewayIncarnation(),
                         lease.getLeaseId(), lease.getEpoch(), request.getScope(), seed.getProvisionRequestId(), request.getStorageId()));
             }
@@ -527,9 +624,38 @@ class RuntimeExternalWorkspaceDrainTest {
                         : CompletableFuture.completedFuture(null);
             }
         };
-        private RuntimeBrokerService service = newService();
+        private RuntimeBrokerService service;
 
         Fixture() {
+            this(newDataSource(), "session");
+        }
+
+        Fixture(DataSource source, String isolation) {
+            ManagedSchema.initialize(source);
+            this.source = fakeClockDataSource(source, clock);
+            scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    WorkspaceExecutionProfile.CAPABILITY_DIGEST, isolation);
+            bindings = new JdbcRuntimeBindingRepository(this.source, new AesGcmSecretProtector("test", new byte[32]),
+                    () -> bindingCount++ == 0 ? "binding" : UUID.randomUUID().toString());
+            repository = bindings;
+            sessions = new JdbcRuntimeSessionRepository(this.source);
+            executions = new JdbcToolExecutionRepository(this.source);
+            jdbc = new ManagedSchemaJdbcTemplate(this.source);
+            var manager = new DataSourceTransactionManager(this.source);
+            ownership = new JdbcWorkspaceExecutionStore(jdbc, manager);
+            var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
+            bootIdentity = new ExternalWorkspaceProvisioner(new ExternalRuntimeClient() {
+                public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
+                    return CompletableFuture.failedFuture(new AssertionError("No allocation in drain fixture"));
+                }
+                public CompletionStage<Map<String, Object>> observe(Map<String, Object> ignored) {
+                    return CompletableFuture.failedFuture(new AssertionError("No observation in drain fixture"));
+                }
+                public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
+                    return CompletableFuture.failedFuture(new AssertionError("No reattach in drain fixture"));
+                }
+            }, registrations, "provider", Duration.ofSeconds(5));
+
             // The control plane registers the EXTERNAL storage, materializes the
             // Workspace and pins the Session root before the broker may drain it;
             // the stopped-release ownership guards read exactly those rows.
@@ -539,11 +665,16 @@ class RuntimeExternalWorkspaceDrainTest {
                             new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
             new ExternalWorkspaceMaterializationStore(jdbc, manager)
                     .materialize("tenant", "workspace", "Name", "actor", "materialize");
+            insertSession("harness");
+            service = newService();
+        }
+
+        void insertSession(String harnessSessionId) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                     + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                     + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
-                    + " VALUES ('tenant', 'harness', 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, 'actor')",
-                    WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
+                    + " VALUES ('tenant', ?, 'qwen-code', 1, 1, 'workspace', 1, 'workspace', '.', ?, 1, ?, ?, ?, 'actor')",
+                    harnessSessionId, WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, WorkspaceExecutionProfile.CONFIG_REF,
                     WorkspaceExecutionProfile.POLICY_REF, "hosted-workspace-external-files/1");
         }
 
@@ -593,7 +724,9 @@ class RuntimeExternalWorkspaceDrainTest {
             providerClient = new ExternalHttpRuntimeClient(URI.create("http://127.0.0.1:" + providerServer.getAddress().getPort()),
                     "test-provider-token-1234", Duration.ofSeconds(5));
         }
-        RuntimeProvisionRequest request() { return new RuntimeProvisionRequest(scope, "harness", ExternalWorkspaceProvisioner.KIND, "workspace"); }
+        RuntimeProvisionRequest request() {
+            return provider.createRequest(scope, "session".equals(scope.getIsolationClass()) ? "harness" : null);
+        }
         RuntimeBindingRecord binding() { return bindings.findById("binding"); }
         RuntimeLease lease(RuntimeProvisionSeed seed) {
             return new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9999"),
@@ -619,6 +752,10 @@ class RuntimeExternalWorkspaceDrainTest {
             assertTrue(events.contains("ack"));
         }
         void drain() { service.drainHarnessSession("tenant", "harness").toCompletableFuture().join(); }
+        void retire(RuntimeBindingRecord binding) {
+            service.retireStorageBinding("tenant", "workspace", "retire",
+                    binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+        }
         /**
          * The control plane's close operation holds a live lifecycle claim on the
          * harness head (AgentLifecycleOperations stamps operation id, generation

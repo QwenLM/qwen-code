@@ -294,11 +294,58 @@ describe('SessionActionSheet', () => {
       'Cannot archive the active session',
       'Stop the active turn before deleting',
     ]);
-    expect(sheet.className).toContain(
-      'data-[state=closed]:pointer-events-none',
+  });
+
+  it('pins the closed-state handoff rules on the sheet and its overlay', () => {
+    renderSheet({
+      actions: [
+        { id: 'pin', label: 'Pin', onSelect: vi.fn() },
+        { id: 'delete', label: 'Delete', destructive: true, onSelect: vi.fn() },
+      ],
+    });
+
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const overlay = portalRoot.querySelector<HTMLElement>(
+      '[data-slot="drawer-overlay"]',
+    )!;
+    expect(sheet.getAttribute('data-state')).toBe('open');
+
+    // Derived from the rendered classes rather than asserted verbatim so a
+    // wholesale class rename cannot silently drop the handoff behavior.
+    const closedStateClasses = (el: HTMLElement) =>
+      el.className
+        .split(/\s+/)
+        .filter((cls) => /^data-\[state=closed\]:/.test(cls));
+    const sheetClosedRules = closedStateClasses(sheet);
+    const overlayClosedRules = closedStateClasses(overlay);
+
+    // A closing sheet must stop hit-testing immediately, and drop behind modal
+    // dialogs, so a dialog it hands off to is interactive on the same gesture.
+    expect(
+      sheetClosedRules.some((cls) => cls.endsWith(':pointer-events-none')),
+    ).toBe(true);
+    const sheetClosedZ = sheetClosedRules.find((cls) =>
+      /^data-\[state=closed\]:z-\[calc\(/.test(cls),
     );
-    expect(sheet.className).toContain(
-      'data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)]',
-    );
+    const sheetOpenZ = sheet.className
+      .split(/\s+/)
+      .find((cls) => /^z-\[calc\(/.test(cls));
+    expect(sheetClosedZ).toBeDefined();
+    expect(sheetOpenZ).toBeDefined();
+    expect(sheetClosedZ).toMatch(/-1\)\]$/);
+    expect(sheetOpenZ).toMatch(/\+2\)\]$/);
+
+    // The overlay is the full-viewport layer behind the sheet; the same rules
+    // are required there or the closing overlay still eats the dialog's taps.
+    expect(
+      overlayClosedRules.some((cls) => cls.endsWith(':pointer-events-none')),
+    ).toBe(true);
+    expect(
+      overlayClosedRules.some((cls) =>
+        /^data-\[state=closed\]:z-\[calc\(/.test(cls),
+      ),
+    ).toBe(true);
   });
 });

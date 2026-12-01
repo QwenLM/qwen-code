@@ -89,7 +89,10 @@ import type { ArtifactPanel } from './components/artifacts/ArtifactPanel';
 import type { WebShellSettingsOptions } from './settings';
 import type { WebShellModelManagementOptions } from './modelManagement';
 import type { WebShellModelPickerOptions } from './model-picker';
-import { DEFAULT_SESSION_ACTION_ITEMS } from './components/sidebar/WebShellSidebar';
+import {
+  DEFAULT_SESSION_ACTION_ITEMS,
+  type WebShellSidebarPrimaryNavItem,
+} from './components/sidebar/WebShellSidebar';
 import type { Message } from './adapters/types';
 import type {
   TurnOutputFileChange,
@@ -101,6 +104,7 @@ import type {
 } from './voice/voice-workspace-target';
 import type {
   ChatHeaderRenderInfo,
+  WebShellArtifactCustomization,
   WebShellAssistantFeedbackOptions,
   WebShellComposerToolbarRenderInfo,
 } from './customization';
@@ -1012,6 +1016,9 @@ const {
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
+      latestArtifactCustomization: undefined as
+        | WebShellArtifactCustomization
+        | undefined,
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
@@ -1708,6 +1715,7 @@ vi.mock('./components/ChatEditor', async () => {
         const { onAttachmentsChange } = props;
         const customization = useWebShellCustomization();
         testState.latestModelPicker = customization.modelPicker;
+        testState.latestArtifactCustomization = customization.artifact;
         React.useEffect(() => {
           onAttachmentsChange?.(
             Boolean(
@@ -2236,6 +2244,8 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
+      primaryNav?: { items?: readonly string[] };
+      layout?: 'single' | 'rail';
       projectFeaturesEnabled?: boolean;
       canOpenSessionsOverview?: boolean;
       canOpenSplitView?: boolean;
@@ -2258,6 +2268,10 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
             props.showSessionSourceSwitch,
           ),
           'data-show-live': String(props.showLive),
+          'data-primary-nav-items': JSON.stringify(
+            props.primaryNav?.items ?? [],
+          ),
+          'data-sidebar-layout': props.layout,
           'data-project-features-enabled': String(props.projectFeaturesEnabled),
           'data-has-open-agents': String(Boolean(props.onOpenAgents)),
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
@@ -16089,6 +16103,7 @@ beforeEach(() => {
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
   testState.latestModelPicker = undefined;
+  testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
@@ -39688,7 +39703,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persist: true },
+      { persistIfUnset: true },
     );
   });
 
@@ -39713,7 +39728,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persist: !standalone },
+        { persistIfUnset: !standalone },
       );
     },
   );
@@ -39836,7 +39851,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -39956,7 +39971,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persist: true },
+          { persistIfUnset: true },
         );
       }
     },
@@ -54579,9 +54594,117 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast, onLanguageResolved });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup, expectedToast) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -54609,10 +54732,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -55368,6 +55488,8 @@ describe('App session callbacks', () => {
     ['/language ui en --project', 'en', 'workspace'],
     ['/language ui --global ru', 'ru', 'user'],
     ['/language ui ru --global', 'ru', 'user'],
+    ['/language ui --project ar', 'ar', 'workspace'],
+    ['/language ui ar --global', 'ar', 'user'],
     ['/language ui zh-TW', 'zh-TW', 'user'],
   ])(
     'accepts UI language scope flags in %s',
@@ -62812,6 +62934,25 @@ describe('artifact customization plumbing', () => {
     const composer = container.querySelector('[data-web-shell-composer]');
     expect(composer?.getAttribute('data-artifact-image-renderer')).toBe('true');
   });
+
+  it('keeps shallow-equal artifact customization stable and forwards renderer changes', async () => {
+    const renderActions = () => null;
+    const artifact = { renderActions };
+    const { rerender } = renderApp({ artifact });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    rerender({ artifact: { renderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    const nextRenderActions = () => false;
+    rerender({ artifact: { renderActions: nextRenderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization?.renderActions).toBe(
+      nextRenderActions,
+    );
+  });
 });
 
 describe('App connection error reporting (#10406)', () => {
@@ -63530,6 +63671,305 @@ describe('settings-derived theme and language (#11955)', () => {
     expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledTimes(1);
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(onLanguageResolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('Arabic RTL layout', () => {
+  it('sets dir="rtl" and lang="ar" on the shell and portal roots', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.getAttribute('lang')).toBe('ar');
+    expect(root?.getAttribute('dir')).toBe('rtl');
+    expect(portal?.getAttribute('lang')).toBe('ar');
+    expect(portal?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('opens the floating right panel drawer from the left edge in Arabic RTL mode', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const drawerContent = document.querySelector<HTMLElement>(
+        '[data-web-shell-portal-root] [data-slot="drawer-content"]',
+      );
+      expect(drawerContent).not.toBeNull();
+      expect(drawerContent?.getAttribute('data-vaul-drawer-direction')).toBe(
+        'left',
+      );
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('mirrors docked right-panel pointer drag resize deltas in Arabic RTL mode', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1400,
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const separator = container.querySelector<HTMLElement>(
+        '[role="separator"][aria-orientation="vertical"]',
+      );
+      expect(separator).not.toBeNull();
+      expect(separator?.getAttribute('aria-valuenow')).toBe('320');
+      if (!separator!.setPointerCapture) {
+        separator!.setPointerCapture = () => {};
+        separator!.hasPointerCapture = () => false;
+        separator!.releasePointerCapture = () => {};
+      }
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 300,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 450 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 450 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('470');
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 450,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 350 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 350 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('370');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The five full-page headers share one back control; four of them paint an
+  // inline SVG rather than the shared icon, so each needs its own mirror.
+  it('mirrors the back arrow on every full page in Arabic', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    // Below the rail breakpoint, where the back button is the way out.
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 700,
+    });
+    mockConnection.supportedCommands = { workflowsEnabled: true };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+    };
+    try {
+      const { container } = renderApp({
+        language: 'ar',
+        sidebar: { showLive: true, primaryNav: { items: ['live'] } },
+      });
+      await flush();
+
+      const expectMirroredBack = (page: string) => {
+        const arrow = container.querySelector(
+          `[data-testid="${page}"] [class*="fullPageBack"] svg`,
+        );
+        expect(arrow).not.toBeNull();
+        expect(arrow!.getAttribute('class') ?? '').toContain(
+          'rtl:-scale-x-100',
+        );
+      };
+      const submit = async (command: string) => {
+        testState.prompt = command;
+        await clickSubmit(container);
+        await flush();
+      };
+
+      await submit('/schedule');
+      expectMirroredBack('scheduled-tasks-page');
+
+      await submit('/workflows');
+      expectMirroredBack('workflow-runs-page');
+
+      await submit('/goal');
+      expectMirroredBack('goals-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('pr-watches-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-live"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('live-settings-page');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The in-place panel header paints its own inline chevron instead of the
+  // shared icon, so the five full-page mirrors above never reach it.
+  it('mirrors the in-place panel back chevron in Arabic', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const arrow = container.querySelector('[data-testid="panel-back"] svg');
+    expect(arrow).not.toBeNull();
+    expect(arrow!.getAttribute('class') ?? '').toContain('rtl:-scale-x-100');
+  });
+});
+
+describe('Web Shell sidebar entry settings', () => {
+  const allEntries: readonly WebShellSidebarPrimaryNavItem[] = [
+    'newTask',
+    'prWatches',
+    'goals',
+    'artifacts',
+    'channels',
+  ];
+
+  const sidebarSetting = (
+    key: string,
+    effective: boolean,
+  ): DaemonSettingDescriptor => ({
+    key,
+    type: 'boolean',
+    label: key,
+    category: 'UI',
+    requiresRestart: false,
+    default: true,
+    values: { effective },
+  });
+
+  const sidebar = (container: HTMLElement) =>
+    container.querySelector('[data-testid="sidebar"]')!;
+
+  const navItems = (container: HTMLElement) =>
+    JSON.parse(sidebar(container).getAttribute('data-primary-nav-items')!);
+
+  const renderWithEntries = async (
+    items: readonly WebShellSidebarPrimaryNavItem[],
+  ) => {
+    const rendered = renderApp({ sidebar: { primaryNav: { items } } });
+    await flush();
+    return rendered;
+  };
+
+  it('keeps every entry while the switches are unset', async () => {
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it.each([
+    ['ui.sidebar.showPrWatches', 'prWatches'],
+    ['ui.sidebar.showGoals', 'goals'],
+    ['ui.sidebar.showArtifacts', 'artifacts'],
+  ])('hides only the entry that %s turns off', async (key, item) => {
+    testState.settings = [sidebarSetting(key, false)];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(
+      allEntries.filter((entry) => entry !== item),
+    );
+  });
+
+  it('keeps every entry when the switches are explicitly on', async () => {
+    testState.settings = [
+      sidebarSetting('ui.sidebar.showPrWatches', true),
+      sidebarSetting('ui.sidebar.showGoals', true),
+      sidebarSetting('ui.sidebar.showArtifacts', true),
+    ];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it('drops the rail when the settings hide its only entry', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', false)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual([]);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe(
+      'single',
+    );
+  });
+
+  it('keeps the rail while its only entry is shown', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', true)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual(['goals']);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe('rail');
   });
 });
 

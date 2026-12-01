@@ -7,7 +7,7 @@
 # runner, and powers off cleanly on exit (avoiding a PID-1 kernel panic).
 set -eu
 
-trap 'sync || true; if [ "$$" -eq 1 ]; then poweroff -f 2>/dev/null || reboot -f 2>/dev/null || true; fi' EXIT
+trap 'sync || true; if [ "$$" -eq 1 ]; then poweroff -f 2>/dev/null || ([ -x /bin/busybox ] && /bin/busybox poweroff -f 2>/dev/null) || reboot -f 2>/dev/null || ([ -x /bin/busybox ] && /bin/busybox reboot -f 2>/dev/null) || true; fi' EXIT
 
 if [ -x /bin/busybox ] && [ ! -e /bin/mount ]; then
   /bin/busybox --install -s
@@ -52,6 +52,8 @@ if command -v ip >/dev/null 2>&1; then
   ip link set lo up 2>/dev/null || true
 elif command -v ifconfig >/dev/null 2>&1; then
   ifconfig lo 127.0.0.1 up 2>/dev/null || true
+elif [ -x /bin/busybox ]; then
+  /bin/busybox ip link set lo up 2>/dev/null || /bin/busybox ifconfig lo 127.0.0.1 up 2>/dev/null || true
 fi
 
 PYTHON_BIN="${QWEN_GUEST_PYTHON:-/opt/python/bin/python3}"
