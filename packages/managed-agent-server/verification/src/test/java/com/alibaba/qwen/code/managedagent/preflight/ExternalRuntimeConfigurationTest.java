@@ -110,7 +110,6 @@ class ExternalRuntimeConfigurationTest {
                 "--qwen.managed-agent.harness.enabled=false",
                 "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                 "--qwen.managed-agent.runtime-broker.enabled=" + enabled,
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.workspace-id=scratch",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 "--qwen.managed-agent.runtime-broker.external-provider-url=http://provider.invalid/api",
@@ -172,7 +171,65 @@ class ExternalRuntimeConfigurationTest {
                 broker.detail());
         properties.getHarness().setWorkspaceFilesEnabled(true);
         var error = assertThrows(IllegalStateException.class, properties::validateForPreflight);
-        assertTrue(error.getMessage().contains("storage provisioning prerequisite"), error.getMessage());
+        assertTrue(error.getMessage().contains("Hosted Workspace files require"), error.getMessage());
+    }
+
+    @Test
+    void filesOnlyExternalConfigurationRequiresCompleteServicesWithoutLocalMountFallback() {
+        var properties = properties("external-workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        assertTrue(properties.isExternalWorkspaceFilesConfigured());
+        assertEquals(ManagedAgentPreflight.Status.PASS, ManagedAgentPreflight.toolPathCheck(properties).status());
+        properties.validateForPreflight();
+        List<Consumer<ManagedAgentProperties>> forbidden = List.of(
+                p -> p.getHarness().setEnabled(false), p -> p.getSessionStore().setEnabled(false),
+                p -> p.getRuntimeBroker().setEnabled(false), p -> p.getHarness().setWorkspaceShellEnabled(true),
+                p -> p.getManagedExtensions().setEnabled(true), p -> p.getRuntimeBroker().setChildWorkspacesEnabled(true),
+                p -> p.getRuntimeBroker().setWorkspaceMounts(List.of(
+                        new ManagedAgentProperties.RuntimeBroker.WorkspaceMount("tenant", "storage", "/not-mounted"))),
+                p -> p.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true));
+        for (var configure : forbidden) {
+            var invalid = properties("external-workspace");
+            invalid.getHarness().setEnabled(true);
+            invalid.getSessionStore().setEnabled(true);
+            invalid.getHarness().setWorkspaceFilesEnabled(true);
+            configure.accept(invalid);
+            assertFalse(invalid.isExternalWorkspaceFilesConfigured());
+            assertThrows(IllegalStateException.class, invalid::validateForPreflight);
+        }
+    }
+
+    @Test
+    void externalFilesAdmitPackageManagementWithoutWorkerExecution() {
+        var properties = properties("external-workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getExtensions().setEnabled(true);
+        properties.validateForPreflight();
+        assertTrue(properties.isExternalWorkspaceFilesConfigured());
+        assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+
+        // Package management is control-plane only. Managed extension execution is
+        // what stays charged for the worker profile, in every mode: no mode admits
+        // an external worker without the complete developer-process-group config.
+        for (String mode : List.of("linux-cgroup", "developer-process-group", "content-only")) {
+            properties.getManagedExtensions().setEnabled(true);
+            properties.getManagedExtensions().setMode(mode);
+            assertThrows(IllegalStateException.class, () -> new com.alibaba.qwen.code.runtimebroker.provisioning.external
+                    .ExternalRuntimeProviderFactory().validate(properties));
+            properties.getManagedExtensions().setEnabled(false);
+        }
+
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        assertThrows(IllegalStateException.class, properties::validateForPreflight);
+        properties.getHarness().setWorkspaceShellEnabled(false);
+        // Admitting this files-only configuration depends on the refusal arm charging
+        // the execution switch only; restore the package switch there and it throws.
+        properties.getExtensions().setEnabled(false);
+        properties.validateForPreflight();
     }
 
     @Test
@@ -192,9 +249,8 @@ class ExternalRuntimeConfigurationTest {
                 .stream().filter(check -> check.name().equals("external-prerequisite"))
                 .findFirst().orElseThrow();
         assertEquals(ManagedAgentPreflight.Status.WARN, warn.status());
-        assertTrue(warn.detail().contains("cannot execute Hosted tools or close a Session yet"),
-                warn.detail());
-        assertTrue(warn.detail().contains("every placement fails closed"), warn.detail());
+        assertTrue(warn.detail().contains("files are disabled or incompletely configured"), warn.detail());
+        assertTrue(warn.detail().contains("new Hosted files Sessions fail closed"), warn.detail());
         assertTrue(ManagedAgentPreflight.brokerChecks(scratchProperties()).stream()
                         .noneMatch(check -> check.name().equals("external-prerequisite")),
                 "the scratch profile is not a prerequisite");

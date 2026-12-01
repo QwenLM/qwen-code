@@ -1,5 +1,11 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
+import com.alibaba.qwen.code.managedagent.persistence.EphemeralWorkspaceRegistration;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -8,12 +14,14 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
-import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcRuntimeBrokerSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import javax.sql.DataSource;
 
@@ -49,7 +57,7 @@ class JdbcPlacementGuardTest {
             }
         }
         for (RuntimeBindingRecord.State state : RuntimeBindingRecord.State.values()) {
-            for (String kind : List.of("legacy", "local-process", "kubernetes-workspace")) {
+            for (String kind : List.of("legacy", "local-process")) {
                 for (boolean seeded : List.of(false, true)) {
                     if (state == RuntimeBindingRecord.State.READY && !"legacy".equals(kind)) {
                         continue;
@@ -131,6 +139,38 @@ class JdbcPlacementGuardTest {
         assertEquals(0, allowed.decrypts.get());
     }
 
+    @Test
+    void registeredEphemeralExtensionPlacementFencesTheOriginalStorageInsteadOfOtherWorkerPaths() throws Exception {
+        verifyEphemeralPlacement(Fixture.h2());
+    }
+
+    static void verifyEphemeralPlacement(DataSource source) throws Exception {
+        Fixture fixture = new Fixture(source);
+        var registrations = new ExternalStorageRegistrationStore(new JdbcTemplate(source),
+                new DataSourceTransactionManager(source));
+        for (String workspace : List.of("original", "independent", "retiring")) {
+            registrations.registerEphemeralWorkspace("tenant", workspace,
+                    new EphemeralWorkspaceRegistration("provider", workspace, "/worker", 1));
+        }
+        registrations.registerExternalStorage("tenant", "register-durable", new ExternalStorageRegistration(
+                new ExternalStorageIdentity("provider", "durable-volume", 1),
+                new StorageAlias("durable", "/alias/durable", "/worker")));
+        fixture.execute("UPDATE ma_storage SET registration_state = 'RETIRING' WHERE storage_id = ?", "retiring");
+        var original = externalExtensionRequest("original", "/worker");
+        fixture.history(original, RuntimeBindingRecord.State.LOST, true, false, 0);
+        fixture.assertBlocked(original);
+        fixture.assertBlocked(externalExtensionRequest("unregistered", "/worker"));
+        fixture.assertBlocked(externalExtensionRequest("durable", "/worker"));
+        fixture.assertBlocked(externalExtensionRequest("retiring", "/worker"));
+        assertNotNull(fixture.bindings.findOrCreate(externalExtensionRequest("independent", "/worker")));
+    }
+
+    private static RuntimeProvisionRequest externalExtensionRequest(String workspace, String cwd) {
+        var scope = new RuntimeScope("tenant", workspace, "1", cwd,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        return new RuntimeProvisionRequest(scope, null, "external-workspace", workspace);
+    }
+
     private static void assertAdmissionMatches(Fixture fixture, RuntimeBindingRecord history,
             RuntimeProvisionRequest candidate) {
         boolean expected = history.blocksPlacement(candidate);
@@ -192,7 +232,7 @@ class JdbcPlacementGuardTest {
 
         Fixture(DataSource dataSource) {
             source = dataSource;
-            JdbcRuntimeBrokerSchema.initialize(source);
+            ManagedSchema.initialize(source);
             SecretProtector delegate = new AesGcmSecretProtector("key", new byte[32]);
             bindings = new JdbcRuntimeBindingRepository(source, new SecretProtector() {
                 @Override
@@ -243,7 +283,7 @@ class JdbcPlacementGuardTest {
             }
             execute("UPDATE ma_runtime_binding SET binding_state = ?, attestation_generation = ? WHERE binding_id = ?",
                     state.name(), attested, created.getBindingId());
-            execute("UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE request_key = ?",
+            execute("UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE request_id = ?",
                     JdbcRepositorySupport.requestKey(request));
             nextId = "candidate";
             return new RuntimeBindingRecord(created.getBindingId(), request, seed, created.getGeneration(), state,

@@ -5,6 +5,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { SystemMessage } from './SystemMessage';
+import { DaemonStatusCardsContext } from './daemon-status-cards-context';
 import {
   createContextUsageMessageData,
   serializeContextUsageMessage,
@@ -197,9 +198,17 @@ describe('SystemMessage — goal status', () => {
       );
 
       expect(container.textContent).toContain(title);
-      expect(container.textContent).toContain(reason);
+      expect(container.textContent).not.toContain(reason);
       expect(container.textContent).not.toContain('Goal aborted');
       expect(container.textContent).not.toContain('目标已中止');
+
+      const toggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-expanded="false"]',
+      );
+      expect(toggle).not.toBeNull();
+      act(() => toggle?.click());
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.textContent).toContain(reason);
     },
   );
 });
@@ -852,7 +861,7 @@ describe('SystemMessage — background notification i18n body', () => {
     window.addEventListener('qwen:open-session', handler);
     const container = render(
       <SystemMessage
-        content="Sub-session [🧵 abc12345](qwen-session://abc12345-full) completed."
+        content="Sub-session [abc12345](qwen-session://abc12345-full) completed."
         variant="info"
         source="background_notification"
         data={{ status: 'completed', kind: 'agent' }}
@@ -861,7 +870,7 @@ describe('SystemMessage — background notification i18n body', () => {
 
     const link = container.querySelector('a[role="button"]');
     expect(link).not.toBeNull();
-    expect(link?.textContent).toBe('🧵 abc12345');
+    expect(link?.textContent).toBe('abc12345');
     expect(container.textContent).not.toContain('](');
     act(() => {
       link?.dispatchEvent(
@@ -1006,6 +1015,44 @@ describe('background continuation', () => {
     expect(locate).toHaveBeenCalledWith('', 'tool-1');
     act(() => container.querySelectorAll('button')[1]!.click());
     expect(details).toHaveBeenCalledWith(expect.objectContaining(turn));
+  });
+  it('names a reply from another session and opens that session', () => {
+    const details = vi.fn();
+    const openSession = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider
+        onOpen={vi.fn()}
+        onOpenBackground={details}
+        onOpenSession={openSession}
+      >
+        <SystemMessage
+          content="projB · Kid"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-1',
+            taskId: 'kid',
+            kind: 'agent',
+            startedAt: 100,
+            label: 'projB · Kid',
+            backgroundTask: {
+              status: 'completed',
+              fromSession: { sessionId: 'kid', workspaceCwd: '/w/b' },
+            },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+    expect(container.textContent).toContain(
+      'Cross-session message·projB · Kid',
+    );
+    act(() => container.querySelector('button')!.click());
+    expect(openSession).toHaveBeenCalledWith({
+      sessionId: 'kid',
+      workspaceCwd: '/w/b',
+      title: 'projB · Kid',
+    });
+    expect(details).not.toHaveBeenCalled();
   });
   it('names a cross-session message and offers no details to open', () => {
     const details = vi.fn();
@@ -1187,5 +1234,165 @@ describe('SystemMessage — context usage instruction files', () => {
     expect(container.querySelector('[title="AGENTS.md"]')?.tagName).toBe(
       'SPAN',
     );
+  });
+});
+
+describe('SystemMessage — DaemonStatusCardsContext boundary', () => {
+  it('renders injected MCP and Tasks status cards when provided and falls back cleanly when omitted', () => {
+    const withCards = render(
+      <DaemonStatusCardsContext.Provider
+        value={{
+          renderMcpStatus: (raw) =>
+            raw === 'mcp-sentinel' ? <div data-testid="mcp-card" /> : null,
+          renderTasksStatus: (raw) =>
+            raw === 'tasks-sentinel' ? <div data-testid="tasks-card" /> : null,
+        }}
+      >
+        <SystemMessage content="mcp-sentinel" variant="info" />
+        <SystemMessage content="tasks-sentinel" variant="info" />
+      </DaemonStatusCardsContext.Provider>,
+    );
+    expect(withCards.querySelector('[data-testid="mcp-card"]')).not.toBeNull();
+    expect(
+      withCards.querySelector('[data-testid="tasks-card"]'),
+    ).not.toBeNull();
+
+    const withoutCards = render(
+      <SystemMessage content="mcp-sentinel" variant="info" />,
+    );
+    expect(withoutCards.querySelector('[data-testid="mcp-card"]')).toBeNull();
+    expect(withoutCards.textContent).toContain('mcp-sentinel');
+  });
+});
+
+describe('SystemMessage background shell label and timing metadata', () => {
+  it('falls back to backgroundTask.commandLabel and shows duration and clock time for real timestamps', () => {
+    const twoDaysAgo = new Date();
+    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+    twoDaysAgo.setHours(16, 42, 0, 0);
+    const startedAt = twoDaysAgo.getTime();
+    const onOpenBackground = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider
+        onOpen={vi.fn()}
+        onOpenBackground={onOpenBackground}
+      >
+        <SystemMessage
+          content="shell"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-20',
+            taskId: 'bg_ec44372e',
+            kind: 'shell',
+            startedAt,
+            durationMs: 591_000,
+            backgroundTask: {
+              status: 'completed',
+              commandLabel: 'sleep 590 # stage 20 gh run view',
+            },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+
+    expect(container.textContent).toContain('sleep 590 # stage 20 gh run view');
+    const meta = container.querySelector('[data-background-turn-meta]');
+    expect(meta?.textContent).toContain('9m 51s');
+    const expectedClock = new Date(startedAt).toLocaleString('en', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(meta?.textContent).toContain(expectedClock);
+
+    const detailsBtn = container.querySelector('button');
+    expect(detailsBtn).not.toBeNull();
+    act(() => detailsBtn!.click());
+    expect(onOpenBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'bg_ec44372e',
+        label: 'sleep 590 # stage 20 gh run view',
+      }),
+    );
+  });
+
+  it('includes the localized date for previous-day timestamps and short time for today', () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    yesterday.setHours(16, 42, 0, 0);
+    const prevContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-prev',
+          taskId: 'bg_prev',
+          kind: 'shell',
+          label: 'Yesterday stage',
+          startedAt: yesterday.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      prevContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      yesterday.toLocaleString('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    );
+
+    const today = new Date();
+    today.setHours(9, 5, 0, 0);
+    const todayContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-today',
+          taskId: 'bg_today',
+          kind: 'shell',
+          label: 'Today stage',
+          startedAt: today.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      todayContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      today.toLocaleTimeString('en', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    );
+  });
+
+  it('omits wall-clock metadata for small synthetic timestamps without durationMs', () => {
+    const container = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-1',
+          taskId: 'bg_1',
+          kind: 'shell',
+          label: 'Check CI',
+          startedAt: 100,
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toContain('Check CI');
+    expect(container.querySelector('[data-background-turn-meta]')).toBeNull();
   });
 });

@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.ManagedAgentServerIntegrationTest.FixtureHarness;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -156,6 +158,47 @@ class ManagedWebShellRenameTest {
     }
 
     @Test
+    void aLegacyFailedReceiptRetrySettlesAndNotifies() throws Exception {
+        String tenant = tenant();
+        String session = create(tenant, false);
+        int sends = harness.renameCount();
+        // A pre-upgrade binary left a FAILED RENAME_SESSION receipt. The
+        // same-key retry re-settles under a new revision: it reports replayed,
+        // but a fresh settlement must still send the journal notification.
+        String digest = new RequestDigests().digest(Map.of(
+                "sessionId", session, "title", "revived title"));
+        store.beginSessionMutation(tenant, "RENAME_SESSION", "legacy", digest,
+                session, SessionMutationKind.RENAME);
+        store.abandonSessionMutation(tenant, "RENAME_SESSION", "legacy", session);
+        rename(tenant, session, "legacy", "revived title")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("revived title"))
+                .andExpect(jsonPath("$.replayed").value(true));
+        assertThat(store.requireSession(tenant, session).title()).isEqualTo("revived title");
+        assertThat(harness.renameCount()).isEqualTo(sends + 1);
+    }
+
+    @Test
+    void consecutiveRenamesCarryIncreasingNotificationRevisions() throws Exception {
+        String tenant = tenant();
+        String session = create(tenant, false);
+        rename(tenant, session, "rev-1", "first title").andExpect(status().isOk());
+        long first = harness.renameRevision(session);
+        rename(tenant, session, "rev-2", "second title").andExpect(status().isOk());
+        long second = harness.renameRevision(session);
+        assertThat(first).isPositive();
+        assertThat(second).isGreaterThan(first);
+        // A COMPLETED replay settles no new revision and sends no notification,
+        // so the recorded revision and the send count both stay put.
+        int sends = harness.renameCount();
+        rename(tenant, session, "rev-2", "second title")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.replayed").value(true));
+        assertThat(harness.renameCount()).isEqualTo(sends);
+        assertThat(harness.renameRevision(session)).isEqualTo(second);
+    }
+
+    @Test
     void retainsNamedValidationAndTenantIsolationErrors() throws Exception {
         String tenant = tenant();
         String session = create(tenant, false);
@@ -187,12 +230,17 @@ class ManagedWebShellRenameTest {
 
     private String create(String tenant, boolean activeTurn) throws Exception {
         List<Map<String, String>> input = activeTurn ? List.of(Map.of("type", "text", "text", "hold")) : List.of();
-        JsonNode response = mapper.readTree(mvc.perform(post(WEB_SHELL + "/sessions/create")
+        JsonNode response = mapper.readTree(mvc.perform(post(WEB_SHELL + "/sessions/create").principal(tenantActor(tenant))
                         .header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(Map.of("idempotencyKey", UUID.randomUUID().toString(),
                                 "agentId", "qwen-code", "title", "original", "input", input))))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
-        return response.get("sessionId").asText();
+        String id = response.get("sessionId").asText();
+        // Creation requires a trusted actor; these probes read and rename
+        // anonymously, so model the historical shared state.
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, id);
+        return id;
     }
 
     private ResultActions get(String tenant, String session) throws Exception {
@@ -207,6 +255,25 @@ class ManagedWebShellRenameTest {
     }
 
     private static String tenant() {
-        return "tenant-web-rename-" + UUID.randomUUID();
+        return UUID.randomUUID().toString();
+    }
+
+    private static com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor tenantActor(String tenant) {
+        return new com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor() {
+            @Override
+            public String tenantId() {
+                return tenant;
+            }
+
+            @Override
+            public String actorId() {
+                return "actor-a";
+            }
+
+            @Override
+            public String getName() {
+                return "actor-a";
+            }
+        };
     }
 }
