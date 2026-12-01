@@ -28,6 +28,9 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import {
+  remarkCjkAutolinkBoundary,
+} from './remark-cjk-autolink-boundary';
+import {
   getCachedHtml,
   getCodeHighlighter,
   highlightToHtmlSync,
@@ -1355,9 +1358,15 @@ export const Markdown = memo(function Markdown({
           remarkGfm,
           remarkMath,
           remarkCjkFriendly,
+          remarkCjkAutolinkBoundary,
           ...sourceMarkdown.remarkPlugins,
         ]
-      : [remarkGfm, remarkMath, remarkCjkFriendly];
+      : [
+          remarkGfm,
+          remarkMath,
+          remarkCjkFriendly,
+          remarkCjkAutolinkBoundary,
+        ];
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {
