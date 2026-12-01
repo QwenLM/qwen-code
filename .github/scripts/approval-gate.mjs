@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Posts the `Approval gate` commit status on a PR's head commit. Requires at
-// least one current-head approval from a write-access reviewer who is not an
-// excluded bot (`qwen-*-bot` machine users or GitHub Bot accounts).
+// Posts the `Approval gate` commit status on a PR's head commit (or on a
+// merge_group commit, whose PRs already passed this gate before enqueueing).
+// Requires at least one current-head approval from a write-access reviewer who
+// is not an excluded bot (`qwen-*-bot` machine users or GitHub Bot accounts).
 //
 // Usage: approval-gate.mjs <owner/repo> [pr-number]
-// When pr-number is omitted, resolves the PR from workflow env vars
-// (EVENT_NAME + EVENT_PR / DISPATCH_PR / SIGNAL_TITLE).
+// When pr-number is omitted, resolves the event from workflow env vars
+// (EVENT_NAME + EVENT_PR / EVENT_HEAD_SHA / EVENT_WORKFLOW_RUN_PR /
+// DISPATCH_PR / SIGNAL_TITLE).
 // GH_TOKEN posts the status (workflow token so the creator matches GitHub
 // Actions); PERMISSION_TOKEN reads collaborator permissions, which the
 // workflow token cannot.
@@ -40,6 +42,7 @@ export function resolvePrNumber({
   eventPr,
   dispatchPr,
   signalTitle,
+  workflowRunPr,
 }) {
   if (argPr !== undefined) {
     if (!PR_NUMBER_RE.test(String(argPr))) {
@@ -54,6 +57,11 @@ export function resolvePrNumber({
     pr = dispatchPr;
   } else if (eventName === 'workflow_run') {
     pr = parseSignalTitle(signalTitle);
+    // Transition fallback for same-repo PRs branched from the earlier
+    // artifact-only signal workflow before it carried `Approval gate #<N>`.
+    if (!pr && PR_NUMBER_RE.test(String(workflowRunPr ?? ''))) {
+      pr = workflowRunPr;
+    }
     if (!pr) {
       throw new Error(`Unexpected signal title '${signalTitle ?? ''}'`);
     }
@@ -79,6 +87,7 @@ function reviewTimestamp(review) {
 // Only approvals on the current head commit from non-author, non-bot reviewers
 // count.
 export function approvers(reviews, headSha, authorLogin = '') {
+  if (!headSha) return [];
   const authorKey = authorLogin.toLowerCase();
   const latest = new Map();
   for (const review of reviews) {
@@ -145,6 +154,34 @@ function isNotFoundError(err) {
   return /\bHTTP 404\b/.test(text);
 }
 
+function retryTransient(fn, { sleep = defaultSleep } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      if (isNotFoundError(err) || attempt === 3) throw err;
+      sleep(2000);
+    }
+  }
+}
+
+function postStatus(gh, repo, headSha, state, description, { sleep } = {}) {
+  return retryTransient(
+    () =>
+      gh([
+        'api',
+        `repos/${repo}/statuses/${headSha}`,
+        '-f',
+        `state=${state}`,
+        '-f',
+        `context=${CONTEXT}`,
+        '-f',
+        `description=${description}`,
+      ]),
+    { sleep },
+  );
+}
+
 // Retry transient API failures so an approved PR is not stranded until the
 // next event re-runs the gate, while treating a 404 user lookup as no write
 // permission so a deleted/non-user account cannot block a valid approval.
@@ -155,28 +192,52 @@ export function readPermission({
   gh = defaultGh,
   sleep = defaultSleep,
 }) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return gh(
-        [
-          'api',
-          `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
-          '--jq',
-          '.permission',
-        ],
-        permissionToken,
-      );
-    } catch (err) {
-      if (isNotFoundError(err)) return 'none';
-      if (attempt === 3) throw err;
-      sleep(2000);
-    }
+  try {
+    return retryTransient(
+      () =>
+        gh(
+          [
+            'api',
+            `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+            '--jq',
+            '.permission',
+          ],
+          permissionToken,
+        ),
+      { sleep },
+    );
+  } catch (err) {
+    if (isNotFoundError(err)) return 'none';
+    throw err;
   }
+}
+
+// GitHub only enqueues PRs into a merge_group after every PR-stage required
+// check (including this gate) already succeeded on each PR head. Post success
+// on the synthetic queue commit so re-enabling merge queue does not stall.
+export function runMergeGroup({
+  repo,
+  headSha,
+  gh = defaultGh,
+  sleep = defaultSleep,
+  log = console.log,
+}) {
+  if (!REPO_RE.test(String(repo ?? ''))) {
+    throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
+  }
+  if (!HEAD_SHA_RE.test(String(headSha ?? ''))) {
+    throw new Error(`Invalid merge_group head SHA '${headSha ?? ''}'`);
+  }
+  const description = 'Approved before entering merge queue';
+  postStatus(gh, repo, headSha, 'success', description, { sleep });
+  log(`${CONTEXT}: success — ${description} on ${headSha}`);
+  return { skipped: false, state: 'success', description, headSha };
 }
 
 export function runGate({
   repo,
   pr,
+  eventHeadSha = '',
   permissionToken = process.env.PERMISSION_TOKEN,
   gh = defaultGh,
   sleep = defaultSleep,
@@ -188,7 +249,33 @@ export function runGate({
   ) {
     throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
   }
-  const pull = JSON.parse(gh(['api', `repos/${repo}/pulls/${pr}`]));
+
+  let pull;
+  try {
+    pull = JSON.parse(
+      retryTransient(() => gh(['api', `repos/${repo}/pulls/${pr}`]), { sleep }),
+    );
+  } catch (err) {
+    // Even if the very first PR lookup fails across all retries (e.g. a 5xx
+    // right after an approval dismissal), clear any prior success on the event
+    // head SHA before exiting non-zero.
+    if (!isNotFoundError(err) && HEAD_SHA_RE.test(String(eventHeadSha ?? ''))) {
+      try {
+        postStatus(
+          gh,
+          repo,
+          eventHeadSha,
+          'pending',
+          'Evaluating approvals (PR lookup failed)',
+          { sleep },
+        );
+      } catch {
+        // Keep the original lookup error if the fallback status write fails.
+      }
+    }
+    throw err;
+  }
+
   if (pull.state !== 'open') {
     log(`PR #${pr} is ${pull.state}; nothing to gate.`);
     return { skipped: true, state: pull.state };
@@ -198,16 +285,7 @@ export function runGate({
     throw new Error(`Invalid PR head SHA '${headSha ?? ''}'`);
   }
   const post = (state, description) =>
-    gh([
-      'api',
-      `repos/${repo}/statuses/${headSha}`,
-      '-f',
-      `state=${state}`,
-      '-f',
-      `context=${CONTEXT}`,
-      '-f',
-      `description=${description}`,
-    ]);
+    postStatus(gh, repo, headSha, state, description, { sleep });
   // Replace any earlier success before lookups that can fail, so a failed
   // run leaves pending rather than a verdict that predates a dismissal.
   post('pending', 'Evaluating approvals');
@@ -219,23 +297,33 @@ export function runGate({
   }
 
   const files = JSON.parse(
-    gh([
-      'api',
-      '--paginate',
-      '--slurp',
-      `repos/${repo}/pulls/${pr}/files?per_page=100`,
-    ]),
+    retryTransient(
+      () =>
+        gh([
+          'api',
+          '--paginate',
+          '--slurp',
+          `repos/${repo}/pulls/${pr}/files?per_page=100`,
+        ]),
+      { sleep },
+    ),
   ).flat();
+  const touchesSignal = changesSignal(files);
   // An incomplete listing (the API caps at 3,000) cannot rule the change out.
-  const blocked = files.length !== pull.changed_files || changesSignal(files);
+  const listingIncomplete = files.length !== pull.changed_files;
+  const blocked = touchesSignal || listingIncomplete;
 
   const reviews = JSON.parse(
-    gh([
-      'api',
-      '--paginate',
-      '--slurp',
-      `repos/${repo}/pulls/${pr}/reviews?per_page=100`,
-    ]),
+    retryTransient(
+      () =>
+        gh([
+          'api',
+          '--paginate',
+          '--slurp',
+          `repos/${repo}/pulls/${pr}/reviews?per_page=100`,
+        ]),
+      { sleep },
+    ),
   ).flat();
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
   const counted = candidates.filter((login) =>
@@ -246,9 +334,11 @@ export function runGate({
 
   const { ok, summary } = evaluate(counted);
   const state = !blocked && ok ? 'success' : 'pending';
-  const description = blocked
+  const description = touchesSignal
     ? 'PR changes the approval-gate signal; needs an admin merge'
-    : summary;
+    : listingIncomplete
+      ? `File listing incomplete (${files.length}/${pull.changed_files}); needs an admin merge`
+      : summary;
   post(state, description);
   log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
   return { skipped: false, state, description, headSha, counted };
@@ -256,14 +346,19 @@ export function runGate({
 
 function main() {
   const [repo, argPr] = process.argv.slice(2);
+  if (argPr === undefined && process.env.EVENT_NAME === 'merge_group') {
+    runMergeGroup({ repo, headSha: process.env.EVENT_HEAD_SHA });
+    return;
+  }
   const pr = resolvePrNumber({
     argPr,
     eventName: process.env.EVENT_NAME,
     eventPr: process.env.EVENT_PR,
     dispatchPr: process.env.DISPATCH_PR,
     signalTitle: process.env.SIGNAL_TITLE,
+    workflowRunPr: process.env.EVENT_WORKFLOW_RUN_PR,
   });
-  runGate({ repo, pr });
+  runGate({ repo, pr, eventHeadSha: process.env.EVENT_HEAD_SHA });
 }
 
 if (

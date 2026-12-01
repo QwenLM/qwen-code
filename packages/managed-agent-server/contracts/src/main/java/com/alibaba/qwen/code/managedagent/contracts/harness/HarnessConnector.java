@@ -116,8 +116,8 @@ public interface HarnessConnector extends AutoCloseable {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
-    /** Selects an instance without acquiring or changing Session placement. */
-    public default SideQueryTarget prepareSideQuery() {
+    /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
+    public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         throw new UnsupportedOperationException("Side queries are unavailable");
     }
 
