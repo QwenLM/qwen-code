@@ -6,7 +6,8 @@
 
 /**
  * Built-in tool name mapping from Legacy Qwen Code (`packages/core/src/tools/tool-names.ts`)
- * to Harness (`packages/harness/core/src/tools/definitions/base-declarations.ts`).
+ * — including historical `ToolNamesMigration` aliases (`replace`, `search_file_content`,
+ * `task`) — to Harness (`packages/harness/core/src/tools/definitions/base-declarations.ts`).
  *
  * MCP tools and legacy-only tools (e.g. `list_directory`, `lsp`, `save_memory`,
  * `omni_*`) are intentionally preserved verbatim so model context remains
@@ -16,16 +17,19 @@ const LEGACY_TO_HARNESS_TOOL_NAMES: Readonly<Record<string, string>> = {
   read_file: 'Read',
   write_file: 'Write',
   edit: 'Edit',
+  replace: 'Edit',
   notebook_edit: 'NotebookEdit',
   run_shell_command: 'Bash',
   exec: 'Bash',
   glob: 'Glob',
   grep_search: 'Grep',
+  search_file_content: 'Grep',
   web_fetch: 'WebFetch',
   web_search: 'WebSearch',
   todo_write: 'TodoWrite',
   skill: 'Skill',
   agent: 'Agent',
+  task: 'Agent',
   send_message: 'SendMessage',
   list_agents: 'ListAgents',
   ask_user_question: 'AskUserQuestion',

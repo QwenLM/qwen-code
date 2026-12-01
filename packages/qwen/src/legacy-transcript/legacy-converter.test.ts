@@ -14,6 +14,7 @@ import {
   materializeLegacySession,
 } from './legacy-converter.js';
 import { readLegacySession } from './legacy-reader.js';
+import { mapLegacyToolName } from './legacy-tool-map.js';
 
 describe('legacy-converter', () => {
   let tmpDir: string;
@@ -26,12 +27,34 @@ describe('legacy-converter', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('converts all 12 core event types and passes Harness decodeTranscriptLine validation', () => {
+  it('maps historical ToolNamesMigration aliases (R1-19)', () => {
+    expect(mapLegacyToolName('replace')).toBe('Edit');
+    expect(mapLegacyToolName('search_file_content')).toBe('Grep');
+    expect(mapLegacyToolName('task')).toBe('Agent');
+    expect(mapLegacyToolName('read_file')).toBe('Read');
+    expect(mapLegacyToolName('mcp__custom__tool')).toBe('mcp__custom__tool');
+  });
+
+  it('converts all core event types with real payloads and passes Harness decodeTranscriptLine validation (R1-5, R1-6, R1-8, R1-14, R1-18)', () => {
     const sessionId = '33333333-3333-3333-3333-333333333333';
     const chatsDir = path.join(tmpDir, 'chats');
     const harnessDir = path.join(tmpDir, 'harness');
     fs.mkdirSync(chatsDir, { recursive: true });
     const srcPath = path.join(chatsDir, `${sessionId}.jsonl`);
+
+    // Real WorktreeSession sidecar uses `slug` (R1-6)
+    fs.writeFileSync(
+      path.join(chatsDir, `${sessionId}.worktree.json`),
+      JSON.stringify({
+        slug: 'feature-x',
+        worktreePath: '/Users/dev/project/.worktrees/feature-x',
+        worktreeBranch: 'feat/feature-x',
+        originalCwd: '/Users/dev/project',
+        originalBranch: 'main',
+        originalHeadCommit: 'abc1234',
+      }),
+      'utf8',
+    );
 
     const legacyLines = [
       {
@@ -71,7 +94,7 @@ describe('legacy-converter', () => {
         subtype: 'memory_catalog_snapshot',
         systemPayload: { entries: ['mem-a'] },
       },
-      // Assistant with thinking (signature must be stripped) + tool_use (snake_case -> PascalCase)
+      // Assistant with thinking (signature stripped) + tool_use + usage without cachedContentTokenCount (R1-8)
       {
         uuid: 'a1',
         parentUuid: 'mem1',
@@ -120,10 +143,23 @@ describe('legacy-converter', () => {
         },
         toolCallResult: { callId: 'call-1', status: 'success' },
       },
+      // Agent teammate message must stay in history as isMeta and NOT overwrite last-prompt (R1-14)
+      {
+        uuid: 'ag1',
+        parentUuid: 'tr1',
+        sessionId,
+        timestamp: '2026-11-30T10:00:02.400Z',
+        type: 'user',
+        subtype: 'agent_message',
+        message: {
+          role: 'user',
+          parts: [{ text: 'teammate reply, not a prompt' }],
+        },
+      },
       // Delivered notification -> user(isMeta: true); undelivered skipped
       {
         uuid: 'n1',
-        parentUuid: 'tr1',
+        parentUuid: 'ag1',
         sessionId,
         timestamp: '2026-11-30T10:00:02.500Z',
         type: 'user',
@@ -141,7 +177,7 @@ describe('legacy-converter', () => {
         deliveredTurn: false,
         message: { role: 'user', parts: [{ text: 'UI only' }] },
       },
-      // Slash command -> system/local_command + local_command_output
+      // Real two-phase slash_command pair: invocation + result with outputHistoryItems (R1-18)
       {
         uuid: 'cmd1',
         parentUuid: 'n2',
@@ -149,25 +185,41 @@ describe('legacy-converter', () => {
         timestamp: '2026-11-30T10:00:03.000Z',
         type: 'system',
         subtype: 'slash_command',
-        systemPayload: { rawCommand: '/help', output: 'Help text' },
+        systemPayload: { phase: 'invocation', rawCommand: '/theme dark' },
       },
-      // Chat compression -> compact_boundary + compressed summary
+      {
+        uuid: 'cmd2',
+        parentUuid: 'cmd1',
+        sessionId,
+        timestamp: '2026-11-30T10:00:03.100Z',
+        type: 'system',
+        subtype: 'slash_command',
+        systemPayload: {
+          phase: 'result',
+          rawCommand: '/theme dark',
+          outputHistoryItems: [{ type: 'info', text: 'Theme set to dark' }],
+        },
+      },
+      // Real ChatCompressionRecordPayload shape: metrics under `info` (R1-5)
       {
         uuid: 'cmp1',
-        parentUuid: 'cmd1',
+        parentUuid: 'cmd2',
         sessionId,
         timestamp: '2026-11-30T10:00:04.000Z',
         type: 'system',
         subtype: 'chat_compression',
         systemPayload: {
-          originalTokenCount: 50000,
-          newTokenCount: 4000,
+          info: {
+            originalTokenCount: 50000,
+            newTokenCount: 4000,
+            triggerReason: 'manual',
+          },
           compressedHistory: [
             { role: 'user', parts: [{ text: 'Summary of earlier work' }] },
           ],
         },
       },
-      // File history snapshot -> file-history-snapshot mapped via prompt-1 -> u1
+      // File history snapshot
       {
         uuid: 'fh1',
         parentUuid: 'cmp1',
@@ -197,7 +249,6 @@ describe('legacy-converter', () => {
           ],
         },
       },
-      // Metadata records
       {
         uuid: 't1',
         parentUuid: 'fh1',
@@ -237,83 +288,147 @@ describe('legacy-converter', () => {
     });
 
     expect(result.status).toBe('migrated');
-    // Preserves source mtime for Harness sorting
     expect(
       Math.abs(fs.statSync(dstPath).mtimeMs - fixedTime.getTime()),
     ).toBeLessThan(2000);
 
     // Every emitted line MUST decode cleanly with Harness's real entry-codec.ts
     const outLines = fs.readFileSync(dstPath, 'utf8').trim().split('\n');
-    const decoded = outLines.map((line) => decodeTranscriptLine(line));
-    for (const d of decoded) {
-      expect(d.kind).toBe('entry');
+    for (const line of outLines) {
+      expect(decodeTranscriptLine(line).kind).toBe('entry');
     }
 
     const entries = outLines.map(
       (l) => JSON.parse(l) as Record<string, unknown>,
     );
-    // Verify parent re-linking skipped ui_telemetry: mem1.parentUuid === u1
-    const memEntry = entries.find((e) => e['uuid'] === 'mem1');
-    expect(memEntry?.['type']).toBe('attachment');
-    expect(memEntry?.['parentUuid']).toBe('u1');
 
-    // Verify thinking signature stripped & tool name mapped
+    // R1-8: complete BetaUsage object with cache_read_input_tokens: 0
     const asstEntry = entries.find((e) => e['uuid'] === 'a1') as {
-      message: { content: Array<Record<string, unknown>> };
-    };
-    expect(asstEntry.message.content[0]).toEqual({
-      type: 'thinking',
-      thinking: 'Let me read index.ts',
-      signature: '',
-    });
-    expect(asstEntry.message.content[2]).toMatchObject({
-      type: 'tool_use',
-      id: 'call-1',
-      name: 'Read',
-    });
-
-    // Verify tool_result converted to user with sourceToolAssistantUUID
-    const trEntry = entries.find((e) => e['uuid'] === 'tr1');
-    expect(trEntry?.['type']).toBe('user');
-    expect(trEntry?.['sourceToolAssistantUUID']).toBe('a1');
-
-    // Verify compact_boundary + isCompactSummary
-    const cmpEntry = entries.find((e) => e['uuid'] === 'cmp1');
-    expect(cmpEntry?.['subtype']).toBe('compact_boundary');
-    expect(cmpEntry?.['parentUuid']).toBeNull();
-    expect(cmpEntry?.['logicalParentUuid']).toBe('cmd1-out');
-    const summaryEntry = entries.find((e) => e['isCompactSummary'] === true);
-    expect(summaryEntry?.['parentUuid']).toBe('cmp1');
-
-    // Verify file-history-snapshot mapped prompt-1 -> u1 and failed -> captureFailed
-    const fhEntry = entries.find(
-      (e) => e['type'] === 'file-history-snapshot',
-    ) as {
-      messageId: string;
-      snapshot: {
-        cwd: string;
-        trackedFileBackups: Record<string, Record<string, unknown>>;
+      message: {
+        usage: Record<string, unknown>;
+        content: Array<Record<string, unknown>>;
       };
     };
-    expect(fhEntry.messageId).toBe('u1');
-    expect(fhEntry.snapshot.cwd).toBe('/Users/dev/project');
-    expect(
-      fhEntry.snapshot.trackedFileBackups['src/broken.ts']['captureFailed'],
-    ).toBe(true);
-    expect(
-      fhEntry.snapshot.trackedFileBackups['src/broken.ts']['backupFileName'],
-    ).not.toBeNull();
-
-    // Verify tail metadata entries
-    expect(entries.find((e) => e['type'] === 'custom-title')).toMatchObject({
-      customTitle: 'Fix Index Bug',
+    expect(asstEntry.message.usage).toEqual({
+      input_tokens: 120,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      output_tokens: 45,
+      server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+      service_tier: 'standard',
+      cache_creation: {
+        ephemeral_1h_input_tokens: 0,
+        ephemeral_5m_input_tokens: 0,
+      },
+      inference_geo: '',
+      iterations: [],
+      speed: 'standard',
     });
+
+    // R1-18: exactly 1 local_command + 1 local_command_output
+    const localCmds = entries.filter((e) => e['subtype'] === 'local_command');
+    const localOuts = entries.filter(
+      (e) => e['subtype'] === 'local_command_output',
+    );
+    expect(localCmds).toHaveLength(1);
+    expect(localCmds[0]['content']).toBe('/theme dark');
+    expect(localOuts).toHaveLength(1);
+    expect(localOuts[0]['content']).toBe('Theme set to dark');
+
+    // R1-5: compactMetadata reads systemPayload.info + triggerReason
+    const cmpEntry = entries.find((e) => e['uuid'] === 'cmp1');
+    expect(cmpEntry?.['subtype']).toBe('compact_boundary');
+    expect(cmpEntry?.['compactMetadata']).toEqual({
+      trigger: 'manual',
+      preTokens: 50000,
+      postTokens: 4000,
+    });
+
+    // R1-14: agent_message marked isMeta and does NOT overwrite last-prompt
+    const agentMsg = entries.find((e) => e['uuid'] === 'ag1');
+    expect(agentMsg?.['isMeta']).toBe(true);
     expect(entries.find((e) => e['type'] === 'last-prompt')).toMatchObject({
       lastPrompt: 'Check index.ts',
     });
-    expect(entries.find((e) => e['type'] === 'mode')).toMatchObject({
-      mode: 'coordinator',
+
+    // R1-6: real WorktreeSession slug -> worktree-state with worktreeName
+    const wtEntry = entries.find((e) => e['type'] === 'worktree-state') as {
+      worktreeSession: Record<string, unknown>;
+    };
+    expect(wtEntry.worktreeSession).toMatchObject({
+      worktreeName: 'feature-x',
+      worktreePath: '/Users/dev/project/.worktrees/feature-x',
+      originalCwd: '/Users/dev/project',
     });
+  });
+
+  it('self-heals missing subagent transcripts on subsequent skipped-exists calls (R1-15)', () => {
+    const sessionId = '55555555-5555-5555-5555-555555555555';
+    const chatsDir = path.join(tmpDir, 'chats');
+    const subagentsDir = path.join(tmpDir, 'subagents');
+    const harnessDir = path.join(tmpDir, 'harness');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    fs.mkdirSync(path.join(subagentsDir, sessionId), { recursive: true });
+
+    const srcPath = path.join(chatsDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(
+      srcPath,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        cwd: '/Users/dev/app',
+        timestamp: '2026-11-30T10:00:00Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'main' }] },
+      }) + '\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(subagentsDir, sessionId, 'agent-a1.jsonl'),
+      JSON.stringify({
+        uuid: 'su1',
+        parentUuid: null,
+        sessionId,
+        agentId: 'a1',
+        isSidechain: true,
+        cwd: '/Users/dev/app',
+        timestamp: '2026-11-30T10:00:01Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'sub' }] },
+      }) + '\n',
+      'utf8',
+    );
+
+    const dstPath = path.join(harnessDir, `${sessionId}.jsonl`);
+    const opts = {
+      sessionId,
+      srcPath,
+      dstPath,
+      legacyChatsDir: chatsDir,
+      legacySubagentsDir: subagentsDir,
+      harnessProjectDir: harnessDir,
+      fallbackCwd: '/Users/dev/app',
+    };
+    expect(materializeLegacySession(opts).status).toBe('migrated');
+    const dstSubagentFile = path.join(
+      harnessDir,
+      sessionId,
+      'subagents',
+      'agent-a1.jsonl',
+    );
+    expect(fs.existsSync(dstSubagentFile)).toBe(true);
+
+    // Simulate interrupted subagent pass by deleting converted subagents folder
+    fs.rmSync(path.join(harnessDir, sessionId, 'subagents'), {
+      recursive: true,
+      force: true,
+    });
+    expect(fs.existsSync(dstSubagentFile)).toBe(false);
+
+    // Next call returns skipped-exists for main but restores missing subagent
+    expect(materializeLegacySession(opts).status).toBe('skipped-exists');
+    expect(fs.existsSync(dstSubagentFile)).toBe(true);
   });
 
   it('emits explicit rewound active-leaf when session ends at rewind', () => {

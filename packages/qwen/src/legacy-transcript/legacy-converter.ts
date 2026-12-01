@@ -13,6 +13,7 @@ import type {
   HarnessContentBlock,
   HarnessEntryBase,
   HarnessTranscriptEntry,
+  HarnessUsage,
   LegacyChatRecord,
   LegacyContent,
   LegacyPart,
@@ -81,25 +82,37 @@ function extractPlainTextFromBlocks(
     .trim();
 }
 
-function mapUsage(usage: LegacyUsageMetadata | undefined):
-  | {
-      input_tokens: number;
-      output_tokens: number;
-      cache_read_input_tokens?: number;
-    }
-  | undefined {
+/**
+ * Emits a complete Harness `NonNullableUsage` (`EMPTY_USAGE` shape) so
+ * `SessionStatsService.hydrateFromMessages` never produces `NaN` for
+ * `cache_read_input_tokens` or cache-hit rate.
+ *
+ * `cache_read_input_tokens` is a subset of `input_tokens`, never subtracted.
+ */
+function mapUsage(
+  usage: LegacyUsageMetadata | undefined,
+): HarnessUsage | undefined {
   if (!usage) return undefined;
   const input = usage.promptTokenCount ?? 0;
   const output = usage.candidatesTokenCount ?? 0;
-  if (input === 0 && output === 0 && !usage.cachedContentTokenCount) {
+  const cached = usage.cachedContentTokenCount ?? 0;
+  if (input === 0 && output === 0 && cached === 0) {
     return undefined;
   }
   return {
     input_tokens: input,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: cached,
     output_tokens: output,
-    ...(typeof usage.cachedContentTokenCount === 'number'
-      ? { cache_read_input_tokens: usage.cachedContentTokenCount }
-      : {}),
+    server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+    service_tier: 'standard',
+    cache_creation: {
+      ephemeral_1h_input_tokens: 0,
+      ephemeral_5m_input_tokens: 0,
+    },
+    inference_geo: '',
+    iterations: [],
+    speed: 'standard',
   };
 }
 
@@ -134,22 +147,52 @@ function serializeFunctionResponse(
   return { content: '', isError };
 }
 
+function extractSlashCommandOutputText(
+  systemPayload: Record<string, unknown> | undefined,
+): string {
+  if (!systemPayload) return '';
+  const items = systemPayload['outputHistoryItems'];
+  if (Array.isArray(items)) {
+    const parts: string[] = [];
+    for (const item of items) {
+      if (typeof item !== 'object' || item === null) continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec['text'] === 'string' && rec['text'].trim()) {
+        parts.push(rec['text']);
+      } else if (typeof rec['content'] === 'string' && rec['content'].trim()) {
+        parts.push(rec['content']);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join('\n');
+    }
+  }
+  if (typeof systemPayload['output'] === 'string') {
+    return systemPayload['output'];
+  }
+  return '';
+}
+
 function buildValidWorktreeSession(
   worktree: LegacyWorktreeSidecar,
   sessionId: string,
 ): Record<string, unknown> | null {
+  const name =
+    typeof worktree.worktreeName === 'string' && worktree.worktreeName
+      ? worktree.worktreeName
+      : worktree.slug;
   if (
     !isSafeAbsolutePath(worktree.originalCwd) ||
     !isSafeAbsolutePath(worktree.worktreePath) ||
-    typeof worktree.worktreeName !== 'string' ||
-    worktree.worktreeName.length === 0
+    typeof name !== 'string' ||
+    name.length === 0
   ) {
     return null;
   }
   const result: Record<string, unknown> = {
     originalCwd: worktree.originalCwd,
     worktreePath: worktree.worktreePath,
-    worktreeName: worktree.worktreeName,
+    worktreeName: name,
     sessionId: worktree.sessionId || sessionId,
   };
   if (isSafeAbsolutePath(worktree.preEnterOriginalCwd)) {
@@ -305,7 +348,9 @@ export function convertLegacySession(
       const isInjectedMeta =
         rec.subtype === 'notification' ||
         rec.subtype === 'cron' ||
-        rec.subtype === 'mid_turn_user_message';
+        rec.subtype === 'mid_turn_user_message' ||
+        rec.subtype === 'agent_message' ||
+        rec.subtype === 'agent_mention';
 
       const displayText =
         typeof rec.systemPayload?.['displayText'] === 'string'
@@ -499,14 +544,21 @@ export function convertLegacySession(
       }
 
       if (rec.subtype === 'chat_compression') {
+        // Real `ChatCompressionRecordPayload` nests metrics under `systemPayload.info`.
+        const info = rec.systemPayload?.['info'] as
+          | Record<string, unknown>
+          | undefined;
         const preTokens =
-          typeof rec.systemPayload?.['originalTokenCount'] === 'number'
-            ? rec.systemPayload['originalTokenCount']
+          typeof info?.['originalTokenCount'] === 'number'
+            ? info['originalTokenCount']
             : 0;
         const postTokens =
-          typeof rec.systemPayload?.['newTokenCount'] === 'number'
-            ? rec.systemPayload['newTokenCount']
+          typeof info?.['newTokenCount'] === 'number'
+            ? info['newTokenCount']
             : undefined;
+        const trigger: 'manual' | 'auto' =
+          info?.['triggerReason'] === 'manual' ? 'manual' : 'auto';
+
         const base = buildEntryBase(rec, null, sessionCwd, fallbackIso);
         entries.push({
           ...base,
@@ -517,7 +569,7 @@ export function convertLegacySession(
           content: 'Conversation compacted',
           level: 'info',
           compactMetadata: {
-            trigger: 'auto',
+            trigger,
             preTokens,
             ...(postTokens !== undefined ? { postTokens } : {}),
           },
@@ -531,31 +583,65 @@ export function convertLegacySession(
             compressedHistory as LegacyContent[],
             timestampIso,
           );
-        } else if (
-          typeof rec.systemPayload?.['summary'] === 'string' &&
-          rec.systemPayload['summary'].trim()
-        ) {
-          emitCompressedHistory(
-            rec,
-            [{ role: 'user', parts: [{ text: rec.systemPayload['summary'] }] }],
-            timestampIso,
-          );
         }
         continue;
       }
 
       if (rec.subtype === 'slash_command') {
+        const phase = rec.systemPayload?.['phase'];
+        const hiddenInvocation =
+          rec.systemPayload?.['hiddenInvocation'] === true;
         const rawCommand =
           typeof rec.systemPayload?.['rawCommand'] === 'string'
             ? rec.systemPayload['rawCommand']
             : typeof rec.systemPayload?.['command'] === 'string'
               ? rec.systemPayload['command']
               : '';
-        const output =
-          typeof rec.systemPayload?.['output'] === 'string'
-            ? rec.systemPayload['output']
-            : '';
-        if (rawCommand) {
+
+        if (phase === 'invocation') {
+          if (!hiddenInvocation && rawCommand) {
+            const base = buildEntryBase(
+              rec,
+              lastEmittedUuid,
+              sessionCwd,
+              fallbackIso,
+            );
+            entries.push({
+              ...base,
+              type: 'system',
+              subtype: 'local_command',
+              content: rawCommand,
+              level: 'info',
+            });
+            lastEmittedUuid = rec.uuid;
+          }
+          continue;
+        }
+
+        if (phase === 'result') {
+          const output = extractSlashCommandOutputText(rec.systemPayload);
+          if (output) {
+            const base = buildEntryBase(
+              rec,
+              lastEmittedUuid,
+              sessionCwd,
+              fallbackIso,
+            );
+            entries.push({
+              ...base,
+              type: 'system',
+              subtype: 'local_command_output',
+              content: output,
+              level: 'info',
+            });
+            lastEmittedUuid = rec.uuid;
+          }
+          continue;
+        }
+
+        // Legacy fallback when `phase` is absent.
+        const output = extractSlashCommandOutputText(rec.systemPayload);
+        if (rawCommand && !hiddenInvocation) {
           const base = buildEntryBase(
             rec,
             lastEmittedUuid,
@@ -637,8 +723,6 @@ export function convertLegacySession(
         continue;
       }
 
-      // All other system subtypes (ui_telemetry, custom_title, file_history_snapshot,
-      // goal_*, etc.) are either emitted as tail metadata or skipped with parent re-linking.
       continue;
     }
   }
@@ -861,6 +945,9 @@ export interface MaterializeResult {
 /**
  * Materializes one Legacy `<sessionId>.jsonl` into the Harness directory
  * without touching the original file. Preserves source `mtime` for sorting.
+ *
+ * Even when the main file already exists (`skipped-exists`), runs the
+ * idempotent subagent pass so transient subagent failures self-heal on retry.
  */
 export function materializeLegacySession(options: {
   readonly sessionId: string;
@@ -872,6 +959,14 @@ export function materializeLegacySession(options: {
   readonly fallbackCwd: string;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
+    if (options.legacySubagentsDir) {
+      migrateSubagentsIfPresent(
+        options.legacySubagentsDir,
+        options.harnessProjectDir,
+        options.sessionId,
+        options.fallbackCwd,
+      );
+    }
     return { status: 'skipped-exists', entryCount: 0 };
   }
 

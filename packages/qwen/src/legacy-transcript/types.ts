@@ -98,12 +98,18 @@ export interface LegacyTitleSidecar {
   updatedAt?: string;
 }
 
+/**
+ * Matches legacy `WorktreeSession` (`packages/core/src/services/worktreeSessionService.ts`)
+ * where the worktree name is persisted as `slug`, while also accepting
+ * `worktreeName` for forward compatibility.
+ */
 export interface LegacyWorktreeSidecar {
+  slug?: string;
+  worktreeName?: string;
   originalCwd?: string;
   preEnterOriginalCwd?: string;
   worktreePath?: string;
   worktreeCwd?: string;
-  worktreeName?: string;
   sessionId?: string;
   worktreeBranch?: string;
   originalBranch?: string;
@@ -131,6 +137,25 @@ export interface ParsedLegacySession {
   readonly workflowMode?: 'coordinator' | 'normal';
   readonly worktree?: LegacyWorktreeSidecar;
   readonly fileHistorySnapshots: readonly LegacyFileHistorySnapshot[];
+}
+
+export interface HarnessUsage {
+  input_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  output_tokens: number;
+  server_tool_use: {
+    web_search_requests: number;
+    web_fetch_requests: number;
+  };
+  service_tier: 'standard';
+  cache_creation: {
+    ephemeral_1h_input_tokens: number;
+    ephemeral_5m_input_tokens: number;
+  };
+  inference_geo: string;
+  iterations: unknown[];
+  speed: 'standard';
 }
 
 export type HarnessContentBlock =
@@ -197,11 +222,7 @@ export type HarnessTranscriptEntry =
         stop_reason: 'end_turn' | 'tool_use' | null;
         stop_sequence: null;
         content: HarnessContentBlock[];
-        usage?: {
-          input_tokens: number;
-          output_tokens: number;
-          cache_read_input_tokens?: number;
-        };
+        usage?: HarnessUsage;
         container: null;
         context_management: null;
       };

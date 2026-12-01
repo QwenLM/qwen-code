@@ -15,6 +15,8 @@ import type {
 } from './types.js';
 
 const HEAD_PROBE_BYTES = 4096;
+/** Matches legacy `packages/core/src/services/file-history-limits.ts`. */
+const MAX_SNAPSHOTS = 100;
 
 const NON_CONVERSATION_SUBTYPES = new Set([
   'session_sources_snapshot',
@@ -27,10 +29,14 @@ const NON_CONVERSATION_SUBTYPES = new Set([
   'managed_session_snapshot_base_v1',
 ]);
 
-const MANAGED_MARKERS = [
+/**
+ * Only unambiguous managed-journal markers belong here.
+ * Note: `session_execution_engine` is ALSO written with `{ engine: 'legacy' }`
+ * by ACP/IDE hosts, so it is checked structurally during record parsing.
+ */
+const MANAGED_HEAD_MARKERS = [
   '"managed_session_header_v1"',
   '"managed_session_event_v1"',
-  '"session_execution_engine"',
 ];
 
 /**
@@ -48,7 +54,18 @@ export function isManagedSessionFile(filePath: string): boolean {
       return false;
     }
     const head = buf.toString('utf8', 0, bytesRead);
-    return MANAGED_MARKERS.some((marker) => head.includes(marker));
+    if (MANAGED_HEAD_MARKERS.some((marker) => head.includes(marker))) {
+      return true;
+    }
+    // Check structured `session_execution_engine` records in the head chunk.
+    for (const line of head.split(/\r?\n/)) {
+      for (const obj of parseJsonLineTolerant(line)) {
+        if (isManagedOwnerRecord(obj)) {
+          return true;
+        }
+      }
+    }
+    return false;
   } catch {
     return false;
   } finally {
@@ -60,6 +77,24 @@ export function isManagedSessionFile(filePath: string): boolean {
       }
     }
   }
+}
+
+function isManagedOwnerRecord(obj: Record<string, unknown>): boolean {
+  if (obj['type'] !== 'system') return false;
+  const subtype = obj['subtype'];
+  if (
+    subtype === 'managed_session_header_v1' ||
+    subtype === 'managed_session_event_v1'
+  ) {
+    return true;
+  }
+  if (subtype === 'session_execution_engine') {
+    const payload = obj['systemPayload'];
+    if (isPlainObject(payload) && payload['engine'] === 'managed') {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -182,6 +217,45 @@ function parseTimestampMs(
 }
 
 /**
+ * Accumulates `file_history_snapshot` records along the active branch in
+ * `SessionFileHistoryAccumulator` order: upserts by `promptId` and caps at
+ * `MAX_SNAPSHOTS` (100) with oldest-first eviction.
+ */
+function accumulateFileHistorySnapshots(
+  activeChain: readonly LegacyChatRecord[],
+): LegacyFileHistorySnapshot[] {
+  const seenPromptIds = new Set<string>();
+  const retainedPromptIds: string[] = [];
+  const snapshotsByPromptId = new Map<string, LegacyFileHistorySnapshot>();
+
+  for (const rec of activeChain) {
+    if (rec.type !== 'system' || rec.subtype !== 'file_history_snapshot') {
+      continue;
+    }
+    const snapshots = rec.systemPayload?.['snapshots'];
+    if (!Array.isArray(snapshots)) continue;
+    for (const item of snapshots) {
+      if (!isValidLegacySnapshot(item)) continue;
+      if (seenPromptIds.has(item.promptId)) {
+        if (snapshotsByPromptId.has(item.promptId)) {
+          snapshotsByPromptId.set(item.promptId, item);
+        }
+        continue;
+      }
+      seenPromptIds.add(item.promptId);
+      retainedPromptIds.push(item.promptId);
+      snapshotsByPromptId.set(item.promptId, item);
+      if (retainedPromptIds.length > MAX_SNAPSHOTS) {
+        const evicted = retainedPromptIds.shift()!;
+        snapshotsByPromptId.delete(evicted);
+      }
+    }
+  }
+
+  return retainedPromptIds.map((id) => snapshotsByPromptId.get(id)!);
+}
+
+/**
  * Reads a Legacy `<sessionId>.jsonl` file (plus optional `.title.json` and
  * `.worktree.json` sidecars), aggregates multi-line UUID fragments, extracts
  * metadata, and walks the active `parentUuid` chain from the latest leaf.
@@ -218,11 +292,13 @@ export function readLegacySession(
     | undefined;
   let latestWorkflowMode: 'coordinator' | 'normal' | undefined;
   let latestWorktree: LegacyWorktreeSidecar | undefined;
-  let latestSnapshots: LegacyFileHistorySnapshot[] = [];
 
   for (const line of lines) {
     const objects = parseJsonLineTolerant(line);
     for (const obj of objects) {
+      if (isManagedOwnerRecord(obj)) {
+        return null;
+      }
       if (typeof obj['uuid'] !== 'string' || typeof obj['type'] !== 'string') {
         continue;
       }
@@ -279,14 +355,6 @@ export function readLegacySession(
         if (typeof enabled === 'boolean') {
           latestWorkflowMode = enabled ? 'coordinator' : 'normal';
         }
-      } else if (
-        rec.type === 'system' &&
-        rec.subtype === 'file_history_snapshot'
-      ) {
-        const snapshots = rec.systemPayload?.['snapshots'];
-        if (Array.isArray(snapshots)) {
-          latestSnapshots = snapshots.filter(isValidLegacySnapshot);
-        }
       } else if (rec.executionContext?.modelId || rec.model) {
         latestModel = {
           modelId: rec.model ?? rec.executionContext?.modelId,
@@ -316,6 +384,8 @@ export function readLegacySession(
   }
   activeChain.reverse();
 
+  const fileHistorySnapshots = accumulateFileHistorySnapshots(activeChain);
+
   // Detect whether the active branch ends on a rewind anchor (no subsequent
   // user/assistant/tool_result turn after the rewind record).
   let endedAtRewind = false;
@@ -344,9 +414,11 @@ export function readLegacySession(
         path.join(options.sidecarDir, `${options.sessionId}.title.json`),
       );
       if (titleSidecar?.displayName?.trim()) {
+        // Legacy `'prompt'` is documented as "not a custom title" — only
+        // explicit `'manual'` should suppress Harness title regeneration.
         resolvedTitle = {
           text: titleSidecar.displayName.trim(),
-          source: titleSidecar.source === 'auto' ? 'auto' : 'manual',
+          source: titleSidecar.source === 'manual' ? 'manual' : 'auto',
         };
       }
     }
@@ -368,7 +440,7 @@ export function readLegacySession(
     model: latestModel,
     workflowMode: latestWorkflowMode,
     worktree: latestWorktree,
-    fileHistorySnapshots: latestSnapshots,
+    fileHistorySnapshots,
   };
 }
 

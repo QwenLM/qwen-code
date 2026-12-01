@@ -34,10 +34,10 @@ describe('legacy-reader', () => {
     expect(objs[1]['uuid']).toBe('2');
   });
 
-  it('detects and skips managed session journal files', () => {
-    const filePath = path.join(tmpDir, 'managed.jsonl');
+  it('skips managed session journals but reads IDE/ACP legacy session_execution_engine records (R1-3)', () => {
+    const managedPath = path.join(tmpDir, 'managed.jsonl');
     fs.writeFileSync(
-      filePath,
+      managedPath,
       JSON.stringify({
         uuid: 'u1',
         parentUuid: null,
@@ -47,12 +47,141 @@ describe('legacy-reader', () => {
       }) + '\n',
       'utf8',
     );
-    expect(isManagedSessionFile(filePath)).toBe(true);
-    expect(readLegacySession(filePath, { sessionId: 'managed' })).toBeNull();
+    expect(isManagedSessionFile(managedPath)).toBe(true);
+    expect(readLegacySession(managedPath, { sessionId: 'managed' })).toBeNull();
+
+    const managedEnginePath = path.join(tmpDir, 'managed-engine.jsonl');
+    fs.writeFileSync(
+      managedEnginePath,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: 'managed-engine',
+        type: 'system',
+        subtype: 'session_execution_engine',
+        systemPayload: { version: 1, engine: 'managed' },
+      }) + '\n',
+      'utf8',
+    );
+    expect(isManagedSessionFile(managedEnginePath)).toBe(true);
+    expect(
+      readLegacySession(managedEnginePath, { sessionId: 'managed-engine' }),
+    ).toBeNull();
+
+    // IDE/ACP host writes `engine: 'legacy'` — MUST NOT be skipped!
+    const ideLegacyPath = path.join(tmpDir, 'ide-legacy.jsonl');
+    fs.writeFileSync(
+      ideLegacyPath,
+      [
+        {
+          uuid: 'eng1',
+          parentUuid: null,
+          sessionId: 'ide-legacy',
+          type: 'system',
+          subtype: 'session_execution_engine',
+          systemPayload: { version: 1, engine: 'legacy' },
+        },
+        {
+          uuid: 'u1',
+          parentUuid: 'eng1',
+          sessionId: 'ide-legacy',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'from IDE' }] },
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n',
+      'utf8',
+    );
+    expect(isManagedSessionFile(ideLegacyPath)).toBe(false);
+    const parsed = readLegacySession(ideLegacyPath, {
+      sessionId: 'ide-legacy',
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.activeChain.map((r) => r.uuid)).toEqual(['eng1', 'u1']);
   });
 
-  it('aggregates fragmented UUID lines and drops abandoned /rewind branches', () => {
+  it('accumulates multiple file_history_snapshot records in order by promptId (R1-4)', () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
+    const filePath = path.join(tmpDir, `${sessionId}.jsonl`);
+    const records = [
+      {
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        promptId: 'p1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn 1' }] },
+      },
+      {
+        uuid: 'fh1',
+        parentUuid: 'u1',
+        sessionId,
+        type: 'system',
+        subtype: 'file_history_snapshot',
+        systemPayload: {
+          snapshots: [
+            {
+              promptId: 'p1',
+              timestamp: '2026-11-30T10:00:00Z',
+              trackedFileBackups: {
+                'a.ts': {
+                  backupFileName: 'hash1@v1',
+                  version: 1,
+                  backupTime: '2026-11-30T10:00:00Z',
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        uuid: 'u2',
+        parentUuid: 'fh1',
+        sessionId,
+        promptId: 'p2',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'turn 2' }] },
+      },
+      {
+        uuid: 'fh2',
+        parentUuid: 'u2',
+        sessionId,
+        type: 'system',
+        subtype: 'file_history_snapshot',
+        systemPayload: {
+          snapshots: [
+            {
+              promptId: 'p2',
+              timestamp: '2026-11-30T10:01:00Z',
+              trackedFileBackups: {
+                'b.ts': {
+                  backupFileName: 'hash2@v1',
+                  version: 1,
+                  backupTime: '2026-11-30T10:01:00Z',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ];
+    fs.writeFileSync(
+      filePath,
+      records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8',
+    );
+
+    const parsed = readLegacySession(filePath, { sessionId });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.fileHistorySnapshots.map((s) => s.promptId)).toEqual([
+      'p1',
+      'p2',
+    ]);
+  });
+
+  it('aggregates fragmented UUID lines, drops abandoned /rewind branches, and maps prompt sidecar source to auto (R1-21)', () => {
+    const sessionId = '11111111-1111-1111-1111-111111111112';
     const filePath = path.join(tmpDir, `${sessionId}.jsonl`);
     const records = [
       {
@@ -64,7 +193,6 @@ describe('legacy-reader', () => {
         timestamp: '2026-11-30T10:00:00.000Z',
         message: { role: 'user', parts: [{ text: 'hello' }] },
       },
-      // Fragmented assistant message split across 2 lines
       {
         uuid: 'a1',
         parentUuid: 'u1',
@@ -81,7 +209,6 @@ describe('legacy-reader', () => {
         timestamp: '2026-11-30T10:00:02.000Z',
         message: { role: 'model', parts: [{ text: 'hi there' }] },
       },
-      // Abandoned branch (u2 -> a2)
       {
         uuid: 'u2',
         parentUuid: 'a1',
@@ -90,15 +217,6 @@ describe('legacy-reader', () => {
         timestamp: '2026-11-30T10:00:03.000Z',
         message: { role: 'user', parts: [{ text: 'wrong direction' }] },
       },
-      {
-        uuid: 'a2',
-        parentUuid: 'u2',
-        sessionId,
-        type: 'assistant',
-        timestamp: '2026-11-30T10:00:04.000Z',
-        message: { role: 'model', parts: [{ text: 'wrong reply' }] },
-      },
-      // Rewind back to a1, then new turn u3
       {
         uuid: 'rw1',
         parentUuid: 'a1',
@@ -121,13 +239,13 @@ describe('legacy-reader', () => {
       records.map((r) => JSON.stringify(r)).join('\n') + '\n',
       'utf8',
     );
-    // Title sidecar fallback
+    // Title sidecar with source: 'prompt' must NOT become 'manual'
     fs.writeFileSync(
       path.join(tmpDir, `${sessionId}.title.json`),
       JSON.stringify({
         version: 1,
-        displayName: 'Sidecar Title',
-        source: 'auto',
+        displayName: 'please fix the parser bug',
+        source: 'prompt',
       }),
       'utf8',
     );
@@ -143,10 +261,12 @@ describe('legacy-reader', () => {
       'rw1',
       'u3',
     ]);
-    // Fragment parts merged
     expect(parsed!.activeChain[1].message?.parts).toHaveLength(2);
     expect(parsed!.endedAtRewind).toBe(false);
-    expect(parsed!.title).toEqual({ text: 'Sidecar Title', source: 'auto' });
+    expect(parsed!.title).toEqual({
+      text: 'please fix the parser bug',
+      source: 'auto',
+    });
   });
 
   it('detects sessions that end directly on a rewind record', () => {
