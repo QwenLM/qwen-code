@@ -15,12 +15,26 @@ public interface HarnessPlacementStore {
             String instanceId, String bootId, long epoch, String state) {
     }
 
-    /** {@code hasHead}: whether the Session has a managed head to load; without one the claim is placement-only. */
-    public record Claim(Placement placement, long reservedUntil, boolean hasHead) {
+    /**
+     * {@code loads}: whether the claimer loads the Session. A Session never placed has nothing to load, and one pending
+     * close, archive or delete is loaded by its lifecycle operation, so either claim is placement-only.
+     */
+    public record Claim(Placement placement, long reservedUntil, boolean loads) {
     }
 
-    /** A claim candidate; its placement has no instance when the Session has never been placed. */
-    public record Candidate(Placement placement, boolean hasHead) {
+    /**
+     * A claim candidate; its placement has no instance when the Session has never been placed. {@code lifecycle} is
+     * the open close, archive or delete under whose claim a Session pending it is claimed.
+     */
+    public record Candidate(Placement placement, boolean loads, LifecycleClaim lifecycle) {
+        public Candidate(Placement placement, boolean loads) {
+            this(placement, loads, null);
+        }
+    }
+
+    /** The claim of an open close, archive or delete operation, as the operation record carries it. */
+    public record LifecycleClaim(String operationId, String kind, long claimGeneration, String owner,
+            int protocolVersion) {
     }
 
     /**
@@ -79,8 +93,17 @@ public interface HarnessPlacementStore {
     /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
     public List<Placement> findClaimCandidates(int limit);
 
-    /** The candidates of a poller that can take a placement-only claim: also Sessions never placed. */
-    public List<Candidate> findFirstPlacementCandidates(int limit);
+    /**
+     * The candidates of a poller that can take a placement-only claim: also Sessions never placed and, with
+     * {@code lifecycle}, Sessions pending close, archive or delete while their operation's claim lasts.
+     */
+    public List<Candidate> findFirstPlacementCandidates(int limit, boolean lifecycle);
+
+    /**
+     * Claims a Session pending close, archive or delete for a pull holder, placement-only, with the checks of
+     * {@link #takeoverForLifecycle} against the operation's claim.
+     */
+    public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot);
 
     /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);

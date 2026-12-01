@@ -233,8 +233,8 @@ describe('shell task command direction', () => {
           {
             kind: 'shell',
             id: 'shell-rtl',
-            label: 'تشغيل',
-            description: 'وصف',
+            label: command,
+            description: command,
             status: 'running',
             startTime: 1000,
             runtimeMs: 500,
@@ -1629,3 +1629,30 @@ it.each([true, false])(
     );
   },
 );
+
+it('uses the shell task description in both the list row and detail dialog title', () => {
+  const shellTask: DaemonSessionTaskWithWorkflowStatus = {
+    kind: 'shell',
+    id: 'bg_stage20',
+    label: 'Capture review-pr completion (stage 20)',
+    description: 'Capture review-pr completion (stage 20)',
+    command: 'sleep 590 # intentional-sleep\ngh run view 46228674086',
+    cwd: '/workspace',
+    status: 'completed',
+    startTime: 1_000,
+    endTime: 601_000,
+    runtimeMs: 600_000,
+    exitCode: 0,
+  };
+  const container = renderPanel([shellTask], { embedded: false });
+  const row = Array.from(
+    container.querySelectorAll<HTMLElement>('[role="button"]'),
+  ).find((candidate) =>
+    candidate.textContent?.includes('Capture review-pr completion (stage 20)'),
+  );
+  expect(row).toBeDefined();
+  act(() => row!.click());
+  expect(container.textContent).toContain(
+    'Shell › Capture review-pr completion (stage 20)',
+  );
+});
