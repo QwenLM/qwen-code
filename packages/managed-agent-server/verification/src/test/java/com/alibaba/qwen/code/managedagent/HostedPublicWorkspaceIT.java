@@ -534,24 +534,7 @@ class HostedPublicWorkspaceIT {
     @Test
     @Timeout(300)
     void aPoolWithoutMembersServesThroughPollsAndBoundsAnUnclaimedWaitOnMySql() throws Exception {
-        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
-        poolSuccessorPort = reservePort();
-        pullQuestion = true;
-        pullOutOfPool = true;
-        firstPlacement = true;
-        pullOnly = true;
-        boot();
-        register("workspace-0", "storage-0");
-        int replicaPort = pullReplica.getWebServer().getPort();
-        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(modelFailure.get()).isNull();
-            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
-            for (var instance : List.of(spring, pullReplica)) {
-                var connector = instance.getBean(HarnessConnector.class);
-                assertThat(connector.awaitsContract()).isFalse();
-                assertThat(connector.supportsEventIngest()).isTrue();
-            }
-        });
+        bootPullOnly();
 
         // A new Session is placed by B's claim, and its later Turn reaches B through its poll as well.
         String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
@@ -635,6 +618,72 @@ class HostedPublicWorkspaceIT {
         assertThat(pullPredecessorRelay.faults()).isEmpty();
         assertThat(pullSuccessorRelay.faults()).isEmpty();
         assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P5.2: with no pool member, a Session no Harness holds is archived, and another deleted: a poller claims each
+     * under its operation's claim without loading it, and the operation's own calls reach the claimer through its poll.
+     */
+    @Test
+    @Timeout(300)
+    void aPoolWithoutMembersArchivesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        for (String kind : List.of("ARCHIVE", "DELETE")) {
+            String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                    "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                    "pull-only-" + kind + "-session", "actor", 202).path("id").asText();
+            String route = "/v1/agents/sessions/" + session;
+            String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                    "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_" + kind))),
+                    "pull-only-" + kind + "-turn", "actor", 202).path("turn_id").asText();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                    .untilAsserted(() -> {
+                        assertThat(modelFailure.get()).isNull();
+                        assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                    });
+            // The holder suspends the idle Session and releases it, so no Harness holds it when the operation starts.
+            await().atMost(Duration.ofSeconds(60)).until(() -> !placements.holder(tenant, session).live());
+            long released = placements.get(tenant, session).epoch();
+
+            String operation = ("ARCHIVE".equals(kind)
+                    ? request("POST", route + "/archive", null, "pull-only-" + kind, "actor", 202)
+                    : request("DELETE", route, null, "pull-only-" + kind, "actor", 202)).path("id").asText();
+            await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(request("GET", route + "/operations/" + operation, null, null, "actor", 200)
+                        .path("status").asText()).isEqualTo("completed");
+            });
+            assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                    String.class, tenant, session)).isEqualTo("ARCHIVE".equals(kind) ? "ARCHIVED" : "DELETED");
+            assertThat(placements.get(tenant, session).epoch()).isGreaterThan(released);
+        }
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** Boots both replicas with no pool member: B polls from outside the pool, and every pull flag is on. */
+    private void bootPullOnly() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        pullOnly = true;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            for (var instance : List.of(spring, pullReplica)) {
+                var connector = instance.getBean(HarnessConnector.class);
+                assertThat(connector.awaitsContract()).isFalse();
+                assertThat(connector.supportsEventIngest()).isTrue();
+            }
+        });
     }
 
     private List<String> terminalEvents(String session, String turn) {
