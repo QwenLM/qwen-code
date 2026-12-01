@@ -853,6 +853,10 @@ export interface InitialChatHistoryOptions {
   // prompt so a repository change between sessions does not invalidate the
   // provider-cached system prompt. Subagents leave it unset.
   gitStatus?: string | null;
+  // Whether `extraHistory` already begins with the persisted startup prelude.
+  // A mid-session `context_reminder` can also be the first entry, so callers
+  // that know the provenance pass this instead of relying on the entry shape.
+  hasStartupContext?: boolean;
   // The date the turns after the startup context ran under, recorded on the
   // startup context part for the date reminder (see findLastAnnouncedDate).
   // Defaults to the startup context's own date when it starts the
@@ -898,7 +902,10 @@ export async function getInitialChatHistory(
   // byte-identical conversation and invalidate an implicit prefix cache from
   // the first user message onward. Skills are restored from history by the
   // caller (`restoreLoadedSkillsFromHistory`), so no fresh snapshot is needed.
-  if (extraHistory?.[0] && isSystemReminderContent(extraHistory[0])) {
+  if (
+    extraHistory?.[0] &&
+    (options.hasStartupContext ?? isSystemReminderContent(extraHistory[0]))
+  ) {
     return [[...extraHistory], []];
   }
 

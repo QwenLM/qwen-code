@@ -921,7 +921,30 @@ describe('SessionTranscriptReader', () => {
       expect(shape(projection?.runtime.apiHistory ?? [])).toEqual(
         shape(legacy),
       );
+      expect(projection?.runtime.hasStartupContext).toBe(true);
     }
+  });
+
+  it('reports no saved prelude when the first entry is a context reminder', async () => {
+    const reminderMessage = {
+      role: 'user' as const,
+      parts: [
+        { text: '<system-reminder>\nlate MCP tools\n</system-reminder>' },
+      ],
+    };
+    const reminder = {
+      ...record('r1', null, ''),
+      type: 'system' as const,
+      subtype: 'context_reminder' as const,
+      message: reminderMessage,
+    };
+    const hello = record('u1', 'r1', 'hello');
+    await writeRecords([reminder, hello]);
+
+    const projection = await svc().readRestoreProjection(sessionId, NONE);
+
+    expect(projection?.runtime.hasStartupContext).toBe(false);
+    expect(projection?.runtime.apiHistory[0]).toEqual(reminderMessage);
   });
 
   describe('last user prompt timestamp', () => {

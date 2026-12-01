@@ -546,6 +546,7 @@ describe('Goal turn end history metadata', () => {
       apiHistory: before,
       completedToolCallIds: ['finish'],
       trailingSystemNotifications: 0,
+      hasStartupContext: false,
     });
     messages.push({
       ...messages[1]!,
@@ -1526,5 +1527,27 @@ describe('startup context replay', () => {
     expect(
       buildSessionHistoryFromConversation({ messages }).apiHistory,
     ).toEqual([prelude('start'), reminder, turn]);
+  });
+
+  it('reports whether a startup context record produced the first entry', () => {
+    const withPrelude = buildSessionHistoryFromConversation({
+      messages: [
+        systemRecord('start', prelude('start')),
+        userRecord('u1', 'hi'),
+      ],
+    });
+    expect(withPrelude.hasStartupContext).toBe(true);
+
+    const withoutPrelude = buildSessionHistoryFromConversation({
+      messages: [
+        {
+          ...systemRecord('late', prelude('late MCP tools')),
+          subtype: 'context_reminder' as const,
+        },
+        userRecord('u1', 'hi'),
+      ],
+    });
+    expect(withoutPrelude.hasStartupContext).toBe(false);
+    expect(withoutPrelude.apiHistory[0]).toEqual(prelude('late MCP tools'));
   });
 });

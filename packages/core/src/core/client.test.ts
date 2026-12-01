@@ -890,6 +890,11 @@ describe('Gemini Client (client.ts)', () => {
       isPermissionDeferred: vi.fn().mockReturnValue(false),
       getTool: vi.fn().mockReturnValue(null),
       getMcpServerInstructions: vi.fn().mockReturnValue(new Map()),
+      getMcpClientManager: vi.fn().mockReturnValue({
+        getDiscoveryState: vi
+          .fn()
+          .mockReturnValue(MCPDiscoveryState.NOT_STARTED),
+      }),
     };
     // Keep getAllToolNames consistent with the per-test getTool stub: a real
     // ToolRegistry that returns a tool from getTool always lists that name,
@@ -1265,6 +1270,31 @@ describe('Gemini Client (client.ts)', () => {
         new Date(start),
         'test-session-id',
       );
+    });
+
+    it('reports no stored prelude to the history builder on resume', async () => {
+      const recorder = { recordStartupContext: vi.fn() };
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      const reminder = userText(
+        '<system-reminder>\nlate MCP tools\n</system-reminder>',
+      );
+      const apiHistory = [reminder, userText('resumed')];
+      restoreFromRuntime({
+        apiHistory,
+        hasStartupContext: false,
+        uiTelemetryEvents: [],
+      });
+
+      await initializedClient();
+
+      expect(getInitialChatHistory).toHaveBeenCalledWith(
+        mockConfig,
+        apiHistory,
+        expect.objectContaining({ hasStartupContext: false }),
+      );
+      expect(recorder.recordStartupContext).toHaveBeenCalled();
     });
 
     it('keeps the restored tool boundary through startup reminder refresh', async () => {
@@ -2551,6 +2581,57 @@ describe('Gemini Client (client.ts)', () => {
       vi.mocked(getInitialChatHistory).mockResolvedValueOnce([resumed, []]);
 
       await client.startChat(resumed, SessionStartSource.Resume);
+
+      expect(recorder.recordStartupContext).not.toHaveBeenCalled();
+    });
+
+    it('rebuilds a prelude when resume reports none was stored', async () => {
+      const recorder = { recordStartupContext: vi.fn() };
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      const reminder = userText(
+        '<system-reminder>\nlate MCP tools\n</system-reminder>',
+      );
+      const resumed = [reminder, userText('resumed')];
+      const rebuilt = [
+        userText('<system-reminder>\nrebuilt prelude\n</system-reminder>'),
+        ...resumed,
+      ];
+      vi.mocked(getInitialChatHistory).mockResolvedValueOnce([rebuilt, []]);
+
+      await client.startChat(
+        resumed,
+        SessionStartSource.Resume,
+        undefined,
+        false,
+      );
+
+      expect(getInitialChatHistory).toHaveBeenCalledWith(
+        mockConfig,
+        resumed,
+        expect.objectContaining({ hasStartupContext: false }),
+      );
+      expect(recorder.recordStartupContext).toHaveBeenCalledWith(rebuilt[0]);
+    });
+
+    it('does not record an existing reminder when no prelude was generated', async () => {
+      const recorder = { recordStartupContext: vi.fn() };
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      const reminder = userText(
+        '<system-reminder>\nlate MCP tools\n</system-reminder>',
+      );
+      const resumed = [reminder, userText('resumed')];
+      vi.mocked(getInitialChatHistory).mockResolvedValueOnce([resumed, []]);
+
+      await client.startChat(
+        resumed,
+        SessionStartSource.Resume,
+        undefined,
+        false,
+      );
 
       expect(recorder.recordStartupContext).not.toHaveBeenCalled();
     });
@@ -5554,7 +5635,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(getInitialChatHistory).toHaveBeenLastCalledWith(
         expect.anything(),
         undefined,
-        { gitStatus: 'Git snapshot A' },
+        { gitStatus: 'Git snapshot A', hasStartupContext: false },
       );
 
       await client.addWorkingDirectoryChangedContext(
@@ -5596,7 +5677,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(getInitialChatHistory).toHaveBeenLastCalledWith(
         expect.anything(),
         undefined,
-        { gitStatus: 'Git snapshot B' },
+        { gitStatus: 'Git snapshot B', hasStartupContext: false },
       );
       expect(client['getCachedGitStatus']()).toBe('Git snapshot B');
       expect(getRecentGitStatus).toHaveBeenCalledTimes(2);

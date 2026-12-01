@@ -427,6 +427,23 @@ describe('date announcements', () => {
 
       expect(history).toEqual(extra);
     });
+
+    it('rebuilds when the first entry is a reminder but no prelude was stored', async () => {
+      const reminder = userText(
+        '<system-reminder>\nlate MCP tools\n</system-reminder>',
+      );
+      const extra = [reminder, userText('Earlier')];
+      const { config } = chatHistorySetup();
+
+      const [history] = await getInitialChatHistory(config as Config, extra, {
+        gitStatus: 'dirty',
+        hasStartupContext: false,
+      });
+
+      expect(history).toHaveLength(extra.length + 1);
+      expect(history[0]).not.toBe(reminder);
+      expect(history.slice(1)).toEqual(extra);
+    });
   });
 });
 

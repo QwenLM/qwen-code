@@ -564,11 +564,17 @@ export class SessionApiHistoryAccumulator {
    * The count is derived here, alongside the entries, so it survives
    * `stripThoughtsFromHistory` dropping entries: the flags are filtered in
    * lockstep with the history they describe.
+   *
+   * `hasStartupContext` says whether a `startup_context` record prepended the
+   * first entry. A resume must replay that prelude, but the first entry can
+   * also be an ordinary `context_reminder`, so the shape alone cannot answer.
    */
   finishSession(options: BuildApiHistoryOptions = {}): {
     apiHistory: Content[];
     trailingSystemNotifications: number;
+    hasStartupContext: boolean;
   } {
+    const hasStartupContext = this.startupContext !== undefined;
     const withStartupContext = (history: Content[]): Content[] =>
       this.startupContext
         ? [copyContentForApiHistory(this.startupContext), ...history]
@@ -584,6 +590,7 @@ export class SessionApiHistoryAccumulator {
           ),
         ),
         trailingSystemNotifications: 0,
+        hasStartupContext,
       };
     }
     let apiHistory = this.history;
@@ -608,7 +615,7 @@ export class SessionApiHistoryAccumulator {
     for (let i = flags.length - 1; i >= 0 && flags[i]; i--) {
       trailingSystemNotifications++;
     }
-    return { apiHistory, trailingSystemNotifications };
+    return { apiHistory, trailingSystemNotifications, hasStartupContext };
   }
 }
 
@@ -636,10 +643,11 @@ export function buildSessionHistoryFromConversation(
   apiHistory: Content[];
   completedToolCallIds?: string[];
   trailingSystemNotifications: number;
+  hasStartupContext: boolean;
 } {
   const accumulator = new SessionApiHistoryAccumulator();
   for (const record of conversation.messages) accumulator.add(record);
-  const { apiHistory, trailingSystemNotifications } =
+  const { apiHistory, trailingSystemNotifications, hasStartupContext } =
     accumulator.finishSession(options);
   const completedToolCallIds = accumulator
     .getCompletedToolCallIds()
@@ -653,5 +661,6 @@ export function buildSessionHistoryFromConversation(
     // envelope-shaped real prompt from being trimmed. Omitting it would drop
     // the consumer back to shape-only guessing.
     trailingSystemNotifications,
+    hasStartupContext,
   };
 }

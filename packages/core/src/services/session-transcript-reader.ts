@@ -324,6 +324,12 @@ export interface SessionRestoreReplayPage {
 
 export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   apiHistory: Content[];
+  /**
+   * Whether {@link apiHistory} already begins with the persisted startup
+   * prelude. `apiHistory[0]` can also be an ordinary mid-session
+   * `context_reminder`, so resume must not infer this from the entry's shape.
+   */
+  hasStartupContext: boolean;
   completedToolCallIds?: string[];
   resumeTokenCounts?: ResumeTokenCounts;
   uiTelemetryEvents: UiEvent[];
@@ -462,8 +468,11 @@ function buildManagedSessionRestoreProjection(
   const goalRecovery = selectGoalRecoveryFromRecords(goalRecords);
   const restoredTokenCounts = resumeTokenCounts.finish();
   const restoredFileHistory = fileHistory.finish();
+  const { apiHistory: restoredApiHistory, hasStartupContext } =
+    apiHistory.finishSession();
   const runtime: SessionRuntimeResumeState = {
-    apiHistory: apiHistory.finish(),
+    apiHistory: restoredApiHistory,
+    hasStartupContext,
     // The managed projection rebuilds from the committed journal in full,
     // so the first-open seed's read-completeness gate holds by construction
     // (keeps the seed's managed behavior identical to the load funnel's).
@@ -4796,8 +4805,11 @@ export class SessionTranscriptReader {
     const restoredFileHistory = fileHistory.finish();
     const artifactSnapshot = artifacts.finish();
     const completedToolCallIds = apiHistory.getCompletedToolCallIds();
+    const { apiHistory: restoredApiHistory, hasStartupContext } =
+      apiHistory.finishSession();
     const runtime: SessionRuntimeResumeState = {
-      apiHistory: apiHistory.finish(),
+      apiHistory: restoredApiHistory,
+      hasStartupContext,
       ...(completedToolCallIds.length > 0 ? { completedToolCallIds } : {}),
       ...(restoredTokenCounts
         ? { resumeTokenCounts: restoredTokenCounts }

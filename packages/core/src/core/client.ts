@@ -900,7 +900,7 @@ export class LlmClient {
   private resetMcpReminderDedupFromPrelude(prelude: Content | undefined): void {
     const toolRegistry = this.config.getToolRegistry();
     const discoveryCompleted =
-      toolRegistry.getMcpClientManager?.()?.getDiscoveryState?.() ===
+      toolRegistry.getMcpClientManager().getDiscoveryState() ===
       MCPDiscoveryState.COMPLETED;
     // Snapshot: the `!prelude` branch below clears the live set in place.
     const previousAnnounced = new Set(this.announcedMcpToolNames);
@@ -1061,6 +1061,7 @@ export class LlmClient {
         restoreRuntime.apiHistory,
         sessionStartSource ?? SessionStartSource.Resume,
         signal,
+        restoreRuntime.hasStartupContext,
       );
       await this.restoreLoadedSkillsFromHistory(restoreRuntime.apiHistory);
       const chat = this.getChat();
@@ -1091,6 +1092,7 @@ export class LlmClient {
         resumedHistory,
         sessionStartSource ?? SessionStartSource.Resume,
         signal,
+        restored.hasStartupContext,
       );
       await this.restoreLoadedSkillsFromHistory(resumedHistory);
       const chat = this.getChat();
@@ -3290,6 +3292,7 @@ export class LlmClient {
       ? SessionStartSource.Resume
       : SessionStartSource.Startup,
     signal?: AbortSignal,
+    hasStartupContext?: boolean,
   ): Promise<LlmChat> {
     signal?.throwIfAborted();
     this.lastDeliveredMemoryTreeRevision = undefined;
@@ -3392,19 +3395,25 @@ export class LlmClient {
       this.storedMcpInstructionBodies = [];
       this.storedAnnouncedMcpToolNames.clear();
       const storedPrelude = Boolean(
-        extraHistory?.[0] && isSystemReminderContent(extraHistory[0]),
+        extraHistory?.[0] &&
+          (hasStartupContext ?? isSystemReminderContent(extraHistory[0])),
       );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
         () =>
           getInitialChatHistory(this.config, extraHistory, {
             gitStatus: this.getCachedGitStatus(),
+            hasStartupContext: storedPrelude,
           }),
       );
       if (storedPrelude) {
         this.seedMcpReminderDedupFromStoredHistory(history);
       }
-      if (!storedPrelude && history[0] && isSystemReminderContent(history[0])) {
+      const generatedPrelude =
+        !storedPrelude &&
+        history.length > (extraHistory?.length ?? 0) &&
+        Boolean(history[0] && isSystemReminderContent(history[0]));
+      if (generatedPrelude) {
         try {
           this.config
             .getChatRecordingService()
