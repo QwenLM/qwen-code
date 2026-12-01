@@ -66,7 +66,9 @@ export function isManagedSessionFile(filePath: string): boolean {
  * Tolerant JSONL line parser that recovers concatenated `}{` JSON objects left
  * behind by process crashes and ignores malformed trailing fragments.
  */
-export function parseJsonLineTolerant(line: string): Array<Record<string, unknown>> {
+export function parseJsonLineTolerant(
+  line: string,
+): Array<Record<string, unknown>> {
   const trimmed = line.replace(/^\uFEFF/, '').trim();
   if (!trimmed) {
     return [];
@@ -79,7 +81,9 @@ export function parseJsonLineTolerant(line: string): Array<Record<string, unknow
   }
 }
 
-function recoverConcatenatedObjects(text: string): Array<Record<string, unknown>> {
+function recoverConcatenatedObjects(
+  text: string,
+): Array<Record<string, unknown>> {
   const results: Array<Record<string, unknown>> = [];
   let depth = 0;
   let inString = false;
