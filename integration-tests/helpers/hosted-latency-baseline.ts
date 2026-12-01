@@ -78,8 +78,6 @@ export function validateHostedLatency(report: HostedLatencyMeasurement) {
       first.firstTextMs < sample.runtimeReadyMs,
       'model text precedes readiness',
     );
-    // Text streams as durable message.delta events, so it becomes visible
-    // while the model round is still running, not only after it finishes.
     assert(
       first.firstTextMs <= sample.firstVisibleTextMs,
       'visible text follows the first provider delta',
@@ -104,6 +102,10 @@ export function validateHostedLatency(report: HostedLatencyMeasurement) {
       assert(
         first.finishedMs < sample.runtimeReadyMs,
         'tool request precedes readiness',
+      );
+      assert(
+        sample.firstVisibleTextMs < sample.runtimeReadyMs,
+        'the first tool round must show its preamble before Runtime readiness',
       );
       assert.equal(sample.toolWaitMs, sample.runtimeReadyMs - first.finishedMs);
       assert(sample.runtimeReadyMs <= sample.acquireMs);

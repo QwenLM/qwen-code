@@ -35,7 +35,7 @@ function fixture(): HostedLatencyMeasurement {
         scenario: 'tool',
         warmRequestedMs: 10,
         runtimeReadyMs: 15_200,
-        firstVisibleTextMs: 16_000,
+        firstVisibleTextMs: 500,
         turnCompleteMs: 16_010,
         acquireMs: 15_210,
         executionStartMs: 15_220,
@@ -98,6 +98,12 @@ describe('Hosted latency baseline gate', () => {
       'text before model output',
       (r: HostedLatencyMeasurement) => {
         r.samples[0].firstVisibleTextMs = 100;
+      },
+    ],
+    [
+      'tool preamble first observed at readiness',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].firstVisibleTextMs = r.samples[1].runtimeReadyMs;
       },
     ],
     [

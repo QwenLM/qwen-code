@@ -28,9 +28,11 @@ forwarding it to the Harness. Reject acquisition or execution before readiness.
 All elapsed values use one Node monotonic clock, starting immediately before
 prompt submission. Observe first model text as a nonempty `delta.content` in the
 provider SSE stream at the proxy, excluding headers, role and reasoning chunks.
-Separately observe first visible text and completion from the Harness SSE stream
-after SQL commit. Tool-call text currently becomes a journal record, not a
-visible message chunk; visible tool-Turn text may therefore follow readiness.
+The Harness SSE stream polls committed events every 250 ms. For the tool Turn,
+the first assistant text chunk must come from the first round's preamble and
+reach the client before Runtime readiness. The poll can observe that chunk
+after the provider has finished the round. The separate model-round failover
+gate holds the provider stream open until its prefix appears in the public feed.
 
 Record the tool-request finish, readiness wait (tool-request finish to warm
 response), acquisition, execution start, resumed model request and completion

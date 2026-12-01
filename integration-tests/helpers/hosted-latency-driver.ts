@@ -51,6 +51,7 @@ const samples: HostedLatencySample[] = [];
 let sample: HostedLatencySample;
 let started = 0;
 const elapsed = () => performance.now() - started;
+const toolPreamble = 'Preparing the Workspace file.';
 let initialMessages: unknown[] = [];
 let toolCallId = '';
 let contextVerified = false;
@@ -86,7 +87,7 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       initialMessages = structuredClone(messages);
       assert(JSON.stringify(messages).includes('TOOL_CONTEXT_MARKER'));
       return {
-        content: 'Preparing the Workspace file.',
+        content: toolPreamble,
         toolCalls: [
           fakeToolCall(
             'write_file',
@@ -320,17 +321,24 @@ try {
           type: string;
           data: {
             stopReason?: string;
-            update?: { content?: { text?: string } };
+            update?: { sessionUpdate?: string; content?: { text?: string } };
           };
         };
         if (envelope.promptId !== promptId) continue;
         assert.notEqual(envelope.type, 'turn_error', JSON.stringify(envelope));
         if (
           envelope.type === 'session_update' &&
-          envelope.data.update?.content?.text &&
+          envelope.data.update?.sessionUpdate === 'agent_message_chunk' &&
+          envelope.data.update.content?.text &&
           sample.firstVisibleTextMs < 0
-        )
+        ) {
           sample.firstVisibleTextMs = elapsed();
+          if (sample.scenario === 'tool')
+            assert(
+              toolPreamble.startsWith(envelope.data.update.content.text),
+              'the first visible text must come from the tool-requesting round',
+            );
+        }
         if (envelope.type === 'turn_complete') {
           assert.equal(envelope.data.stopReason, 'end_turn');
           sample.turnCompleteMs = elapsed();
@@ -415,7 +423,7 @@ try {
     notes: [
       'Packaged Hosted private protocol + Spring SQL Session Store + real local-process Broker/worker; two fresh Workspaces, one sample each.',
       'Worker startup sleeps 15000ms before importing the packaged CLI. Timings use one monotonic clock relative to prompt submission; warm response defines readiness.',
-      'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes committed session_update text over Harness SSE (250ms polling).',
+      'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes the first assistant text chunk over Harness SSE (250ms polling); it can follow the finish of the round that emitted it.',
       'toolWaitMs is warm response minus first model stream finish; modelRounds separately measure provider stream time, excluding readiness wait.',
       'Isolated boot-time fixture model configuration; local deterministic OpenAI responses, not real-model latency, published-configuration deployment or public Managed REST latency.',
       'storeRequests counts HTTP requests between prompt submission and observed completion, including SSE reads; no history-growth or cache claim.',
