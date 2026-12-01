@@ -3539,7 +3539,6 @@ export class GitWorktreeService {
           '--show-toplevel',
         ]),
       ]);
-      ourCommonDir = path.resolve(this.sourceRepoPath, ourRaw.trim());
       const lines = probeRaw
         .split('\n')
         .map((l) => l.trim())
@@ -3547,7 +3546,10 @@ export class GitWorktreeService {
       if (lines.length < 4) return null;
       headCommit = lines[0]!;
       branch = lines[1]!;
-      probeCommonDir = path.resolve(worktreePath, lines[2]!);
+      [ourCommonDir, probeCommonDir] = await Promise.all([
+        fs.realpath(path.resolve(this.sourceRepoPath, ourRaw.trim())),
+        fs.realpath(path.resolve(worktreePath, lines[2]!)),
+      ]);
       probeToplevel = path.resolve(lines[3]!);
     } catch (error) {
       debugLogger.debug(
