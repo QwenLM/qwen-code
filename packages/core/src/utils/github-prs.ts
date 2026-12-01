@@ -345,6 +345,34 @@ export interface FetchGitHubPullRequestsOptions {
    * (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
+  /**
+   * `[HOST/]OWNER/REPO` to list instead of the repository `cwd` resolves.
+   * A workspace that is not a checkout (an ops or docs directory) resolves
+   * no repository at all, so its caller names the one the bindings belong
+   * to. With this set the child runs in `cwd` even when no git root exists.
+   */
+  repo?: string;
+}
+
+/**
+ * `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
+ * A bound PR on an Enterprise host must keep that host: a bare owner/repo
+ * would resolve on github.com (or GH_HOST) and could answer with a foreign
+ * same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
+ * (optionally :port) prefix — never a URL, whitespace, or a leading '-'
+ * (mirroring isSafeLogRange) so a crafted value can never introduce flags.
+ * The host must be dotted or carry a port so `owner/repo/extra` can never
+ * pass as host-qualified. Shared by every wrapper that takes a caller-sent
+ * repository so the argv gate cannot drift between them.
+ */
+export function isSafeGhRepoArg(repo: string): boolean {
+  return (
+    !repo.startsWith('-') &&
+    (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
+      /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
+        repo,
+      ))
+  );
 }
 
 /**
@@ -391,20 +419,18 @@ function runGhPrList(
     Math.max(options.limit ?? GITHUB_PR_LIST_LIMIT, 1),
     1000,
   );
-  return runGh(
-    [
-      'pr',
-      'list',
-      '--state',
-      options.state ?? 'open',
-      '--limit',
-      String(limit),
-      '--json',
-      options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
-    ],
-    gitRoot,
-    env,
-  );
+  const args = [
+    'pr',
+    'list',
+    '--state',
+    options.state ?? 'open',
+    '--limit',
+    String(limit),
+    '--json',
+    options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
+  ];
+  if (options.repo !== undefined) args.push('--repo', options.repo);
+  return runGh(args, gitRoot, env);
 }
 
 /** Shared by the sibling `gh` wrappers (PR issues); stays thin on purpose. */
@@ -450,14 +476,27 @@ export function ghErrorMessage(
  * `gh auth` login applies; returns a discriminated union instead of throwing
  * so route layers can map each failure mode to a distinct wire code. The
  * optional `env` supplies workspace credentials (e.g. GH_TOKEN / GH_CONFIG_DIR)
- * while the denylist still strips repository selectors.
+ * while the denylist still strips repository selectors. `options.repo` names
+ * the repository explicitly for callers whose workspace resolves none.
  */
 export async function fetchGitHubPullRequests(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
   options?: FetchGitHubPullRequestsOptions,
 ): Promise<FetchGitHubPullRequestsResult> {
-  const gitRoot = findGitRoot(cwd);
+  const repo = options?.repo;
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  // An explicit repository needs no checkout: gh resolves `--repo` itself, so
+  // a workspace outside any git repository still lists it. Without one the
+  // pre-existing not_a_repo answer stands.
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
 
   let stdout: string;
@@ -924,24 +963,7 @@ export async function fetchGitHubPullRequestFiles(
       gitRoot,
     };
   }
-  // `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
-  // A bound PR on an Enterprise host must keep that host: a bare owner/repo
-  // would resolve on github.com (or GH_HOST) and could answer with a foreign
-  // same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
-  // (optionally :port) prefix — never a URL, whitespace, or a leading '-'
-  // (mirroring isSafeLogRange) so a crafted value can never introduce flags.
-  // The host must be dotted or carry a port so `owner/repo/extra` can never
-  // pass as host-qualified.
-  if (
-    repo !== undefined &&
-    (repo.startsWith('-') ||
-      !(
-        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
-        /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
-          repo,
-        )
-      ))
-  ) {
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
     return {
       kind: 'failed',
       message: 'invalid pull request repository',

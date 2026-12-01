@@ -16,8 +16,11 @@ import { existsSync } from 'node:fs';
 import {
   fetchGitHubPullRequestIssues,
   fetchGitHubPullRequests,
+  isGhRepoUnresolvedMessage,
   readSessionPrs,
   updateSessionPrStates,
+  type FetchGitHubPullRequestIssuesResult,
+  type FetchGitHubPullRequestsResult,
   type SessionPrIssue,
   type SessionPrState,
 } from '@qwen-code/qwen-code-core';
@@ -112,6 +115,14 @@ export interface SessionPrRefreshOptions {
    * fixed prefix. Defaults to 0.
    */
   sweepStart?: number;
+  /**
+   * Start offset of the rotating fallback-repository window. A workspace
+   * that resolves no repository of its own is refreshed against one bound
+   * repository per sweep; the timer advances this per workspace so bindings
+   * spanning several repositories are all reached instead of starving a
+   * fixed prefix. Defaults to 0.
+   */
+  repoSweepStart?: number;
   /** Injectable clock for the aggregate view budget (tests substitute). */
   now?: () => number;
   /**
@@ -185,6 +196,20 @@ export interface SessionPrRefreshResult {
    * GitHub path.
    */
   aoneConsumed?: number;
+  /**
+   * GitHub only: 1 when this sweep queried a repository derived from the
+   * bindings because the workspace resolves none of its own. The timer
+   * advances its rotating fallback window by this. Absent when the
+   * workspace's own repository served the sweep, or nothing needed one.
+   */
+  fallbackRepoConsumed?: number;
+  /**
+   * GitHub only: the workspace resolves no repository and no binding URL
+   * names one, so nothing can refresh its bindings. The timer logs this once
+   * per workspace; without it the failure is silent and the badges merely
+   * look stale.
+   */
+  repoUnresolved?: boolean;
   /**
    * PR keys the slim listing returned this sweep. The timer carries them into
    * the next tick's observation so a closed PR the listing covered leaves the
@@ -345,6 +370,51 @@ async function recordListedPrStates(
 }
 
 /**
+ * A structural repository-resolution failure, as opposed to a transient one:
+ * gh found no usable GitHub remote, or there is no checkout at all. Only this
+ * class may trigger the binding-derived fallback — a timeout or a network
+ * failure must keep the last snapshot and retry the workspace's own
+ * repository on the next sweep.
+ */
+function isStructuralRepoFailure(
+  result: FetchGitHubPullRequestsResult | FetchGitHubPullRequestIssuesResult,
+): boolean {
+  return (
+    result.kind === 'not_a_repo' ||
+    result.kind === 'repo_unresolved' ||
+    (result.kind === 'failed' && isGhRepoUnresolvedMessage(result.message))
+  );
+}
+
+/**
+ * The distinct repositories the bindings needing refresh name, sorted so the
+ * rotating window is deterministic across sweeps. A workspace that is not a
+ * checkout resolves no repository of its own, and its bindings' URLs are then
+ * the only source for an explicit `gh --repo`.
+ */
+function bindingRepoWindow(
+  targets: ReadonlyArray<{
+    urls: Map<number, string[]>;
+    issueEntries: Array<{ number: number; url: string; merged: boolean }>;
+  }>,
+): string[] {
+  const repos = new Set<string>();
+  for (const target of targets) {
+    for (const urls of target.urls.values()) {
+      for (const url of urls) {
+        const key = pullRequestKey(url);
+        if (key) repos.add(key.repo);
+      }
+    }
+    for (const entry of target.issueEntries) {
+      const key = pullRequestKey(entry.url);
+      if (key) repos.add(key.repo);
+    }
+  }
+  return [...repos].sort();
+}
+
+/**
  * Refreshes the persisted `state` snapshot of one workspace's PR bindings,
  * and on GitHub the `issues` snapshot (the closing references) too. Only
  * merged is terminal (closed PRs can reopen), so workspaces whose bindings
@@ -472,6 +542,8 @@ export async function refreshWorkspaceSessionPrStates(
   );
   let aoneConsumed: number | undefined;
   let listedKeys: Set<string> | undefined;
+  let fallbackRepo: string | undefined;
+  let repoUnresolved = false;
   if (aoneRepo) {
     // A number whose every stored URL misses the detailUrl shape of THIS
     // repo — a foreign manual binding, a legacy fabricated entry awaiting
@@ -532,12 +604,35 @@ export async function refreshWorkspaceSessionPrStates(
     // sweep) forever.
     convergeMerged = true;
   } else {
+    // A workspace that is not a checkout (an ops or docs directory) resolves
+    // no repository: gh answers "no git remotes found" and every binding would
+    // stay frozen at its bind-time state forever. The bindings' own URLs name
+    // the repository to query instead — one per sweep, on a rotating window so
+    // a workspace bound to several repositories reaches them all.
+    const repoWindow = bindingRepoWindow(pendingNumbers);
+    const pickFallbackRepo = (): string | undefined =>
+      repoWindow.length === 0
+        ? undefined
+        : repoWindow[(options.repoSweepStart ?? 0) % repoWindow.length];
     if (pendingNumbers.some((target) => target.numbers.length > 0)) {
-      const result = await fetchPullRequests(
+      let result = await fetchPullRequests(
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
         { state: 'all', limit: 500, slim: true },
       );
+      if (isStructuralRepoFailure(result)) {
+        const repo = pickFallbackRepo();
+        if (repo === undefined) repoUnresolved = true;
+        else {
+          fallbackRepo = repo;
+          assertGenerationOpen();
+          result = await fetchPullRequests(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            { state: 'all', limit: 500, slim: true, repo },
+          );
+        }
+      }
       if (result.kind === 'ok') {
         for (const pr of result.pullRequests) {
           // The sidecar snapshot has no 'draft' variant — a draft is still
@@ -596,11 +691,27 @@ export async function refreshWorkspaceSessionPrStates(
     ];
     if (issueNumbers.length > 0) {
       assertGenerationOpen();
-      const issuesResult = await fetchGitHubPullRequestIssues(
+      let issuesResult = await fetchGitHubPullRequestIssues(
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
         issueNumbers,
       );
+      if (isStructuralRepoFailure(issuesResult)) {
+        // The list leg may already have picked this sweep's repository. The
+        // merged-only case (nothing pending) never ran it, so pick here.
+        const repo = fallbackRepo ?? pickFallbackRepo();
+        if (repo === undefined) repoUnresolved = true;
+        else {
+          fallbackRepo = repo;
+          assertGenerationOpen();
+          issuesResult = await fetchGitHubPullRequestIssues(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            issueNumbers,
+            repo,
+          );
+        }
+      }
       if (issuesResult.kind === 'ok') {
         convergeMerged = true;
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
@@ -700,6 +811,8 @@ export async function refreshWorkspaceSessionPrStates(
     scanned,
     updated,
     aoneConsumed,
+    ...(fallbackRepo !== undefined ? { fallbackRepoConsumed: 1 } : {}),
+    ...(repoUnresolved ? { repoUnresolved: true } : {}),
     ...(listedKeys !== undefined ? { listedKeys } : {}),
   };
 }
@@ -767,6 +880,14 @@ export function startSessionPrRefreshTimer(deps: {
   // windows. Kept monotonic (not mod'd here) — the sweep reduces it modulo
   // the live set size itself, so a shrinking set never skews the rotation.
   const aoneSweepOffsets = new Map<string, number>();
+  // Rotating fallback-repository offset per workspace: a workspace that
+  // resolves no repository of its own is refreshed against one bound
+  // repository per sweep, so the window advances like the Aone one.
+  const fallbackRepoOffsets = new Map<string, number>();
+  // Workspaces already warned about an unresolvable repository. Cleared by a
+  // sweep that resolves one, so a workspace that regains a remote warns again
+  // if it later loses it — and a permanent condition logs once, not every tick.
+  const repoUnresolvedWarned = new Set<string>();
   // Rotating GitHub view-window offset per workspace for the PR-state watch
   // observation, and a tick counter that rotates the workspace order so a
   // persistent deadline overrun starves no workspace (master design §1).
@@ -912,6 +1033,8 @@ export function startSessionPrRefreshTimer(deps: {
             {
               archiveCoordinator,
               sweepStart,
+              repoSweepStart:
+                fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0,
               aoneBackend: deps.aoneBackend,
               now: deps.now,
               ...(watchSeam ? { prWatch: watchSeam } : {}),
@@ -933,6 +1056,23 @@ export function startSessionPrRefreshTimer(deps: {
               sweepStart + result.aoneConsumed,
             );
           }
+          if (result.fallbackRepoConsumed !== undefined) {
+            fallbackRepoOffsets.set(
+              runtime.workspaceCwd,
+              (fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0) +
+                result.fallbackRepoConsumed,
+            );
+          }
+          if (result.repoUnresolved) {
+            if (!repoUnresolvedWarned.has(runtime.workspaceCwd)) {
+              repoUnresolvedWarned.add(runtime.workspaceCwd);
+              process.stderr.write(
+                `[serve] PR state refresh: ${runtime.workspaceCwd} resolves no GitHub repository and no bound PR URL names one; bound PR states stay at their last snapshot.\n`,
+              );
+            }
+          } else {
+            repoUnresolvedWarned.delete(runtime.workspaceCwd);
+          }
         } catch (error) {
           // A draining daemon rejects every workspace the same way.
           if (error instanceof DaemonDrainingError) return;
@@ -946,6 +1086,12 @@ export function startSessionPrRefreshTimer(deps: {
       // ever-seen cwd would grow without bound.
       for (const cwd of [...aoneSweepOffsets.keys()]) {
         if (!liveCwds.has(cwd)) aoneSweepOffsets.delete(cwd);
+      }
+      for (const cwd of [...fallbackRepoOffsets.keys()]) {
+        if (!liveCwds.has(cwd)) fallbackRepoOffsets.delete(cwd);
+      }
+      for (const cwd of [...repoUnresolvedWarned]) {
+        if (!liveCwds.has(cwd)) repoUnresolvedWarned.delete(cwd);
       }
     } finally {
       running = false;

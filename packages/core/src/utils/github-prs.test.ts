@@ -54,6 +54,7 @@ import {
   fetchGitHubPullRequestFiles,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
+  isSafeGhRepoArg,
   normalizeRemoteToWebUrl,
   parseGhPrList,
   parseGhPrView,
@@ -2021,5 +2022,112 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('isSafeGhRepoArg', () => {
+  it('accepts the documented gh forms and refuses everything else', () => {
+    for (const repo of [
+      'o/r',
+      'github.com/o/r',
+      'ghe.example.com/o/r',
+      'ghe.example.com:8443/o/r',
+      'o/r.js',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(true);
+    }
+    for (const repo of [
+      '--repo=evil/repo',
+      '-o/r',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+      'o/r\n--hostname=evil',
+      'o',
+      '',
+      // A bare (undotted, portless) first segment is an owner, not a host:
+      // `owner/repo/extra` must never pass as host-qualified.
+      'owner/repo/extra',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(false);
+    }
+  });
+});
+
+describe('fetchGitHubPullRequests with an explicit repository', () => {
+  const tmp = useTmpDir('github-prs-repo-');
+
+  it('lists a repository outside any git repository', async () => {
+    // A workspace that is not a checkout resolves no repository; gh resolves
+    // --repo itself, so the child runs in the workspace directory.
+    mockGhSuccess([ghPrEntry()]);
+
+    const result = await fetchGitHubPullRequests(tmp.dir, undefined, {
+      state: 'all',
+      limit: 500,
+      slim: true,
+      repo: 'o/r',
+    });
+
+    expect(result.kind).toBe('ok');
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      [
+        'pr',
+        'list',
+        '--state',
+        'all',
+        '--limit',
+        '500',
+        '--json',
+        expect.any(String),
+        '--repo',
+        'o/r',
+      ],
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('still runs at the git root when the workspace has one', async () => {
+    const dir = tmp.repo();
+    const nested = path.join(dir, 'sub');
+    fs.mkdirSync(nested);
+    mockGhSuccess([ghPrEntry()]);
+
+    await fetchGitHubPullRequests(nested, undefined, { repo: 'o/r' });
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('refuses a repository that could introduce flags or name another path', async () => {
+    for (const repo of [
+      '--repo=evil/repo',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+    ]) {
+      mockExecFile.mockClear();
+      expect(
+        await fetchGitHubPullRequests(tmp.dir, undefined, { repo }),
+      ).toEqual({
+        kind: 'failed',
+        message: 'invalid pull request repository',
+        gitRoot: tmp.dir,
+      });
+      expect(mockExecFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps not_a_repo when no repository is named and none is found', async () => {
+    expect(await fetchGitHubPullRequests(tmp.dir)).toEqual({
+      kind: 'not_a_repo',
+    });
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });

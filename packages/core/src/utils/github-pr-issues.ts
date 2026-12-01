@@ -5,8 +5,14 @@
  */
 
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { findGitRoot } from './gitUtils.js';
-import { ghEnv, ghErrorMessage, resolveGhBinary } from './github-prs.js';
+import {
+  ghEnv,
+  ghErrorMessage,
+  isSafeGhRepoArg,
+  resolveGhBinary,
+} from './github-prs.js';
 
 const GH_TIMEOUT_MS = 10_000;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
@@ -55,6 +61,16 @@ export type FetchGitHubPullRequestIssuesResult =
 // transient failure, never a reason to retire bindings.
 const GH_REPO_UNRESOLVED_PATTERN =
   /no git remotes found|point to a known GitHub host/i;
+
+/**
+ * The same structural classification for the sibling `gh pr list` wrapper,
+ * whose result union reports gh's diagnostic as a `failed` message. Shared so
+ * the two legs of one sweep cannot disagree on what "this workspace resolves
+ * no repository" means.
+ */
+export function isGhRepoUnresolvedMessage(message: string): boolean {
+  return GH_REPO_UNRESOLVED_PATTERN.test(message);
+}
 
 /**
  * One aliased `pullRequest(number:)` lookup per number against the repository
@@ -188,21 +204,32 @@ function runGhGraphql(
   gitRoot: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   query: string,
+  repo?: string,
 ): Promise<string> {
   const childEnv = ghEnv(env);
+  // `gh api` takes no --repo: an explicit repository travels as literal
+  // owner/name variables (plus --hostname for an Enterprise host) instead of
+  // the {owner}/{repo} placeholders, which only resolve from a checkout's
+  // remotes. `-f` keeps them strings; `-F` would type-coerce a numeric name
+  // into a GraphQL Int and fail the String! variable.
+  const args = ['api', 'graphql'];
+  if (repo !== undefined) {
+    const parts = repo.split('/');
+    if (parts.length === 3) args.push('--hostname', parts[0]!);
+    args.push(
+      '-f',
+      `owner=${parts[parts.length - 2]!}`,
+      '-f',
+      `name=${parts[parts.length - 1]!}`,
+    );
+  } else {
+    args.push('-F', 'owner={owner}', '-F', 'name={repo}');
+  }
+  args.push('-f', `query=${query}`);
   return new Promise((resolve, reject) => {
     execFile(
       resolveGhBinary(childEnv, gitRoot),
-      [
-        'api',
-        'graphql',
-        '-F',
-        'owner={owner}',
-        '-F',
-        'name={repo}',
-        '-f',
-        `query=${query}`,
-      ],
+      args,
       {
         cwd: gitRoot,
         timeout: GH_TIMEOUT_MS,
@@ -234,13 +261,24 @@ function runGhGraphql(
  * user's existing `gh auth` login applies; the discriminated union mirrors
  * {@link fetchGitHubPullRequests}. Numbers are looked up in chunks of
  * {@link GITHUB_PR_ISSUES_BATCH_SIZE}; a failing chunk fails the call.
+ * `repo` names the repository explicitly (`[HOST/]OWNER/REPO`) for callers
+ * whose workspace resolves none, and then needs no checkout either.
  */
 export async function fetchGitHubPullRequestIssues(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   numbers: readonly number[],
+  repo?: string,
 ): Promise<FetchGitHubPullRequestIssuesResult> {
-  const gitRoot = findGitRoot(cwd);
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
   // Safe integers only: an integer-valued double at or beyond 1e21 renders
   // in exponential notation, an invalid GraphQL Int literal that would fail
@@ -257,6 +295,7 @@ export async function fetchGitHubPullRequestIssues(
         gitRoot,
         env,
         buildPullRequestIssuesQuery(chunk),
+        repo,
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
