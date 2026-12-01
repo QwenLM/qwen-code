@@ -22,7 +22,14 @@
 // persistent pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -1362,6 +1369,129 @@ describe('credential-free jobs on the disposable pool', () => {
     for (const s of renders) {
       assert.match(String(s.run), /--workers=2/);
     }
+    const staging = steps.find(
+      (step) => step.name === 'Stage new before-render visual scenarios',
+    );
+    assert.ok(staging?.run, 'the base-scenario staging step must remain');
+    const fixture =
+      'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
+    const runStaging = ({
+      hasActionSheet,
+      hasTouchHook,
+      hasProductionDelta,
+      label,
+    }) => {
+      const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
+      const head = join(root, 'head');
+      const base = join(head, 'base');
+      try {
+        mkdirSync(head, { recursive: true });
+        const env = {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+        };
+        delete env.GIT_CONFIG_PARAMETERS;
+        delete env.GIT_DIR;
+        delete env.GIT_WORK_TREE;
+        delete env.GIT_INDEX_FILE;
+        const run = (command, args, cwd) => {
+          const result = spawnSync(command, args, {
+            cwd,
+            env,
+            encoding: 'utf8',
+            timeout: 10_000,
+          });
+          assert.equal(
+            result.status,
+            0,
+            `${label}: ${command} ${args.join(' ')}: ${result.error ?? result.stderr}`,
+          );
+          return result.stdout.trim();
+        };
+        const write = (relative, contents) => {
+          const target = join(head, relative);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, contents);
+        };
+        const commit = (message) => {
+          run('git', ['add', '-A'], head);
+          run(
+            'git',
+            [
+              '-c',
+              'user.name=CI Fixture',
+              '-c',
+              'user.email=ci@example.invalid',
+              'commit',
+              '--quiet',
+              '-m',
+              message,
+            ],
+            head,
+          );
+        };
+        run('git', ['init', '--quiet'], head);
+        write(fixture, 'historical fixture');
+        write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
+          hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions',
+        );
+        if (hasActionSheet) {
+          write(
+            'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx',
+            'touch action sheet',
+          );
+        }
+        write('packages/web-shell/client/other-feature.ts', 'base UI');
+        commit('base');
+        const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
+        write(fixture, 'corrected fixture');
+        if (hasProductionDelta) {
+          write('packages/web-shell/client/other-feature.ts', 'changed UI');
+        }
+        commit('head');
+        run(
+          'git',
+          ['worktree', 'add', '--quiet', '--detach', base, baseCommit],
+          head,
+        );
+        run('bash', ['-euc', staging.run], base);
+        assert.equal(
+          readFileSync(join(base, fixture), 'utf8'),
+          hasActionSheet && hasTouchHook && !hasProductionDelta
+            ? 'corrected fixture'
+            : 'historical fixture',
+          label,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      label: 'matching touch contract and test-only delta is backported',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      label: 'missing action-sheet component preserves the legacy fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      label: 'missing touch-selection hook preserves the legacy fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      label: 'a real Web Shell production delta preserves historical fixtures',
+    });
     // Both passes write to FIXED paths under runner.temp, which on the
     // persistent fleet outlives the job. Derive the dir set from the captures'
     // own env rather than hardcoding a pair, so a renamed or newly added output

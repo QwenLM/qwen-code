@@ -503,6 +503,17 @@ render, nor alter fork ownership or trust boundaries. Correcting that mismatch
 is a separate capacity and compatibility decision, not something this
 capture-only increase should disguise.
 
+One existing session-list capture scenario also carries a stale historical contract:
+its base already renders the current touch action sheet and non-inline Pin
+layout, not the older inline/menu expectations. The staging step backports
+that corrected fixture only when the base already has the touch action-sheet
+component and hook integration and the PR has no Web Shell production-source
+delta outside its e2e tree. Otherwise, the original before-side fixture stays
+untouched, and injection of missing scenarios is unchanged. This is a narrow
+compatibility backport verified with four real temporary-worktree cases, not a
+blanket overwrite of historical scenarios or removal of layout and interaction
+assertions.
+
 ## References
 
 - [GitHub ephemeral runner semantics and cleanup responsibility](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#ephemeral-runners-for-autoscaling)

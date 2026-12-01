@@ -317,6 +317,18 @@ jobs:
             fi
           done
 
+          # The base measured the current 85% layout and non-inline Pin, not
+          # this fixture's historical expectations. Backport this correction
+          # only when the base already has the touch action-sheet integration
+          # and the PR has no Web Shell production delta; preserve the old
+          # scenario for older baselines and for PRs that change the UI itself.
+          if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] && \
+            grep -Fq -- 'useTouchSidebarActions(' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' && \
+            git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- packages/web-shell/client ':!packages/web-shell/client/e2e'; then
+            cp '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
+              'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'
+          fi
+
       - name: 'Capture before (base) screenshots'
         if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
         working-directory: 'base'
