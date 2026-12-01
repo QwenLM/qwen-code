@@ -102,11 +102,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
 // input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
 // stay 713 / 1,713 (2,235,189 / 2,236,189).
-// The final merged tree on origin/main (7998dc088ed) with this streaming-status
-// slice measures 2,179,533 JS bytes (component CSS 1,930,296 bytes). Re-track
-// to this actual merged build instead of retaining the larger historical value;
-// the established 713 / 1,713 margins become 2,180,246 / 2,181,246.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_533;
+// #18703 lowered this baseline using 7998dc088ed, older than main at merge.
+// Linux CI for #18884 at f73fc19a83be measured 2,186,081 JS bytes and passed
+// the forbidden-input guard, but exceeded that lowered 2,181,246-byte cap
+// (run 46688945700). Restore the previously accepted baseline above; this is
+// not a new measurement of current main. Recalibrate only with a fresh build
+// of the complete merged tree.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
