@@ -432,6 +432,10 @@ import {
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
+import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from './utils/pr-command';
 import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
 import { PluginManagerPage } from './components/plugins/PluginManagerPage';
 import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
@@ -22647,6 +22651,53 @@ export function App({
             });
             return true;
           }
+          if (
+            cmd === 'pr' &&
+            Boolean(connectionRef.current.sessionId) &&
+            canRunDirectPrCommand({
+              sessionContextKind: effectiveSessionContext?.kind,
+              workspaceCwd:
+                connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd,
+              commands: connectionRef.current.commands,
+            })
+          ) {
+            if (
+              (images?.length ?? 0) > 0 ||
+              (files?.length ?? 0) > 0 ||
+              (metadata?.inputAnnotations?.length ?? 0) > 0
+            ) {
+              pushToast('error', t('prCommand.attachmentsUnsupported'));
+              return false;
+            }
+            const targetSessionId = connectionRef.current.sessionId;
+            const targetWorkspaceCwd =
+              connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
+            if (!targetSessionId || !targetWorkspaceCwd) return false;
+            const owner = sessionOwnerGuard.capture();
+            void dispatchDirectPrCommand({
+              inputText: text,
+              rawArgs: text.slice(match[0].length),
+              echoInput: !sessionActive,
+              store,
+              isOwnerCurrent: () => owner.isCurrent(),
+              sessionId: targetSessionId,
+              clientId: connectionRef.current.clientId,
+              workspaceCwd: targetWorkspaceCwd,
+              worktreePath: sessionWorktree?.path,
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              t,
+              onBoundPrs: () => {
+                sessionCatalogController.invalidateWorkspace(
+                  targetWorkspaceCwd,
+                );
+              },
+              dispatchStatus: (message, localCommandId) => {
+                dispatchReadOnlyStatus(message, undefined, localCommandId);
+              },
+            });
+            return true;
+          }
           if (cmd === 'prs') {
             if (!gitDiffWorkspaceCwd) {
               pushToast('info', t('localCommand.prsNoWorkspace'));
@@ -23866,6 +23917,7 @@ export function App({
       showContextUsage,
       t,
       workspaceActions,
+      workspace.capabilities,
       workspace.client,
       workspaceContextActive,
       composerAttachmentsEnabled,
