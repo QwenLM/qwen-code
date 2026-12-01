@@ -21,6 +21,7 @@ import {
 } from '../hooks/user-prompt-submit-context.js';
 import { getApiHistoryPromptId } from '../services/session-api-history.js';
 import { markApiHistoryPrompt } from '../utils/api-history-metadata.js';
+import { DefaultHookOutput } from '../hooks/types.js';
 
 vi.mock('../telemetry/loggers.js');
 
@@ -44,9 +45,11 @@ describe('notes compaction commit boundary', () => {
         text: 'Preserve the exact user constraint.',
       },
     };
-    const pre = vi.fn().mockResolvedValue({
-      getAdditionalContext: () => 'Preserve the hook context.',
-    });
+    const pre = vi.fn().mockResolvedValue(
+      new DefaultHookOutput({
+        hookSpecificOutput: { additionalContext: 'Preserve the hook context.' },
+      }),
+    );
     const post = vi.fn().mockResolvedValue(undefined);
     const hookSystem = {
       firePreCompactEvent: pre,

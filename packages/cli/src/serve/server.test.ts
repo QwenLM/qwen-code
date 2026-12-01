@@ -892,6 +892,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -1022,11 +1023,13 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_worktree_restore_v1' &&
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
+      f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web',
   ),
   'workspace_settings',
+  'workspace_model_preferences',
   'workspace_permissions',
   'workspace_voice',
   'workspace_voice_transcription',
@@ -1112,6 +1115,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -3139,6 +3143,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
         }),
       );
     },
+    async hasSessionAttachments() {
+      return sessionAttachments.size > 0;
+    },
     async removeSessionAttachment(_sessionId, attachmentId) {
       return sessionAttachments.delete(attachmentId);
     },
@@ -3919,6 +3926,16 @@ describe('createServeApp', () => {
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
           );
+          continue;
+        }
+        if (feature === 'workspace_model_preferences') {
+          expect(predicate({ modelPreferencesAvailable: true })).toBe(true);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              modelPreferencesAvailable: true,
+            }),
+          ).toContain(feature);
           continue;
         }
         if (feature === 'workspace_voice_transcription') {

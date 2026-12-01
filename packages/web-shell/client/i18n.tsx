@@ -1411,8 +1411,12 @@ const EN: Messages = {
   'askUser.askDetails': 'Ask for details',
   'askUser.askDetailsHint':
     'Open a side task that explains this question before you answer',
-  'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+  // The prompt launches a side task in App; exported transcripts cannot launch it.
+  'askUser.detailsPrompt':
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : (v) =>
+          `${v?.questions ?? ''}
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 

@@ -109,6 +109,7 @@ import {
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
   withSessionArchiveWriteLockSync,
+  type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
   SessionTranscriptChangedError,
@@ -1355,7 +1356,11 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: { filePath: string; value?: string };
+  private legacyArchiveGeneration?: {
+    filePath: string;
+    value?: string;
+    readIdentity?: SessionArchiveReadIdentity;
+  };
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1509,7 +1514,11 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) this.captureLegacyArchiveGeneration();
+      if (restoreState || resumed) {
+        this.captureLegacyArchiveGeneration(
+          restoreState ? undefined : resumed?.archiveReadIdentity,
+        );
+      }
       if (restoreState) {
         this.restoreProjectedState(restoreState);
       } else {
@@ -1632,7 +1641,9 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration() {
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
     const filePath = path.join(
       this.config.storage.getProjectDir(),
       'chats',
@@ -1641,7 +1652,10 @@ export class ChatRecordingService {
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
       this.legacyArchiveGeneration = {
         filePath,
-        value: readSessionArchiveGeneration(filePath),
+        value: readIdentity
+          ? readIdentity.generation
+          : readSessionArchiveGeneration(filePath),
+        readIdentity,
       };
     }
     return this.legacyArchiveGeneration;
@@ -1650,13 +1664,14 @@ export class ChatRecordingService {
   private ensureConversationFile(): string {
     if (this.cachedConversationFile) return this.cachedConversationFile;
     this.ensureChatsDir();
-    const { filePath, value } = this.captureLegacyArchiveGeneration();
+    const { filePath, value, readIdentity } =
+      this.captureLegacyArchiveGeneration();
     // The async writer validates the archive epoch before writing. Only
     // creation needs the lock here; an existing file needs no mutation.
     if (!fs.existsSync(filePath)) {
       try {
         withSessionArchiveWriteLockSync(filePath, () => {
-          assertSessionArchiveGeneration(filePath, value);
+          assertSessionArchiveGeneration(filePath, value, readIdentity);
           this.createConversationFile(filePath);
         });
       } catch (error) {
@@ -2407,11 +2422,15 @@ export class ChatRecordingService {
           project(); // The active writer already owns the long-lived lease.
           return undefined;
         }
-        const generation = this.legacyArchiveGeneration?.value;
+        const generation = this.legacyArchiveGeneration;
         const published = withSessionArchiveWriteLockSync(
           legacyConversationFile,
           () => {
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
             if (!fs.existsSync(legacyConversationFile)) return false;
             project(legacyConversationFile);
             return true;
@@ -2451,10 +2470,11 @@ export class ChatRecordingService {
         this.seedTitleSidecarWhileOwned(promptDisplayText);
         return;
       }
-      const { filePath, value } = this.captureLegacyArchiveGeneration();
+      const { filePath, value, readIdentity } =
+        this.captureLegacyArchiveGeneration();
       if (!fs.existsSync(filePath)) return;
       const seed = () => {
-        assertSessionArchiveGeneration(filePath, value);
+        assertSessionArchiveGeneration(filePath, value, readIdentity);
         if (fs.existsSync(filePath)) {
           this.seedTitleSidecarWhileOwned(promptDisplayText, filePath);
         }
@@ -2900,7 +2920,7 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
@@ -2926,7 +2946,11 @@ export class ChatRecordingService {
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
             const prep = this.preparePrefixStateBeforeWrite(
               record,
               legacyConversationFile,
@@ -2938,6 +2962,9 @@ export class ChatRecordingService {
             }
             await jsonl.writeLine(legacyConversationFile, record);
             lock.assertHeld();
+            // This recorder has now joined the transcript under the archive
+            // lock. Subsequent writes only need the captured generation.
+            if (generation) generation.readIdentity = undefined;
             this.recordUuidForPrefixBloom(record);
             if (changesPromptTime) {
               await this.updatePromptTimeSidecar(
@@ -3548,7 +3575,7 @@ export class ChatRecordingService {
       );
     const sessionId = this.getSessionId();
     const transcriptPath = this.ensureConversationFile();
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const lease = await SessionWriterLease.acquire({
       runtimeBaseDir: this.config.storage.getRuntimeBaseDir(),
       processKind: 'acp',
@@ -3563,7 +3590,11 @@ export class ChatRecordingService {
       const lock = await acquireSessionArchiveWriteLock(transcriptPath);
       try {
         lock.assertHeld();
-        assertSessionArchiveGeneration(transcriptPath, generation);
+        assertSessionArchiveGeneration(
+          transcriptPath,
+          generation?.value,
+          generation?.readIdentity,
+        );
         await lease.assertOwnedAndUnchanged();
       } finally {
         await lock.release();

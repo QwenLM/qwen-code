@@ -189,6 +189,7 @@ describe('Hosted Harness work poll', () => {
     });
     expect(contract.features).toContain('work-pull/1');
     expect(contract.features).toContain('holder-channel/1');
+    expect(contract.features).toContain('first-placement/1');
     expect(self.loads[0]).toEqual({
       path: `/session/${SESSION_ID}/load`,
       headers: {
@@ -198,6 +199,27 @@ describe('Hosted Harness work poll', () => {
       },
       body: claim.load,
     });
+  });
+
+  it('sends its own capabilities with its polls once it can read them', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1 ? { status: 200, body: { claims: [] } } : undefined,
+    );
+    const document = { v: 1, features: ['hosted_harness_private_v1'] };
+    const reads: Array<string | undefined> = [];
+    const app = express();
+    app.get('/capabilities', (req, res) => {
+      reads.push(req.get('authorization'));
+      if (reads.length === 1) res.status(503).end();
+      else res.json(document);
+    });
+    const capabilitiesUrl = await listen(app);
+    start(java.url, () => capabilitiesUrl);
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    expect(java.polls[0]!.body).not.toHaveProperty('capabilities');
+    expect(java.polls[1]!.body['capabilities']).toEqual(document);
+    expect(reads).toEqual(['Bearer harness-secret', 'Bearer harness-secret']);
   });
 
   it('loads a re-offered claim once, leaves a failed load to lapse, and paces the re-offers', async () => {
@@ -338,6 +360,70 @@ describe('Hosted Harness work poll', () => {
     expect(java.polls[1]!.body['freeSlots']).toBe(0);
     expect(self.loads).toHaveLength(1);
     expect(java.polls[2]!.at - java.polls[1]!.at).toBeGreaterThanOrEqual(20);
+  });
+
+  it('takes a placement-only claim without a load and keeps polling for its create without a free slot', async () => {
+    const placementOnly = { ...claim, load: null };
+    const create = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [placementOnly] } }
+        : poll === 2
+          ? {
+              status: 200,
+              body: { claims: [placementOnly], requests: [create] },
+            }
+          : undefined,
+    );
+    const self = await harness();
+    let calls = 0;
+    start(java.url, self.selfUrl, () => (calls++ === 0 ? 1 : 0));
+
+    // The create arrives in the second poll, and the Session it made is held.
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    expect(java.polls[1]!.body['freeSlots']).toBe(0);
+    expect(java.polls[2]!.body['freeSlots']).toBe(0);
+    expect(self.calls).toHaveLength(1);
+    expect(self.loads).toHaveLength(0);
+  });
+
+  it('stops writer renewal of a Session it received a request for once polls stall', async () => {
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [request] } }
+        : { status: 500, body: { code: 'unavailable' } },
+    );
+    const self = await harness();
+    const stopped = vi.fn();
+    start(
+      java.url,
+      self.selfUrl,
+      () => 1,
+      { retryCapMs: 40, stallMs: 150 },
+      stopped,
+    );
+
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(SESSION_ID));
+    expect(self.loads).toHaveLength(0);
   });
 
   it('stops writer renewal of its held Sessions once polls stall', async () => {

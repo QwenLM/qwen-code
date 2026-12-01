@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import {
+  hostedHarnessMaxSessions,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 
 const options = {
   port: 0,
@@ -130,6 +133,22 @@ describe('Hosted Harness profile', () => {
         validateHostedHarnessProfile({ ...hosted, tlsCert }),
       ).toThrow(error);
     });
+
+    it('accepts a positive resident Session limit', () => {
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', '200');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxSessions()).toBe(200);
+    });
+
+    it.each(['', '0', '-1', '1.5', '01', 'ten', '1000000000'])(
+      'rejects the resident Session limit %j',
+      (value) => {
+        vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', value);
+        expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+          'QWEN_HOSTED_HARNESS_MAX_SESSIONS must be a positive integer',
+        );
+      },
+    );
   });
 
   it('rejects broker options outside hosted mode', () => {

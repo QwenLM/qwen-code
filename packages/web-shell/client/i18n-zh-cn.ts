@@ -1430,8 +1430,12 @@ export const ZH: Messages = {
   'askUser.ignore': '忽略',
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
-  'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+  // The prompt launches a side task in App; exported transcripts cannot launch it.
+  'askUser.detailsPrompt':
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : (v) =>
+          `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 

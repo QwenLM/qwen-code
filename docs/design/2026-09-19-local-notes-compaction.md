@@ -268,8 +268,11 @@ keys and nested JSON-encoded strings, receive the same media redaction without
 round-tripping numeric literals or unrelated evidence. The same rules apply
 to complete JSON documents embedded in ordinary tool output, including
 objects, arrays and JSON-encoded containers. Quoted MIME parameter values are
-part of the data URL header. An unfinished document with a recognizable JSON
-property header is omitted from that fragment onward. Duplicate properties
+part of the data URL header. Malformed prose without possible media or encoded
+fields is preserved. When an unfinished JSON fragment or the scan budget
+prevents safe redaction, the uncertain text is withheld and the result reports
+incomplete redaction. This truncation has no offset into the withheld text.
+Duplicate properties
 use the parsed last value instead of returning raw text with hidden earlier
 values.
 Standalone media strings and strings containing non-base64 media data URLs

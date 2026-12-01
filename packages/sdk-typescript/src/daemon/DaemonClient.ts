@@ -80,6 +80,7 @@ import type {
   DaemonSession,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
+  DaemonSessionMoveResult,
   DaemonSessionArchiveState,
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
@@ -320,6 +321,8 @@ import type {
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
   DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
@@ -4424,6 +4427,40 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Move an idle session into another registered workspace
+   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
+   * names the source workspace of a persisted session, as for `loadSession`.
+   * The session is closed if live, then listed and loadable only in
+   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
+   * (`session_move_unsupported`).
+   */
+  async moveSession(
+    sessionId: string,
+    req: { targetCwd: string; workspaceCwd?: string },
+  ): Promise<DaemonSessionMoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/move`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          targetCwd: req.targetCwd,
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/move');
+        }
+        return (await res.json()) as DaemonSessionMoveResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+      'rest',
+    );
+  }
+
   async branchSession(
     sessionId: string,
     req: WorktreeBranchSessionRequest,
@@ -6451,6 +6488,28 @@ export class DaemonClient {
           throw await this.failOnError(res, 'POST /workspace/settings');
         }
         return (await res.json()) as DaemonSettingUpdateResult;
+      },
+    );
+  }
+
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'GET /workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'PATCH /workspace/model-preferences',
+      {
+        method: 'PATCH',
+        body: patch,
+        mode: 'rest',
       },
     );
   }
@@ -8744,6 +8803,26 @@ export class WorkspaceDaemonClient {
       sessionId,
       { ...req, workspaceCwd },
       clientId,
+    );
+  }
+
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'GET /workspaces/:workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'PATCH /workspaces/:workspace/model-preferences',
+      { method: 'PATCH', body: patch, mode: 'rest' },
     );
   }
 

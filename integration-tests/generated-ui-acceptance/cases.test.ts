@@ -722,18 +722,20 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
       initialPlan: string | null;
       exportMode?: string;
     }>([
+      { mode: 'revision', resetFault: 'none', initialPlan: 'basic' },
       { mode: 'in-place', resetFault: 'none', initialPlan: 'basic' },
+      { mode: 'live-old-card', resetFault: 'none', initialPlan: 'basic' },
       { mode: 'new-card', resetFault: 'none', initialPlan: 'basic' },
       { mode: 'replace-card', resetFault: 'none', initialPlan: 'basic' },
       { mode: 'parked-reset', resetFault: 'none', initialPlan: 'basic' },
-      { mode: 'in-place', resetFault: 'none', initialPlan: 'pro' },
-      { mode: 'in-place', resetFault: 'none', initialPlan: 'team' },
-      { mode: 'in-place', resetFault: 'billing', initialPlan: 'basic' },
-      { mode: 'in-place', resetFault: 'plan', initialPlan: 'basic' },
+      { mode: 'revision', resetFault: 'none', initialPlan: 'pro' },
+      { mode: 'revision', resetFault: 'none', initialPlan: 'team' },
+      { mode: 'revision', resetFault: 'billing', initialPlan: 'basic' },
+      { mode: 'revision', resetFault: 'plan', initialPlan: 'basic' },
       { mode: 'in-place', resetFault: 'amounts', initialPlan: 'basic' },
-      { mode: 'in-place', resetFault: 'none', initialPlan: null },
+      { mode: 'revision', resetFault: 'none', initialPlan: null },
       { mode: 'new-card', resetFault: 'none', initialPlan: null },
-      { mode: 'in-place', resetFault: 'plan', initialPlan: null },
+      { mode: 'revision', resetFault: 'plan', initialPlan: null },
       ...[
         'wrong-plan',
         'stale-value',
@@ -742,7 +744,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
         'duplicate-basic',
         'moving-button',
       ].map((exportMode) => ({
-        mode: 'in-place',
+        mode: 'revision',
         resetFault: 'none',
         initialPlan: 'basic',
         exportMode,
@@ -877,6 +879,23 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
                     id,
                   );
               } else {
+                if (mode === 'revision' || mode === 'live-old-card') {
+                  await page
+                    .locator('[data-transcript-tool-call-id]')
+                    .last()
+                    .evaluate(
+                      (row, { callId, keepFrame }) => {
+                        if (!keepFrame) row.querySelector('iframe')?.remove();
+                        const entry = document.createElement('div');
+                        entry.setAttribute(
+                          'data-generated-ui-replaced-by',
+                          callId,
+                        );
+                        row.append(entry);
+                      },
+                      { callId: id, keepFrame: mode === 'live-old-card' },
+                    );
+                }
                 view = await newView(page, html, id);
               }
               await view.evaluate(
@@ -959,7 +978,7 @@ describe.runIf(process.env['QWEN_GENERATED_UI_ACCEPTANCE'] === '1')(
             'comparator.support-totals': 'pass',
             'comparator.keeps-choices': 'pass',
             'comparator.extends-existing-card':
-              mode === 'in-place' ? 'pass' : 'fail',
+              mode === 'revision' ? 'pass' : 'fail',
             'comparator.exports-current-csv':
               !exportMode || exportMode === 'moving-button' ? 'pass' : 'fail',
             'comparator.reset-via-follow-up':

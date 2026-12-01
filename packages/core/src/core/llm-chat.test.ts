@@ -19,7 +19,7 @@ import {
   setToolOutputRecovery,
 } from '../tools/tool-output-recovery.js';
 import { HookSystem } from '../hooks/hookSystem.js';
-import { HookEventName, HookType } from '../hooks/types.js';
+import { DefaultHookOutput, HookEventName, HookType } from '../hooks/types.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type OpenAI from 'openai';
@@ -2009,67 +2009,81 @@ describe('LlmChat', async () => {
     ).toHaveLength(1);
   });
 
-  it('emits one notes warning per committed context window', async () => {
-    const { SessionNotesService } = await import(
-      '../services/session-notes-service.js'
-    );
-    const { applySessionNotesRecord } = await import(
-      '../services/session-notes-state.js'
-    );
-    const state = { windowId: 'window', sourceLeafUuid: 'source' };
-    const recorder = {
-      getSessionId: () => mockConfig.getSessionId(),
-      getSessionNotesState: () => structuredClone(state),
-      assertNotesWriterReady: vi.fn(),
-      observeNotesInput: () => structuredClone(state),
-      recordAssistantTurn: vi.fn(),
-    };
-    chat = newChat({ recorder });
-    const notes = new SessionNotesService(
-      mockConfig,
-      recorder as unknown as ConstructorParameters<
-        typeof SessionNotesService
-      >[1],
-    );
-    vi.spyOn(chat, 'getSessionNotesService').mockReturnValue(notes);
-    mockGeneratorConfig({ contextWindowSize: 128000 });
-    streamMock().mockImplementation(async () => textStream('answer'));
-    const compression = vi.spyOn(chat, 'tryCompress').mockResolvedValue({
-      compressionStatus: CompressionStatus.NOOP,
-      originalTokenCount: 1000,
-      newTokenCount: 1000,
-    });
-    for (const id of ['first', 'second', 'new-window']) {
-      if (id === 'new-window')
-        applySessionNotesRecord(state, {
-          type: 'system',
-          subtype: 'chat_compression',
-          uuid: 'new-window',
-          parentUuid: null,
-          sessionId: 'session',
-          timestamp: '2026-11-06T00:00:00.000Z',
-          cwd: '/test',
-          version: 'test',
-          systemPayload: {
-            compressedHistory: [],
-            info: {
-              compressionStatus: CompressionStatus.COMPRESSED,
-              originalTokenCount: 90000,
-              newTokenCount: 1000,
+  it.each([
+    {
+      contextWindowSize: 128000,
+      promptTokens: 90000,
+      warnings: [true, false, true],
+    },
+    {
+      contextWindowSize: 16384,
+      promptTokens: 1000,
+      warnings: [false, false, false],
+    },
+  ])(
+    'only emits notes warnings with a positive threshold ($contextWindowSize)',
+    async ({ contextWindowSize, promptTokens, warnings }) => {
+      const { SessionNotesService } = await import(
+        '../services/session-notes-service.js'
+      );
+      const { applySessionNotesRecord } = await import(
+        '../services/session-notes-state.js'
+      );
+      const state = { windowId: 'window', sourceLeafUuid: 'source' };
+      const recorder = {
+        getSessionId: () => mockConfig.getSessionId(),
+        getSessionNotesState: () => structuredClone(state),
+        assertNotesWriterReady: vi.fn(),
+        observeNotesInput: () => structuredClone(state),
+        recordAssistantTurn: vi.fn(),
+      };
+      chat = newChat({ recorder });
+      const notes = new SessionNotesService(
+        mockConfig,
+        recorder as unknown as ConstructorParameters<
+          typeof SessionNotesService
+        >[1],
+      );
+      vi.spyOn(chat, 'getSessionNotesService').mockReturnValue(notes);
+      mockGeneratorConfig({ contextWindowSize });
+      streamMock().mockImplementation(async () => textStream('answer'));
+      const compression = vi.spyOn(chat, 'tryCompress').mockResolvedValue({
+        compressionStatus: CompressionStatus.NOOP,
+        originalTokenCount: 1000,
+        newTokenCount: 1000,
+      });
+      for (const id of ['first', 'second', 'new-window']) {
+        if (id === 'new-window')
+          applySessionNotesRecord(state, {
+            type: 'system',
+            subtype: 'chat_compression',
+            uuid: 'new-window',
+            parentUuid: null,
+            sessionId: 'session',
+            timestamp: '2026-11-06T00:00:00.000Z',
+            cwd: '/test',
+            version: 'test',
+            systemPayload: {
+              compressedHistory: [],
+              info: {
+                compressionStatus: CompressionStatus.COMPRESSED,
+                originalTokenCount: 90000,
+                newTokenCount: 1000,
+              },
             },
-          },
-        });
-      chat.setLastPromptTokenCount(90000, false);
-      await sendDrain('continue', id);
-    }
-    expect(
-      compression.mock.calls.map((call) =>
-        JSON.stringify(call[3]?.pendingUserMessage).includes(
-          'Context is filling up.',
+          });
+        chat.setLastPromptTokenCount(promptTokens, false);
+        await sendDrain('continue', id);
+      }
+      expect(
+        compression.mock.calls.map((call) =>
+          JSON.stringify(call[3]?.pendingUserMessage).includes(
+            'Context is filling up.',
+          ),
         ),
-      ),
-    ).toEqual([true, false, true]);
-  });
+      ).toEqual(warnings);
+    },
+  );
 
   it('Nov5 R2-17 retries the notes warning after a failed pre-send compression', async () => {
     const { SessionNotesService } = await import(
@@ -4599,6 +4613,17 @@ describe('LlmChat', async () => {
         ],
         'responses-shaped',
         'p-responses-shaped',
+      );
+    });
+
+    it('should preserve two back-to-back signature-only plaintext Responses reasoning episodes as separate signed parts', async () => {
+      const sigA = JSON.stringify({ id: 'rs_plain_1', plaintext: true });
+      const sigB = JSON.stringify({ id: 'rs_plain_2', plaintext: true });
+      await expectConsolidated(
+        [sig(sigA), sig(sigB), toolCall('call1')],
+        [signed('', sigA), signed('', sigB), toolCall('call1')],
+        'responses-plaintext-episodes',
+        'p-responses-plaintext-episodes',
       );
     });
 
@@ -19392,6 +19417,39 @@ describe('LlmChat', async () => {
         expect(caught?.message).not.toMatch(/start a new session/i);
         expect(caught?.message).not.toMatch(/\/clear/);
         expect(caught?.message).toMatch(/reduce the current request/i);
+      });
+
+      it('reports a PreCompact veto during HTTP 413 recovery with existing history', async () => {
+        chat.setHistory([
+          userText('Earlier question'),
+          { role: 'model', parts: [{ text: 'Earlier answer' }] },
+        ]);
+        const firePreCompactEvent = vi.fn().mockResolvedValue(
+          new DefaultHookOutput({
+            decision: 'block',
+            reason: 'archive pending',
+          }),
+        );
+        const firePostCompactEvent = vi.fn();
+        vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+          firePreCompactEvent,
+          firePostCompactEvent,
+        } as unknown as HookSystem);
+        const overflow = sdkStyle413();
+        failThen([overflow]);
+
+        const caught = await sendCaught('prompt-id-413-precompact-veto');
+
+        expect(firePreCompactEvent).toHaveBeenCalledOnce();
+        expect(firePostCompactEvent).not.toHaveBeenCalled();
+        expectStreamCalls(1);
+        expect(caught).toMatchObject({ status: 413, cause: overflow });
+        expect(caught?.message).toContain(
+          'Automatic compaction was blocked by a PreCompact hook: archive pending',
+        );
+        expect(caught?.message).not.toMatch(
+          /no earlier conversation history|reduce the current request|start a new session/i,
+        );
       });
     });
   });

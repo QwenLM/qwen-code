@@ -16,6 +16,7 @@ import { SessionHistoryService } from './session-history-service.js';
 import { SessionTranscriptReader } from './session-transcript-reader.js';
 
 describe('session history media continuations', () => {
+  const redactionTruncation = '[Recorded text truncated during redaction]';
   let runtime: string;
   let workspace: string;
   let transcript: string;
@@ -84,7 +85,7 @@ describe('session history media continuations', () => {
     part: Part,
     canary: string,
     evidence: string[],
-    requireMarker = true,
+    marker: string | false = '[Recorded media omitted]',
   ) {
     const ref = await append(
       part.functionResponse ? 'tool_result' : 'user',
@@ -98,12 +99,13 @@ describe('session history media continuations', () => {
     ]) {
       const result = await service.query(request, signal);
       if (result.includes(canary)) violations.push(`${request.action}: leaked`);
-      if (
-        requireMarker &&
-        request.action !== 'search' &&
-        !result.includes('[Recorded media omitted]')
-      )
+      if (marker && request.action !== 'search' && !result.includes(marker))
         violations.push(`${request.action}: no omission marker`);
+      if (
+        marker === redactionTruncation &&
+        !JSON.parse(result).notice.includes('Redaction was incomplete')
+      )
+        violations.push(`${request.action}: no incomplete-redaction notice`);
       for (const retained of request.action === 'search'
         ? evidence.slice(0, 1)
         : evidence) {
@@ -131,7 +133,7 @@ describe('session history media continuations', () => {
 
   for (const priorMedia of [false, true]) {
     it.each(['text', 'call', 'response', 'nested-json'] as const)(
-      `R14 keeps the clean prefix after budget exhaustion in %s with prior media ${priorMedia}`,
+      `keeps malformed media-free text in %s with prior media ${priorMedia}`,
       async (kind) => {
         const prefix = priorMedia
           ? '{"inline_data":{"data":"R14_MEDIA_CANARY"}} '
@@ -158,13 +160,48 @@ describe('session history media continuations', () => {
             violations.push(`${request.action}: earlier media leaked`);
           if (request.action === 'read') {
             expect(JSON.parse(result).entries[0].truncated).toBeUndefined();
-            expect(result).toContain('[Recorded media omitted]');
+            expect(result).toContain('ordinary tail');
+            expect(result.includes('[Recorded media omitted]')).toBe(
+              priorMedia,
+            );
           }
         }
         expect(violations).toEqual([]);
       },
     );
   }
+
+  it('finds trailing evidence in a long media-free malformed log', async () => {
+    const text =
+      Array.from(
+        { length: 70 },
+        (_, line) =>
+          `ERROR record[${line} field[${line} ended without a closing delimiter`,
+      ).join('\n') + '\nCONFIRMED_RECOVERY_EVIDENCE';
+    const ref = await append('tool_result', { text });
+    const chunks: string[] = [];
+    let start: number | undefined = 0;
+    for (let page = 0; page < 8 && start !== undefined; page++) {
+      const result = JSON.parse(
+        await service.query({ action: 'read', ref, start }, signal),
+      );
+      expect(result.notice).not.toContain('Redaction was incomplete');
+      const entry = result.entries[0];
+      chunks.push(entry.text);
+      if (entry.nextStart !== undefined)
+        expect(entry.nextStart).toBeGreaterThan(start);
+      start = entry.nextStart;
+    }
+    expect(start).toBeUndefined();
+    expect(chunks.join('')).toBe(text);
+    const search = JSON.parse(
+      await service.query(
+        { action: 'search', query: 'CONFIRMED_RECOVERY_EVIDENCE' },
+        signal,
+      ),
+    );
+    expect(search.entries).toHaveLength(1);
+  });
 
   it.each(['text', 'call', 'response', 'nested-json'] as const)(
     'R14 keeps balanced media-free prose intact in %s',
@@ -269,6 +306,7 @@ describe('session history media continuations', () => {
             ),
             'R13TRUNCATEDCANARY',
             evidence,
+            redactionTruncation,
           ),
         ).toEqual([]);
       },
@@ -559,21 +597,30 @@ describe('session history media continuations', () => {
       for (const request of [
         { action: 'list' as const },
         { action: 'read' as const, ref },
-        { action: 'search' as const, query: '[Recorded media omitted]' },
+        {
+          action: 'search' as const,
+          query: '[Recorded text truncated during redaction]',
+        },
       ]) {
         const result = await service.query(request, signal);
         expect(result).not.toContain('R12_MALFORMED_CANARY');
-        expect(result).toContain('[Recorded media omitted]');
+        expect(result).toContain('[Recorded text truncated during redaction]');
+        const page = JSON.parse(result);
+        expect(page.notice).toContain('Redaction was incomplete');
+        expect(page.entries[0].truncated).toBe(true);
+        if (request.action === 'read')
+          expect(page.entries[0].nextStart).toBeUndefined();
         if (kind !== 'text') expect(result).toContain('OUTSIDE_JSON_EVIDENCE');
       }
-      expect(
-        JSON.parse(
-          await service.query(
-            { action: 'search', query: 'R12_MALFORMED_CANARY' },
-            signal,
-          ),
-        ).entries,
-      ).toEqual([]);
+      const search = JSON.parse(
+        await service.query(
+          { action: 'search', query: 'R12_MALFORMED_CANARY' },
+          signal,
+        ),
+      );
+      expect(search.entries).toEqual([]);
+      expect(search.partial).toBe(true);
+      expect(search.notice).toContain('Redaction was incomplete');
     },
   );
 
@@ -714,10 +761,11 @@ describe('session history media continuations', () => {
       const ref = await append(kind === 'text' ? 'user' : 'tool_result', part);
       const result = await service.query({ action: 'read', ref }, signal);
       expect.soft(result).not.toContain('DEEP_MEDIA_CANARY');
+      expect(JSON.parse(result).entries[0].truncated).toBe(true);
       expect(
         JSON.parse(
           await service.query(
-            { action: 'search', query: '[Recorded media omitted]' },
+            { action: 'search', query: redactionTruncation },
             signal,
           ),
         ).entries,

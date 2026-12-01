@@ -601,6 +601,7 @@ export interface ChatCompressionInfo {
   newTokenCountIsEstimated?: boolean;
   compressionStatus: CompressionStatus;
   triggerReason?: CompactionTriggerReason;
+  hookBlockReason?: string;
   /** Set when the compaction model was swapped for the main model at runtime. */
   warning?: string;
 }

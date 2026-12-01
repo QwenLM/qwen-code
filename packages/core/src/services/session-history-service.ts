@@ -35,6 +35,10 @@ interface HistoryEntry {
   nextStart?: number;
 }
 
+interface ProjectedHistoryEntry extends HistoryEntry {
+  redactionIncomplete: boolean;
+}
+
 interface HistoryCursor {
   snapshot: string;
   offset: number;
@@ -45,6 +49,26 @@ interface HistoryCursor {
 }
 
 const RECORDED_MEDIA_OMITTED = '[Recorded media omitted]';
+const REDACTION_TRUNCATED = '[Recorded text truncated during redaction]';
+const HISTORY_NOTICE =
+  'Recorded content only; original tool output may already be truncated and artifacts may be unavailable.';
+const REDACTION_NOTICE =
+  'Redaction was incomplete; some recorded text was withheld and results may omit matches.';
+const NOTICE_BUDGET_CHARS = 215;
+
+// With no escapes or tokens recognized by the redactor, malformed JSON-like
+// prose can pass through without scanning uncertain fragments.
+const POSSIBLE_RECORDED_MEDIA =
+  /\\|data:|"(?:thoughtSignature|encrypted_content|reasoning_details|providerMetadata|(?:inline|file)[_-]?data|b64_json|bytesBase64Encoded|(?:mime|media)[_-]?type|image(?:_url)?|audio|video(?:_url)?|input_audio|base64)"/iu;
+
+interface RedactionState {
+  incomplete: boolean;
+}
+
+function redactUncertainText(state: RedactionState): string {
+  state.incomplete = true;
+  return REDACTION_TRUNCATED;
+}
 
 function countJsonProperties(text: string): number {
   let count = 0;
@@ -54,7 +78,10 @@ function countJsonProperties(text: string): number {
   return count;
 }
 
-function redactRecordedJson(text: string): string | undefined {
+function redactRecordedJson(
+  text: string,
+  state: RedactionState,
+): string | undefined {
   try {
     const parsed: unknown = JSON.parse(
       text,
@@ -66,14 +93,13 @@ function redactRecordedJson(text: string): string | undefined {
           : value,
     );
     // Keep numeric spellings and precision when redacting a JSON transcript.
-    const redacted = JSON.stringify(parsed, redactRecordedMediaValue).replace(
-      /"(?:\\.|[^"\\])*"/gu,
-      (literal) => {
-        const decoded = JSON.parse(literal) as string;
-        const value = redactRecordedMediaText(decoded);
-        return value === decoded ? literal : JSON.stringify(value);
-      },
-    );
+    const redacted = JSON.stringify(parsed, (key, value: unknown) =>
+      redactRecordedMediaValue(key, value, state),
+    ).replace(/"(?:\\.|[^"\\])*"/gu, (literal) => {
+      const decoded = JSON.parse(literal) as string;
+      const value = redactRecordedMediaText(decoded, state);
+      return value === decoded ? literal : JSON.stringify(value);
+    });
     const serialized = JSON.stringify(parsed);
     // Parsing can hide an earlier duplicate property before redaction sees it.
     return redacted === serialized &&
@@ -83,12 +109,15 @@ function redactRecordedJson(text: string): string | undefined {
       : redacted;
   } catch (error) {
     // A redaction resource failure must not expose valid JSON as plain text.
-    if (!(error instanceof SyntaxError)) return RECORDED_MEDIA_OMITTED;
+    if (!(error instanceof SyntaxError)) return redactUncertainText(state);
     return undefined;
   }
 }
 
-function redactEmbeddedRecordedJson(text: string): string {
+function redactEmbeddedRecordedJson(
+  text: string,
+  state: RedactionState,
+): string {
   const starts = /\{(?=\s*["}])|\[(?=\s*[{"[\]tfn0-9-])|"/gu;
   const chunks: string[] = [];
   let copied = 0;
@@ -104,10 +133,17 @@ function redactEmbeddedRecordedJson(text: string): string {
     let end: number | undefined;
     for (let i = start.index + 1; i < text.length; i++) {
       if (--remaining < 0) {
+        const unresolvedStart = Math.max(
+          copied,
+          unfinishedStart ?? start.index,
+        );
+        const remainder = text.slice(unresolvedStart);
         return (
           chunks.join('') +
-          text.slice(copied, unfinishedStart ?? start.index) +
-          RECORDED_MEDIA_OMITTED
+          text.slice(copied, unresolvedStart) +
+          (POSSIBLE_RECORDED_MEDIA.test(remainder)
+            ? redactUncertainText(state)
+            : remainder)
         );
       }
       const char = text[i];
@@ -140,16 +176,17 @@ function redactEmbeddedRecordedJson(text: string): string {
           /^\\(?:u[0-9a-f]{0,3})?$/iu.test(text.slice(lastEscape));
         const completed =
           text.slice(start.index, cutEscape ? lastEscape : text.length) + '"';
-        const redacted = redactRecordedJson(completed);
+        const redacted = redactRecordedJson(completed, state);
         if (redacted !== undefined && redacted !== completed)
           return chunks.join('') + text.slice(copied, start.index) + redacted;
       } else if (
-        /^(?:\[\s*)*\{\s*"[^"\\]*(?:\\.[^"\\]*)*"\s*:/u.test(fragment)
+        /^(?:\[\s*)*\{\s*"[^"\\]*(?:\\.[^"\\]*)*"\s*:/u.test(fragment) &&
+        POSSIBLE_RECORDED_MEDIA.test(fragment)
       ) {
         return (
           chunks.join('') +
           text.slice(copied, start.index) +
-          RECORDED_MEDIA_OMITTED
+          redactUncertainText(state)
         );
       }
       continue;
@@ -158,7 +195,7 @@ function redactEmbeddedRecordedJson(text: string): string {
 
     // This quote can instead be the first JSON key or array item in prose.
     if (isString && /[{[]\s*"$/u.test(fragment)) continue;
-    const redacted = redactRecordedJson(fragment);
+    const redacted = redactRecordedJson(fragment, state);
     if (redacted === undefined) continue;
     if (redacted !== fragment) {
       chunks.push(text.slice(copied, start.index), redacted);
@@ -170,13 +207,14 @@ function redactEmbeddedRecordedJson(text: string): string {
   return chunks.length ? chunks.join('') + text.slice(copied) : text;
 }
 
-function redactRecordedMediaText(text: string): string {
+function redactRecordedMediaText(text: string, state: RedactionState): string {
+  if (!POSSIBLE_RECORDED_MEDIA.test(text)) return text;
   if (/^\s*[{["]/u.test(text)) {
-    const redacted = redactRecordedJson(text);
+    const redacted = redactRecordedJson(text, state);
     if (redacted !== undefined) return redacted;
   }
 
-  const jsonRedacted = redactEmbeddedRecordedJson(text);
+  const jsonRedacted = redactEmbeddedRecordedJson(text, state);
   const redacted = jsonRedacted.replace(
     /data:(?:[^=,:"'<>]|=(?:[ \t\r\n]*"[^"\\]*(?:\\[\s\S][^"\\]*)*"|(?![ \t\r\n]*")))*;base64,[^"'<>)\]}]*/giu,
     RECORDED_MEDIA_OMITTED,
@@ -191,7 +229,11 @@ function redactRecordedMediaText(text: string): string {
   return redacted;
 }
 
-function redactRecordedMediaValue(key: string, entry: unknown): unknown {
+function redactRecordedMediaValue(
+  key: string,
+  entry: unknown,
+  state: RedactionState,
+): unknown {
   if (
     [
       'thoughtSignature',
@@ -228,24 +270,28 @@ function redactRecordedMediaValue(key: string, entry: unknown): unknown {
       ('type' in entry && entry.type === 'base64'))
   )
     return RECORDED_MEDIA_OMITTED;
-  if (typeof entry === 'string') return redactRecordedMediaText(entry);
+  if (typeof entry === 'string') return redactRecordedMediaText(entry, state);
   return entry;
 }
 
-function historyJson(value: unknown): string {
+function historyJson(value: unknown, state: RedactionState): string {
   return redactRecordedMediaText(
-    JSON.stringify(value, redactRecordedMediaValue),
+    JSON.stringify(value, (key, entry: unknown) =>
+      redactRecordedMediaValue(key, entry, state),
+    ),
+    state,
   );
 }
 
-function historyPartText(part: Part): string {
-  if (typeof part.text === 'string') return redactRecordedMediaText(part.text);
+function historyPartText(part: Part, state: RedactionState): string {
+  if (typeof part.text === 'string')
+    return redactRecordedMediaText(part.text, state);
   if (part.functionCall) {
-    return `${part.functionCall.name}\n${historyJson(part.functionCall.args ?? {})}`;
+    return `${part.functionCall.name}\n${historyJson(part.functionCall.args ?? {}, state)}`;
   }
   if (part.functionResponse) {
     const response = part.functionResponse;
-    return `${response.name}\n${historyJson(response.response ?? {})}${response.parts?.length ? '\n[Media/attachment parts omitted; use the original artifact with the appropriate tool if it is still available.]' : ''}`;
+    return `${response.name}\n${historyJson(response.response ?? {}, state)}${response.parts?.length ? '\n[Media/attachment parts omitted; use the original artifact with the appropriate tool if it is still available.]' : ''}`;
   }
   if (part.inlineData || part.fileData) {
     return '[Recorded media; content is not inlined. The original artifact may no longer be available.]';
@@ -253,7 +299,7 @@ function historyPartText(part: Part): string {
   return '';
 }
 
-function projectHistory(record: ChatRecord): HistoryEntry[] {
+function projectHistory(record: ChatRecord): ProjectedHistoryEntry[] {
   if (
     record.type === 'system' ||
     record.subtype === 'realtime_message' ||
@@ -271,7 +317,8 @@ function projectHistory(record: ChatRecord): HistoryEntry[] {
       isSessionContextPart(part)
     )
       return [];
-    const text = historyPartText(part);
+    const state = { incomplete: false };
+    const text = historyPartText(part, state);
     if (!text) return [];
     return [
       {
@@ -283,6 +330,7 @@ function projectHistory(record: ChatRecord): HistoryEntry[] {
               ? ('assistant' as const)
               : ('user' as const),
         text,
+        redactionIncomplete: state.incomplete,
       },
     ];
   });
@@ -316,7 +364,7 @@ export class SessionHistoryService {
       );
     };
     const clip = (
-      entry: HistoryEntry,
+      { redactionIncomplete, ...entry }: ProjectedHistoryEntry,
       start: number,
       preview: boolean,
     ): HistoryEntry => {
@@ -337,7 +385,7 @@ export class SessionHistoryService {
             ],
             nextCursor: 'x'.repeat(36),
             partial: true,
-            notice: 'x'.repeat(160),
+            notice: 'x'.repeat(NOTICE_BUDGET_CHARS),
           })
         )
           low = middle;
@@ -349,7 +397,10 @@ export class SessionHistoryService {
       return {
         ...entry,
         text: entry.text.slice(start, end),
-        ...(end < entry.text.length ? { truncated: true, nextStart: end } : {}),
+        ...(redactionIncomplete || end < entry.text.length
+          ? { truncated: true }
+          : {}),
+        ...(end < entry.text.length ? { nextStart: end } : {}),
       };
     };
 
@@ -393,8 +444,9 @@ export class SessionHistoryService {
         throw new Error('Invalid history text offset.');
       return JSON.stringify({
         entries: [clip(entry, start, false)],
-        notice:
-          'Recorded content only; original tool output may already be truncated and artifacts may be unavailable.',
+        notice: entry.redactionIncomplete
+          ? `${HISTORY_NOTICE} ${REDACTION_NOTICE}`
+          : HISTORY_NOTICE,
       });
     }
 
@@ -444,6 +496,7 @@ export class SessionHistoryService {
     const entries: HistoryEntry[] = [];
     const limit = Math.min(request.limit ?? 20, 20);
     let next: HistoryCursor | undefined;
+    let redactionIncomplete = false;
     outer: for (let i = 0; i < page.records.length; i++) {
       const projected = projectHistory(page.records[i]);
       for (
@@ -453,10 +506,9 @@ export class SessionHistoryService {
       ) {
         signal.throwIfAborted();
         const entry = projected[part];
-        if (
-          (role && entry.role !== role) ||
-          (request.action === 'search' && !entry.text.includes(query!))
-        )
+        if (role && entry.role !== role) continue;
+        redactionIncomplete ||= entry.redactionIncomplete;
+        if (request.action === 'search' && !entry.text.includes(query!))
           continue;
         const preview = clip(
           entry,
@@ -471,7 +523,7 @@ export class SessionHistoryService {
             entries: [...entries, preview],
             nextCursor: 'x'.repeat(36),
             partial: true,
-            notice: 'x'.repeat(160),
+            notice: 'x'.repeat(NOTICE_BUDGET_CHARS),
           })
         ) {
           next = {
@@ -504,14 +556,18 @@ export class SessionHistoryService {
       if (this.cursors.size > 32)
         this.cursors.delete(this.cursors.keys().next().value!);
     }
+    const sourceNotice = page.omittedOversizedRecords
+      ? 'Oversized recorded entries were omitted. Results are incomplete; use the original file or artifact if available.'
+      : page.gaps.length > 0
+        ? 'The recorded branch has gaps. Results are incomplete; original artifacts may be unavailable.'
+        : HISTORY_NOTICE;
     return JSON.stringify({
       entries,
-      ...(nextCursor ? { nextCursor, partial: true } : {}),
-      notice: page.omittedOversizedRecords
-        ? 'Oversized recorded entries were omitted. Results are incomplete; use the original file or artifact if available.'
-        : page.gaps.length > 0
-          ? 'The recorded branch has gaps. Results are incomplete; original artifacts may be unavailable.'
-          : 'Recorded content only; original tool output may already be truncated and artifacts may be unavailable.',
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(nextCursor || redactionIncomplete ? { partial: true } : {}),
+      notice: redactionIncomplete
+        ? `${sourceNotice} ${REDACTION_NOTICE}`
+        : sourceNotice,
     });
   }
 }
