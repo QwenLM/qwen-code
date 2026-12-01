@@ -1,0 +1,32 @@
+name: 'Approval gate signal'
+
+# A review event runs the PR's own copy of a workflow, so this one only
+# records which PR was reviewed. approval-gate.yml picks that up through
+# workflow_run, which runs main's copy, and posts the status itself. The
+# artifact is the only way to pass the number: workflow_run carries no
+# pull_requests entry for a fork PR.
+on:
+  pull_request_review:
+    types:
+      - 'submitted'
+      - 'dismissed'
+
+permissions: {}
+
+jobs:
+  signal:
+    name: 'Record reviewed PR'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Write PR number'
+        env:
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'echo "${PR_NUMBER}" > pr-number'
+
+      - name: 'Upload PR number'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'approval-gate-pr'
+          path: 'pr-number'
+          retention-days: 1
