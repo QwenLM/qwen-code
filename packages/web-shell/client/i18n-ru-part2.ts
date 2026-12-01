@@ -250,6 +250,10 @@ export const RU_PART2: Record<
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
+  'composerMobile.collapseComposer': 'Скрыть поле ввода',
+  'composerMobile.expandComposer': 'Показать поле ввода',
+  'composerMobile.expandComposerWithDraft':
+    'Показать поле ввода (есть неотправленный черновик)',
   'composerMobile.done': 'Готово',
   'composerMobile.photos': 'Фото',
   'composerMobile.camera': 'Сделать фото',

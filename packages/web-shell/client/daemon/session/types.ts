@@ -69,6 +69,7 @@ import type {
   PromptContentBlock,
   PromptResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
@@ -247,6 +248,7 @@ export interface DaemonSessionProviderProps {
   workspaceCwd?: string;
   /** Explicit product context. Legacy callers may continue using workspaceCwd. */
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
   /** Stable client identity to reuse for session-scoped daemon requests. */
@@ -640,7 +642,7 @@ export interface DaemonSessionActions {
   setWorkflowMode(requested: boolean): Promise<void>;
   setReasoningEffort(
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<void>;
   setApprovalMode(
     mode: DaemonApprovalMode,

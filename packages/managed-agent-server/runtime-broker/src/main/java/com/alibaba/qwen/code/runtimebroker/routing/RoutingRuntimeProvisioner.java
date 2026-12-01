@@ -79,6 +79,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        var request = binding.getRequest();
+        return supportsKind(request.getProvisionerKind()) && provider(request).drainProvisioner(binding) != null ? this : null;
+    }
+
+    @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
         return provider(request).provision(request).thenApply(lease -> remember(request, lease));
     }

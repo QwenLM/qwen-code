@@ -163,7 +163,12 @@ public class SessionRecoveryService {
         if (active && !recoveryIntent(turn)) {
             return view("recovering", "turn_active", turn, false, false, cancel);
         }
-        if (active && publicView) {
+        // An active Turn's view follows durable control-plane state on every
+        // replica, for clients and for the operator recheck alike: live Harness
+        // evidence exists only on the owning replica, so reading it here would
+        // let a warm replica answer what a cold one refuses (P6). `inspect()`
+        // returns above this line for every public active-Turn view anyway.
+        if (active) {
             boolean recheck = operator && recheckIntent(turn);
             if (recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())) {
                 return view("recovering", "turn_settlement_pending", turn, false, recheck, cancel);
@@ -220,7 +225,7 @@ public class SessionRecoveryService {
         // #17538: without live evidence, only the exact native terminal and a
         // live head with no outstanding work can prove readiness. An unreadable
         // attachment or an invalid observer response cannot use this fallback.
-        if (evidence == null && !active && turn != null && head != null
+        if (evidence == null && turn != null && head != null
                 && "ACTIVE".equals(head.journalState())
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null
                 && recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())
@@ -228,30 +233,31 @@ public class SessionRecoveryService {
             return view("ready", "ready", turn, true, false, false);
         }
         if (evidence == null || "recovery_evidence_unavailable".equals(evidence.reasonCode())) {
-            return view(active ? "awaiting_evidence" : "operator_required",
+            return view("operator_required",
                     "recovery_evidence_unavailable", turn, false,
                     operator && (recheckIntent(turn)
                             || turn != null && TERMINAL.contains(turn.status()) && !localCancellation), cancel);
         }
         if ("ready".equals(evidence.state()) && evidence.nextTurnAllowed() && evidence.inputSettled()
-                && evidence.continuationReady() && !active) {
+                && evidence.continuationReady()) {
             return view("ready", "ready", turn, true, false, false);
         }
+        // An active Turn returned from the durable branch above, so the
+        // evidence-driven arms below only see settled Turns, where a Harness
+        // `ready` without an allowed next turn reads as awaiting evidence.
         String state = evidence.state() != null && STATES.contains(evidence.state())
                 ? evidence.state() : "awaiting_evidence";
-        boolean settlementPending = "ready".equals(state) && active;
         if ("ready".equals(state)) {
-            state = active ? "recovering" : "awaiting_evidence";
+            state = "awaiting_evidence";
         }
         boolean cleanup = evidence.inputSettled() && "cleanup_pending".equals(state);
         boolean recheck = operator && !"operator_required".equals(state)
                 && (recheckIntent(turn) || cleanup && (!localCancellation || !unattached && hasCleanupTarget(evidence)));
-        if (!active && !evidence.inputSettled() && !cleanup) {
+        if (!evidence.inputSettled() && !cleanup) {
             state = "operator_required";
             recheck = false;
         }
-        return view(state, settlementPending ? "turn_settlement_pending"
-                        : "turn_active".equals(evidence.reasonCode()) ? "harness_work_active"
+        return view(state, "turn_active".equals(evidence.reasonCode()) ? "harness_work_active"
                         : evidence.reasonCode() == null ? "inputs_unsettled" : evidence.reasonCode(),
                 turn, false, recheck, cancel);
     }

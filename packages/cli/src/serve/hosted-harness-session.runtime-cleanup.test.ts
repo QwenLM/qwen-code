@@ -487,6 +487,129 @@ describe('Hosted Harness no-tool session', () => {
     },
   );
 
+  it('answers a status read once a finished Turn cleans up instead of reporting it busy', async () => {
+    // The warm answer names the Runtime, so the Turn releases it in the
+    // cleanup that follows its result.
+    const named = async function (this: HostedWorkspaceBroker) {
+      this.runtime = {
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      };
+    };
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockImplementation(named);
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
+      named,
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
+      '55555555-5555-4555-8555-555555555555',
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'contents' }],
+    });
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
+      ownerSessionId: SESSION_ID,
+      snapshots: [],
+      files: {},
+    });
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'workspaceContext',
+    ).mockResolvedValue([]);
+    // That release completes only when the test says so.
+    let releaseRuntime = (): void => {};
+    const release = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'release')
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseRuntime = resolve;
+          }),
+      );
+    let finishModel = (): void => {};
+    const modelHeld = new Promise<void>((held) => {
+      state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
+        const call = {
+          name: 'read_file',
+          callId: 'read-call',
+          args: { file_path: 'notes.txt' },
+          isClientInitiated: false,
+          prompt_id: PROMPT_ID,
+        };
+        await toolTurn!.execute(
+          [call],
+          [
+            {
+              functionCall: {
+                id: call.callId,
+                name: call.name,
+                args: call.args,
+              },
+            },
+          ],
+          'test-model',
+          signal,
+        );
+        await toolTurn!.consumeResults();
+        await new Promise<void>((resolve) => {
+          finishModel = resolve;
+          held();
+        });
+        return { text: 'read it', model: 'test-model' };
+      });
+    });
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-files/1',
+    });
+    expect(created.status).toBe(200);
+    const clientId = created.body.clientId as string;
+    const prompt = [{ type: 'text', text: 'read notes' }];
+    const payloadDigest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({ prompt, promptId: PROMPT_ID, payloadDigest })
+      .expect(202);
+    const status = () =>
+      headers(supertest(server).get(`/session/${SESSION_ID}/status`)).set(
+        'X-Qwen-Client-Id',
+        clientId,
+      );
+
+    // A running Turn is reported busy at once.
+    await modelHeld;
+    const running = Date.now();
+    expect((await status()).body.hasActivePrompt).toBe(true);
+    expect(Date.now() - running).toBeLessThan(1_000);
+
+    finishModel();
+    await vi.waitFor(() => expect(release).toHaveBeenCalled(), {
+      timeout: settleTimeoutMs(),
+    });
+    // A cleanup that outlasts the wait is still reported busy, after the wait.
+    const waited = Date.now();
+    expect((await status()).body.hasActivePrompt).toBe(true);
+    expect(Date.now() - waited).toBeGreaterThanOrEqual(1_900);
+    // One that ends during the wait answers as soon as it ends.
+    let answered = false;
+    const read = status().then((response) => {
+      answered = true;
+      return response;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(answered).toBe(false);
+    releaseRuntime();
+    expect((await read).body.hasActivePrompt).toBe(false);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      clientId,
+    );
+  });
+
   it('returns the Workspace mount when a settled turn parks with its cleanup still owed (#13800)', async () => {
     // The warm answer names the Runtime, so the turn owes its release to
     // the cleanup debt rather than to finish().
