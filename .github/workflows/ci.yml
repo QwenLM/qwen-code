@@ -2327,7 +2327,10 @@ jobs:
   web_shell_e2e_smoke:
     name: 'web-shell E2E Smoke (shard ${{ matrix.shard }}/2)'
     # On PRs, wait for the required checks before using runner capacity
-    # for browser smoke. Manual dispatch has no no-AK gate.
+    # for browser smoke. `needs` also delays manual dispatch, which runs Lint
+    # and Test: the gate below drops their result checks there, not the wait.
+    # `needs.classify_pr.result` would gate nothing, since `continue-on-error`
+    # masks it to `success`; the classifier fails open through its outputs.
     #
     # It tests test_build's tree instead of building its own. Each shard
     # used to rebuild every workspace (~10 minutes, four times per run):
@@ -2348,7 +2351,6 @@ jobs:
           github.event_name == 'workflow_dispatch' ||
           (
             github.event_name == 'pull_request' &&
-            needs.classify_pr.result == 'success' &&
             needs.lint_and_static.result == 'success' &&
             needs.test_ubuntu.result == 'success' &&
             needs.integration_no_ak_result.result == 'success'

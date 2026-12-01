@@ -6664,6 +6664,44 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('moves a session over REST when an ACP transport is configured', async () => {
+    const result = { sessionId: 'id/with/slash', workspaceCwd: '/work/target' };
+    const { fetch: restFetch, calls } = recordingFetch(() =>
+      jsonResponse(200, result),
+    );
+    const transport = new AcpHttpTransport(
+      'http://daemon',
+      'secret',
+      restFetch,
+    );
+    const transportFetch = vi
+      .spyOn(transport, 'fetch')
+      .mockResolvedValue(jsonResponse(404, { error: 'No ACP mapping' }));
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      transport,
+    });
+
+    await expect(
+      client.moveSession('id/with/slash', {
+        workspaceCwd: '/work/source',
+        targetCwd: '/work/target',
+      }),
+    ).resolves.toEqual(result);
+    expect(transportFetch).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/id%2Fwith%2Fslash/move',
+      headers: {
+        authorization: 'Bearer secret',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetCwd: '/work/target', cwd: '/work/source' }),
+    });
+  });
+
   describe('branchSession', () => {
     it('keeps the v1 latest-state branch immediately usable', async () => {
       const reply = {

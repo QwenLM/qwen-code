@@ -234,6 +234,7 @@ export {
   type DaemonWorktreeInfo,
   type DaemonWorktreeBranchResult,
   type DaemonWorktreeHandoffResult,
+  type DaemonSessionMoveResult,
   type DaemonBranchInfo,
   type DaemonSessionClientOptions,
   type DaemonSessionContextStatus,

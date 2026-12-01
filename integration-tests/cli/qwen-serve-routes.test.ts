@@ -577,6 +577,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_worktree_restore_v1',
       'session_worktree_branch_v1',
       'session_worktree_handoff_v1',
+      'session_move_v1',
       'voice_transcribe',
       'web_terminal',
     ]);
