@@ -392,7 +392,9 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             const placeholder = group.querySelector<HTMLButtonElement>(
               'button[aria-hidden="true"]',
             );
-            if (placeholder) return false;
+            if (hasKeyboard) {
+              if (placeholder) return false;
+            }
             // Same floors as the composer spec: 24px at 240px, 26px through
             // the compact tier, 34px from 320px up.
             const buttonMinWidth =
@@ -401,15 +403,24 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
                 : window.innerWidth >= 320
                   ? 34
                   : 26;
-            const slot6 = buttons[5];
-            if (!slot6 || slot6.disabled) return false;
+            if (
+              !hasKeyboard &&
+              (!placeholder ||
+                !placeholder.disabled ||
+                getComputedStyle(placeholder).visibility !== 'hidden' ||
+                placeholder.getBoundingClientRect().width < buttonMinWidth ||
+                placeholder.getBoundingClientRect().height < 36)
+            ) {
+              return false;
+            }
             // The compact row's visual height is 36px with a transparent
             // ::before extending the vertical tap target back to 44px.
-            const slot6Rect = slot6.getBoundingClientRect();
+            const keyboardTarget = placeholder?.getBoundingClientRect();
             if (
-              slot6Rect.height !== 36 ||
-              getComputedStyle(slot6, '::before').top !== '-4px' ||
-              getComputedStyle(slot6, '::before').bottom !== '-4px'
+              !hasKeyboard &&
+              (keyboardTarget?.height !== 36 ||
+                getComputedStyle(placeholder!, '::before').top !== '-4px' ||
+                getComputedStyle(placeholder!, '::before').bottom !== '-4px')
             ) {
               return false;
             }
@@ -422,7 +433,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
               'Move cursor right',
               'Insert slash',
               'Input history',
-              hasKeyboard ? 'Hide keyboard' : 'Hide input',
+              ...(hasKeyboard ? ['Hide keyboard'] : []),
               'Expand editor',
             ];
             if (labels.join('\n') !== expectedLabels.join('\n')) return false;
@@ -460,12 +471,14 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             ) {
               return false;
             }
-            const trailingSlot = rects.at(-2)!;
-            if (
-              Math.abs(trailingSlot.y - expand.y) > 1 ||
-              expand.x < trailingSlot.x + trailingSlot.width
-            ) {
-              return false;
+            if (hasKeyboard) {
+              const keyboard = rects.at(-2)!;
+              if (
+                Math.abs(keyboard.y - expand.y) > 1 ||
+                expand.x < keyboard.x + keyboard.width
+              ) {
+                return false;
+              }
             }
             return true;
           }, keyboardVisible),
@@ -493,13 +506,10 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
-  await expect(keys.getByRole('button')).toHaveCount(7);
+  await expect(keys.getByRole('button')).toHaveCount(6);
   await expect(
     page.getByRole('button', { name: 'Hide keyboard', exact: true }),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: 'Hide input', exact: true }),
-  ).toHaveCount(1);
 });
 
 test('@smoke mobile right key accepts the visible suggestion', async ({

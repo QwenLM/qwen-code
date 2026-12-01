@@ -80,14 +80,14 @@
 
 由 `App.tsx` 维护内存布尔态 `mobileComposerCollapsed`（默认 `false`）。
 
-- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && !isChatEmptyState && composerVariant !== 'simple'`。
+- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && !isChatEmptyState && hasCollapsibleChatContent && composerVariant !== 'simple'`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`。要求存在实际可阅读内容可确保「仅有 `sessionId` 但零消息」的空会话与全新空白会话行为一致，不显示 `Hide input`。
 - **实际生效态（`effectiveComposerCollapsed`）**：`canCollapseMobileComposer && mobileComposerCollapsed && !approvalOverlayActive && !projectHooksApprovalActive`。
 - **审批 / 问答 / Hooks 卡片**：这些卡片渲染在 `.composer` 之外的 `ChatSurface` `decisionCards` / `panels` 槽位。激活期间 `effectiveComposerCollapsed` 临时为 `false`，干净隐藏悬浮按钮而不覆盖用户的收起偏好；审批完成后恢复先前的阅读态。
 - **点击展开行为**：点击悬浮展开按钮将 `mobileComposerCollapsed` 置为 `false`，不主动调用文本框 `focus()`，避免用户在只想点工具栏按钮（语音、附件、模型选择）时于 iOS/Android 上误弹软键盘。
 - **自动恢复展开（重置 `mobileComposerCollapsed = false`）**：
-  1. 切换会话（`connection.sessionId` 变化）或进入空白新会话（`isChatEmptyState` 变为 `true`）。
+  1. 切换会话（`connection.sessionId` 变化）、进入空白新会话（`isChatEmptyState` 变为 `true`），或清空全部可阅读内容（`hasCollapsibleChatContent` 变为 `false`，例如 `/clear`）。
   2. 位于 `composerStatus` 内的阻断型恢复/告警条出现**上升沿（`false -> true`）**时（`runtimeStopped`、`standaloneWriterBlocked`、`standaloneCreationRecovery`、`working_directory_missing`、`working_directory_compromised`、`sessionLimitReached && workspaceContextActive`，或可操作的 `SessionRecoveryBanner` 恢复状态）。按上升沿自动展开既能确保新告警立即可见，也允许用户在阅读完提示后主动再次收起查看历史。
-  3. 显式向输入框写入或回填内容的用户动作：采纳后续建议（follow-up suggestion）、点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿，以及取消无产出回合退回原提示词（`takeBackCancelledPrompt`）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
+  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（后续建议芯片本身在收起态随输入框隐藏）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
 
 ## 关键设计决策与权衡
 
@@ -107,7 +107,7 @@
 - `packages/web-shell/client/App.module.css` — 新增悬浮按钮组、草稿圆点角标、运行态停止按钮样式、`.btwPanel` 收起态底部留白，以及 `.bottomPanels` / `.scrollToBottomLayer` 的收起态偏移规则。
 - `packages/web-shell/client/hooks/useComposerCore.ts` — 在不支持 CSS `field-sizing: content` 的浏览器上通过按元素复用的 `ResizeObserver` 在从 `display: none` 展开时重同步多行触控文本框高度。
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru-part2.ts`、`i18n.test.ts` — 补齐 3 个新 `composerMobile.*` 文案键的四语言翻译与一致性测试。
-- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/App.test.tsx`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`、`packages/web-shell/client/e2e/web-shell.followup.mobile.spec.ts` — 单元测试与移动端 Playwright E2E 覆盖。
+- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/App.test.tsx`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — 单元测试与移动端 Playwright E2E 覆盖。
 - `docs/design/web-shell-mobile-composer-collapse.md` 与 `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — 中英双语设计文档。
 
 ## 约束与风险

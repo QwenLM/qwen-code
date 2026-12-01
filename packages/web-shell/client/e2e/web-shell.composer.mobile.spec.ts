@@ -2679,18 +2679,33 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
     'aria-label',
     'Show input (unsent draft)',
   );
-  await expect(
-    page.locator('[data-web-shell-collapsed-composer-draft-dot]'),
-  ).toBeVisible();
+  const draftDot = page.locator(
+    '[data-web-shell-collapsed-composer-draft-dot]',
+  );
+  await expect(draftDot).toBeVisible();
+  const dotGeometry = await draftDot.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      width: rect.width,
+      height: rect.height,
+      opacity: cs.opacity,
+      borderRadius: cs.borderRadius,
+      backgroundColor: cs.backgroundColor,
+    };
+  });
+  expect(dotGeometry.width).toBeGreaterThanOrEqual(8);
+  expect(dotGeometry.height).toBeGreaterThanOrEqual(8);
+  expect(dotGeometry.opacity).toBe('1');
+  expect(dotGeometry.borderRadius).toBe('50%');
+  expect(dotGeometry.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
 
   await expect
     .poll(async () => (await messageList.boundingBox())!.height)
     .toBeGreaterThanOrEqual(expandedListHeight + 150);
 
-  // Scroll to bottom: the last assistant message clears above the floating button.
-  await messageList.evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
+  // Immediately after collapse (without a manual post-collapse scroll), the
+  // last assistant message clears above the floating expand button.
   const lastAnswer = messageList.getByText('Detailed answer 12').last();
   await expect(lastAnswer).toBeVisible();
   const lastAnswerBox = (await lastAnswer.boundingBox())!;
@@ -3042,6 +3057,31 @@ test('collapsed mobile composer auto-expands on SPA session switch and omits Hid
       () => (window as unknown as Record<string, unknown>).__spaMarker,
     ),
   ).toBe('same-doc');
+
+  // Also verify F1 shape: a session WITH a sessionId but zero messages omits
+  // Hide input and keeps the blurred slot-6 placeholder hidden.
+  const emptyWithIdScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-empty-with-id',
+    events: [],
+  });
+  const emptyDaemon = await installScenario(
+    page,
+    emptyWithIdScenario,
+    testInfo,
+  );
+  await gotoSession(page, emptyWithIdScenario, emptyDaemon);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator(
+      '[data-web-shell-composer] button[aria-label="Hide keyboard"]',
+    ),
+  ).toHaveCSS('visibility', 'hidden');
 });
 
 test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop @smoke', async ({

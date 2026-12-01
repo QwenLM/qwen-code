@@ -80,14 +80,14 @@ When `effectiveComposerCollapsed` is true:
 
 `App.tsx` owns `mobileComposerCollapsed` (boolean, default `false`, in-memory only).
 
-- **Eligibility (`canCollapseMobileComposer`)**: `isTouchComposer && mainView === 'chat' && !isChatEmptyState && composerVariant !== 'simple'`.
+- **Eligibility (`canCollapseMobileComposer`)**: `isTouchComposer && mainView === 'chat' && !isChatEmptyState && hasCollapsibleChatContent && composerVariant !== 'simple'`, where `hasCollapsibleChatContent` is `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`. Requiring actual collapsible content ensures a session with a `sessionId` but zero messages behaves identically to a brand-new empty session and omits `Hide input`.
 - **Effective state (`effectiveComposerCollapsed`)**: `canCollapseMobileComposer && mobileComposerCollapsed && !approvalOverlayActive && !projectHooksApprovalActive`.
 - **Approval / question / hooks cards**: These render in `ChatSurface`'s `decisionCards` / `panels` slots outside `.composer`. While active, `effectiveComposerCollapsed` temporarily evaluates to `false` so the floating buttons hide cleanly without erasing the user's collapsed preference; once resolved, reading mode resumes.
 - **Expand tap behavior**: Tapping the floating expand button sets `mobileComposerCollapsed` to `false` without programmatically focusing the textarea, avoiding unwanted soft keyboard pop-ups on iOS/Android when the user intends to tap toolbar controls (voice, attachments, model picker).
 - **Automatic reset to expanded (`mobileComposerCollapsed = false`)**:
-  1. Session switch (`connection.sessionId` changes) or entering an empty chat (`isChatEmptyState` becomes `true`).
+  1. Session switch (`connection.sessionId` changes), entering an empty chat (`isChatEmptyState` becomes `true`), or clearing all collapsible content (`hasCollapsibleChatContent` becomes `false`, e.g. `/clear`).
   2. Rising edge (`false -> true`) of blocking recovery/error banners rendered inside `composerStatus` (`runtimeStopped`, `standaloneWriterBlocked`, `standaloneCreationRecovery`, `working_directory_missing`, `working_directory_compromised`, `sessionLimitReached && workspaceContextActive`, or actionable `SessionRecoveryBanner` recovery state). Rising-edge expansion ensures users immediately see new actionable alerts while still letting them collapse again to inspect transcript history if desired.
-  3. Explicit user actions or restorations that write into the composer: accepting a follow-up suggestion, choosing "Use skill" (`handleUseSkill`), "Mention in chat" (`onMentionAgent`), returning to input from `ComposerTaskChips` (`handleReturnToEditor`), inserting a file tag from `ArtifactPanel`, editing a queued prompt (`editQueuedPrompt` / `editLastQueuedPrompt`), applying a pending host-handoff draft, or taking back an empty cancelled turn (`takeBackCancelledPrompt`). Background silent tag updates from Generated UI cards (`mcpAppModelContext.attach`) do **not** auto-expand.
+  3. Explicit user actions or restorations that write into the composer: choosing "Use skill" (`handleUseSkill`), "Mention in chat" (`onMentionAgent`), returning to input from `ComposerTaskChips` (`handleReturnToEditor`), inserting a file tag from `ArtifactPanel`, editing a queued prompt (`editQueuedPrompt` / `editLastQueuedPrompt`), applying a pending host-handoff draft, taking back an empty cancelled turn (`takeBackCancelledPrompt`), or defensively if a follow-up suggestion accept (`onAccept`) is invoked programmatically (the follow-up chip itself is hidden inside the collapsed composer). Background silent tag updates from Generated UI cards (`mcpAppModelContext.attach`) do **not** auto-expand.
 
 ## Key Design Decisions and Rationale
 
@@ -107,7 +107,7 @@ When `effectiveComposerCollapsed` is true:
 - `packages/web-shell/client/App.module.css` — add floating cluster styles, draft dot badge, running stop button styling, `.btwPanel` collapsed bottom padding, and collapsed offset support for `.bottomPanels` and `.scrollToBottomLayer`.
 - `packages/web-shell/client/hooks/useComposerCore.ts` — resync multiline touch textarea height via a per-element `ResizeObserver` when returning from `display: none` on browsers without CSS `field-sizing: content`.
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru-part2.ts`, `i18n.test.ts` — add localized labels and catalog parity checks for the 3 new `composerMobile.*` keys.
-- `packages/web-shell/client/components/ChatEditor.test.tsx`, `packages/web-shell/client/App.test.tsx`, `packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`, `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`, `packages/web-shell/client/e2e/web-shell.followup.mobile.spec.ts` — unit and mobile Playwright E2E coverage.
+- `packages/web-shell/client/components/ChatEditor.test.tsx`, `packages/web-shell/client/App.test.tsx`, `packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`, `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — unit and mobile Playwright E2E coverage.
 - `docs/design/web-shell-mobile-composer-collapse.md` & `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — bilingual design documentation.
 
 ## Constraints and Risks

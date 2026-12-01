@@ -25483,10 +25483,13 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const hasCollapsibleChatContent =
+    displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage);
   const canCollapseMobileComposer =
     isTouchComposer &&
     mainView === 'chat' &&
     !isChatEmptyState &&
+    hasCollapsibleChatContent &&
     composerVariant !== 'simple';
   const effectiveComposerCollapsed =
     canCollapseMobileComposer &&
@@ -25503,6 +25506,11 @@ export function App({
   useEffect(() => {
     expandMobileComposerIfCollapsed();
   }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
+  useEffect(() => {
+    if (!hasCollapsibleChatContent) {
+      expandMobileComposerIfCollapsed();
+    }
+  }, [hasCollapsibleChatContent, expandMobileComposerIfCollapsed]);
   const composerRecoveryActionable =
     connection.status === 'connected' &&
     !connection.loadingTranscript &&

@@ -67861,14 +67861,24 @@ describe('App mobile composer collapse', () => {
     }));
   }
 
+  const seedMessage = {
+    role: 'user' as const,
+    content: 'seeded message',
+  };
+
+  function seedPopulatedMessages() {
+    testState.messages = [seedMessage];
+  }
+
   function composerWrapper(container: HTMLElement): HTMLElement {
     const composer = container.querySelector('[data-web-shell-composer]');
     expect(composer).not.toBeNull();
     return composer!.parentElement!;
   }
 
-  it('omits onCollapseComposer on desktop, empty mobile sessions, and simple composerVariant', async () => {
+  it('omits onCollapseComposer on desktop, empty mobile sessions (with or without sessionId), and simple composerVariant', async () => {
     // Desktop (non-touch) populated session -> no collapse callback or FAB.
+    seedPopulatedMessages();
     const desktop = renderApp();
     await flush();
     expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
@@ -67879,16 +67889,31 @@ describe('App mobile composer collapse', () => {
     ).toBeNull();
     desktop.unmount();
 
-    // Touch empty session -> no collapse callback.
+    // Touch empty session without sessionId -> no collapse callback.
     enableTouchComposer();
+    testState.messages = [];
     mockConnection.sessionId = undefined;
     const emptyMobile = renderApp();
     await flush();
     expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
     emptyMobile.unmount();
 
+    // Touch session WITH a sessionId but zero messages (F1) -> no collapse callback.
+    mockConnection.sessionId = 'session-empty-with-id';
+    testState.messages = [];
+    const emptyWithIdMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      emptyWithIdMobile.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    emptyWithIdMobile.unmount();
+
     // Touch populated session with composerVariant="simple" -> no collapse callback.
     mockConnection.sessionId = 'session-1';
+    seedPopulatedMessages();
     const simpleMobile = renderApp({ composerVariant: 'simple' });
     await flush();
     expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
@@ -67897,6 +67922,7 @@ describe('App mobile composer collapse', () => {
 
   it('collapses composer without unmounting, updates draft dot and bottom inset, and expands without focusing', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     const { container, rerender } = renderApp();
     await flush();
 
@@ -67975,6 +68001,7 @@ describe('App mobile composer collapse', () => {
 
   it('shows a direct Stop button while running, omits it when idle, respects sessionHasActivePrompt and preparing disabled state, and suspends during approvals', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     const { container, rerender } = renderApp();
     await flush();
 
@@ -68068,12 +68095,39 @@ describe('App mobile composer collapse', () => {
     expect(composerWrapper(container).className).toContain('composerHidden');
   });
 
-  it('auto-expands on session switch and on rising-edge blocking alerts while still allowing re-collapse', async () => {
+  it('auto-expands on session switch, clearing to zero messages, and rising-edge blocking alerts while still allowing re-collapse', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     const { container, rerender } = renderApp();
     await flush();
 
-    // Collapse, then switch session -> auto-expands.
+    // Collapse, then clear all messages on the same sessionId -> auto-expands
+    // and removes Hide input while empty.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    testState.messages = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+
+    // Restore messages so the session is populated again -> stays expanded,
+    // Hide input returns, and switching sessions auto-expands after collapsing.
+    seedPopulatedMessages();
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
     act(() => {
       testState.latestChatEditorProps?.onCollapseComposer?.();
     });
@@ -68152,6 +68206,7 @@ describe('App mobile composer collapse', () => {
 
   it('keeps expanded typing zero-rerender, syncs draft dot on collapse, and auto-expands on follow-up accept, skill use, and actionable recovery', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     const ComposerFooter = vi.fn(() => <div data-testid="custom-footer" />);
     const { container, rerender } = renderApp({
       renderFooter: ComposerFooter,
@@ -68245,6 +68300,7 @@ describe('App mobile composer collapse', () => {
 
   it('auto-expands on cancelled-turn take-back, artifact file reference, agent mention, task-chip return, and pop queued prompt', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     testState.blocks = [
       { id: 'u0', kind: 'user', text: 'first' },
       { id: 'a0', kind: 'assistant', text: 'answer' },
@@ -68420,6 +68476,7 @@ describe('App mobile composer collapse', () => {
 
   it('hides ComposerUsageStats while collapsed and avoids double 56px inset when a /btw card is active', async () => {
     enableTouchComposer();
+    seedPopulatedMessages();
     mockWorkspace.client.sessionStats.mockResolvedValue({
       sessionId: 'session-1',
       workspaceCwd: '/tmp/project',
