@@ -109,16 +109,15 @@ export function SessionDetailsContent({
         !seenIssueUrls.has(issue.url) &&
         seenIssueUrls.add(issue.url),
     );
-  // A turn in flight hides the row's background dot and the blocked states
-  // outrank it, so this status is where background work still gets named.
-  // Blocked-state precedence is pinned. The unread arm mirrors the row's dot
-  // precedence — the unread dot outranks the running/active-work dots, the
-  // background dot outranks unread — and carries the suffix for the same
-  // hidden-background reason. The background-only arm already names it and
-  // must not repeat it.
-  const backgroundSuffix = session.hasRunningBackgroundTasks
-    ? ` · ${t('background.running')}`
-    : '';
+  // A turn or an input request can hide the background dot.
+  const backgroundStatus =
+    session.hasRunningBackgroundTasks ||
+    session.detachedBackgroundWork === 'running'
+      ? t('background.running')
+      : session.detachedBackgroundWork === 'unknown'
+        ? t('background.detachedUnknown')
+        : undefined;
+  const backgroundSuffix = backgroundStatus ? ` · ${backgroundStatus}` : '';
   const status = session.isWaitingForPermission
     ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
     : session.isWaitingForUserQuestion
@@ -130,20 +129,31 @@ export function SessionDetailsContent({
           : session.hasActivePrompt
             ? `${t('sidebar.running')}${backgroundSuffix}`
             : session.activeWorkState === 'active'
-              ? t('sidebar.activeWork')
+              ? `${t('sidebar.activeWork')}${backgroundSuffix}`
               : session.activeWorkState === 'unknown'
-                ? t('sidebar.activityUnknown')
-                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+                ? `${t('sidebar.activityUnknown')}${backgroundSuffix}`
+                : (backgroundStatus ??
+                  `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`);
   // The status dot mirrors the sidebar row's cues and must follow the same
   // precedence as the status text above: blocked states and the unread dot
   // outrank the running dot, and a turn in flight hides the background dot.
+  // Detached grades ride the same gates as the row: a verified-running shell
+  // takes the background dot, an unverifiable one keeps its muted marker.
   const waiting =
     session.isWaitingForPermission || session.isWaitingForUserQuestion;
   const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+    !session.hasActivePrompt &&
+    (session.hasRunningBackgroundTasks ||
+      session.detachedBackgroundWork === 'running');
+  const detachedUnknown =
+    !session.hasActivePrompt &&
+    session.detachedBackgroundWork === 'unknown' &&
+    !session.hasRunningBackgroundTasks &&
+    !completedUnread;
   const runningDot =
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
+  const unknownDot = !waiting && detachedUnknown;
   const isSheet = variant === 'sheet';
 
   return (
@@ -255,13 +265,15 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        {runningDot || backgroundDot ? (
+        {runningDot || backgroundDot || unknownDot ? (
           <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
             <span
               className={`${styles.sessionStatusDot} ${
                 runningDot
                   ? styles.sessionStatusDotRunning
-                  : styles.sessionBackgroundRunning
+                  : backgroundDot
+                    ? styles.sessionBackgroundRunning
+                    : styles.sessionBackgroundUnknown
               }`}
             />
           </span>

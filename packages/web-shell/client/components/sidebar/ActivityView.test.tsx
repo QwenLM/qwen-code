@@ -15,7 +15,9 @@ vi.mock('../../i18n', () => ({
   useI18n: () => ({
     language: 'en',
     t: (key: string, vars?: Record<string, string | number>) => {
-      const message = ACTIVITY_MESSAGES_EN[key];
+      const message =
+        ACTIVITY_MESSAGES_EN[key] ??
+        (key === 'sidebar.untitledSession' ? 'Untitled session' : undefined);
       return typeof message === 'function' ? message(vars) : (message ?? key);
     },
   }),
@@ -489,6 +491,148 @@ describe('ActivityView', () => {
       'Running work in these conversations will stop.',
     );
     expect(dialog?.textContent).toContain('Stop and archive');
+  });
+
+  it('skips detached-running rows from a mixed bulk archive and names them', async () => {
+    // Archiving cannot stop a shell owned by a previous runtime, so the row
+    // is excluded exactly like the sidebar's canArchiveSession blocks it,
+    // while the rest of the batch still archives. The stop-work copy is
+    // scoped to the submitted rows: the detached row alone must not produce
+    // "Stop and archive" (R1-1).
+    const orphan = makeEntry('orphan');
+    const attached = makeEntry('attached');
+    props.entries = [
+      {
+        ...orphan,
+        session: {
+          ...orphan.session,
+          detachedBackgroundWork: 'running',
+        },
+      },
+      {
+        ...attached,
+        session: {
+          ...attached.session,
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Skipped — detached background');
+    expect(dialog?.textContent).toContain('Chat orphan');
+    expect(dialog?.textContent).toContain('Stop and archive');
+    await click('Stop and archive');
+    expect(props.onArchive).toHaveBeenCalledTimes(1);
+    expect(props.onArchive).toHaveBeenCalledWith([props.entries[1]]);
+  });
+
+  it('drops a row that settles into detached-running after the dialog opened', async () => {
+    // The dialog stores only the selected keys, so a catalog refresh between
+    // open and confirm must re-resolve them: the row that settled into a
+    // detached-running shell is skipped, the rest still archives, and the
+    // stop-work copy follows the submitted rows (R1-8).
+    const orphan = makeEntry('orphan');
+    const attached = makeEntry('attached');
+    props.entries = [
+      { ...orphan, session: { ...orphan.session, activeWorkState: 'idle' } },
+      {
+        ...attached,
+        session: {
+          ...attached.session,
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    props.entries = [
+      {
+        ...orphan,
+        session: { ...orphan.session, detachedBackgroundWork: 'running' },
+      },
+      {
+        ...attached,
+        session: {
+          ...attached.session,
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        },
+      },
+    ];
+    await render();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Skipped — detached background');
+    expect(dialog?.textContent).toContain('Chat orphan');
+    expect(dialog?.textContent).toContain('Stop and archive');
+    await click('Stop and archive');
+    expect(props.onArchive).toHaveBeenCalledTimes(1);
+    expect(props.onArchive).toHaveBeenCalledWith([props.entries[1]]);
+  });
+
+  it('drops selected rows that left the catalog before confirm', async () => {
+    const orphan = makeEntry('orphan');
+    props.entries = [orphan];
+    await render();
+    await menuClick('Archive chats');
+    props.entries = [];
+    await render();
+    // Every paragraph of the body resolves from the target sets, so the
+    // all-gone state must still explain itself instead of rendering a bare
+    // title with a permanently disabled button (R2-2).
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('no longer in the list');
+    const confirm = button('Archive');
+    expect(confirm.disabled).toBe(true);
+    await act(async () => confirm.click());
+    expect(props.onArchive).not.toHaveBeenCalled();
+  });
+
+  it('names a skipped untitled session the way the sidebar labels it', async () => {
+    // The skipped-rows notice falls back the way the sidebar labels rows
+    // (trimmed displayName, untitled label, id prefix); a raw optional
+    // displayName would name the conversation by an empty string (R2-3).
+    const orphan = makeEntry('sid12345678');
+    props.entries = [
+      {
+        ...orphan,
+        session: {
+          ...orphan.session,
+          displayName: undefined,
+          detachedBackgroundWork: 'running',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Skipped — detached background');
+    expect(dialog?.textContent).toContain('Untitled session');
+    expect(dialog?.textContent).not.toContain(': .');
+  });
+
+  it('disables the bulk archive when every candidate has detached work', async () => {
+    const orphan = makeEntry('orphan');
+    props.entries = [
+      {
+        ...orphan,
+        session: {
+          ...orphan.session,
+          detachedBackgroundWork: 'running',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Skipped — detached background');
+    const confirm = button('Archive');
+    expect(confirm.disabled).toBe(true);
+    await act(async () => confirm.click());
+    expect(props.onArchive).not.toHaveBeenCalled();
   });
 
   it('excludes separate pinned and recent sections from bulk operations', async () => {

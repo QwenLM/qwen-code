@@ -26,6 +26,7 @@ import {
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
+import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
   SessionTranscriptReader,
@@ -80,6 +81,35 @@ vi.mock(
     addDaemonRequestAttribute: telemetryMocks.attribute,
   }),
 );
+
+// Detached-shell probe harness: keeps the real resolver (real sidecar
+// reads, TTL cache) but injects the pid verdict so route-level tests are
+// deterministic across platforms.
+const detachedSearchHarness = vi.hoisted(() => ({
+  inspector: undefined as
+    | import('./server/detached-work-liveness.js').ProcessInspector
+    | undefined,
+}));
+vi.mock('./server/detached-work-liveness.js', async (importOriginal) => {
+  const mod =
+    await importOriginal<typeof import('./server/detached-work-liveness.js')>();
+  return {
+    ...mod,
+    resolveDetachedBackgroundWork: async (
+      options: Parameters<typeof mod.resolveDetachedBackgroundWork>[0],
+    ) =>
+      mod.resolveDetachedBackgroundWork({
+        ...options,
+        ...(detachedSearchHarness.inspector
+          ? { inspector: detachedSearchHarness.inspector }
+          : {}),
+      }),
+  };
+});
+
+afterEach(() => {
+  detachedSearchHarness.inspector = undefined;
+});
 
 beforeEach(() => {
   telemetryMocks.span.mockReset();
@@ -5215,6 +5245,68 @@ describe('multi-workspace session dispatch', () => {
           displayName: 'generic title-like prompt',
         }),
       );
+    });
+  });
+
+  it('grades a search hit against the bridge live rows on the route', async () => {
+    // The search route is the only supplier of `liveRows` for content-search
+    // hits. A shell started inside the live session's lifetime is
+    // registry-owned: the live-row cutoff must exclude it, or the hit would
+    // render the detached marker and the delete guard would refuse a
+    // session the bridge already reports working (R2-5). Dropping the
+    // argument turns this test red.
+    await withRuntimeDir(async () => {
+      const hitId = '550e8400-e29b-41d4-a716-446655440155';
+      await writeStoredSession({
+        sessionId: hitId,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'qdrant route wiring',
+        assistantText: 'The qdrant indexing pipeline batches upserts.',
+        mtime: new Date('2026-07-08T00:04:00.000Z'),
+      });
+      const runtimeBaseDir = new Storage(SECONDARY_CWD).getRuntimeBaseDir();
+      const shellsDir = path.join(
+        Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+          Storage.getGlobalTempDir(),
+        ),
+        getProjectHash(SECONDARY_CWD),
+        'background-shells',
+        hitId,
+      );
+      await fsp.mkdir(shellsDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(shellsDir, 'shell-bg_route.status'),
+        JSON.stringify({
+          id: 'bg_route',
+          status: 'running',
+          command: 'npm run dev',
+          cwd: SECONDARY_CWD,
+          startTime: '2026-07-08T00:06:00.000Z',
+          updatedAt: '2026-07-08T00:06:00.000Z',
+          pid: 4321,
+        }),
+      );
+      detachedSearchHarness.inspector = () => 'alive-verified';
+      const { app } = makeHarness({
+        secondarySummaries: [
+          makeSummary(hitId, SECONDARY_CWD, {
+            createdAt: '2026-07-08T00:05:00.000Z',
+            hasRunningBackgroundTasks: true,
+          }),
+        ],
+      });
+
+      const res = await request(app)
+        .get('/workspace/secondary-id/sessions/search?q=qdrant')
+        .set('Host', host());
+
+      expect(res.status).toBe(200);
+      const hit = res.body.results.find(
+        (result: { session: { sessionId: string } }) =>
+          result.session.sessionId === hitId,
+      );
+      expect(hit?.session.detachedBackgroundWork).toBeUndefined();
     });
   });
 
