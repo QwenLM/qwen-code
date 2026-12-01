@@ -292,7 +292,34 @@ case "${step}" in
         exit "${guard_status}"
       fi
       echo "Pushing release branch to remote..."
-      git push --set-upstream origin "${release_branch_name}" --follow-tags
+      # GitHub's pre-receive workflow-scope check occasionally times out on a
+      # version-only release commit and fails closed with `! [remote rejected]`
+      # ("Unable to determine if workflow can be created or updated due to
+      # timeout; `workflows` scope may be required.") — runs 46111541566 and
+      # 46663399850. Retry only that exact timeout signature (never permission
+      # refusals or non-fast-forward rejections), preserving the push exit code.
+      for attempt in 1 2 3; do
+        push_status=0
+        push_output="$(git push --set-upstream origin "${release_branch_name}" --follow-tags 2>&1)" || push_status=$?
+        if [[ -n "${push_output}" ]]; then
+          printf '%s\n' "${push_output}" >&2
+        fi
+        if [[ "${push_status}" -eq 0 ]]; then
+          break
+        fi
+        if [[ "${push_output}" != *"remote rejected"* ]] ||
+          [[ "${push_output}" != *"Unable to determine if workflow can be created or updated due to timeout"* ]]; then
+          break
+        fi
+        if [[ "${attempt}" -lt 3 ]]; then
+          retry_delay=$((attempt * 15))
+          echo "::warning::Release branch push rejected by GitHub workflow-check timeout (attempt ${attempt} of 3); retrying in ${retry_delay}s..."
+          sleep "${retry_delay}"
+        fi
+      done
+      if [[ "${push_status}" -ne 0 ]]; then
+        exit "${push_status}"
+      fi
     else
       echo "Dry run enabled. Skipping push."
     fi

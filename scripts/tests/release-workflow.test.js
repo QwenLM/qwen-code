@@ -4521,9 +4521,177 @@ esac`,
   it('pushes new release branches without replacing an existing release', () => {
     expect(releaseStepScript).not.toContain('git push --force');
     expect(releaseStepScript).toMatch(
-      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --set-upstream origin "\$\{release_branch_name\}" --follow-tags\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
+      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --set-upstream origin "\$\{release_branch_name\}" --follow-tags 2>&1[\s\S]*?\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
     );
   });
+
+  const runPushReleaseBranchScenario = (pushOutcomes) => {
+    const releaseStepScriptAbsolutePath = join(
+      process.cwd(),
+      '.github/scripts/run-release-step.sh',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'release-push-retry-'));
+    const bin = join(dir, 'bin');
+    const log = join(dir, 'calls.log');
+    const counterFile = join(dir, 'push-count');
+    const outcomesFile = join(dir, 'outcomes.json');
+    const githubOutput = join(dir, 'github-output');
+    mkdirSync(bin);
+    writeFileSync(log, '');
+    writeFileSync(counterFile, '0');
+    writeFileSync(outcomesFile, JSON.stringify(pushOutcomes));
+    writeFileSync(githubOutput, '');
+
+    // Minimal stub binaries so `push-release-branch` reaches `git push`
+    // without touching a real remote or sleeping in real time.
+    writeFileSync(
+      join(bin, 'git'),
+      [
+        '#!/usr/bin/env bash',
+        'cmd="${1:-}"',
+        'case "$cmd" in',
+        '  add) exit 0 ;;',
+        '  diff) exit 0 ;;',
+        '  ls-remote) exit 0 ;;',
+        '  push)',
+        '    count="$(cat "$COUNTER_FILE")"',
+        '    next=$((count + 1))',
+        '    printf "%s" "$next" > "$COUNTER_FILE"',
+        '    printf "git %s\\n" "$*" >> "$CALLS_LOG"',
+        '    exec "$REAL_NODE" -e \'const fs = require("node:fs"); const list = JSON.parse(fs.readFileSync(process.env.OUTCOMES_FILE, "utf8")); const idx = Number(process.argv[1]) - 1; const item = list[Math.min(idx, list.length - 1)]; if (item.stderr) process.stderr.write(item.stderr); if (item.stdout) process.stdout.write(item.stdout); process.exit(item.code);\' "$next"',
+        '    ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(bin, 'sleep'),
+      '#!/usr/bin/env bash\nprintf "sleep %s\\n" "$*" >> "$CALLS_LOG"\n',
+      { mode: 0o755 },
+    );
+
+    try {
+      const result = spawnSync(
+        'bash',
+        [releaseStepScriptAbsolutePath, 'push-release-branch'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            REAL_NODE: process.execPath,
+            CALLS_LOG: log,
+            COUNTER_FILE: counterFile,
+            OUTCOMES_FILE: outcomesFile,
+            BRANCH_NAME: 'release/v0.29.2',
+            RELEASE_TAG: 'v0.29.2',
+            RELEASE_VERSION: '0.29.2',
+            IS_DRY_RUN: 'false',
+            CI_BOT_PAT: 'stub-pat',
+            GITHUB_OUTPUT: githubOutput,
+          },
+        },
+      );
+      return { result, calls: readFileSync(log, 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const pushTimeoutRejection =
+    'To https://github.com/QwenLM/qwen-code\n' +
+    ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\n' +
+    "error: failed to push some refs to 'https://github.com/QwenLM/qwen-code'\n";
+
+  it.skipIf(process.platform === 'win32')(
+    'retries push-release-branch on GitHub workflow-check timeout and recovers',
+    () => {
+      const recovered = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        {
+          code: 0,
+          stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+        },
+      ]);
+      expect(recovered.result.status, recovered.result.stderr).toBe(0);
+      expect(recovered.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 15',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(recovered.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+      expect(recovered.result.stdout).toContain('attempt 1 of 3');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'exhausts push-release-branch workflow-check timeout retries and preserves exit status',
+    () => {
+      const exhausted = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 128, stderr: pushTimeoutRejection },
+      ]);
+      expect(exhausted.result.status).toBe(128);
+      expect(exhausted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 15',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 30',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not retry push-release-branch on permission refusals or non-fast-forward conflicts',
+    () => {
+      const scopeRefusal =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release.yml` without `workflows` scope)\n';
+      const nonFastForward =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [rejected]              release/v0.29.2 -> release/v0.29.2 (fetch first)\n';
+
+      const refused = runPushReleaseBranchScenario([
+        { code: 1, stderr: scopeRefusal },
+      ]);
+      expect(refused.result.status).toBe(1);
+      expect(refused.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+
+      const conflicted = runPushReleaseBranchScenario([
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(conflicted.result.status).toBe(1);
+      expect(conflicted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+
+      // Stops immediately if a retry sees the branch already pushed (fetch first).
+      const raced = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(raced.result.status).toBe(1);
+      expect(raced.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 15',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+    },
+  );
 
   it('reads the release tree with the run-scoped token, not the bot PAT', () => {
     // The publish checkout is read-only and the repository is public, so
