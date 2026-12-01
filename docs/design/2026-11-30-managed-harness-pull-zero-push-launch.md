@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-Status: proposed design, 2026-11-30. Nothing in it is implemented. Current-state claims are checked against `main` at `1948bd1f21`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
+Status: proposed design, 2026-11-30. P5.0 and P5.1 are implemented; §4, §5 and §12 record how P5.1 was built. Current-state claims are checked against `main` at `1948bd1f21`. This is phase P5 of the pull-scheduling proposal in #18514, which plans the first launch with zero Push members and no Push fallback. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md), [Managed Harness Pull for Turn Dispatch and Live Signals (P3)](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Removing the Push code is P6.
 
 ## 1. Problem and current state
 
@@ -81,7 +81,7 @@ Pull-only mode is on when `qwen.managed-agent.harness.pool.enabled` is true and 
 - `recordHolderPoller` parses the poller's capabilities document into the `Contract` that member negotiation builds. When `contract` is null, the first one sets it. A later poller whose contract differs is not recorded as a holder poller, so it receives no claims, and Java logs the mismatch once per boot.
 - `channel` sets `contract` from the negotiated capabilities when it is still null, and keeps refusing a holder whose contract differs, as today.
 - The instance keeps the contract for its lifetime, as it keeps a member's.
-- **Readiness.** A health contributor, `harnessContract`, joins the readiness group. In pull-only mode it reports down until `contract` is set; otherwise it reports up. In the reference topology each Harness process polls its own Pod's Java over loopback, so the Pod becomes ready after the first poll, a few seconds after start.
+- **Readiness.** A health contributor, `harnessContract`, is registered when the actuator is on the classpath, since the server keeps the actuator optional. A pull-only deployment adds it to the readiness group it configures (`management.endpoint.health.group.readiness.include`); the reference chart sets that group itself and adds the contributor in P5.5. The packaged `application.yml` leaves the group alone, because naming `readinessState` there fails startup wherever health probes are off. In pull-only mode it reports down until `contract` is set; otherwise it reports up. In the reference topology each Harness process polls its own Pod's Java over loopback, so the Pod becomes ready after the first poll, a few seconds after start.
 
 A Java instance that no poller reaches stays unready. That suits the in-Pod launch topology. A topology where Harness processes poll through a load balancer must route polls to instances that are not yet ready (§18).
 
@@ -98,7 +98,7 @@ There is no `placesNew` condition and no fallback age. A placement that is not p
 ## 5. Claim deadline
 
 - `qwen.managed-agent.harness-pull.claim-deadline`, default 120 s and provisional, applies in pull-only mode.
-- When a Turn that has not been submitted fails with `harness_placement_released`, `HarnessCoordinator` measures its wait from the later of the Turn's acceptance (`TurnRecord.createdAt`) and the Session's current demand (`harness_claim_requested_at`). A Turn queued behind earlier work, or on a Session that lost its holder later, starts waiting only when the demand is recorded, and demand left by an earlier failed Turn does not shorten a new Turn's wait. Past the deadline, it fails the Turn with `hosted_harness_capacity_unavailable` and the message "No Hosted Harness claimed the Session in time." Before the deadline, the failure stays an uncharged pool wait, and its retry delay is capped at the time left before the deadline, so the Turn fails close to it rather than up to a minute later.
+- When a Turn that has not been submitted fails with `harness_placement_released`, `HarnessCoordinator` measures its wait from the later of the Turn's acceptance (`TurnRecord.createdAt`) and the Session's current demand (`harness_claim_requested_at`). The gate reports that demand's age, in database time, with the wait refusal it raises in pull-only mode, and the coordinator counts the age back from its own clock, so no query is added. A `harness_placement_released` refusal raised elsewhere, such as by a request enqueued after a release, carries no age and stays a plain pool wait; its next attempt reaches the gate. A Turn queued behind earlier work, or on a Session that lost its holder later, starts waiting only when the demand is recorded, and demand left by an earlier failed Turn does not shorten a new Turn's wait. Past the deadline, it fails the Turn with `hosted_harness_capacity_unavailable` and the message "No Hosted Harness claimed the Session in time." Before the deadline, the failure stays an uncharged pool wait, and its retry delay is capped at the time left before the deadline, so the Turn fails close to it rather than up to a minute later.
 - The wait-churn cap stays as the outer bound.
 - Other callers keep their current handling. Wake recovery, decisions, the message, child-result and channel relays and the automation scanner treat the code as a wait with no terminal outcome, because their work is durable and proceeds when a claim arrives. Lifecycle operations treat it as a self-clearing wait (§6). Side queries end with their existing interruption (§7).
 - The demand stays when a Turn fails. A poller that claims the Session later loads it, finds no work, and releases it at idle suspension.
@@ -202,7 +202,7 @@ First visible text and message pickup include model latency. They are reported i
 ## 12. Slices
 
 1. **P5.0: stall experiment (tests only).** §10. It runs on the existing fixture now.
-2. **P5.1: pull-only mode.** §4 and §5: configuration, contract and readiness, the gate and the claim deadline. No SQL change.
+2. **P5.1: pull-only mode.** §4 and §5: configuration, contract and readiness, the gate and the claim deadline. No SQL change. Lifecycle selections keep their current path until P5.2, which makes their Sessions claimable and routes them through the gate (§6).
 3. **P5.2: lifecycle claims.** §6: candidate and claim SQL, close routing and the coordinator's wait. Needs MySQL evidence for the lock order.
 4. **P5.3: channel credentials, client files and side queries.** §7 and §8.
 5. **P5.4: recovery fix.** After P5.0, with the amendment to §10.
@@ -244,8 +244,8 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Control plane
 
-- `server/.../config/HarnessConfiguration.java`: pull-only validation, and the mode passed to the connector.
-- `server/src/main/resources/application.yml` and the module's `configuration-descriptions.json`: `qwen.managed-agent.harness-pull.claim-deadline`, and `harnessContract` in the readiness group.
+- `server/.../config/HarnessConfiguration.java`: pull-only validation, the mode passed to the connector, and the `harnessContract` contributor, registered only when the actuator is present.
+- `server/src/main/resources/application.yml` and the module's `configuration-descriptions.json`: `qwen.managed-agent.harness-pull.claim-deadline`.
 - `server/pom.xml`: `micrometer-core`.
 - `adapters/.../harness/HarnessPoolConnector.java`: the mode, the contract from pollers and holders, the gate, lifecycle selection, close routing, the side-query target, client-files selection, `supportsSideQueries`, and the readiness contributor.
 - `contracts/.../harness/HarnessConnector.java`, `adapters/.../harness/QwenHostedHarnessConnector.java`, `SdkHarnessBoundary.java` and `UnavailableHarnessConnector.java`: `prepareSideQuery(tenant, session)`.
@@ -262,7 +262,7 @@ P5.0 to P5.3 and P5.5 proceed in parallel. P5 exits when §17 holds.
 
 ### Deployment
 
-- `deploy/kubernetes/chart/templates/deployment.yaml`, `deploy/kubernetes/chart/values.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags and the work URL.
+- `deploy/kubernetes/chart/templates/deployment.yaml`, `deploy/kubernetes/chart/values.yaml` and `deploy/kubernetes/README.md` with its Chinese version: no member list, the pull flags, the work URL and `harnessContract` in the readiness group.
 
 ### Harness
 

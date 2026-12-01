@@ -964,6 +964,7 @@ export type {
   SetModelResult,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
   SessionStartupConfigApplied,
   SetSessionLanguageResult,
