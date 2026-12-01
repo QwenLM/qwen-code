@@ -568,6 +568,36 @@ describe('the default session port factory', () => {
       }
 
       if (location === 'active') {
+        const originalStatSync = nodeFs.statSync;
+        for (const failedCheck of [1, 2]) {
+          let identityChecks = 0;
+          const statSync = vi
+            .spyOn(nodeFs, 'statSync')
+            .mockImplementation((filePath, options) => {
+              if (
+                filePath === transcript &&
+                options?.throwIfNoEntry === false &&
+                ++identityChecks === failedCheck
+              ) {
+                throw Object.assign(new Error(`EIO stating ${transcript}`), {
+                  code: 'EIO',
+                  syscall: 'stat',
+                });
+              }
+              return originalStatSync(filePath, options);
+            });
+          try {
+            const response = await getTask();
+            expect(response.body.error).toMatchObject({ code: -32012 });
+            expect(JSON.stringify(response.body.error)).not.toContain(
+              transcript,
+            );
+            expect(await keptResult()).toBeUndefined();
+          } finally {
+            statSync.mockRestore();
+          }
+        }
+
         const originalStat = nodeFs.promises.stat.bind(nodeFs.promises);
         const stat = vi
           .spyOn(nodeFs.promises, 'stat')

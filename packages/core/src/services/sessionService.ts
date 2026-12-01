@@ -4608,7 +4608,9 @@ export class SessionService {
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     const archiveReadIdentity =
-      state === 'active' ? readSessionArchiveReadIdentity(filePath) : undefined;
+      state === 'active'
+        ? readSessionArchiveReadIdentity(filePath, throwOnNonEnoentError)
+        : undefined;
     if (state === 'active' && !archiveReadIdentity) return undefined;
 
     let sourceReadComplete = true;
@@ -4632,7 +4634,11 @@ export class SessionService {
       return;
     }
     if (archiveReadIdentity) {
-      assertSessionArchiveReadIdentity(filePath, archiveReadIdentity);
+      assertSessionArchiveReadIdentity(
+        filePath,
+        archiveReadIdentity,
+        throwOnNonEnoentError,
+      );
     }
 
     // Reconstruct linear history
