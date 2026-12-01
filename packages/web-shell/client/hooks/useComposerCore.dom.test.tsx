@@ -4218,6 +4218,94 @@ it('retains the guarded retry draft across its initial session allocation and cl
   expect(latest!.getText()).toBe('');
 });
 
+it('retains the draft when a menu prepares an initial session', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/a' });
+  act(() => latest!.setText('menu draft'));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBe(
+    'menu draft',
+  );
+  await latest!.handle.retainDraftDuringSessionCreation(
+    async (onSessionAllocated) => {
+      onSessionAllocated('created-session');
+      mounted.switchSession('created-session', '/work/a');
+      await act(async () => {});
+      expect(latest!.getText()).toBe('menu draft');
+      expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
+        'menu draft',
+      );
+      // The pre-session record moves into the session instead of lingering as a
+      // pending-task draft.
+      expect(
+        localStorage.getItem(getPendingTaskDraftKey('/work/a')),
+      ).toBeNull();
+    },
+  );
+});
+
+it.each(['immediate', 'deferred', 'after leaving'] as const)(
+  'does not store a recalled history entry as the prepared session draft (%s acceptance)',
+  async (acceptance) => {
+    const workspace = '/work/a';
+    const sessionId = 'created-session';
+    vi.stubGlobal('indexedDB', createFakeIndexedDB().factory);
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['recalled prompt']),
+    );
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      () => acceptance === 'immediate',
+    );
+    const mounted = await mount({ onSubmit, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    const file = { name: 'notes.txt', media_type: 'text/plain', text: 'notes' };
+    act(() => {
+      latest!.setText('menu draft');
+      latest!.handle.restoreFiles([file]);
+      pressHistoryKey('ArrowUp');
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBe(
+      'menu draft',
+    );
+    await latest!.handle.retainDraftDuringSessionCreation(async (allocate) => {
+      allocate(sessionId);
+      mounted.switchSession(sessionId, workspace);
+      await flushDraftAttachments();
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBeNull();
+
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('recalled prompt');
+    if (acceptance === 'after leaving') {
+      mounted.switchSession('other-session', workspace);
+    }
+    if (acceptance !== 'immediate') {
+      act(() => onSubmit.mock.calls[0][3]!());
+    }
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    if (acceptance !== 'after leaving') {
+      expect(latest!.getText()).toBe('menu draft');
+      mounted.switchSession('other-session', workspace);
+    }
+
+    act(() => root!.unmount());
+    container!.remove();
+    await mount({ sessionId, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    expect(latest!.getText()).toBe('menu draft');
+    expect(latest!.pastedFiles).toEqual([file]);
+  },
+);
+
 it('unrelated existing session keeps its draft during retry creation', async () => {
   const onSubmit = vi.fn(() => false);
   const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });
