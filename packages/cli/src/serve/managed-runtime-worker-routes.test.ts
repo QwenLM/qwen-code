@@ -22,6 +22,7 @@ import {
   WORKSPACE_CAPABILITY_DIGEST,
   resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
 import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
@@ -283,6 +284,25 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         ...MANAGED_CONTEXT_WORKER_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         ...EXTERNAL_PUBLICATION_ROUTES,
+      ]),
+    ],
+    [
+      'external extension execution with publication',
+      planInput({
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: true,
+        publication: true,
+        remotePublishers: true,
+      }),
+      keys([
+        ...MANAGED_CONTEXT_WORKER_ROUTES,
+        ...EXTENSION_ROUTES,
+        ...MANAGED_TOOL_RESULT_ROUTES,
+        ...EXTERNAL_PUBLICATION_ROUTES,
+        PUBLICATION_INSTALL_ROUTE,
+        MANAGED_SHELL_PUBLISHER_ROUTE,
+        MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+        MANAGED_OBSERVATION_PULL_ROUTE,
       ]),
     ],
     [
