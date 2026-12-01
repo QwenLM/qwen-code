@@ -195,8 +195,7 @@ public class JdbcWorkspaceExecutionStore
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority) {
         if (!externalSession(session)
-                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !"qwen-code".equals(session.agentId())) {
+                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())) {
             throw unavailable();
         }
         if (authority == null && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
