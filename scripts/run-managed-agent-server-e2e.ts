@@ -2293,6 +2293,7 @@ async function readPublicSse(
   sessionId: string,
   options: {
     tenantId: string;
+    headers: Record<string, string>;
     after?: number;
     lastEventId?: string;
     until: (events: PublicEvent[]) => boolean;
@@ -2305,6 +2306,7 @@ async function readPublicSse(
     sessionId,
     storeUrl,
     tenantId: options.tenantId,
+    headers: options.headers,
     timeoutMs: options.timeoutMs,
   });
   b2SseObservers.add(observer);
@@ -4468,6 +4470,7 @@ try {
         // projection is observed (R1-2).
         b2LiveCapture = readPublicSse(springUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           after: 0,
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 240_000,
@@ -6930,6 +6933,7 @@ try {
         const b2Live = await b2LiveCapture;
         const b2Replay = await readPublicSse(replacementSpringUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           lastEventId: '0',
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 60_000,
