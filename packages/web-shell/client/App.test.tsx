@@ -490,6 +490,30 @@ type ChatEditorTestProps = {
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
 };
 
+type MockComposerHandle = {
+  clear: () => void;
+  addTags: (tags: unknown, options?: unknown) => void;
+  hasAttachments: () => boolean;
+  hasInput: () => boolean;
+  insertText: (text: string) => void;
+  getText: () => string;
+  setText: (text: string) => void;
+  restoreImages: (
+    images: readonly { data: string; media_type: string }[],
+  ) => void;
+  restoreFiles: (
+    files: readonly { name: string; media_type: string; text: string }[],
+  ) => void;
+  restoreInputAnnotations: (
+    inputAnnotations: readonly DaemonInputAnnotation[],
+  ) => void;
+  retainDraftDuringSessionCreation: <T>(
+    operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
+  ) => Promise<T>;
+  submit: (input?: { text?: string }) => void;
+  focus: () => void;
+};
+
 type AddWorkspaceDialogTestProps = {
   executionMode?: 'daemon' | 'managed';
   onExecutionModeChange?: (mode: 'daemon' | 'managed') => void;
@@ -1684,35 +1708,7 @@ vi.mock('./components/ChatEditor', async () => {
     ChatEditor: React.memo(
       React.forwardRef(function ChatEditor(
         props: ChatEditorTestProps,
-        ref: React.ForwardedRef<{
-          clear: () => void;
-          addTags: (tags: unknown, options?: unknown) => void;
-          hasAttachments: () => boolean;
-          hasInput: () => boolean;
-          insertText: (text: string) => void;
-          getText: () => string;
-          setText: (text: string) => void;
-          restoreImages: (
-            images: readonly { data: string; media_type: string }[],
-          ) => void;
-          restoreFiles: (
-            files: readonly {
-              name: string;
-              media_type: string;
-              text: string;
-            }[],
-          ) => void;
-          restoreInputAnnotations: (
-            inputAnnotations: readonly DaemonInputAnnotation[],
-          ) => void;
-          retainDraftDuringSessionCreation: <T>(
-            operation: (
-              onSessionAllocated: (sessionId: string) => void,
-            ) => Promise<T>,
-          ) => Promise<T>;
-          submit: (input?: { text?: string }) => void;
-          focus: () => void;
-        }>,
+        ref: React.ForwardedRef<MockComposerHandle>,
       ) {
         testState.chatEditorRenderCount += 1;
         testState.latestChatEditorProps = props;
@@ -1730,46 +1726,52 @@ vi.mock('./components/ChatEditor', async () => {
         React.useLayoutEffect(() => {
           testState.onChatEditorLayout?.(props);
         });
-        React.useImperativeHandle(ref, () => ({
-          clear: () => {
-            testState.prompt = '';
-            testState.promptImages = undefined;
-            props.onInputTextChange?.('');
-            editorClear();
-          },
-          hasAttachments: () =>
-            Boolean(
-              testState.promptImages?.length ||
-                testState.inputAnnotations?.length,
-            ),
-          hasInput: () => testState.prompt.trim().length > 0,
-          addTags: editorAddTags,
-          insertText: editorInsertText,
-          getText: () => testState.prompt,
-          setText: (text) => {
-            testState.prompt = text;
-          },
-          restoreImages: editorRestoreImages,
-          restoreFiles: editorRestoreFiles,
-          restoreInputAnnotations: editorRestoreInputAnnotations,
-          retainDraftDuringSessionCreation: async (operation) =>
-            operation(() => {}),
-          submit: (input) => {
-            const accepted = props.onSubmit(
-              input?.text ?? testState.prompt,
-              testState.promptImages,
-              undefined,
-              editorCommit,
-              testState.inputAnnotations
-                ? { inputAnnotations: testState.inputAnnotations }
-                : undefined,
-            );
-            if (accepted) editorCommit();
-          },
-          // The panel focus effect calls editorRef.current?.focus() when a panel
-          // closes with no pending approval (e.g. resuming a session).
-          focus: editorFocus,
-        }));
+        const latestPropsRef = React.useRef(props);
+        latestPropsRef.current = props;
+        const handleRef = React.useRef<MockComposerHandle | null>(null);
+        if (!handleRef.current) {
+          handleRef.current = {
+            clear: () => {
+              testState.prompt = '';
+              testState.promptImages = undefined;
+              latestPropsRef.current.onInputTextChange?.('');
+              editorClear();
+            },
+            hasAttachments: () =>
+              Boolean(
+                testState.promptImages?.length ||
+                  testState.inputAnnotations?.length,
+              ),
+            hasInput: () => testState.prompt.trim().length > 0,
+            addTags: editorAddTags,
+            insertText: editorInsertText,
+            getText: () => testState.prompt,
+            setText: (text) => {
+              testState.prompt = text;
+            },
+            restoreImages: editorRestoreImages,
+            restoreFiles: editorRestoreFiles,
+            restoreInputAnnotations: editorRestoreInputAnnotations,
+            retainDraftDuringSessionCreation: async (operation) =>
+              operation(() => {}),
+            submit: (input) => {
+              const accepted = latestPropsRef.current.onSubmit(
+                input?.text ?? testState.prompt,
+                testState.promptImages,
+                undefined,
+                editorCommit,
+                testState.inputAnnotations
+                  ? { inputAnnotations: testState.inputAnnotations }
+                  : undefined,
+              );
+              if (accepted) editorCommit();
+            },
+            // The panel focus effect calls editorRef.current?.focus() when a
+            // panel closes with no pending approval (e.g. resuming a session).
+            focus: editorFocus,
+          };
+        }
+        React.useImperativeHandle(ref, () => handleRef.current!, []);
         return React.createElement(
           'div',
           {
@@ -18211,6 +18213,21 @@ describe('App session workflow', () => {
       container.querySelector('[data-testid="workflow-inspector"]'),
     ).not.toBeNull();
     expect(container.textContent).toContain('Do the work');
+  });
+});
+
+describe('App composer ready callback', () => {
+  it('notifies once per editor handle when the callback identity changes', async () => {
+    const onComposerReady = vi.fn();
+    const { rerender } = renderApp({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+    rerender({ onComposerReady: (api) => onComposerReady(api) });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -10517,7 +10517,7 @@ export function App({
   const restoreConversationSearchFocus = useCallback(() => {
     editorRef.current?.focus();
   }, []);
-  const notifiedComposerReadyRef = useRef<EditorHandle | null>(null);
+  const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
   const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
   const ensureComposerSessionRef = useRef<() => Promise<string>>(async () => {
     throw new Error('The composer is not ready');
@@ -10542,15 +10542,20 @@ export function App({
       editorRef.current = handle;
       if (!handle) {
         publicComposerApiRef.current = emptyComposerApi;
-        notifiedComposerReadyRef.current = null;
-      }
-      if (handle && notifiedComposerReadyRef.current !== handle) {
-        notifiedComposerReadyRef.current = handle;
-        publicComposerApiRef.current = {
+      } else {
+        const publicHandle: WebShellComposerApi = {
           ...handle,
           ensureSession: () => ensureComposerSessionRef.current(),
         };
-        onComposerReady?.(publicComposerApiRef.current);
+        publicComposerApiRef.current = publicHandle;
+        // A changing callback identity detaches and reattaches the same handle;
+        // notify once per handle so a host storing the API in state converges.
+        const notifiedHandles = (notifiedComposerReadyRef.current ??=
+          new WeakSet<EditorHandle>());
+        if (!notifiedHandles.has(handle)) {
+          notifiedHandles.add(handle);
+          onComposerReady?.(publicHandle);
+        }
       }
       assignComposerRef(composerRef, publicComposerApiRef.current);
     },
