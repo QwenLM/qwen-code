@@ -17,6 +17,10 @@ replace the largest text attachment bodies with file references until the
 request fits or no eligible bodies remain. Preserve the instruction and every
 original file. The reference tells the model that the text has not been read
 and directs it to retrieve relevant ranges with bounded file or shell reads.
+Once a turn carries a reference, later turns do not expand it back into the full
+body, even if compression frees enough space. Compaction can summarize earlier
+turns under its existing retention rules. The budget is re-evaluated for an
+attachment when the user submits it again.
 
 This changes model input, not the attachment card or transcript display. It
 does not increase the context window. Retrieved text still consumes tokens,
@@ -83,12 +87,15 @@ store-owned rebinding change; the validation below does not certify that case.
 - Small attachments, multiple attachments, prior history, and CJK text use the
   same budget decision; missing paths and unsupported execution environments
   preserve inline behavior.
-- An attachment that fits after successful history compression remains inline
-  in both the request and compression checkpoint.
+- A new attachment that fits after history compression in its submission turn
+  remains inline in both the request and compression checkpoint.
 - Mid-turn prompt assembly preserves attachment metadata, and retries and
   restored sessions do not re-inflate a deferred attachment. A turn that only
   acknowledges the attachment must retain the reference after restart, without
   depending on a previous file tool call to carry the path.
+- After a restart, compress a conversation containing an unread deferred
+  attachment. The compaction input and checkpoint omit the full body. Verify
+  that a summary retaining the file path enables the first bounded read.
 - Existing hard-rescue tests, attachment-store tests, prompt integration tests,
   type checking, build, and bundle checks pass.
 
