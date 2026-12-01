@@ -1386,10 +1386,7 @@ export class ExtensionManager {
         return candidates.find((extension) => extension.id === selectedId);
       }
     }
-    return (
-      candidates.find((extension) => extension.isActive) ??
-      candidates.findLast((extension) => extension.versionSlot)
-    );
+    return candidates.find((extension) => !extension.versionSlot);
   }
 
   private applyStoreActivation(snapshot: ExtensionStoreSnapshot): void {
@@ -1460,7 +1457,15 @@ export class ExtensionManager {
   }
 
   getExtensionScopes(): Record<string, ExtensionScope> {
-    return this.preferencesStore.getScopes();
+    const scopes: Record<string, ExtensionScope> = {
+      ...this.preferencesStore.getScopes(),
+    };
+    for (const extension of this.getLoadedExtensions()) {
+      if (extension.versionSlot) {
+        scopes[extension.name] = 'project';
+      }
+    }
+    return scopes;
   }
 
   setExtensionScope(name: string, scope: ExtensionScope): void {
@@ -1810,7 +1815,10 @@ export class ExtensionManager {
           })),
         };
       });
-    return { snapshot, extensions };
+    return {
+      snapshot,
+      extensions: this.selectWorkspaceExtensions(extensions, snapshot),
+    };
   }
 
   async refreshExtensionDetailsSnapshot(name: string): Promise<{
@@ -3523,11 +3531,14 @@ export class ExtensionManager {
           ownershipTransferred = true;
           return prepared;
         }
+        const canReuseIdempotently =
+          useVersionedSlot && !isUpdate && Boolean(installMetadata.versionKey);
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
           stagingDirectory: stagingPath,
           destinationDirectory: destinationPath,
+          ...(canReuseIdempotently ? { idempotent: true } : {}),
           ...(versionSlot ? { versionSlot } : {}),
           ...(!isUpdate ? { initialActivation } : {}),
           ...(expectedArtifactGeneration === undefined
@@ -3542,15 +3553,26 @@ export class ExtensionManager {
           );
         });
         preparedSettings = undefined;
+        if (canReuseIdempotently && stagingPath) {
+          await fs.promises
+            .rm(stagingPath, { recursive: true, force: true })
+            .catch(() => undefined);
+        }
         stagingPath = undefined;
+        const committedPolicy = snapshot.extensions[extensionId];
+        const committedDestinationPath = committedPolicy
+          ? this.extensionStore.resolveArtifactDirectory(committedPolicy)
+          : destinationPath;
+        const committedVersionSlot =
+          committedPolicy?.versionSlot ?? versionSlot;
 
         try {
           extension = await this.loadExtension(
             {
-              extensionDir: destinationPath,
+              extensionDir: committedDestinationPath,
               workspaceDir: currentDir,
             },
-            { throwOnError: true, versionSlot },
+            { throwOnError: true, versionSlot: committedVersionSlot },
           );
           if (!extension) throw new Error('Extension not found after commit.');
         } catch (reloadError) {
@@ -3769,12 +3791,20 @@ export class ExtensionManager {
             );
           }
         }
+        const canReuseIdempotently =
+          prepared.idempotentReuse ||
+          (prepared.operation === 'install' &&
+            Boolean(prepared.versionSlot) &&
+            Boolean(prepared.installMetadata.versionKey));
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity: prepared.identity,
           ...(prepared.idempotentReuse
             ? { idempotent: true }
-            : { stagingDirectory: prepared.stagingDirectory }),
+            : {
+                stagingDirectory: prepared.stagingDirectory,
+                ...(canReuseIdempotently ? { idempotent: true } : {}),
+              }),
           destinationDirectory: prepared.destinationDirectory,
           ...(prepared.versionSlot
             ? { versionSlot: prepared.versionSlot }
@@ -3850,13 +3880,19 @@ export class ExtensionManager {
       }
       let extension: Extension | undefined;
       try {
+        const committedPolicy = latestSnapshot.extensions[prepared.identity.id];
+        const committedDestinationDirectory = committedPolicy
+          ? this.extensionStore.resolveArtifactDirectory(committedPolicy)
+          : prepared.destinationDirectory;
+        const committedVersionSlot =
+          committedPolicy?.versionSlot ?? prepared.versionSlot;
         extension =
           (await this.loadExtension(
             {
-              extensionDir: prepared.destinationDirectory,
+              extensionDir: committedDestinationDirectory,
               workspaceDir: prepared.currentDir,
             },
-            { throwOnError: true, versionSlot: prepared.versionSlot },
+            { throwOnError: true, versionSlot: committedVersionSlot },
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
         this.extensionCache?.set(extensionCacheKey(extension), extension);

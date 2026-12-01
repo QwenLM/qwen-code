@@ -107,7 +107,7 @@ CLI 和 ACP 设置编辑器共享版本槽位的配置存储。ACP 在受信任�
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
 - `qwen extensions list [--all]`：默认显示全局主安装与当前工作区激活的版本。`--all` 显示所有已安装的版本及其槽位名。
-- `qwen extensions uninstall <name> [--slot <slot>]`：移除当前工作区的版本绑定。可用 `list --all` 显示的精确槽位名指定目标。其他工作区仍可使用同一产物，最后一个引用移除后才回收。
+- `qwen extensions uninstall <name> [--slot <slot|primary>]`：移除当前工作区的版本绑定。可用 `list --all` 显示的精确槽位名（或 `primary` 指定被遮蔽的全局主安装）显式选择目标。其他工作区仍可使用同一产物，最后一个引用移除后才回收。
 - `qwen extensions prune [--dry-run]`：回收无引用的版本槽位。
 
 ## 约束与风险

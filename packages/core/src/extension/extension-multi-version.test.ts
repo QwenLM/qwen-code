@@ -680,4 +680,76 @@ describe('single-store multi-version extensions', () => {
       [fsSync.realpathSync.native(wsC)]: 'disabled',
     });
   });
+
+  it('aligns catalog snapshot, scope map, batch defaults, concurrent reuse, and unselected workspace enable', async () => {
+    const { versionsDir, sourcesDir, wsA, wsB, wsC, store, makeManager } =
+      await setupHarness();
+
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    const srcV10 = await createLocalExtensionSource(
+      sourcesDir,
+      'foo',
+      '10.0.0',
+    );
+
+    // Concurrent idempotent installs of the same deterministic archive both
+    // succeed and converge onto a single versioned slot directory.
+    const mgrA = await makeManager(wsA);
+    const mgrB = await makeManager(wsB);
+    const [concurrentA, concurrentB] = await Promise.all([
+      installWorkspaceVersion(mgrA, wsA, { type: 'local', source: srcV2 }),
+      installWorkspaceVersion(mgrB, wsB, { type: 'local', source: srcV2 }),
+    ]);
+    expect(concurrentA.id).toBe(concurrentB.id);
+    expect(concurrentA.path).toBe(concurrentB.path);
+    expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(1);
+
+    // Batch default activation for a name installed only as a workspace slot
+    // does not throw or mutate the versioned slot's defaultActivation.
+    const batchDisable = await mgrA.setExtensionDefaultActivations(
+      ['foo'],
+      'disabled',
+    );
+    expect(batchDisable.extensions[concurrentA.id]?.defaultActivation).toBe(
+      'disabled',
+    );
+    const batchEnable = await mgrA.setExtensionDefaultActivations(
+      ['foo'],
+      'enabled',
+    );
+    expect(batchEnable.extensions[concurrentA.id]?.defaultActivation).toBe(
+      'disabled',
+    );
+
+    // With two slots (2.0.0 in wsA, 10.0.0 in wsB) and no primary, wsC
+    // (which never selected foo) must not silently bind an arbitrary slot.
+    await installWorkspaceVersion(mgrB, wsB, { type: 'local', source: srcV10 });
+    const mgrC = await makeManager(wsC);
+    await expect(
+      mgrC.enableExtension('foo', SettingScope.Workspace, wsC),
+    ).rejects.toThrow();
+    expect(
+      store.getWorkspaceExtensionId(await store.readSnapshot(), 'foo', wsC),
+    ).toBeUndefined();
+
+    // Install global primary v1: catalog snapshot agrees with getLoadedExtensions(),
+    // and getExtensionScopes() matches getExtensionScope() for workspace slots.
+    const primary = await mgrC.installExtension(
+      { type: 'local', source: srcV1 },
+      async () => undefined,
+      undefined,
+      wsC,
+      undefined,
+      { scope: 'user' },
+    );
+    await mgrA.refreshCache();
+    expect(mgrA.getExtensionScope('foo')).toBe('project');
+    expect(mgrA.getExtensionScopes()['foo']).toBe('project');
+
+    const catalogA = await mgrA.refreshCatalogSnapshot();
+    expect(catalogA.extensions.map((ext) => ext.id)).toEqual([concurrentA.id]);
+    const catalogC = await mgrC.refreshCatalogSnapshot();
+    expect(catalogC.extensions.map((ext) => ext.id)).toEqual([primary.id]);
+  });
 });

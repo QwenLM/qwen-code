@@ -19,6 +19,7 @@ const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockLoadSettings = vi.hoisted(() => vi.fn());
 const extensionId = vi.hoisted(() => '23456789abcdef00'.repeat(4));
+const primaryId = vi.hoisted(() => '1111111111111111'.repeat(4));
 
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual =
@@ -29,6 +30,12 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
       refreshCache: mockRefreshCache,
       uninstallExtension: mockUninstallExtension,
       getAllLoadedExtensions: () => [
+        {
+          id: primaryId,
+          name: 'demo',
+          version: '1.0.0',
+          installMetadata: { source: 'https://example.com/demo-v1.zip' },
+        },
         {
           id: extensionId,
           name: 'demo',
@@ -96,6 +103,16 @@ describe('extensions uninstall command', () => {
       slot: '2.0.0',
     });
     expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
+  });
+
+  it('selects the shadowed global primary when --slot primary is passed', async () => {
+    const parser = yargs([])
+      .strict()
+      .command(uninstallCommand)
+      .fail(false)
+      .locale('en');
+    await parser.parseAsync('uninstall demo --slot primary');
+    expect(mockUninstallExtensionById).toHaveBeenCalledWith(primaryId, false);
   });
 
   it('does not treat an extension ID prefix as a slot', async () => {

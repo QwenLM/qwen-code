@@ -107,7 +107,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
 - `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions and their slot names.
-- `qwen extensions uninstall <name> [--slot <slot>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` to choose a copy explicitly. The artifact remains available to other workspaces and is reclaimed when the last reference goes away.
+- `qwen extensions uninstall <name> [--slot <slot|primary>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` (or `primary` for a shadowed global install) to choose a copy explicitly. The artifact remains available to other workspaces and is reclaimed when the last reference goes away.
 - `qwen extensions prune [--dry-run]`: Reclaims unreferenced versioned slots.
 
 ## Constraints and Risks

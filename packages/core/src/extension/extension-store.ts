@@ -1463,8 +1463,14 @@ export class ExtensionStore {
       );
       const journalPath = path.join(transactionsDir, `${transactionId}.json`);
       const currentPolicy = snapshot.extensions[input.identity.id];
+      const reusableExistingPolicy =
+        input.operation === 'install' &&
+        input.idempotent === true &&
+        !!currentPolicy &&
+        !currentPolicy.declarationOnly;
       let destinationDirectory =
-        input.operation !== 'install' && currentPolicy
+        (input.operation !== 'install' || reusableExistingPolicy) &&
+        currentPolicy
           ? this.resolveArtifactDirectory(currentPolicy)
           : input.destinationDirectory;
       if (
@@ -2292,6 +2298,7 @@ export class ExtensionStore {
         if (!policy) {
           const existingByName = Object.entries(snapshot.extensions).find(
             ([, existing]) =>
+              !existing.versionSlot &&
               existing.name.toLowerCase() === identity.name.toLowerCase(),
           );
           if (existingByName) {

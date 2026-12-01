@@ -51,7 +51,9 @@ export async function handleUninstall(args: UninstallArgs) {
         .getAllLoadedExtensions()
         .filter(
           (ext) =>
-            ext.versionSlot?.toLowerCase() === selector &&
+            (selector === 'primary'
+              ? !ext.versionSlot
+              : ext.versionSlot?.toLowerCase() === selector) &&
             (ext.name.toLowerCase() === identifier ||
               ext.installMetadata?.source.toLowerCase() === identifier),
         );
@@ -94,7 +96,9 @@ export const uninstallCommand: CommandModule = {
         type: 'string',
       })
       .option('slot', {
-        describe: t('Version slot shown by extensions list --all.'),
+        describe: t(
+          'Version slot shown by extensions list --all, or "primary" for the global install.',
+        ),
         type: 'string',
         requiresArg: true,
       })
