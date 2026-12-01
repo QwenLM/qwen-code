@@ -174,7 +174,7 @@ describe('legacy-converter', () => {
         timestamp: '2026-11-30T10:00:02.600Z',
         type: 'user',
         subtype: 'notification',
-        deliveredTurn: false,
+        // Real producer omits deliveredTurn on undelivered notifications (R2-3)
         message: { role: 'user', parts: [{ text: 'UI only' }] },
       },
       // Real two-phase slash_command pair: invocation + result with outputHistoryItems (R1-18)

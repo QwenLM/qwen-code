@@ -15,9 +15,11 @@ import { materializeLegacySession } from './legacy-converter.js';
 import {
   belongsToCurrentProject,
   LEGACY_SESSION_FILE_PATTERN,
+  resolveEffectiveCwd,
   resolveLegacyAndHarnessConfigHomes,
   resolveProjectTranscriptDirs,
 } from './legacy-paths.js';
+import { isManagedSessionFile } from './legacy-reader.js';
 
 export const DEFAULT_LARGE_SESSION_NOTICE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
@@ -33,6 +35,21 @@ const VALUE_TAKING_FLAGS = new Set([
   '--prompt-interactive',
   '-r',
   '--resume',
+  '-w',
+  '--cwd',
+  '--workspace',
+  '--worktree',
+  '-n',
+  '--name',
+  '--agent',
+  '--settings',
+  '--system-prompt',
+  '--append-system-prompt',
+  '--add-dir',
+  '--mcp-config',
+  '-f',
+  '--max-turns',
+  '-o',
   '--config-dir',
   '--output-format',
   '--input-format',
@@ -46,8 +63,6 @@ const VALUE_TAKING_FLAGS = new Set([
   '--allowed-mcp-server-names',
   '--extensions',
   '--session-id',
-  '--worktree',
-  '-w',
 ]);
 
 export type MigrationIntent =
@@ -115,7 +130,11 @@ export function parseMigrationIntent(argv: readonly string[]): MigrationIntent {
   return { kind: 'none' };
 }
 
-function getLatestHarnessMtimeMs(harnessProjectDir: string): number {
+function getLatestHarnessMtimeMs(
+  harnessProjectDir: string,
+  cwd: string,
+  platform: NodeJS.Platform,
+): number {
   if (!fs.existsSync(harnessProjectDir)) {
     return 0;
   }
@@ -130,16 +149,55 @@ function getLatestHarnessMtimeMs(harnessProjectDir: string): number {
     if (!dirent.isFile() || !dirent.name.endsWith('.jsonl')) {
       continue;
     }
+    const filePath = path.join(harnessProjectDir, dirent.name);
     try {
-      const stat = fs.statSync(path.join(harnessProjectDir, dirent.name));
-      if (stat.mtimeMs > latest) {
-        latest = stat.mtimeMs;
+      const stat = fs.statSync(filePath);
+      if (stat.mtimeMs <= latest) {
+        continue;
       }
+      const probe = probeFirstRecordCwd(filePath);
+      if (probe.kind === 'unreadable') {
+        continue;
+      }
+      if (
+        probe.kind === 'cwd' &&
+        !belongsToCurrentProject(probe.cwd, cwd, platform)
+      ) {
+        continue;
+      }
+      latest = stat.mtimeMs;
     } catch {
       // Ignore unreadable file.
     }
   }
   return latest;
+}
+
+function materializeWithNotice(params: {
+  sessionId: string;
+  srcPath: string;
+  dstPath: string;
+  size: number;
+  legacyChatsDir: string;
+  legacySubagentsDir: string;
+  harnessProjectDir: string;
+  fallbackCwd: string;
+  noticeBytes: number;
+  stderrWrite: (msg: string) => void;
+}) {
+  if (!fs.existsSync(params.dstPath) && params.size > params.noticeBytes) {
+    const mb = (params.size / (1024 * 1024)).toFixed(1);
+    params.stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
+  }
+  return materializeLegacySession({
+    sessionId: params.sessionId,
+    srcPath: params.srcPath,
+    dstPath: params.dstPath,
+    legacyChatsDir: params.legacyChatsDir,
+    legacySubagentsDir: params.legacySubagentsDir,
+    harnessProjectDir: params.harnessProjectDir,
+    fallbackCwd: params.fallbackCwd,
+  });
 }
 
 export interface PrepareLegacyTranscriptsOptions {
@@ -176,8 +234,8 @@ export function materializeLegacySessionByTarget(
   }
 
   const argv = options.argv ?? process.argv.slice(2);
-  const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
+  const cwd = resolveEffectiveCwd(options.cwd ?? process.cwd(), argv, env);
   const platform = options.platform ?? process.platform;
   const noticeBytes =
     options.largeSessionNoticeBytes ?? DEFAULT_LARGE_SESSION_NOTICE_BYTES;
@@ -204,18 +262,17 @@ export function materializeLegacySessionByTarget(
       };
     }
     const stat = fs.statSync(srcPath);
-    if (!fs.existsSync(dstPath) && stat.size > noticeBytes) {
-      const mb = (stat.size / (1024 * 1024)).toFixed(1);
-      stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
-    }
-    const res = materializeLegacySession({
+    const res = materializeWithNotice({
       sessionId: trimmed,
       srcPath,
       dstPath,
+      size: stat.size,
       legacyChatsDir: dirs.legacyChatsDir,
       legacySubagentsDir: dirs.legacySubagentsDir,
       harnessProjectDir: dirs.harnessProjectDir,
       fallbackCwd: cwd,
+      noticeBytes,
+      stderrWrite,
     });
     return {
       sessionId: trimmed,
@@ -243,18 +300,17 @@ export function materializeLegacySessionByTarget(
     return { sessionId: match.sessionId, migrated: false };
   }
 
-  if (!fs.existsSync(match.dstPath) && match.size > noticeBytes) {
-    const mb = (match.size / (1024 * 1024)).toFixed(1);
-    stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
-  }
-  const res = materializeLegacySession({
+  const res = materializeWithNotice({
     sessionId: match.sessionId,
     srcPath: match.srcPath,
     dstPath: match.dstPath,
+    size: match.size,
     legacyChatsDir: match.legacyChatsDir,
     legacySubagentsDir: match.legacySubagentsDir,
     harnessProjectDir: match.harnessProjectDir,
     fallbackCwd: cwd,
+    noticeBytes,
+    stderrWrite,
   });
   return {
     sessionId: match.sessionId,
@@ -297,8 +353,8 @@ export function prepareLegacyTranscripts(
   options: PrepareLegacyTranscriptsOptions = {},
 ): PrepareLegacyTranscriptsSummary {
   const argv = options.argv ?? process.argv.slice(2);
-  const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
+  const cwd = resolveEffectiveCwd(options.cwd ?? process.cwd(), argv, env);
   const platform = options.platform ?? process.platform;
   const noticeBytes =
     options.largeSessionNoticeBytes ?? DEFAULT_LARGE_SESSION_NOTICE_BYTES;
@@ -314,7 +370,10 @@ export function prepareLegacyTranscripts(
   }
 
   if (intent.kind === 'resume-id') {
-    const res = materializeLegacySessionByTarget(intent.sessionId, options);
+    const res = materializeLegacySessionByTarget(intent.sessionId, {
+      ...options,
+      cwd,
+    });
     return {
       intent: 'resume-id',
       migratedCount: res.migrated ? 1 : 0,
@@ -324,7 +383,10 @@ export function prepareLegacyTranscripts(
   }
 
   if (intent.kind === 'resume-title') {
-    const res = materializeLegacySessionByTarget(intent.query, options);
+    const res = materializeLegacySessionByTarget(intent.query, {
+      ...options,
+      cwd,
+    });
     return {
       intent: 'resume-title',
       migratedCount: res.migrated ? 1 : 0,
@@ -333,7 +395,8 @@ export function prepareLegacyTranscripts(
     };
   }
 
-  // `--continue`: migrate ONLY the single newest legacy session if newer than Harness.
+  // `--continue`: migrate ONLY the single newest own-project legacy session
+  // if newer than the newest own-project Harness session.
   const dirs = resolveProjectTranscriptDirs(
     legacyRuntimeDir,
     cwd,
@@ -376,10 +439,14 @@ export function prepareLegacyTranscripts(
   }
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-  const latestHarnessMtime = getLatestHarnessMtimeMs(dirs.harnessProjectDir);
+  const latestHarnessMtime = getLatestHarnessMtimeMs(
+    dirs.harnessProjectDir,
+    cwd,
+    platform,
+  );
   for (const candidate of candidates) {
-    if (candidate.mtimeMs <= latestHarnessMtime) {
-      return { intent: 'continue', migratedCount: 0, skippedCount: 1 };
+    if (isManagedSessionFile(candidate.srcPath)) {
+      continue;
     }
     const probe = probeFirstRecordCwd(candidate.srcPath);
     if (probe.kind === 'unreadable') continue;
@@ -389,22 +456,24 @@ export function prepareLegacyTranscripts(
     ) {
       continue;
     }
+    if (candidate.mtimeMs <= latestHarnessMtime) {
+      return { intent: 'continue', migratedCount: 0, skippedCount: 1 };
+    }
     const dstPath = path.join(
       dirs.harnessProjectDir,
       `${candidate.sessionId}.jsonl`,
     );
-    if (!fs.existsSync(dstPath) && candidate.size > noticeBytes) {
-      const mb = (candidate.size / (1024 * 1024)).toFixed(1);
-      stderrWrite(`Migrating legacy session (${mb} MB)...\n`);
-    }
-    const res = materializeLegacySession({
+    const res = materializeWithNotice({
       sessionId: candidate.sessionId,
       srcPath: candidate.srcPath,
       dstPath,
+      size: candidate.size,
       legacyChatsDir: dirs.legacyChatsDir,
       legacySubagentsDir: dirs.legacySubagentsDir,
       harnessProjectDir: dirs.harnessProjectDir,
       fallbackCwd: cwd,
+      noticeBytes,
+      stderrWrite,
     });
     return {
       intent: 'continue',

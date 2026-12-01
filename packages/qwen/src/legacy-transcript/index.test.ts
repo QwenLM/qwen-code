@@ -331,4 +331,85 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       fs.existsSync(path.join(dirs.harnessProjectDir, `${id}.jsonl`)),
     ).toBe(true);
   });
+
+  it('resolves --cwd / --workspace / -w before migrating --resume (R2-1)', () => {
+    const otherDir = path.join(tmpDir, 'other-dir');
+    const targetDir = path.join(tmpDir, 'target-dir');
+    fs.mkdirSync(otherDir, { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTargetDir = fs.realpathSync(targetDir).normalize('NFC');
+
+    const targetDirs = resolveProjectTranscriptDirs(configHome, realTargetDir);
+    const legacyId = '12121212-1212-1212-1212-121212121212';
+    writeSampleLegacySession(
+      path.join(targetDirs.legacyChatsDir, `${legacyId}.jsonl`),
+      legacyId,
+      realTargetDir,
+      'target repo prompt',
+      new Date('2026-11-29T10:00:00Z'),
+    );
+
+    const summary = prepareLegacyTranscripts({
+      argv: ['--cwd', targetDir, '--resume', legacyId],
+      cwd: otherDir,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(summary).toEqual({
+      intent: 'resume-id',
+      migratedCount: 1,
+      skippedCount: 0,
+      resolvedSessionId: legacyId,
+    });
+    expect(
+      fs.existsSync(
+        path.join(targetDirs.harnessProjectDir, `${legacyId}.jsonl`),
+      ),
+    ).toBe(true);
+  });
+
+  it('scopes --continue mtime gate to current project when colliding foreign harness session is newer (R2-2)', () => {
+    const ownCwd = path.join(tmpDir, 'foo-bar');
+    const foreignCwd = path.join(tmpDir, 'foo_bar');
+    fs.mkdirSync(ownCwd, { recursive: true });
+    fs.mkdirSync(foreignCwd, { recursive: true });
+
+    const dirs = resolveProjectTranscriptDirs(configHome, ownCwd);
+    const ownLegacyId = '34343434-3434-3434-3434-343434343434';
+    writeSampleLegacySession(
+      path.join(dirs.legacyChatsDir, `${ownLegacyId}.jsonl`),
+      ownLegacyId,
+      ownCwd,
+      'own older legacy session',
+      new Date('2026-11-29T11:00:00Z'),
+    );
+
+    // Foreign colliding project has a newer Harness transcript in the same sanitized bucket
+    fs.mkdirSync(dirs.harnessProjectDir, { recursive: true });
+    const foreignHarnessFile = path.join(
+      dirs.harnessProjectDir,
+      '56565656-5656-5656-5656-565656565656.jsonl',
+    );
+    fs.writeFileSync(
+      foreignHarnessFile,
+      `${JSON.stringify({ type: 'user', cwd: foreignCwd })}\n`,
+      'utf8',
+    );
+    const foreignNewer = new Date('2026-11-30T12:00:00Z');
+    fs.utimesSync(foreignHarnessFile, foreignNewer, foreignNewer);
+
+    const summary = prepareLegacyTranscripts({
+      argv: ['--continue'],
+      cwd: ownCwd,
+      env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
+    });
+    expect(summary).toEqual({
+      intent: 'continue',
+      migratedCount: 1,
+      skippedCount: 0,
+      resolvedSessionId: ownLegacyId,
+    });
+    expect(
+      fs.existsSync(path.join(dirs.harnessProjectDir, `${ownLegacyId}.jsonl`)),
+    ).toBe(true);
+  });
 });

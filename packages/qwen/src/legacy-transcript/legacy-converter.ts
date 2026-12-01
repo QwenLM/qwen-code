@@ -341,8 +341,9 @@ export function convertLegacySession(
     const timestampIso = normalizeIsoTimestamp(rec.timestamp, fallbackIso);
 
     if (rec.type === 'user') {
-      // Undelivered notifications are UI-only and never entered model context.
-      if (rec.subtype === 'notification' && rec.deliveredTurn === false) {
+      // Undelivered notifications omit `deliveredTurn` (only delivered turns
+      // persist `deliveredTurn: true`), so drop any notification without `true`.
+      if (rec.subtype === 'notification' && rec.deliveredTurn !== true) {
         continue;
       }
       const isInjectedMeta =

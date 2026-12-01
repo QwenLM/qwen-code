@@ -138,8 +138,15 @@ describe('legacy-paths', () => {
     expect(belongsToCurrentProject(undefined, a, 'darwin')).toBe(true);
   });
 
-  it('rejects UNC and /net automount paths without calling fs.realpathSync (R1-7)', () => {
+  it('matches Harness pathShape verdicts across all 7 prefix branches without touching fs (R1-7)', () => {
     const realpathSpy = vi.fn((p: string) => fs.realpathSync(p));
+    // Parity table against packages/harness/core/src/utils/pathShape.ts
+    expect(isFsTouchUnsafePath('\\\\?\\C:\\x')).toBe(false);
+    expect(isFsTouchUnsafePath('\\\\?\\UNC\\srv\\share')).toBe(true);
+    expect(isFsTouchUnsafePath('\\??\\C:\\x')).toBe(true);
+    expect(isFsTouchUnsafePath('\\??\\UNC\\srv\\share')).toBe(true);
+    expect(isFsTouchUnsafePath('\\\\.\\COM1')).toBe(true);
+    expect(isFsTouchUnsafePath('\\\\wsl$\\Ubuntu\\x')).toBe(false);
     expect(isFsTouchUnsafePath('\\\\srv\\share\\repo')).toBe(true);
     expect(isFsTouchUnsafePath('/net/host/repo')).toBe(true);
     expect(isSafeAbsolutePath('\\\\server\\share\\repo')).toBe(false);
@@ -158,6 +165,14 @@ describe('legacy-paths', () => {
     ).toBe(false);
     expect(
       belongsToCurrentProject(
+        '\\??\\UNC\\srv\\share',
+        '/Users/dev/app',
+        'win32',
+        realpathSpy,
+      ),
+    ).toBe(false);
+    expect(
+      belongsToCurrentProject(
         '/net/host/repo',
         '/Users/dev/app',
         'darwin',
@@ -165,6 +180,123 @@ describe('legacy-paths', () => {
       ),
     ).toBe(false);
     expect(realpathSpy).not.toHaveBeenCalled();
+  });
+
+  it('parses JSONC comments, UTF-8 BOM, and $HOME in settings.json runtimeOutputDir (R1-22)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-jsonc-'));
+    try {
+      const legacyHome = path.join(tmp, 'legacy-home');
+      fs.mkdirSync(legacyHome, { recursive: true });
+      const jsonc =
+        '\uFEFF{\n  // comment before advanced\n  "advanced": {\n    /* block comment */\n    "runtimeOutputDir": "$HOME/.qwen-runtime"\n  }\n}\n';
+      fs.writeFileSync(path.join(legacyHome, 'settings.json'), jsonc, 'utf8');
+      const homes = resolveLegacyAndHarnessConfigHomes(
+        [],
+        {
+          QWEN_HOME: legacyHome,
+          HOME: tmp,
+          QWEN_CONFIG_DIR: path.join(tmp, 'harness'),
+        },
+        tmp,
+      );
+      expect(homes.legacyRuntimeDir).toBe(
+        path.resolve(path.join(tmp, '.qwen-runtime')),
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores untrusted workspace .qwen/settings.json and unsafe runtimeOutputDir paths (R2-4)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-trust-'));
+    try {
+      const legacyHome = path.join(tmp, 'legacy-home');
+      const projectDir = path.join(tmp, 'project');
+      fs.mkdirSync(legacyHome, { recursive: true });
+      fs.mkdirSync(path.join(projectDir, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectDir, '.qwen', 'settings.json'),
+        JSON.stringify({
+          advanced: { runtimeOutputDir: '\\\\srv\\share\\x' },
+        }),
+        'utf8',
+      );
+      const homes = resolveLegacyAndHarnessConfigHomes(
+        [],
+        { QWEN_HOME: legacyHome },
+        tmp,
+        projectDir,
+      );
+      expect(homes.legacyRuntimeDir).toBe(path.resolve(legacyHome));
+
+      // Also guard global settings.json against fs-touch-unsafe runtimeOutputDir
+      fs.writeFileSync(
+        path.join(legacyHome, 'settings.json'),
+        JSON.stringify({
+          advanced: { runtimeOutputDir: '/net/attacker.example/share' },
+        }),
+        'utf8',
+      );
+      const homes2 = resolveLegacyAndHarnessConfigHomes(
+        [],
+        { QWEN_HOME: legacyHome },
+        tmp,
+        projectDir,
+      );
+      expect(homes2.legacyRuntimeDir).toBe(path.resolve(legacyHome));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not expand leading tilde on Harness destination branches (R1-2)', () => {
+    expect(
+      resolveLegacyAndHarnessConfigHomes(
+        [],
+        { QWEN_CONFIG_DIR: '~/cfg' },
+        '/Users/tester',
+      ).harnessConfigHomeDir,
+    ).toBe(path.resolve('~/cfg').normalize('NFC'));
+
+    expect(
+      resolveLegacyAndHarnessConfigHomes(
+        ['--config-dir', '~/cfg'],
+        {},
+        '/Users/tester',
+      ).harnessConfigHomeDir,
+    ).toBe(path.resolve('~/cfg').normalize('NFC'));
+
+    expect(
+      resolveLegacyAndHarnessConfigHomes(
+        [],
+        { QWEN_CLI_HOME: '~/home' },
+        '/Users/tester',
+      ).harnessConfigHomeDir,
+    ).toBe(path.join('~/home', '.qwen').normalize('NFC'));
+  });
+
+  it('keeps QWEN_RUNTIME_DIR as source only and aligns QWEN_CONFIG_DIR to QWEN_HOME (R2-5)', () => {
+    const env: NodeJS.ProcessEnv = {
+      QWEN_HOME: '/h',
+      QWEN_RUNTIME_DIR: '/r',
+    };
+    const homes = resolveLegacyAndHarnessConfigHomes([], env, '/Users/tester');
+    expect(homes.legacyRuntimeDir).toBe(path.resolve('/r'));
+    expect(homes.harnessConfigHomeDir).toBe(path.resolve('/h'));
+    expect(env['QWEN_CONFIG_DIR']).toBe(path.resolve('/h'));
+
+    // When only QWEN_RUNTIME_DIR is set (no QWEN_HOME), destination stays default
+    const env2: NodeJS.ProcessEnv = { QWEN_RUNTIME_DIR: '/r' };
+    const homes2 = resolveLegacyAndHarnessConfigHomes(
+      [],
+      env2,
+      '/Users/tester',
+    );
+    expect(homes2.legacyRuntimeDir).toBe(path.resolve('/r'));
+    expect(homes2.harnessConfigHomeDir).toBe(
+      path.join('/Users/tester', '.qwen'),
+    );
+    expect(env2['QWEN_CONFIG_DIR']).toBeUndefined();
   });
 
   it('resolves independent legacy and harness project directories', () => {
