@@ -4,7 +4,7 @@ import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import {
   type ComposerSubmitCommit,
@@ -155,6 +155,7 @@ async function mount({
   attachmentsEnabled,
   persistFileReferences,
   disabled,
+  language = 'en',
 }: {
   composerInput?: WebShellComposerInput;
   onSubmit?: ReturnType<typeof vi.fn>;
@@ -186,12 +187,14 @@ async function mount({
   attachmentsEnabled?: UseComposerCoreOptions['attachmentsEnabled'];
   persistFileReferences?: boolean;
   disabled?: UseComposerCoreOptions['disabled'];
+  language?: WebShellLanguage;
 } = {}) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
 
   let currentPortalRoot: HTMLElement | null = null;
+  let currentLanguage: WebShellLanguage = language;
   let currentSessionId = sessionId;
   let currentCommands = commands;
   let currentAllowEmptySlashMenu = allowEmptySlashMenu;
@@ -201,7 +204,7 @@ async function mount({
   const render = () => {
     root!.render(
       <WebShellPortalRootContext.Provider value={currentPortalRoot}>
-        <I18nProvider language="en">
+        <I18nProvider language={currentLanguage}>
           <Harness
             composerInput={composerInput}
             onSubmit={onSubmit}
@@ -240,6 +243,10 @@ async function mount({
   });
   return {
     onSubmit,
+    setLanguage(next: WebShellLanguage) {
+      currentLanguage = next;
+      act(() => render());
+    },
     setCommands(next: UseComposerCoreOptions['commands']) {
       currentCommands = next;
       act(() => render());
@@ -3494,6 +3501,35 @@ describe('useComposerCore tags', () => {
     // decoration — uncovered text would be submitted as plain prompt text.
     expect(text).not.toContain('@orders');
     expect(latest!.hasAttachments).toBe(false);
+  });
+
+  it('localizes the inline tag remove button in zh-CN and refreshes it on a language switch', async () => {
+    const mounted = await mount({ language: 'zh-CN' });
+    act(() => {
+      latest!.addTags(
+        [{ id: 'orders', value: 'orders', serialized: '@orders' }],
+        { placement: 'inline' },
+      );
+    });
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('en');
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('zh-CN');
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
   });
 
   it('appends end-placed inline tags without stealing focus', async () => {

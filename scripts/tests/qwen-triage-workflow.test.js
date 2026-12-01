@@ -15069,6 +15069,16 @@ describe('qwen-triage automatic verify on push', () => {
       expect(docsOpened.lane).toBe('');
       expect(docsOpened.shouldRun).toBe('true');
 
+      // Harness PRs get lite CI but keep automatic verify: its rounds are
+      // their only end-to-end evidence.
+      const harness = run([
+        'packages/harness/cli/src/index.ts',
+        'packages/qwen/src/main.ts',
+        'pnpm-lock.yaml',
+      ]);
+      expect(harness.lane).toBe('true');
+      expect(harness.trust).toBe('trusted');
+
       // Behavioral markdown/YAML paths, code files, and renames AWAY from
       // code/workflow paths into `.md` MUST NOT be skipped.
       for (const list of [
