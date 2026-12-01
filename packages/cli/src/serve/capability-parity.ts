@@ -430,6 +430,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR files route',
   ),
+  workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR resolve route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
@@ -630,6 +633,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_worktree_handoff_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session and its work between its worktree and the local checkout',
+  ),
+  session_move_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a Session into another Workspace',
   ),
   workspace_qualified_acp: LEGACY_ONLY('no ACP in Managed'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
