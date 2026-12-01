@@ -2897,9 +2897,10 @@ export class AgentCore {
 
   /**
    * Runs one batch of calls on a new scheduler: their events, approvals and
-   * hooks. It returns when every call settled or the round was aborted;
-   * `onSettled` gets each call's result, including the synthetic one of a
-   * call the abort cut off.
+   * hooks. It returns when every call settled or the round was aborted.
+   * Callers that own the workspace or reuse the agent wait for started work
+   * to finish. `onSettled` gets each call's result, including the synthetic
+   * one of a call the abort cut off.
    */
   private async scheduleToolCalls(params: {
     requests: ToolCallRequestInfo[];
@@ -2919,9 +2920,8 @@ export class AgentCore {
     } = params;
     // Build scheduler
     let resolveBatch: (() => void) | null = null;
-    let resolveRunningTools: (() => void) | undefined;
-    const runningTools = this.runtimeContext.requiresAgentToolSettlement?.()
-      ? new Set<string>()
+    const pendingToolWork = this.runtimeContext.requiresAgentToolSettlement?.()
+      ? new Set<Promise<unknown>>()
       : undefined;
     const emittedCallIds = new Set<string>();
     const toolLifecycles = new Map<
@@ -3075,9 +3075,15 @@ export class AgentCore {
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
       isFinished,
+      ...(pendingToolWork && {
+        trackToolSettlement: (work) => {
+          pendingToolWork.add(work);
+          const remove = () => pendingToolWork.delete(work);
+          void work.then(remove, remove);
+        },
+      }),
       onToolExecutionStarted: (callId, epoch) => {
         if (isFinished?.()) return;
-        runningTools?.add(callId);
         startedLifecycles.add(callId);
         publishLifecycle(
           callId,
@@ -3087,9 +3093,6 @@ export class AgentCore {
         );
       },
       onToolExecutionSettled: (callId, status, durationMs) => {
-        if (runningTools?.delete(callId) && runningTools.size === 0) {
-          resolveRunningTools?.();
-        }
         executionResults.set(callId, { status, durationMs });
         if (emittedCallIds.has(callId)) {
           publishLifecycle(
@@ -3471,13 +3474,11 @@ export class AgentCore {
 
         await scheduler.schedule(requests, abortController.signal);
         await batchDone;
-        // Confirmations can launch tools after schedule() has returned.
-        if (runningTools?.size) {
-          await new Promise<void>((resolve) => {
-            resolveRunningTools = resolve;
-          });
-        }
       } finally {
+        // Execution can start batch finalization after the first snapshot.
+        while (pendingToolWork?.size) {
+          await Promise.allSettled(pendingToolWork);
+        }
         // Always remove `onAbort` — otherwise a throw from scheduler.schedule
         // or batchDone would leak it on the round controller, and the round's
         // outer try/finally `.abort()` would later fire spurious cancellation
