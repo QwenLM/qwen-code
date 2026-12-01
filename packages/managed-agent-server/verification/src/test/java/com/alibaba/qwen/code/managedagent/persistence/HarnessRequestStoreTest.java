@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Key;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
@@ -61,6 +62,35 @@ public class HarnessRequestStoreTest {
         requests = new JdbcHarnessRequestStore(jdbc);
         otherReplica = new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(source));
         session(SESSION);
+    }
+
+    @Test
+    void oneReadFindsTheWaitedItemsStillOpenAndAnotherTheBootsWithPendingItems() throws Exception {
+        session("other");
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        var other = assign("other", "pod-b", "boot-b");
+        tx.execute(status -> requests.enqueue(owner, "delivered", exchange("/session/session/a"), 60_000));
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "pending", exchange("/session/session/b"), 60_000));
+        tx.execute(status -> requests.enqueue(owner, "closed", exchange("/session/session/c"), 60_000));
+        close("closed");
+        tx.execute(status -> requests.enqueue(other, "answered", exchange("/session/other/d"), 60_000));
+        assertThat(deliver(requests, "boot-b")).hasSize(1);
+        assertThat(reply(requests, "answered", "boot-b", new Reply(200, Map.of(), null))).isTrue();
+
+        assertThat(requests.findOpen(List.of(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
+                new Key(TENANT, "closed"), new Key(TENANT, "answered"), new Key(TENANT, "missing"),
+                new Key("other-tenant", "pending"))))
+                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
+        assertThat(requests.findOpen(List.of())).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"))).containsExactly("boot-a");
+        assertThat(requests.findPendingBoots(List.of())).isEmpty();
+
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "lapsing", exchange("/session/session/e"), 1));
+        Thread.sleep(20);
+        // Past its deadline, an item is never delivered, so it wakes no poll.
+        assertThat(requests.findPendingBoots(List.of("boot-a"))).isEmpty();
     }
 
     @Test

@@ -868,6 +868,34 @@ export class SessionAttachmentStore {
     return found.map(({ reference }) => reference);
   }
 
+  async hasAttachments(): Promise<boolean> {
+    const release = await this.acquireReadPublication();
+    try {
+      for (const directory of [
+        this.persistentDirectory ?? this.activeDirectory,
+        this.persistentFallbackDirectory,
+      ]) {
+        if (!directory) continue;
+        try {
+          const entries = await fs.readdir(directory, { withFileTypes: true });
+          if (
+            entries.some(
+              (entry) =>
+                entry.isFile() && safeAttachmentName(entry.name) === entry.name,
+            )
+          ) {
+            return true;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      return false;
+    } finally {
+      release();
+    }
+  }
+
   async copyFrom(source: SessionAttachmentStore): Promise<void> {
     if (source === this) return;
     if (this.closed || this.closing) {

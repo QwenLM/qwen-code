@@ -121,6 +121,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean awaitsContract() {
+        return call(delegate::awaitsContract);
+    }
+
+    @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
     }
@@ -134,6 +139,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public void onClaimDemand(Runnable listener) {
         delegate.onClaimDemand(listener);
+    }
+
+    @Override
+    public void requestAnswered(String tenantId, String requestId) {
+        delegate.requestAnswered(tenantId, requestId);
     }
 
     @Override

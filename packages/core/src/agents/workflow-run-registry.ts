@@ -1442,8 +1442,13 @@ export class WorkflowRunRegistry {
     this.emitStatusChange(entry);
   }
 
-  /** Record one sandbox log line without forcing a TUI redraw per line. */
-  onLogAppended(runId: string, line: string, at = Date.now()): void {
+  /** Record a log line and refresh live status for host-side notices. */
+  onLogAppended(
+    runId: string,
+    line: string,
+    at = Date.now(),
+    refresh = false,
+  ): void {
     const entry = this.entries.get(runId);
     // Mirrors setRecentLogs's 'cancelled' allowance: a dialog cancel flips
     // the status before the sandbox's run-end flush fires its last mirror
@@ -1461,6 +1466,7 @@ export class WorkflowRunRegistry {
     }
     entry.recentLogs.push(message);
     this.appendEvent(entry, { type: 'log', at, message });
+    if (refresh) this.emitStatusChange(entry);
   }
 
   /** Cumulative dispatch counter — incremented before each `agent()` call resolves. */

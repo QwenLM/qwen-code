@@ -126,18 +126,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeHoldInventory holdInventory;
     private final RuntimeObservationCoordinator observationCoordinator;
 
-    /**
-     * H4b: the live physical Runtime binding of a Harness Session — how
-     * the child result relay and the close cascade confirm the child
-     * Session's Runtime identity and generation. {@code warm()} creates
-     * the binding when the Hosted tool turn is constructed, so it exists
-     * even for a child that finishes without ever acquiring a tool
-     * Session. Only READY rows answer: a drained, lost, recovering or
-     * released binding no longer holds the live Runtime it would pin.
-     * "Latest" is the greatest READY binding id across the whole
-     * traversal — the page a row lands on says nothing, and
-     * {@code generation} is not consulted for the choice.
-     */
     public RuntimeBindingRecord findLatestBindingByHarnessSession(
             String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, true);
@@ -362,6 +350,18 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
 
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
+    }
+
+    /** Reads the original placement without creating a slot or warming a worker. */
+    public CompletionStage<RuntimeBindingRecord> findBindingForHarnessSession(String tenantId, String harnessSessionId) {
+        requireOpen(closed);
+        String harnessId = BrokerValues.requireId(harnessSessionId, "harnessSessionId");
+        return resolveScope(harnessId, false, null).thenApply(scope -> {
+            if (!scope.getTenantId().equals(tenantId)) {
+                throw conflict("runtime_session_conflict", "Harness Session belongs to another tenant");
+            }
+            return bindingRepository.findLatestForRequest(provisionRequest(scope, harnessId));
+        });
     }
 
     public CompletionStage<RuntimeScope> capabilities(
