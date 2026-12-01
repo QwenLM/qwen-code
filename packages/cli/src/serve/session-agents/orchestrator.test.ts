@@ -24,10 +24,6 @@ import {
   updateSessionAgents,
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type { AgentAdapterContext } from './adapters/index.js';
-import type {
-  RemoteAgentRunHandle,
-  RemoteAgentRunTask,
-} from '../create-sub-session.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   MAX_EXTERNAL_RECORD_DISPLAY_TEXT_LENGTH,
@@ -665,115 +661,6 @@ describe('SessionAgentOrchestrator', () => {
     );
   });
 
-  it('lists a remote run in the source session until it ends', async () => {
-    /** A launcher that only records what the orchestrator tells it. */
-    const listed: Array<{
-      task: RemoteAgentRunTask;
-      updates: Array<[string, string | undefined]>;
-    }> = [];
-    const launcher = {
-      observeRemoteRun(task: RemoteAgentRunTask): RemoteAgentRunHandle {
-        const entry = {
-          task,
-          updates: [] as Array<[string, string | undefined]>,
-        };
-        listed.push(entry);
-        return {
-          status: (status, nativeSessionId) =>
-            entry.updates.push([status, nativeSessionId]),
-        };
-      },
-    };
-    const { orchestrator } = harness({
-      roster: [{ ...carol, agentType: undefined }],
-      extra: {
-        subSessionLauncher: () => launcher as never,
-      },
-    });
-    const { runs } = await orchestrator.mention(SESSION, {
-      text: '@carol hi',
-      clientMessageId: 'm1',
-    });
-    const runId = runs[0]!.runId;
-    const assignment = await orchestrator.pickupForHost('h1', ['claude']);
-    const lease = {
-      sessionId: SESSION,
-      runId,
-      attempt: 1,
-      leaseId: assignment!.leaseId,
-    };
-    // Claimed here, not by the Host: nothing to open yet.
-    expect(listed[0]!.task).toMatchObject({
-      sessionId: SESSION,
-      runId,
-      hostId: 'h1',
-      // The chip's label is the agent's name, and the workspace stays this
-      // one: the list's shape is a session to open.
-      agentName: 'carol',
-      workspaceCwd: projectRoot,
-      // The run's own start, so the chip counts the whole run.
-      startedAt: expect.any(Number),
-    });
-    expect(listed[0]!.updates.at(-1)).toEqual(['running', undefined]);
-
-    // The Host names the native session its turn runs in.
-    orchestrator.acceptHostEvents('h1', {
-      ...lease,
-      sequence: 1,
-      events: [{ type: 'native_session', nativeSessionId: 'native-1' }],
-    });
-    expect(listed[0]!.updates.at(-1)).toEqual(['running', 'native-1']);
-
-    await orchestrator.completeHostTurn('h1', {
-      ...lease,
-      result: {
-        status: 'completed',
-        outputText: 'done',
-        nativeSessionId: 'native-1',
-      },
-    });
-    expect(listed[0]!.updates.at(-1)).toEqual(['completed', 'native-1']);
-    // The target is already on the list, so the terminal step never has to
-    // remove an entry, whatever the run's record state ends up being.
-    expect(
-      listed[0]!.updates.filter(([status]) => status === 'completed'),
-    ).toEqual([['completed', 'native-1']]);
-  });
-
-  it('settles a listed remote run when the orchestrator stops', async () => {
-    const updates: Array<[string, string | undefined]> = [];
-    const launcher = {
-      observeRemoteRun(): RemoteAgentRunHandle {
-        return {
-          status: (status, nativeSessionId) =>
-            updates.push([status, nativeSessionId]),
-        };
-      },
-    };
-    const { orchestrator } = harness({
-      roster: [{ ...carol, agentType: undefined }],
-      extra: { subSessionLauncher: () => launcher as never },
-    });
-    const { runs } = await orchestrator.mention(SESSION, {
-      text: '@carol hi',
-      clientMessageId: 'm1',
-    });
-    const runId = runs[0]!.runId;
-    const assignment = await orchestrator.pickupForHost('h1', ['claude']);
-    orchestrator.acceptHostEvents('h1', {
-      sessionId: SESSION,
-      runId,
-      attempt: 1,
-      leaseId: assignment!.leaseId,
-      sequence: 1,
-      events: [{ type: 'native_session', nativeSessionId: 'native-1' }],
-    });
-    // Nothing reports on this run once collaboration is off, so its chip
-    // must not stay running for the life of the daemon.
-    await orchestrator.dispose('collaboration_disabled');
-    expect(updates.at(-1)?.[0]).toBe('offline');
-  });
-
   it('replaces a re-answered remote permission and releases a lost pickup', async () => {
     const { orchestrator, frames } = harness({
       roster: [{ ...carol, agentType: undefined }],
@@ -783,6 +670,11 @@ describe('SessionAgentOrchestrator', () => {
       clientMessageId: 'm1',
     });
     const runId = runs[0]!.runId;
+    expect(frames.at(-1)).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
+      status: 'queued',
+    });
     const first = await orchestrator.pickupForHost('h1', ['claude']);
     const lease = {
       sessionId: SESSION,
@@ -825,6 +717,8 @@ describe('SessionAgentOrchestrator', () => {
       ok: true,
     });
     expect((await orchestrator.snapshot(SESSION))[0]).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
       status: 'queued',
     });
     const second = await orchestrator.pickupForHost('h1', ['claude']);

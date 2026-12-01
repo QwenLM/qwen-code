@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
-import type { ComposerChipTask } from '../utils/composerTasks';
+import {
+  getRemoteRunChipTasks,
+  type ComposerChipTask,
+} from '../utils/composerTasks';
 import { I18nProvider } from '../i18n';
 import {
   ComposerTaskChips,
@@ -187,6 +191,100 @@ describe('ComposerTaskChips', () => {
     expect(chips()[0]!.hasAttribute('data-waiting')).toBe(true);
   });
 
+  it('keeps the selected remote row focused as local sends finish and remote approval arrives', () => {
+    const remote: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'current-chat',
+      runId: 'shared-id',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'running',
+      activityAt: 100,
+    };
+    const queued: SessionAgentRunFrame = {
+      ...remote,
+      runId: 'queued-run',
+      author: { agentId: 'writer', name: 'Writer' },
+      status: 'queued',
+    };
+    const local = { ...sent('shared-id'), waitingForInput: true };
+    const onSelectTask = vi.fn(() => {
+      expect(document.activeElement).toBe(chips()[0]);
+    });
+    const props = {
+      includeAgents: false,
+      onSelectTask,
+      isTaskOpen: () => false,
+      onExplainTask: vi.fn(),
+    };
+    const update = (localRunning: boolean, ...runs: SessionAgentRunFrame[]) =>
+      render(
+        [...(localRunning ? [local] : []), ...getRemoteRunChipTasks(runs)],
+        props,
+      );
+    const choices = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="composer-task-open"]',
+        ),
+      );
+
+    update(true, remote, queued);
+    const chip = chips()[0];
+    expect(chip.textContent).toBe('1 session needs your answer');
+    act(() => chip.click());
+    expect(choices().map((row) => row.textContent)).toEqual([
+      'look at shared-idNeeds your answer',
+      'ReviewerRunning',
+      'WriterQueued',
+    ]);
+    expect(document.activeElement).toBe(choices()[0]);
+    const remoteRow = choices()[1];
+    act(() => remoteRow.focus());
+    const waiting = { ...remote, status: 'awaiting_approval' } as const;
+    update(true, waiting, queued);
+    expect(chip.textContent).toBe('2 sessions need your answer');
+    update(false, waiting, queued);
+    expect(document.activeElement).toBe(remoteRow);
+    expect(remoteRow.textContent).toBe('ReviewerAwaiting approval');
+    expect(chip.textContent).toBe('1 session needs your answer');
+    expect(chip.hasAttribute('data-waiting')).toBe(true);
+    expect(
+      container.querySelector('[data-testid="composer-task-explain"]'),
+    ).toBeNull();
+
+    act(() => {
+      remoteRow.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(choices()).toHaveLength(0);
+    expect(document.activeElement).toBe(chip);
+    act(() => chip.click());
+    expect(document.activeElement).toBe(choices()[0]);
+
+    act(() => choices()[0].click());
+    expect(onSelectTask).toHaveBeenCalledWith({
+      kind: 'remote-run',
+      id: 'shared-id',
+      label: 'Reviewer',
+      status: 'awaiting_approval',
+    });
+    expect(choices()).toHaveLength(0);
+    update(false, { ...remote, status: 'completed', recorded: false }, queued);
+    expect(chip.textContent).toBe('1 other session');
+    expect(chip.title).toBe('Writer · Queued');
+    expect(chip.hasAttribute('aria-expanded')).toBe(false);
+    expect(chip.hasAttribute('data-waiting')).toBe(false);
+    act(() => chip.click());
+    expect(onSelectTask).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'remote-run', id: 'queued-run' }),
+      true,
+    );
+    update(false, { ...queued, status: 'cancelled' });
+    expect(chips()).toHaveLength(0);
+  });
+
   it('keeps a pausing or paused workflow as unfinished work', () => {
     render([workflow('wf-1', 'pausing')]);
     expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
@@ -205,47 +303,6 @@ describe('ComposerTaskChips', () => {
     expect(
       container.querySelector('[data-testid="composer-task-list"]'),
     ).toBeNull();
-  });
-
-  it('shows a run listed from another runtime without opening its target', () => {
-    const run = {
-      ...sent('native-1'),
-      // A `managed-host` run: its label is the agent, its target a session
-      // only that Host can address.
-      label: 'researcher',
-      remote: { hostId: 'host-a', runId: 'run-1', target: 'remote' as const },
-    };
-    // Two sessions, so the chip opens the list both rows are picked from.
-    const other = sent('kid-1');
-    const { onSelectTask, onReturnToInput } = render([other, run]);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      '2 other sessions',
-    ]);
-
-    act(() => chips()[0].click());
-    const rows = () =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(
-          '[data-testid="composer-task-open"]',
-        ),
-      );
-    expect(rows().map((row) => row.textContent)).toEqual([
-      expect.stringContaining('look at kid-1'),
-      expect.stringContaining('researcher'),
-    ]);
-    // A session this daemon can open, beside it in the same list, still opens.
-    act(() => rows()[0]!.click());
-    expect(onSelectTask).toHaveBeenCalledWith(other);
-
-    // The remote row stays inert: its target lives on a Host. The list still
-    // closes, and the composer takes the focus the row could not use.
-    act(() => chips()[0].click());
-    act(() => rows()[1]!.click());
-    expect(onSelectTask).toHaveBeenCalledTimes(1);
-    expect(
-      container.querySelector('[data-testid="composer-task-list"]'),
-    ).toBeNull();
-    expect(onReturnToInput).toHaveBeenCalledOnce();
   });
 
   it('lists the tasks of a chip that stands for several, and opens the picked one', () => {

@@ -186,6 +186,8 @@ export interface MessageListProps {
   workspaceCwd?: string;
   tailContent?: ReactNode;
   tailKey?: string;
+  /** Position a selection within the tail once its virtual row is mounted. */
+  onLocateTail?: (viewport: HTMLElement) => void;
   virtualScrollThreshold?: number;
   activeTurnStartedAt?: number;
   /**
@@ -3150,6 +3152,7 @@ export const MessageList = memo(
       workspaceCwd,
       tailContent,
       tailKey = 'tail',
+      onLocateTail,
       virtualScrollThreshold = VIRTUAL_SCROLL_THRESHOLD,
       autoScrollTailIntoView = false,
       bottomOverlayInset = 0,
@@ -4804,13 +4807,24 @@ export const MessageList = memo(
       ],
     );
 
+    const discardOlderHistoryAnchor = useCallback(() => {
+      olderHistoryLoadGeneration.current += 1;
+      olderHistoryLoadInFlight.current = false;
+      pendingOlderHistoryTopLoad.current = undefined;
+      setSuppressOlderHistoryLoadingStatus(false);
+      setOlderHistoryAnchor(null);
+    }, []);
+
     const resumeBottomFollow = useCallback(
       (behavior: ScrollBehavior = 'smooth') => {
+        // A pending page can still prepend its messages after explicit
+        // navigation, but must not restore the position we just left.
+        discardOlderHistoryAnchor();
         followPausedByUserRef.current = false;
         setShouldFollow(true);
         scrollToBottom(behavior);
       },
-      [scrollToBottom, setShouldFollow],
+      [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
     const virtualizer = useVirtualizer({
@@ -4910,12 +4924,8 @@ export const MessageList = memo(
         if (
           olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
         ) {
-          olderHistoryLoadGeneration.current += 1;
+          discardOlderHistoryAnchor();
         }
-        olderHistoryLoadInFlight.current = false;
-        pendingOlderHistoryTopLoad.current = undefined;
-        setSuppressOlderHistoryLoadingStatus(false);
-        setOlderHistoryAnchor(null);
         return;
       }
       if (!olderHistoryAnchor.settled) return;
@@ -4997,6 +5007,7 @@ export const MessageList = memo(
         setOlderHistoryAnchor(null);
       });
     }, [
+      discardOlderHistoryAnchor,
       hasVisibleRowKey,
       mergedMessages.length,
       olderHistoryAnchor,
@@ -6341,6 +6352,17 @@ export const MessageList = memo(
       scrollToBottom,
       setShouldFollow,
     ]);
+
+    const tailMounted =
+      hasTailContent &&
+      (!useVirtualScroll || virtualItems.at(-1)?.index === tailContentIndex);
+    useLayoutEffect(() => {
+      const viewport = containerRef.current;
+      if (!onLocateTail || !tailMounted || !viewport) return;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+      onLocateTail(viewport);
+    }, [onLocateTail, setShouldFollow, tailMounted]);
 
     useLayoutEffect(() => {
       scheduleScrollOverflowReport();

@@ -44,15 +44,7 @@ export function useSubSessionTasks(
       .then((snapshot) => {
         if (disposed || !owner.isCurrent() || snapshot.sessionId !== sessionId)
           return;
-        // A run this session's model started on another runtime names that
-        // runtime's session: its chip reports state, but every consumer of
-        // this list (the panel a chip opens above all) reads each entry as a
-        // session this daemon can open, so it is not handed on as one.
-        setTasks(
-          (snapshot.subSessions ?? []).filter(
-            (task) => task.remote?.target !== 'remote',
-          ),
-        );
+        setTasks(snapshot.subSessions ?? []);
       })
       .catch(() => undefined);
     return () => {

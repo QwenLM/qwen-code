@@ -57,7 +57,6 @@ import type {
 } from '../workspace-registry.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
 import type { StandaloneSessionService } from '../conversations/standalone-session-service.js';
-import type { SubSessionLauncher } from '../create-sub-session.js';
 import { isLoopbackAddress } from '../loopback-binds.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
@@ -108,14 +107,6 @@ export interface RegisterSessionAgentRoutesDeps {
   standaloneSessionService?: () =>
     | Pick<StandaloneSessionService, 'resume'>
     | undefined;
-  /**
-   * The runtime's sub-session launcher, whose outgoing list the session's
-   * composer chip row reads. Given one, a `managed-host` run is listed there
-   * too. Absent: remote runs are not listed.
-   */
-  subSessionLauncherFor?: (
-    runtime: WorkspaceRuntime,
-  ) => SubSessionLauncher | undefined;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
 }
@@ -185,9 +176,6 @@ export function registerSessionAgentRoutes(
       chainLimit: () => deps.agentChainLimitFor?.(workspaceCwd) ?? 0,
       ...(deps.agentTokenBudgetFor
         ? { tokenBudget: () => deps.agentTokenBudgetFor!(workspaceCwd) }
-        : {}),
-      ...(deps.subSessionLauncherFor
-        ? { subSessionLauncher: () => deps.subSessionLauncherFor?.(runtime) }
         : {}),
       sessionSendUrl: (sessionId, agentId) => {
         const base = deps.daemonLoopbackBaseUrl?.();

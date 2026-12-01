@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
   getComposerTaskChipGroups,
+  getRemoteRunChipTasks,
   isComposerTask,
 } from './composerTasks';
 
@@ -104,6 +108,41 @@ describe('isComposerTask', () => {
     };
     expect(isComposerTask(historical)).toBe(false);
     expect(isComposerTask({ ...historical, isHistorical: false })).toBe(true);
+  });
+});
+
+describe('getRemoteRunChipTasks', () => {
+  it('shows live managed-host frames, including unclaimed runs, under their run IDs', () => {
+    const frame: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'chat',
+      runId: 'run-1',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      status: 'running',
+      activityAt: 100,
+      executionMode: 'managed-host',
+    };
+    const tasks = getRemoteRunChipTasks([
+      frame,
+      { ...frame, runId: 'run-2', status: 'queued', queuePosition: 2 },
+      { ...frame, runId: 'run-3', status: 'awaiting_approval' },
+      { ...frame, runId: 'local', executionMode: undefined },
+      { ...frame, runId: 'done', status: 'completed', recorded: false },
+      { ...frame, runId: 'failed', status: 'failed' },
+      { ...frame, runId: 'cancelled', status: 'cancelled' },
+      { ...frame, runId: 'offline', status: 'offline', retryable: true },
+    ]);
+
+    expect(tasks).toEqual([
+      { kind: 'remote-run', id: 'run-1', label: 'Reviewer', status: 'running' },
+      { kind: 'remote-run', id: 'run-2', label: 'Reviewer', status: 'queued' },
+      {
+        kind: 'remote-run',
+        id: 'run-3',
+        label: 'Reviewer',
+        status: 'awaiting_approval',
+      },
+    ]);
   });
 });
 

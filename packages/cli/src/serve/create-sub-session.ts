@@ -73,8 +73,6 @@ import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
 } from '@qwen-code/acp-bridge/sessionSource';
-import { isTerminalSessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
-import type { SessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -200,50 +198,8 @@ export interface SubSessionLauncher {
    * it, newest last. Kept in memory, a bounded number per caller.
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
-  /**
-   * Follow a run this session's model started on another runtime (an Agent
-   * Collaboration `managed-host` run). Same list as `listOutgoing`, so the
-   * caller's chips count it beside its sub-session sends.
-   */
-  observeRemoteRun(run: RemoteAgentRunTask): RemoteAgentRunHandle;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. */
   stop(reason?: 'workspace_stopped'): void;
-}
-
-/**
- * One `managed-host` agent run, as the orchestrator hands it to the source
- * session's launcher. The run's target is the agent's native session on its
- * Host, which the run only names once the Host reports it.
- */
-export interface RemoteAgentRunTask {
-  /** The source (chat) session whose model started the run. */
-  sessionId: string;
-  runId: string;
-  /** The agent definition's name; the chip's label until the target is known. */
-  agentName: string;
-  /** The Host executing it. */
-  hostId: string;
-  /**
-   * The source session's workspace. The entry's `workspaceCwd` stays this
-   * workspace: the list's shape is a session to open, and a Host id there
-   * would hand session links a directory that does not exist.
-   */
-  workspaceCwd: string;
-  /** The run's own start, so the chip counts the whole run, not its target. */
-  startedAt?: number;
-}
-
-/** Whether this daemon can open a listed target. A listed run's is `remote`. */
-export type RemoteTargetKind = 'local' | 'remote';
-
-/**
- * Follows one remote agent run; every call is idempotent.
- *
- * The run's status enters only through `status()`: a call carrying the native
- * session id names the target, so nothing is listed before it.
- */
-export interface RemoteAgentRunHandle {
-  status(status: SessionAgentRunStatus, nativeSessionId?: string): void;
 }
 
 /** A person's send: the open session is the caller. */
@@ -268,12 +224,6 @@ export interface OutgoingSubSessionTask {
   byPerson: boolean;
   /** The target is waiting on a permission or a question. */
   waitingForInput: boolean;
-  /**
-   * Set when the caller's model started an agent run whose target is a session
-   * only that runtime can open. Such an entry is listed and settles by its
-   * outcome, but this browser cannot open it; `target` says so.
-   */
-  remote?: { hostId: string; runId: string; target: RemoteTargetKind };
 }
 
 export type OutgoingSubSessionStatus =
@@ -2423,83 +2373,6 @@ export function createSubSessionLauncher(
       (task) => ({ ...task }),
     );
 
-  /** What a settled run status says on the source session's list. */
-  const remoteSettled = (
-    status: SessionAgentRunStatus,
-  ): OutgoingSubSessionStatus => {
-    switch (status) {
-      case 'completed':
-        return 'completed';
-      case 'cancelled':
-        return 'cancelled';
-      default:
-        // `failed`, and `offline`: its Host went away before the run ended.
-        return 'failed';
-    }
-  };
-  const observeRemoteRun = (run: RemoteAgentRunTask): RemoteAgentRunHandle => {
-    const key = normalizeSessionIdForLookup(run.sessionId);
-    let record: OutgoingSubSessionTask | undefined;
-    const listed = () =>
-      // The bounded trim may have dropped it; then it is listed again below.
-      record && outgoing.get(key)?.includes(record) ? record : undefined;
-    const step = (
-      status: SessionAgentRunStatus,
-      nativeSessionId?: string,
-    ): void => {
-      if (isTerminalSessionAgentRunStatus(status)) {
-        const entry = listed();
-        if (!entry || entry.status !== 'running') return;
-        entry.status = remoteSettled(status);
-        entry.endTime = Date.now();
-        entry.waitingForInput = false;
-        outgoingChanged(run.sessionId);
-        return;
-      }
-      const waiting = status === 'awaiting_approval';
-      const current = listed();
-      // A run that never reaches its Host ended before it began: there is no
-      // outcome to show. One that executes is listed from then on, so the
-      // chip counts it even before the Host names a session to open.
-      if (!current && status !== 'running' && !waiting) return;
-      const sessionId = nativeSessionId ?? run.sessionId;
-      if (current) {
-        // A resumed runtime can rename its session; the chip follows it, and
-        // the client learns of it from the change event below.
-        const moved = current.sessionId !== sessionId;
-        if (moved) {
-          current.sessionId = sessionId;
-          current.id = `${sessionId}:${run.runId}`;
-        }
-        if (!moved && current.waitingForInput === waiting) return;
-        current.waitingForInput = waiting;
-        outgoingChanged(run.sessionId);
-        return;
-      }
-      record = {
-        id: `${sessionId}:${run.runId}`,
-        sessionId,
-        workspaceCwd: run.workspaceCwd,
-        label: run.agentName,
-        status: 'running',
-        startTime: run.startedAt ?? Date.now(),
-        waitingForInput: waiting,
-        byPerson: false,
-        // A run listed here always executes on a Host, so its native session
-        // is not one this daemon can open, whatever the workspace says.
-        remote: { hostId: run.hostId, runId: run.runId, target: 'remote' },
-      };
-      const list = [...(outgoing.get(key) ?? []), record];
-      if (list.length > MAX_OUTGOING_PER_CALLER) {
-        const settled = list.findIndex((entry) => entry.status !== 'running');
-        if (settled !== -1) list.splice(settled, 1);
-      }
-      outgoing.set(key, list);
-      outgoingChanged(run.sessionId);
-    };
-    return { status: step };
-  };
-
   const launchAs = async (
     info: CreateSubSessionInfo,
     byPerson: boolean,
@@ -2622,7 +2495,6 @@ export function createSubSessionLauncher(
     launch,
     launchForPerson,
     listOutgoing,
-    observeRemoteRun,
     resolveDestination,
     launchForRemoteCaller: (info, caller) => run(info, caller),
     stop: (reason) => {
