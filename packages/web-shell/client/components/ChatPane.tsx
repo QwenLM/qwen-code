@@ -107,6 +107,10 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
@@ -1181,6 +1185,71 @@ export function ChatPane({
           return true;
         }
       }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
+        const owner = sessionOwnerGuard.capture();
+        void dispatchDirectPrCommand({
+          inputText: text,
+          rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          t,
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: message,
+                clearActiveText: false,
+              },
+            ]);
+          },
+        });
+        return true;
+      }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
         // that cannot reach the daemon must leave the text in the composer
@@ -1452,6 +1521,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
@@ -1977,7 +2048,7 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persist: connection.sessionContext?.kind !== 'standalone',
+          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),

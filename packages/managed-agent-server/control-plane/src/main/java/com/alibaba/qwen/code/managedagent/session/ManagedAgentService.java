@@ -189,7 +189,10 @@ public class ManagedAgentService implements UserMessagePolicy {
     void configureExternalFiles(ManagedAgentSettings properties) {
         externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
                 .equals(properties.getRuntimeBroker().getProvisioner());
+        externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
     }
+
+    private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
     void setRuntimeWarmer(RuntimeWarmer runtimeWarmer) {
@@ -208,7 +211,7 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private boolean supportsClose(SessionRecord session) {
         return session.workspace() == null || RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
@@ -282,7 +285,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             SessionModelConfig modelConfig, String memoryStoreId) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
-        requireCreationReplayVisibility(tenantId, actorId, idempotencyKey);
+        var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (recorded != null) {
+            requireReceiptVisibility(recorded, actorId);
+        }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
         String effectiveTitle = metadataTitle(title, metadata);
         Map<String, Object> semantic = new LinkedHashMap<>();
@@ -302,11 +308,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         // Replay before the harness gate: re-serving an already-recorded
         // command admits nothing new and must not 503 during a harness
         // outage.
-        Admission replay = replay(tenantId, CREATE, idempotencyKey,
-                requestDigest);
-        if (replay != null) {
-            ManagedWorkspaceRegistry.requireSessionVisibility(
-                    store.requireSession(tenantId, replay.sessionId()), actorId, workspaces);
+        if (recorded != null) {
+            Admission replay = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
             dispatch(tenantId, replay);
             return response(replay);
         }
@@ -328,9 +331,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, agentId, agentRevision,
                     effectiveTitle, input, payloadDigest, modelConfig);
         } catch (DuplicateKeyException error) {
-            requireCreationReplayVisibility(tenantId, actorId, idempotencyKey);
-            admission = store.replayCommand(tenantId, CREATE,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
         }
         dispatch(tenantId, admission);
         return response(admission);
@@ -348,10 +349,11 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
-        if (externalFilesConfiguration) {
+        if (externalFilesConfiguration && !externalExecutionConfiguration) {
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(),
-                    "qwen-code".equals(agentId) && workspaces.externalFilesAvailable()
+                    "qwen-code".equals(agentId)
+                            && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                             && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
@@ -467,15 +469,54 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
-    private void requireCreationReplayVisibility(String tenantId, String actorId, String key) {
-        store.findCommand(tenantId, CREATE, key).ifPresent(command ->
-                ManagedWorkspaceRegistry.requireSessionVisibility(
-                        store.requireSession(tenantId, command.sessionId()), actorId, workspaces));
+    private void requireReceiptVisibility(StoreModels.CommandRecord command, String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(
+                store.requireSession(command.tenantId(), command.sessionId()), actorId, workspaces);
+    }
+
+    private Admission replayVisibleCommand(String tenantId, String actorId, String operation,
+            String idempotencyKey, String requestDigest) {
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .ifPresent(command -> requireReceiptVisibility(command, actorId));
+        return store.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
     }
 
     private void requireModelConfiguration(SessionModelConfig configuration) {
         if (configuration != null && !harness.supportsModelConfiguration()) {
             throw new ManagedAgentException(409, "unsupported_feature", "Session model configuration is unavailable.");
+        }
+    }
+
+    /**
+     * A requested profile is an external-profile selector, not a general
+     * override: only the built-in Agent on an external deployment may ask for
+     * one, and only a profile this control plane has negotiated. Everything
+     * else stays on the profile the deployment already selects.
+     */
+    private void requireRequestedToolProfile(String agentId, String profile) {
+        if (profile == null) {
+            return;
+        }
+        if (!(WorkspaceToolProfiles.isExternal(profile)
+                || externalExecutionConfiguration && WorkspaceToolProfiles.SHELL.equals(profile)) || !"qwen-code".equals(agentId)) {
+            throw new ManagedAgentException(400, "invalid_tool_profile",
+                    "Only negotiated external Workspace profiles may be requested, for the built-in Agent.");
+        }
+    }
+
+    /**
+     * The live-availability half of the profile negotiation, deliberately
+     * separated from the shape check above: a recorded create must replay
+     * even while the daemon's capability probe is failing, so this 409 check
+     * runs after the replay lookup.
+     */
+    private void requireToolProfileAvailability(String profile) {
+        if (profile == null) {
+            return;
+        }
+        if (!externalFilesConfiguration || !harness.supportsLifecycle(profile)) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "The requested Hosted Workspace tool profile is unavailable.");
         }
     }
 
@@ -551,8 +592,27 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata,
+                blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, modelConfig,
+                memoryStoreId, null);
+    }
+
+    /**
+     * The creation entry that carries a requested tool profile. Null keeps
+     * the profile the deployment already selects; only an explicitly
+     * configured external profile may be requested, and the pin is recorded
+     * with the Session so later Turns cannot re-derive it.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
+        requireRequestedToolProfile(agentId, requestedToolProfile);
         if (modelId != null && modelConfig != null) {
             throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
         }
@@ -576,6 +636,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         "cwdRelative", selection.cwdRelative()));
         if (approvalMode != null) {
             semantic.put("approvalMode", approvalMode);
+        }
+        if (requestedToolProfile != null) {
+            semantic.put("toolProfile", requestedToolProfile);
         }
         if (planMode != null) {
             semantic.put("planMode", planMode);
@@ -609,9 +672,12 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, recorded.get(), true);
             return response(recorded.get());
         }
+        requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
-        if (externalFilesConfiguration && !workspaces.externalFilesAvailable()) {
+        if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
+                && !(WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile)
+                        && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
         if (modelId != null && (!"qwen-code".equals(agentId) || !harness.supportsModelSelection())) {
@@ -626,7 +692,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         // resolved profile, lifecycle negotiation or import readiness cannot
         // admit pins, skip discovery and keep the legacy creation behavior
         // instead of importing packages a later gate would refuse.
-        if (extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
+        if (!WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                && extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
                 && (worktree == null || sessionWorktrees != null)) {
@@ -715,6 +782,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .worktree(worktreePlan)
                     .modelConfig(modelConfig)
                     .memoryStoreId(memoryStoreId)
+                    .requestedToolProfile(requestedToolProfile)
                     .build());
         } catch (DuplicateKeyException error) {
             admission = store.replayWorkspaceSessionCommand(tenantId,
@@ -939,8 +1007,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, sessionId, input,
                     payloadDigest, actorId);
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, SUBMIT,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, SUBMIT, idempotencyKey, admission,
                 session, actorId);
@@ -979,8 +1046,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, sessionId, turnId,
                     actorId);
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, CANCEL,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, CANCEL, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, CANCEL, idempotencyKey, admission,
                 session, actorId);
@@ -1159,7 +1225,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         String requestDigest = lifecycleDigest(sessionId, UNARCHIVE);
         SessionMutationCommand command = store.beginSessionMutation(tenantId,
                 UNARCHIVE, idempotencyKey, requestDigest, sessionId,
-                SessionMutationKind.UNARCHIVE);
+                SessionMutationKind.UNARCHIVE, actorId);
         if (!"COMPLETED".equals(command.status())) {
             SessionRecord session = store.completeSessionMutation(tenantId,
                     UNARCHIVE, idempotencyKey, sessionId,
@@ -1654,7 +1720,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         // on the same harness capability instead of hiding them.
                         visible && (maySubmit || (session.workspace() == null && !publicChild
                                 && "ACTIVE".equals(session.status())))
-                                && !WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile()) && harness.supportsInputAttachments(),
+                                && !WorkspaceToolProfiles.isExternal(session.toolProfile()) && harness.supportsInputAttachments(),
                         visible && "ACTIVE".equals(session.status()) && renameSupported
                                 && (session.workspace() == null || maySubmit),
                         visible && approvalExecutable && compressionSupported && compression.available(),
@@ -1686,7 +1752,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private boolean supportsDelete(SessionRecord session, boolean retention) {
         return retention || session.workspace() != null
                 && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
@@ -1699,6 +1765,17 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
+        // The external Shell lane answers on its own negotiation and its own
+        // registered-storage eligibility, never on the local Shell switch:
+        // an operator that enabled local Shell must not thereby advertise it
+        // here, and vice versa.
+        if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
+            return session.deletedAt() == null && ready(worktree)
+                    && externalContextShapeAllowed(session)
+                    && harness.supportsSavedLifecycle(session.toolProfile())
+                    && WorkspaceToolProfiles.admitsExternalApprovalMode(
+                            session.toolProfile(), session.approvalMode());
+        }
         if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
             return null;
         }
@@ -1995,7 +2072,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return session.workspace() != null && "ACTIVE".equals(session.status())
                 && session.deletedAt() == null && store.workspaceFilesEnabled()
                 && ready(worktree)
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? externalContextShapeAllowed(session)
                         : runtimeWarmer == null || runtimeWarmer.supportsWorkspaceContextChange(session.workspace()));
     }
@@ -2013,7 +2090,9 @@ public class ManagedAgentService implements UserMessagePolicy {
      */
     private boolean externalContextShapeAllowed(SessionRecord session) {
         try {
-            return workspaces.externalFilesAllowed(session.workspace());
+            return WorkspaceToolProfiles.isExternalShell(session.toolProfile())
+                    ? workspaces.externalShellAllowed(session.workspace())
+                    : workspaces.externalFilesAllowed(session.workspace());
         } catch (RuntimeException unproven) {
             return false;
         }
@@ -2111,6 +2190,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                 operation, idempotencyKey).orElse(null);
         if (command == null) {
             return null;
+        }
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
         }
         if (!recordedByCaller(command, actorId)) {
             requireReplayCreator(session, actorId);
