@@ -24,6 +24,7 @@ import {
   sanitizeMimeForPlaceholder,
   SLIM_TEXT_TRUNCATION_MARKER,
   slimCompactionInput,
+  type SlimOptions,
   TYPED_TEXT_MAX_CHARS,
 } from './compactionInputSlimming.js';
 import {
@@ -1541,6 +1542,18 @@ describe('keepTypedText (#9455)', () => {
   /** A prompt that itself opens with a whole reminder block (#9455 R3-1). */
   const opensWithReminder = `${OPEN}\n${'r'.repeat(9_000)}\n${CLOSE}\nnow port the parser.`;
 
+  it('takes the text cap the typed text is kept against', () => {
+    // Keeping is an exception to the cap, so the type asks for the cap: a
+    // caller cannot turn keeping on with nothing to keep the text against.
+    // @ts-expect-error keepTypedText without maxTextChars
+    const withoutCap: SlimOptions = { keepTypedText: true };
+    const withCap: SlimOptions = { keepTypedText: true, maxTextChars: CAP };
+    expect([withoutCap.keepTypedText, withCap.maxTextChars]).toEqual([
+      true,
+      CAP,
+    ]);
+  });
+
   it('keeps a marked user part whole and cuts the rest to the cap', () => {
     const result = slimOne(
       'user',
@@ -1566,16 +1579,6 @@ describe('keepTypedText (#9455)', () => {
   ])('cuts %s like any other text', (_label, role, parts) => {
     const [text] = textsOf(slimOne(role, ...parts));
     expect(text).toBe(typed.slice(0, CAP) + SLIM_TEXT_TRUNCATION_MARKER);
-  });
-
-  it('keeps nothing extra without maxTextChars', () => {
-    const history: Content[] = [
-      { role: 'user', parts: [markTypedPrompt({ text: typed })] },
-    ];
-    const result = slimCompactionInput(history, undefined, {
-      keepTypedText: true,
-    });
-    expect(result.slimmedHistory).toBe(history);
   });
 
   it('cuts typed text past TYPED_TEXT_MAX_CHARS there', () => {

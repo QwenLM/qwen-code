@@ -305,7 +305,7 @@ export const TYPED_TEXT_MAX_CHARS = 32_000;
 
 const OMITTED_THOUGHT_PLACEHOLDER = '[thought omitted]';
 
-export interface SlimOptions {
+interface SlimOptionsBase {
   /**
    * When set, text payloads larger than this (top-level `text` parts,
    * tool-result `output`/`error` strings, and `functionCall` string args)
@@ -317,13 +317,6 @@ export interface SlimOptions {
    */
   maxTextChars?: number;
   /**
-   * With `maxTextChars`, a user part marked as what the person typed keeps
-   * that text up to TYPED_TEXT_MAX_CHARS instead. What the client recorded
-   * putting in front of it, such as the IDE context, is cut to
-   * `maxTextChars` like other text. Unmarked parts are cut as before.
-   */
-  keepTypedText?: boolean;
-  /**
    * When true, strip historical `thought: true` parts that do not carry a
    * `thoughtSignature`. Cold compression side-queries do not share prompt
    * cache and do not need prior unsigned reasoning transcripts, which can
@@ -332,6 +325,22 @@ export interface SlimOptions {
    */
   stripUnsignedThoughts?: boolean;
 }
+
+export type SlimOptions = SlimOptionsBase &
+  (
+    | { keepTypedText?: false }
+    | {
+        /**
+         * A user part marked as what the person typed keeps that text up to
+         * TYPED_TEXT_MAX_CHARS. Keeping is an exception to the text cap, so
+         * it takes `maxTextChars`: what the client recorded putting in front
+         * of the text, such as the IDE context, is cut to it like other
+         * text, and unmarked parts are cut as before.
+         */
+        keepTypedText: true;
+        maxTextChars: number;
+      }
+  );
 
 interface SlimStats {
   imagesStripped: number;
@@ -362,10 +371,8 @@ export function slimCompactionInput(
     if (!content.parts || content.parts.length === 0) return content;
 
     let touched = false;
-    const typedTextCap =
-      options?.keepTypedText === true && content.role === 'user'
-        ? options.maxTextChars
-        : undefined;
+    const keepTyped =
+      options?.keepTypedText === true && content.role === 'user';
     const newParts: Part[] = [];
     for (const part of content.parts) {
       if (
@@ -385,8 +392,8 @@ export function slimCompactionInput(
         continue;
       }
       const replacement =
-        typedTextCap !== undefined && isTypedPrompt(part)
-          ? keepTypedPart(part, typedTextCap, stats)
+        keepTyped && isTypedPrompt(part)
+          ? keepTypedPart(part, options.maxTextChars, stats)
           : transformPart(part, stats, supportedModalities, options);
       if (replacement !== part) {
         touched = true;

@@ -366,17 +366,17 @@ export const PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP = 4000;
  * the output budget it gives up is measured on that difference. Built from
  * one another so an option added here reaches all of them (#9455 R3-4).
  */
-const COLD_SLIM_OPTIONS: Readonly<SlimOptions> = Object.freeze({
+const COLD_SLIM_OPTIONS = Object.freeze({
   stripUnsignedThoughts: true,
-});
-const REDUCED_SLIM_OPTIONS: Readonly<SlimOptions> = Object.freeze({
+}) satisfies Readonly<SlimOptions>;
+const REDUCED_SLIM_OPTIONS = Object.freeze({
   ...COLD_SLIM_OPTIONS,
   maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
-});
-const KEPT_SLIM_OPTIONS: Readonly<SlimOptions> = Object.freeze({
+}) satisfies Readonly<SlimOptions>;
+const KEPT_SLIM_OPTIONS = Object.freeze({
   ...REDUCED_SLIM_OPTIONS,
   keepTypedText: true,
-});
+}) satisfies Readonly<SlimOptions>;
 
 export interface ChatCompressionCandidate {
   readonly newHistory: Content[];
