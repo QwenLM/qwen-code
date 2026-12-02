@@ -5473,7 +5473,7 @@ export function useComposerCore(
 
   const selectFollowupChip = useCallback(
     (text: string, commitAccepted: () => void): void => {
-      if (submitGuardsBlock()) return;
+      if (submitGuardsBlock() || submitPreparingRef.current) return;
       // Only the touch/textarea backend needs the mobile mirror: it never has
       // an EditorView, so reading `viewRef` alone would let a chip clicked
       // after the user typed commit the stale suggestion. The CodeMirror path

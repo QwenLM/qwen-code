@@ -897,6 +897,7 @@ describe('generatePromptSuggestion with count > 1', () => {
         '...',
         '42',
         '/clear',
+        '!rm -rf /',
         'thanks',
         "I'll be happy to help you check all the remaining files right now",
         '结论：运行测试',

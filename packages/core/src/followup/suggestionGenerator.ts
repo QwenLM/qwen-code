@@ -486,9 +486,11 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
   for (const item of raw) {
     const text = stripSuggestionFormatting(item.trim());
     if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
-    // Reject C0/C1 control characters and Unicode format/bidi characters
-    // (e.g. U+202E, U+2066, U+200B, U+FEFF) that can spoof chip labels.
-    if (/[\p{Cc}\p{Cf}]/u.test(text)) continue;
+    // Reject C0/C1 control characters, zero-width space/BOM, and Unicode bidi
+    // control characters (U+200E/F, U+202A–U+202E, U+2066–U+2069) that can
+    // spoof chip labels, while keeping ZWNJ/ZWJ (U+200C/D) for Persian/Urdu/emoji.
+    if (/[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u.test(text))
+      continue;
     // Require at least one letter so bare punctuation/numbers ("...", "42")
     // never become clickable chips.
     if (!/\p{L}/u.test(text)) continue;
@@ -509,10 +511,11 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
 /**
  * Chip options are sent verbatim on a single click, so they face the
  * single-hint filter (minus word-count bounds so short CJK questions stay
- * eligible) plus slash-command and label-prefix guards.
+ * eligible) plus slash/shell command and label-prefix guards.
  */
 function getMultiFilterReason(text: string): string | null {
   if (text.startsWith('/')) return 'slash_command';
+  if (text.startsWith('!')) return 'shell_command';
   const reason = getFilterReason(text, { skipWordCountBounds: true });
   if (reason) return reason;
   if (/^[^\n:：]{1,24}[:：]\s*\S/.test(text)) return 'prefixed_label';

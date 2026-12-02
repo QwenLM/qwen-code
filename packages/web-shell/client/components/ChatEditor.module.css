@@ -1411,8 +1411,8 @@
 
 @media (pointer: coarse) {
   .followupChip {
-    min-height: 36px;
-    padding: 6px 14px;
+    min-height: 44px;
+    padding: 8px 14px;
   }
 }
 
