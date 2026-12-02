@@ -30,7 +30,9 @@ import {
   type ManagedSessionCommitReceipt,
 } from './managed-session-authority.js';
 import {
+  MANAGED_MESSAGE_INLINE_BYTES,
   MANAGED_MESSAGE_KIND,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
   publishManagedMessageBody,
   readManagedMessageBody,
 } from './managed-message-chunks.js';
@@ -176,18 +178,53 @@ export class ManagedMessageBodyCache {
   ): Promise<Buffer> {
     const bodies = this.bodiesOf(resources);
     const key = bodyKey(ref);
-    const cached = bodies.entries.get(key);
-    if (cached !== undefined) {
-      bodies.entries.delete(key);
-      bodies.entries.set(key, cached);
-      this.touch(bodies);
-      return cached;
-    }
+    const cached = this.cachedBody(bodies, key);
+    if (cached !== undefined) return cached;
     const body = await readManagedMessageBody(
       (bodyRef) => resources.read(bodyRef),
       ref,
     );
     return this.keep(bodies, key, body);
+  }
+
+  async readInlineBodies(
+    resources: ManagedSessionResourceStore,
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]> {
+    const bodies = this.bodiesOf(resources);
+    const results = new Map<string, Buffer>();
+    const missing = new Map<string, ManagedSessionDurableRef>();
+    const keys = refs.map((ref) => {
+      const key = bodyKey(ref);
+      const body = this.cachedBody(bodies, key);
+      if (body !== undefined) results.set(key, body);
+      else missing.set(key, ref);
+      return key;
+    });
+    if (missing.size > 0) {
+      const requested = [...missing.values()];
+      const fetched = await resources.readMessageBodies!(requested);
+      if (fetched.length !== requested.length) {
+        throw new ManagedSessionRecordError(
+          'invalid message body batch length.',
+        );
+      }
+      for (const [index, ref] of requested.entries()) {
+        const key = bodyKey(ref);
+        results.set(key, this.keep(bodies, key, fetched[index]!));
+      }
+    }
+    return keys.map((key) => results.get(key)!);
+  }
+
+  private cachedBody(bodies: StoreBodies, key: string): Buffer | undefined {
+    const body = bodies.entries.get(key);
+    if (body !== undefined) {
+      bodies.entries.delete(key);
+      bodies.entries.set(key, body);
+      this.touch(bodies);
+    }
+    return body;
   }
 
   /**
@@ -414,6 +451,9 @@ export class ManagedSessionMessageProjection {
       {
         includeCompactions,
         readBody: (ref) => this.bodies.read(this.resources, ref),
+        readInlineBodies: this.resources.readMessageBodies
+          ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
+          : undefined,
       },
     );
   }
@@ -427,6 +467,9 @@ export async function projectManagedModelRecords(
   options: {
     includeCompactions?: boolean;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
+    readInlineBodies?: (
+      refs: readonly ManagedSessionDurableRef[],
+    ) => Promise<Buffer[]>;
   } = {},
 ): Promise<ChatRecord[]> {
   const records: ChatRecord[] = [];
@@ -434,8 +477,27 @@ export async function projectManagedModelRecords(
   const readBody =
     options.readBody ??
     ((ref) => readManagedMessageBody((part) => resources.read(part), ref));
+  const pending: ManagedSessionDurableRef[] = [];
+  const readInlineBodies = options.readInlineBodies;
+  const flush = async () => {
+    if (pending.length === 0) return;
+    for (const body of await readInlineBodies!(pending)) {
+      records.push(JSON.parse(body.toString('utf8')) as ChatRecord);
+    }
+    pending.length = 0;
+  };
   for (const event of events) {
     if (event.sequence > throughSequence) break;
+    if (
+      pending.length > 0 &&
+      event.kind === 'checkpoint.committed' &&
+      assertManagedSessionDurableRef(
+        event.payload['stateRef'],
+        'checkpoint state',
+      ).kind === 'managed-branch-checkpoint'
+    ) {
+      await flush();
+    }
     const branch = await readManagedBranchCheckpoint(
       event,
       resources,
@@ -455,11 +517,22 @@ export async function projectManagedModelRecords(
         ],
         `${event.kind} event ${event.eventId} body`,
       );
-      records.push(
-        JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
-      );
+      if (
+        readInlineBodies &&
+        ref.kind === MANAGED_MESSAGE_KIND &&
+        ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES
+      ) {
+        pending.push(ref);
+        if (pending.length === MANAGED_MESSAGE_READ_BATCH_SIZE) await flush();
+      } else {
+        await flush();
+        records.push(
+          JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
+        );
+      }
     }
   }
+  await flush();
   return records;
 }
 

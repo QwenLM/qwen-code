@@ -1426,6 +1426,45 @@ describe('managed session message projection', () => {
 });
 
 describe('managed message body cache', () => {
+  it('projects cold inline history in bounded batches and reuses it in model projection', async () => {
+    const harness = await createHarness();
+    const readMessageBodies = vi.fn(
+      (refs: readonly ManagedSessionDurableRef[]) =>
+        Promise.all(refs.map((ref) => harness.store.read(ref))),
+    );
+    const projection = new ManagedSessionMessageProjection(
+      harness.authority,
+      {
+        publish: harness.store.publish.bind(harness.store),
+        read: harness.store.read.bind(harness.store),
+        readMessageBodies,
+      },
+      new ManagedMessageBodyCache(1024 * 1024),
+    );
+    const history = Array.from({ length: 35 }, (_, index) => ({
+      ...records[0]!,
+      uuid: `batch-${index}`,
+      parentUuid: index === 0 ? null : `batch-${index - 1}`,
+    }));
+    try {
+      for (const record of history) {
+        await projection.commit(
+          command('commitMessage', `commit-${record.uuid}`),
+          { record },
+          HOLDS,
+        );
+      }
+      await expect(projection.project()).resolves.toEqual(history);
+      expect(readMessageBodies.mock.calls.map(([refs]) => refs.length)).toEqual(
+        [32, 3],
+      );
+      await expect(projection.projectModelRecords()).resolves.toEqual(history);
+      expect(readMessageBodies).toHaveBeenCalledTimes(2);
+    } finally {
+      await harness.close();
+    }
+  });
+
   function messageReads(store: LocalManagedSessionResourceStore) {
     const read = vi.spyOn(store, 'read');
     return () =>

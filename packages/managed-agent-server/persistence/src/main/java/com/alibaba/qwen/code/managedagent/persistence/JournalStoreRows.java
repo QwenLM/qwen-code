@@ -380,6 +380,15 @@ final class JournalStoreRows {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    List<ResourceRow> findMessageBatch(String predicate, Object[] keys) {
+        // Bound blob materialization even if the requested ID names a large or corrupt resource.
+        String columns = ManagedSchemaProjection.RESOURCE.columns().replace("inline_bytes",
+                "CASE WHEN OCTET_LENGTH(inline_bytes) <= " + ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
+                        + " THEN inline_bytes END AS inline_bytes");
+        return jdbc.query("SELECT " + columns + " FROM ma_resource WHERE " + predicate,
+                resourceMapper, keys);
+    }
+
     static TransactionRow transactionRow(ResultSet result)
             throws SQLException {
         return new TransactionRow(result.getString("workspace_id"),

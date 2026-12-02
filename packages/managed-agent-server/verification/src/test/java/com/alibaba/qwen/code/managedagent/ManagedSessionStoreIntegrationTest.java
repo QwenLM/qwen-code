@@ -621,6 +621,51 @@ class ManagedSessionStoreIntegrationTest {
     }
 
     @Test
+    void readsInlineMessagesInBatchOrderAndPreservesWriterScope() throws Exception {
+        String session = "message-batch-" + UUID.randomUUID();
+        String base = historySession(session);
+        byte[] body = "{\"message\":\"你好\"}".getBytes(StandardCharsets.UTF_8);
+        for (String id : List.of("message-a", "message-b")) {
+            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                    + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                    + " VALUES (?, ?, ?, ?, 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                    TENANT, WORKSPACE, session, id, body.length, sha256(body), body);
+        }
+        var request = objectMapper.createObjectNode().put("workspaceId", WORKSPACE);
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        var batch = post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .contentType(MediaType.APPLICATION_JSON);
+        mvc.perform(batch.header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).content(request.toString()))
+                .andExpect(status().isOk()).andExpect(header().stringValues(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$[0].resourceId").value("message-b"))
+                .andExpect(jsonPath("$[0].bytes").value(Base64.getEncoder().encodeToString(body)))
+                .andExpect(jsonPath("$[1].resourceId").value("message-a"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?"
+                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NOT NULL",
+                Long.class, session)).isEqualTo(2);
+
+        mvc.perform(post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_B)
+                .contentType(MediaType.APPLICATION_JSON).content(request.toString()))
+                .andExpect(status().is4xxClientError());
+        mvc.perform(batch.content(request.deepCopy().put("workspaceId", "foreign-workspace").toString()))
+                .andExpect(status().isNotFound());
+        request.putArray("resourceIds").add("message-a").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isBadRequest());
+        request.putArray("resourceIds").add("message-a").add("missing");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND));
+        request.putArray("resourceIds").add("message-a").add("resource-context");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
+        jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE session_id = ? AND resource_id = ?",
+                new byte[] {0}, session, "message-a");
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error.code").value("managed_session_resource_corrupt"));
+    }
+
+    @Test
     void commitsChunkedMessagesAtomicallyAndKeepsTheAggregateBudget() throws Exception {
         String session = SESSION + "-chunked";
         String base = "/internal/managed-session-store/v1/sessions/" + session;

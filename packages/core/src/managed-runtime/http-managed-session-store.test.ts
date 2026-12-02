@@ -6885,6 +6885,124 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
+  it.each([
+    { name: 'ordered response', status: 200, code: '', singles: 0 },
+    { name: 'reordered response', status: 200, code: '', singles: 0 },
+    { name: 'corrupt response', status: 200, code: '', singles: 0 },
+    { name: 'missing route', status: 404, code: 'not_found', singles: 2 },
+    { name: 'empty missing route', status: 404, code: '', singles: 2 },
+    {
+      name: 'method unsupported',
+      status: 405,
+      code: 'method_not_allowed',
+      singles: 2,
+    },
+    {
+      name: 'unsupported storage',
+      status: 409,
+      code: 'managed_session_message_read_batch_unsupported',
+      singles: 2,
+    },
+    {
+      name: 'missing body',
+      status: 404,
+      code: 'managed_session_resource_not_found',
+      singles: 0,
+    },
+    {
+      name: 'invalid writer',
+      status: 403,
+      code: 'writer_credential_invalid',
+      singles: 0,
+    },
+  ])(
+    'reads message bodies with $name',
+    async ({ name, status, code, singles }) => {
+      const bodies = [Buffer.from('{}'), Buffer.from('[]')];
+      const refs = bodies.map((body, index) => ({
+        resourceId: `message-${index}`,
+        kind: 'managed-message',
+        schemaVersion: 1,
+        byteLength: body.byteLength,
+        digest: createHash('sha256').update(body).digest('hex'),
+      }));
+      const server = new FakeManagedSessionStore();
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(requestUrl(input)).pathname;
+        if (path.endsWith('/resources:read-batch')) {
+          expect(init?.method).toBe('POST');
+          expect(JSON.parse(String(init?.body))).toEqual({
+            workspaceId: SESSION_KEY.workspaceId,
+            resourceIds: refs.map((ref) => ref.resourceId),
+          });
+          if (status !== 200)
+            return code
+              ? jsonResponse({ error: { code, message: name } }, status)
+              : new Response(null, { status });
+          const rows = refs.map((ref, index) => ({
+            ...ref,
+            bytes: bodies[index]!.toString('base64'),
+          }));
+          if (name === 'reordered response') rows.reverse();
+          if (name === 'corrupt response') rows[0]!.bytes = rows[1]!.bytes;
+          return jsonResponse(rows);
+        }
+        const index = refs.findIndex((ref) =>
+          path.endsWith(`/resources/${ref.resourceId}`),
+        );
+        if (index === -1) return server.fetch(input, init);
+        const ref = refs[index]!;
+        return new Response(bodies[index], {
+          headers: {
+            'Cache-Control': 'no-store',
+            'X-Qwen-Resource-Kind': ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
+            'X-Qwen-Resource-Digest': ref.digest,
+          },
+        });
+      });
+      const stores = createHttpManagedSessionStores({
+        baseUrl: 'http://session-store.test',
+        allowInsecureHttp: true,
+        sessionKey: SESSION_KEY,
+        writerId: 'harness-a',
+        writerToken: TOKEN_A,
+        fetchFn,
+      });
+      try {
+        await stores.journalStore.open({ sessionKey: SESSION_KEY });
+        const read = stores.resourceStore.readMessageBodies!(refs);
+        if (name === 'ordered response' || singles > 0) {
+          await expect(read).resolves.toEqual(bodies);
+        } else if (status === 200) {
+          await expect(read).rejects.toThrow('integrity verification');
+        } else {
+          await expect(read).rejects.toMatchObject({
+            status,
+            remoteCode: code,
+          });
+        }
+        expect(
+          fetchFn.mock.calls.filter(([url]) =>
+            requestUrl(url).includes('/resources/'),
+          ),
+        ).toHaveLength(singles);
+        if (singles > 0 && status !== 409) {
+          await expect(
+            stores.resourceStore.readMessageBodies!(refs),
+          ).resolves.toEqual(bodies);
+          expect(
+            fetchFn.mock.calls.filter(([url]) =>
+              requestUrl(url).endsWith('/resources:read-batch'),
+            ),
+          ).toHaveLength(1);
+        }
+      } finally {
+        await stores.close();
+      }
+    },
+  );
+
   it('retries a resource read whose response body drops mid-stream', async () => {
     const bytes = Buffer.from('{"captured":true}');
     const ref = {
