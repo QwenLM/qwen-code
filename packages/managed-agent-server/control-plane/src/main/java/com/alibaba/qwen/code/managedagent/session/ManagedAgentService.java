@@ -833,10 +833,6 @@ public class ManagedAgentService implements UserMessagePolicy {
             admission = store.replayWorkspaceSessionCommand(tenantId,
                     actorId, idempotencyKey, requestDigest);
         }
-        // A creation with input warms through its first Turn's dispatch.
-        if (admission.turnId() == null && worktreeReady(tenantId, admission.sessionId())) {
-            coordinator.warmSession(tenantId, admission.sessionId());
-        }
         dispatch(tenantId, admission, true);
         return response(admission);
     }
