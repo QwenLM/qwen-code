@@ -57,17 +57,35 @@ describe('document export budgets', () => {
 
     const title =
       'opens, searches, copies, and prints the maximum document with its pinned npm runtime';
-    function findCase(node: ts.Node): ts.CallExpression | undefined {
-      if (ts.isCallExpression(node) && node.expression.getText(gate) === 'it') {
+    let maximumDocumentCase: ts.CallExpression | undefined;
+    function visit(node: ts.Node): void {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        if (
+          ts.isPropertyAccessExpression(callee) &&
+          ts.isIdentifier(callee.expression) &&
+          ['it', 'test', 'describe'].includes(callee.expression.text)
+        ) {
+          expect(['only', 'skip', 'todo', 'skipIf', 'runIf']).not.toContain(
+            callee.name.text,
+          );
+        }
         const name = node.arguments[0];
-        if (name && ts.isStringLiteral(name) && name.text === title) {
-          return node;
+        if (
+          ts.isIdentifier(callee) &&
+          callee.text === 'it' &&
+          name &&
+          ts.isStringLiteral(name) &&
+          name.text === title
+        ) {
+          maximumDocumentCase = node;
         }
       }
-      return ts.forEachChild(node, findCase);
+      ts.forEachChild(node, visit);
     }
+    visit(gate);
 
-    const [, body, timeout] = findCase(gate)?.arguments ?? [];
+    const [, body, timeout] = maximumDocumentCase?.arguments ?? [];
     expect(timeout?.getText(gate)).toBe('documentCaseCeilingMs(process.env)');
     if (!body || !ts.isArrowFunction(body) || !ts.isBlock(body.body)) {
       throw new Error('Missing maximum-document browser case body');
@@ -91,5 +109,16 @@ describe('document export budgets', () => {
       expect(index, checkpoint).toBeGreaterThan(previous);
       previous = index;
     }
+
+    function returnsFromCase(node: ts.Node): boolean | undefined {
+      if (ts.isReturnStatement(node)) return true;
+      if (ts.isFunctionLike(node)) return;
+      return ts.forEachChild(node, returnsFromCase);
+    }
+
+    expect(
+      body.body.statements.slice(0, previous).some(returnsFromCase),
+      'the case must reach the budget assertion before returning',
+    ).toBe(false);
   });
 });
