@@ -576,7 +576,7 @@ async function reloadLiveSetting(
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
-  generatedUiEnvironment?: () => Readonly<NodeJS.ProcessEnv>;
+  generatedUiEnvironment: () => Readonly<NodeJS.ProcessEnv>;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -703,9 +703,7 @@ export function registerWorkspaceSettingsRoutes(
           boundWorkspace,
           readableKeys,
           deps.isWorkspaceTrusted?.() ?? true,
-          generatedUiOnly
-            ? (deps.generatedUiEnvironment?.() ?? process.env)
-            : undefined,
+          generatedUiOnly ? deps.generatedUiEnvironment() : undefined,
         );
         res.status(200).json(response);
       } catch (err) {
@@ -1004,7 +1002,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   > & {
     workspaceRegistry: WorkspaceRegistry;
     invalidateServeFeaturesCache: () => void;
-    runtimeEnvironment?: (
+    runtimeEnvironment: (
       runtime: WorkspaceRuntime,
     ) => Readonly<NodeJS.ProcessEnv>;
     persistSettings?: (
@@ -1034,9 +1032,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           runtime.workspaceCwd,
           readableKeys,
           true,
-          generatedUiOnly
-            ? (deps.runtimeEnvironment?.(runtime) ?? process.env)
-            : undefined,
+          generatedUiOnly ? deps.runtimeEnvironment(runtime) : undefined,
         );
         res.status(200).json(response);
       } catch (err) {
@@ -1170,11 +1166,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
                 value,
                 mcpServerMutation,
                 true,
-                visionPickerModelId
-                  ? (deps.runtimeEnvironment?.(runtime) ?? process.env)
-                  : key === 'fastModel'
-                    ? deps.runtimeEnvironment?.(runtime)
-                    : undefined,
+                visionPickerModelId !== undefined || key === 'fastModel'
+                  ? deps.runtimeEnvironment(runtime)
+                  : undefined,
               );
               publicValue = prepared.publicValue;
               await deps.persistSetting(

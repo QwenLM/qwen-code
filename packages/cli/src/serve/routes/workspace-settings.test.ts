@@ -26,6 +26,7 @@ import {
 } from './workspace-settings.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
   SETTINGS_VERSION,
 } from '../../config/settings.js';
@@ -45,6 +46,7 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
   return {
     ...actual,
     loadSettings: vi.fn(),
+    readSettingsSnapshot: vi.fn(actual.readSettingsSnapshot),
   };
 });
 
@@ -105,19 +107,16 @@ describe('fast-model ACP settings writes', () => {
 
   it('uses the selected workspace registry without loading primary environment', async () => {
     const invokeWorkspaceCommand = vi.fn().mockResolvedValue({});
+    const environment = { QWEN_HOME: '/selected-profile' };
     const { app, persistSetting, publishWorkspaceEvent } = makeQualifiedApp({
       workspaceCwd: '/selected-workspace',
+      runtimeEnvironment: () => environment,
       invokeWorkspaceCommand,
     });
-    vi.mocked(loadSettings).mockImplementation(
-      (workspace) =>
-        ({
-          merged: workspace === '/selected-workspace' ? { modelProviders } : {},
-          user: { settings: {} },
-          workspace: { settings: {} },
-          forScope: vi.fn().mockReturnValue({ settings: {} }),
-        }) as never,
-    );
+    vi.mocked(loadSettings).mockClear();
+    vi.mocked(readSettingsSnapshot, { partial: true }).mockReturnValueOnce({
+      merged: { modelProviders },
+    });
     const response = await request(app)
       .post('/workspaces/primary/settings')
       .send({
@@ -133,11 +132,12 @@ describe('fast-model ACP settings writes', () => {
       pinned,
       expect.any(Function),
     );
-    expect(loadSettings).toHaveBeenCalledWith('/selected-workspace', {
-      skipLoadEnvironment: true,
-      skipWorkspaceSettings: false,
+    expect(readSettingsSnapshot).toHaveBeenCalledWith('/selected-workspace', {
+      environment,
+      processCwd: '/selected-workspace',
       workspaceTrusted: true,
     });
+    expect(loadSettings).not.toHaveBeenCalled();
     expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
       SERVE_CONTROL_EXT_METHODS.workspaceReload,
       { cwd: '/selected-workspace', fastModelOnly: true },
@@ -369,7 +369,7 @@ function makeApp(
 
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: overrides.boundWorkspace ?? '/workspace',
-    generatedUiEnvironment: overrides.generatedUiEnvironment,
+    generatedUiEnvironment: overrides.generatedUiEnvironment ?? (() => ({})),
     mutate: () => (_req, _res, next) => next(),
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
@@ -459,7 +459,7 @@ function makeQualifiedApp(
       typeof registerWorkspaceQualifiedSettingsRoutes
     >[1]['workspaceRegistry'],
     invalidateServeFeaturesCache,
-    runtimeEnvironment: overrides.runtimeEnvironment,
+    runtimeEnvironment: overrides.runtimeEnvironment ?? (() => ({})),
   });
 
   return {
@@ -867,6 +867,7 @@ describe('POST /workspace/settings', () => {
 
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
+      generatedUiEnvironment: () => ({}),
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
