@@ -73,6 +73,7 @@ class HarnessWorkPollTest {
         demand = listener.getValue();
         when(harness.acceptsWorkPullClaims("pod-b", "boot-b")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-b", "boot-b")).thenReturn(true);
+        when(harness.servesClaim(any(), any())).thenReturn(true);
     }
 
     @AfterEach
@@ -471,6 +472,43 @@ class HarnessWorkPollTest {
             assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "closing", 3, 99, null));
             verify(harness, never()).claimLoad(any(), any(), any());
             verify(placements, never()).claim(any(), any(), any(), any(), any(), anyBoolean());
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aPollerSkipsEachSessionItDoesNotServeAndClaimsTheNext() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            when(harness.pullOnly()).thenReturn(true);
+            var fresh = new Placement("t", "fresh", "ws", null, null, 0, "UNASSIGNED");
+            var released = candidate("released", 2);
+            var closing = candidate("closing", 2);
+            var unchecked = candidate("unchecked", 2);
+            var served = new Placement("t", "served", "ws", null, null, 0, "UNASSIGNED");
+            var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 2);
+            when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+            when(placements.findFirstPlacementCandidates(100, true)).thenReturn(List.of(new Candidate(fresh, false),
+                    new Candidate(released, true), new Candidate(closing, false, lifecycle),
+                    new Candidate(unchecked, false), new Candidate(served, false)));
+            when(harness.servesClaim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), null))
+                    .thenReturn(false);
+            when(harness.servesClaim(new Placement("t", "released", "ws", "pod-b", "boot-b", 3, "ACTIVE"), null))
+                    .thenReturn(false);
+            when(harness.servesClaim(new Placement("t", "closing", "ws", "pod-b", "boot-b", 3, "ACTIVE"), lifecycle))
+                    .thenReturn(false);
+            when(harness.servesClaim(new Placement("t", "unchecked", "ws", "pod-b", "boot-b", 3, "ACTIVE"), null))
+                    .thenThrow(new IllegalStateException("store unavailable"));
+            when(placements.claim("t", "served", served, "pod-b", "boot-b", true)).thenReturn(
+                    new Claim(new Placement("t", "served", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false));
+
+            var reply = ingesting.poll("test-token", firstPlacementPoll(0)).get(5, TimeUnit.SECONDS);
+
+            assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "served", 1, 99, null));
+            verify(placements).claim(any(), any(), any(), any(), any(), anyBoolean());
+            verify(placements, never()).claimForLifecycle(any(), any(), any(), any());
+            verify(harness, never()).claimLoad(any(), any(), any());
         } finally {
             ingesting.shutdown();
         }

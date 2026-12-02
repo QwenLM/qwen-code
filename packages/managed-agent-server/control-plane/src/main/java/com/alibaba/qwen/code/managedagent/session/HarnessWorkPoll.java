@@ -441,6 +441,9 @@ public class HarnessWorkPoll {
         // be loaded is never claimed; the takeover always advances the epoch by one.
         Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
                 poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
+        if (!serves(next, candidate)) {
+            return null;
+        }
         Map<String, Object> load = candidate.loads() ? load(next) : null;
         if (candidate.loads() && load == null) {
             return null;
@@ -533,6 +536,16 @@ public class HarnessWorkPoll {
         Placement placement = placements.get(request.tenantId(), request.sessionId());
         return placement == null || placement.workspaceId() == null
                 ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
+    }
+
+    private boolean serves(Placement placement, Candidate candidate) {
+        try {
+            return harness.servesClaim(placement, candidate.lifecycle());
+        } catch (RuntimeException failure) {
+            LOG.warn("work poll could not check a claim tenant={} session={} failure={}",
+                    placement.tenantId(), placement.sessionId(), failure.getMessage(), failure);
+            return false;
+        }
     }
 
     private Map<String, Object> load(Placement placement) {

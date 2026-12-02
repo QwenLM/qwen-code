@@ -31,6 +31,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLos
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -703,6 +704,37 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return withAttachmentLock(attachmentKey(tenantId, sessionId), () ->
                 createOrLoadAttachment(tenantId, sessionId, loadExisting,
                         passiveManagedRuntimeRecovery, actionResponse, mcpManagementOnly));
+    }
+
+    /**
+     * Whether this Harness has the features that opening the Session needs or, for the claim of a lifecycle
+     * operation, that loading the Session for it needs.
+     */
+    boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
+        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
+                || session.modelConfigDigest() != null && !supportsModelConfiguration()
+                || session.memoryStoreId() != null && !supportsPersonalMemory()
+                || sessionSkills != null
+                        && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
+                                || !supportsSessionExtensions() && initialSelection(session) != null)) {
+            return false;
+        }
+        try {
+            mcpServers(session, compiledDefinition(session));
+            if (lifecycle == null) {
+                requireApprovalSelectionSupport(session);
+                return true;
+            }
+        } catch (IllegalStateException unsupported) {
+            return false;
+        }
+        if (session.workspace() == null) {
+            return true;
+        }
+        String profile = session.toolProfile();
+        return lifecycle.protocolVersion() == 2 ? client().capabilities().getLifecycleV2Profiles().contains(profile)
+                : !WorkspaceToolProfiles.isExternal(profile) || supportsSavedLifecycle(profile);
     }
 
     /** The body {@link #recoverForWake} would post, for a work-pull claimer to run instead. */

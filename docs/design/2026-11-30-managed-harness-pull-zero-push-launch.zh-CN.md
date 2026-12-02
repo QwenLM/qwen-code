@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-状态：设计提案，2026-11-30，2026-12-01 修订。P5.0 到 P5.5 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§6 记录了 P5.2 的实现方式，§7 和 §8 记录了 P5.3 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 P5.5 的 gauge 和参考 chart 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§7 和 §8 中的现状对照 `56a5c36cb2` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
+状态：设计提案，2026-11-30，2026-12-02 修订（Harness 版本混用，#18982）。P5.0 到 P5.5 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§6 记录了 P5.2 的实现方式，§7 和 §8 记录了 P5.3 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 P5.5 的 gauge 和参考 chart 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§7 和 §8 中的现状对照 `56a5c36cb2` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
 
 ## 1. 问题与现状
 
@@ -30,7 +30,8 @@
 ### 目标
 
 - Java 在零 Push 成员的配置下启动并提供服务。
-- 能力合约在 Java 接收公共流量之前即已确定，且与 pool 协商得到的合约相同。
+- 能力合约在 Java 接收公共流量之前即已确定，内容是正在 poll 的各 Harness 进程的共有能力。
+- 不同版本的 Harness 进程可以同时认领和持有 Session，不需要重启 Java（#18982）。
 - 每个需要 Harness 的 Session 都会记录 demand，无论调用落到哪个 Java 实例。
 - 没有 poller 认领的 Turn 在可配置的截止时间内结束，并带有明确的公开错误码。
 - 生命周期操作、side query 和 client-files 注册在零成员下可用。
@@ -59,7 +60,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 | 决策                | 选择                                                                                                                                                                                 | 理由                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | 模式                | 纯 Pull 模式：开启 `qwen.managed-agent.harness.pool.enabled` 且 `instances` 为空；只有同时开启 work pull、event ingest、first placement、Session Store 并配置其 binding key 时才合法 | 一个配置开关。有成员的部署在 P6 之前保持 P3 行为                                                  |
-| 合约来源            | 本实例收到的第一个 holder-channel poller 的能力文档（经 poll 或 channel 协商）。之后的 poller 和 holder 必须与之一致                                                                 | 沿用 pool 对成员的同构规则。不需要另外配置一份 feature 列表并保持同步                             |
+| 合约来源            | 每个实例取最近 60 s 内 holder-channel poller 的共有能力。经 channel 到达的 holder 只在还没有 poller 时设置它                                                                         | 不需要另外配置一份 feature 列表并保持同步。滚动升级时新增的 feature 不会使认领停止（#18982）      |
 | Readiness           | 纯 Pull 模式下，合约确定之前 readiness 一直为 down                                                                                                                                   | 不会有公共请求因为还没有 Harness poll 过而看到某个功能被报告为不支持                              |
 | Demand              | 每个带获取、且没有活跃 pull holder 的 selection 都记录 demand 并执行 claim wait。没有 `placesNew` 条件，也没有按 demand 年龄的兜底                                                   | Demand 在 SQL 里，每个 Java 实例上的 poller 都能看到                                              |
 | 认领截止时间        | `qwen.managed-agent.harness-pull.claim-deadline`，默认自开始等待起 120 秒。超过后仍在等待的 Turn 以 `hosted_harness_capacity_unavailable` 失败                                       | 调用方可据以处理的上限和错误码。Turn 以外的持久工作继续等待                                       |
@@ -78,9 +79,11 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 ### 合约
 
-- `recordHolderPoller` 把 poller 的能力文档解析成成员协商时构造的同一种 `Contract`。`contract` 为 null 时，第一个文档设置它。之后合约不同的 poller 不会被记为 holder poller，因此收不到认领，Java 对每个 boot 只记录一次不一致日志。
-- `channel` 在 `contract` 仍为 null 时，用协商得到的能力设置它；对合约不同的 holder 继续拒绝，与现在一致。
-- 实例在整个生命周期内保留该合约，与保留成员的合约一样。
+- `recordHolderPoller` 把 poller 的能力文档解析成成员协商时构造的同一种 `Contract`。文档必须能通过 SDK 协商、写明的是正在 poll 的进程，并具备 `event-ingest/1`；否则该 poller 收不到认领，Java 对每个 boot 记录一次日志。合约与其他 poller 不同的 poller 仍可认领；Java 对每个 boot 记录一次差异。
+- 实例的 `contract` 是最近 60 s 内各 poller 的共有能力：所有 poller 都具备的 feature 和 lifecycle v2 profile；title 和 lifecycle 协议版本只在全部一致时保留。每次 poll 以及某个 poller 的文档过期时重新计算。没有 poller 时保留上一次的值。Session 可能落到任一 poller 上，所以只对外提供所有 poller 都支持的能力。
+- **认领。** poll 在认领候选之前调用 `servesClaim`。纯 Pull 模式下，由该 poller 自己的 channel client 按其能力回答：Session 的 pin 和选择所需的 feature；对生命周期认领，则是该操作的协议和 profile。poller 不支持的候选留给其他 poller。只放置的认领不构造可能拒绝的 load，因此也靠这项检查。
+- **Holder。** 纯 Pull 模式下，`channel` 接受任何合约的 holder，所以其他版本持有的 Session 仍可访问。它只在 `contract` 仍为 null 时设置它。有成员时，仍拒绝合约不同的 holder。channel 按各自的 holder 加锁打开，所以不回应协商的 holder 不会拖延其他 poller 的认领。
+- **Package 准备**只需要一个具备能力的 poller，不要求全部具备：work poll 只把它交给声明了链接 feature 的 poll。
 - **Readiness。** 新增一个健康检查项 `harnessContract`，仅在 classpath 上有 actuator 时注册，因为服务端把 actuator 作为可选依赖。纯 Pull 部署把它加入自己配置的 readiness 分组（`management.endpoint.health.group.readiness.include`）；参考 chart 自己设置该分组，在 P5.5 中加入这一项。打包的 `application.yml` 不设置该分组，因为在未开启健康探针的环境里写上 `readinessState` 会导致启动失败。纯 Pull 模式下，它在 `contract` 设置前报告 down，其余情况报告 up。在参考拓扑中，每个 Harness 进程经 loopback poll 本 Pod 的 Java，所以 Pod 在第一次 poll 之后、启动几秒内即变为 ready。
 
 没有任何 poller 到达的 Java 实例会一直处于 unready。这符合 Pod 内的上线拓扑。如果 Harness 进程经负载均衡 poll，该拓扑必须把 poll 路由到尚未 ready 的实例（§18）。
@@ -260,7 +263,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | 窗口                                                    | 要求的结果                                                                                                                                                                               |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 没有 poller 到达某个 Java 实例                          | 该实例保持 unready，其他实例继续服务                                                                                                                                                     |
-| 某个 poller 的合约与实例的不同                          | 它收不到认领；Java 对每个 boot 只记录一次不一致日志                                                                                                                                      |
+| 某个 poller 的合约与其他 poller 不同                    | 它认领自己支持的工作；实例对外提供共有能力；Java 对每个 boot 记录一次差异                                                                                                                |
 | 某个 Turn 没有可用 poller                               | Turn 等待；到截止时间以 `hosted_harness_capacity_unavailable` 失败；demand 保留                                                                                                          |
 | 截止前有 poller 空出槽位                                | 它认领；等待中的调用方经其 claim wait 或下一次尝试，通过 channel 到达它                                                                                                                  |
 | 生命周期操作的 claim 在读取候选与认领之间过期           | 认领以 `workspace_lifecycle_claim_fenced` 被拒绝并跳过                                                                                                                                   |
@@ -328,7 +331,9 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 - **单元测试与 H2。**
   - 只有所有必需设置齐备时才接受纯 Pull 模式；有成员时保持 1 到 256 的规则。
-  - 合约来自第一次 poll 或 channel 协商；合约不同的 poller 收不到认领；此前 readiness 为 down。
+  - 合约来自第一次 poll 或 channel 协商，之后是各 poller 的共有能力；合约不同的 poller 可以认领，协商不成功的 poller 收不到认领；第一次之前 readiness 为 down。
+  - 先看到不同版本的两个 Java 实例都接受两个版本，并在旧版本停止 poll 后提供新 feature。其他版本持有的 Session 仍可访问。
+  - poller 跳过自己缺少所需 feature 的 Session 或生命周期操作（无论有无 load），并认领下一个候选。
   - gate 为新的、已释放的、不可达的或非 pull-held 的 Session 记录 demand，不经过 `placesNew` 或兜底。
   - 认领截止时间在接近截止时以其错误码让等待中的 Turn 失败；排在之前工作后面的 Turn 从其 demand 开始计时；忽略之前失败的 Turn 留下的 demand；非 Turn 调用方继续等待。
   - 生命周期候选与认领；没有活跃 holder 时 close 不联系任何 Harness。
@@ -382,7 +387,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 1. **截止时间长度。** 120 秒是占位值。太短会让新增容量本可处理的 Turn 失败；太长会对用户掩盖故障。
 2. **残留的 demand。** 在截止时间失败的 Turn 会留下 demand，之后的认领会打开一个没有工作的 Session。代价是每个失败的 Turn 一次冷启动，在无 poller 运行中度量。
 3. **经负载均衡 poll。** readiness 依赖有 poll 到达该实例。这种拓扑必须把 poll 路由到尚未 ready 的实例，否则合约需要一个共享的来源。
-4. **版本混用。** 合约规则会拒绝来自其他版本的 holder。`Recreate` 避免了这种情况；跨 Pod 的滚动更新会使较新的实例在旧版本 Harness 进程释放之前，无法服务它们持有的 Session。
+4. **版本混用。** 每个 Java 实例只根据自己收到的 poll 计算合约，而一个 Harness 进程可能长时间停留在同一条连接上。因此滚动升级期间，两个实例对外提供的 feature 可能不同。认领仍然正确，因为收到 poll 的实例检查的是该 poller 自己的能力。但一个实例提供的 feature，仍可能被只 poll 另一个实例的 holder 拒绝。所有实例共用一份合约需要共享的来源（#18945 第 7 条）。必须先把 Java 升级到这条规则，再升级 Harness 进程：较旧的实例仍不会把认领交给与其第一个 poller 不同的 poller。
 5. **poll 路径中的生命周期锁。** 生命周期认领会加租户级锁。与同一租户的 Workspace 生命周期和工具发布之间的竞争需要度量。
 6. **side query 给 holder 带来的开销。** 在已释放的 Session 上发起 side query 会加载它。如果开销过大，后续切片可以改为把 side query 路由给任意 poller。
 7. **经 channel 的拒绝。** 排空中的 Harness 拒绝经其 channel 送达的只做放置的 create 或生命周期加载时，仍会占着认领直到过期（§10）。这种拒绝会到达 Java 调用方，后者可以用同样的方式放弃认领。它随 P5.2 和 P5.3 处理。

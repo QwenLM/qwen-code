@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
@@ -35,7 +36,9 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,6 +46,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Sticky routing over independently fenced Hosted process incarnations. */
 public class HarnessPoolConnector implements HarnessConnector {
@@ -59,6 +64,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     // A pull holder is reached through its work poll, never at an address.
     private static final URI CHANNEL_URI = URI.create("http://holder-channel.invalid");
     private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
+    // One per holder, so a holder that does not answer its negotiation delays no claim of another one.
+    private final Map<Owner, Object> channelLocks = new ConcurrentHashMap<>();
     private volatile HarnessRequestStore requests;
     private final HolderWaits waits;
     private final AtomicInteger next = new AtomicInteger();
@@ -82,6 +89,10 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile boolean holderChannelClaims;
     private volatile boolean firstPlacement;
     private volatile boolean pullOnly;
+    // A poll takes it, so it is not the monitor that a refresh holds over its store reads.
+    private final Object contractLock = new Object();
+    // Whether some poller prepares packages through links: one is enough, since a poll without the feature gets none.
+    private volatile boolean linkedPreparers;
     private volatile QwenHostedHarnessConnector sessionProfiles;
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private volatile Runnable demandListener = () -> {};
@@ -94,6 +105,23 @@ public class HarnessPoolConnector implements HarnessConnector {
         static Contract of(HostedHarnessCapabilities capabilities) {
             return new Contract(Set.copyOf(capabilities.getFeatures()), capabilities.getTitleProtocolVersion(),
                     capabilities.getLifecycleProtocolVersion(), Set.copyOf(capabilities.getLifecycleV2Profiles()));
+        }
+
+        /** What both can do; a protocol version they disagree on is none. */
+        Contract common(Contract other) {
+            return new Contract(common(features, other.features), title == other.title ? title : 0,
+                    lifecycle == other.lifecycle ? lifecycle : 0, common(profiles, other.profiles));
+        }
+
+        private static Set<String> common(Set<String> one, Set<String> two) {
+            return one.stream().filter(two::contains).collect(Collectors.toUnmodifiableSet());
+        }
+
+        /** The features and lifecycle profiles that this contract has and the other lacks. */
+        Set<String> beyond(Contract other) {
+            return Stream.concat(features.stream().filter(feature -> !other.features.contains(feature)),
+                    profiles.stream().filter(profile -> !other.profiles.contains(profile)))
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
     }
 
@@ -279,13 +307,16 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
             return false;
         });
-        holderPollers.values().removeIf(polled -> !fresh(polled));
+        if (holderPollers.values().removeIf(polled -> !fresh(polled)) && pullOnly) {
+            adoptPolled();
+        }
         channels.entrySet().removeIf(entry -> {
             if (placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())) {
                 return false;
             }
             entry.getValue().member().connector.close();
             entry.getValue().transport().close();
+            channelLocks.remove(entry.getKey());
             return true;
         });
     }
@@ -479,7 +510,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (existing != null) {
             return existing.member();
         }
-        synchronized (channels) {
+        synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
             existing = channels.get(owner);
             if (existing != null) {
                 return existing.member();
@@ -518,27 +549,54 @@ public class HarnessPoolConnector implements HarnessConnector {
                 .heartbeatInterval(settings.getHeartbeatInterval()).build();
     }
 
-    /** Whether a holder's contract agrees with this instance's; in pull-only mode the first one becomes it. */
+    /** Whether a holder's contract agrees with the members'; in pull-only mode each holder brings its own. */
     private boolean agrees(Contract negotiated) {
-        Contract current = pullOnly ? adopt(negotiated) : contract;
+        if (pullOnly) {
+            adoptFirst(negotiated);
+            return true;
+        }
+        Contract current = contract;
         return current == null || current.equals(negotiated);
     }
 
-    private synchronized Contract adopt(Contract offered) {
-        if (contract == null) {
-            contract = offered;
+    private void adoptFirst(Contract holder) {
+        synchronized (contractLock) {
+            if (contract == null) {
+                adopt(List.of(holder));
+            }
         }
-        return contract;
     }
 
-    /** What a poller's document negotiates through the SDK, as a member's does; null when it does not. */
+    /** Takes the contract from the pollers of the last minute; with none, what they last offered stays. */
+    private void adoptPolled() {
+        synchronized (contractLock) {
+            List<Contract> polled = holderPollers.values().stream().filter(HarnessPoolConnector::fresh)
+                    .map(PolledCapabilities::contract).filter(Objects::nonNull).toList();
+            if (!polled.isEmpty()) {
+                adopt(polled);
+            }
+        }
+    }
+
+    /** A Session may land on any of these processes, so it is offered only what all of them can do. */
+    private void adopt(List<Contract> known) {
+        linkedPreparers = known.stream()
+                .anyMatch(each -> HarnessFeature.PACKAGE_PREPARATION_LINK.in(each.features()));
+        contract = known.stream().reduce(Contract::common).orElseThrow();
+    }
+
+    /**
+     * What a poller's document negotiates through the SDK, as a member's does; null when it does not, or when it
+     * lacks event ingest, which a pull-held Turn requires.
+     */
     private Contract negotiate(Owner owner, byte[] document) {
         var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
                 () -> {}, () -> document);
         try (transport; var client = channelClient(transport)) {
             var capabilities = client.capabilities();
             return owner.instanceId().equals(capabilities.getInstanceId())
-                    && owner.bootId().equals(capabilities.getBootId()) ? Contract.of(capabilities) : null;
+                    && owner.bootId().equals(capabilities.getBootId())
+                    && HarnessFeature.EVENT_INGEST.in(capabilities.getFeatures()) ? Contract.of(capabilities) : null;
         } catch (RuntimeException invalid) {
             return null;
         }
@@ -567,8 +625,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     /**
-     * Serves with no static member (an enabled pool without instances): the feature contract comes from the first
-     * holder-channel poller, and every Session without a live pull holder waits for a claim.
+     * Serves with no static member (an enabled pool without instances): the feature contract is what the
+     * holder-channel pollers have in common, and every Session without a live pull holder waits for a claim.
      */
     public void enablePullOnly() {
         pullOnly = true;
@@ -610,13 +668,20 @@ public class HarnessPoolConnector implements HarnessConnector {
                 polled = previous.contract();
             } else {
                 polled = negotiate(owner, capabilities);
-                if (polled == null || !polled.equals(adopt(polled))) {
+                Contract known = contract;
+                if (polled == null) {
                     LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
-                            + " do not match this server's feature contract", instanceId, bootId);
+                            + " do not negotiate", instanceId, bootId);
+                } else if (known != null && !known.equals(polled)) {
+                    LOG.info("Hosted Harness poller instance={} boot={} differs from the pollers before it:"
+                            + " lacks={} adds={}", instanceId, bootId, known.beyond(polled), polled.beyond(known));
                 }
             }
         }
         holderPollers.put(owner, new PolledCapabilities(capabilities, System.nanoTime(), placesNew, polled));
+        if (pullOnly) {
+            adoptPolled();
+        }
     }
 
     private byte[] polledCapabilities(Owner owner) {
@@ -630,13 +695,13 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     /**
      * A holder-channel poller claims without being a member; a quiescing member, or in pull-only mode a poller
-     * whose contract differs from this instance's, still claims nothing.
+     * whose document does not negotiate, still claims nothing.
      */
     private boolean holderPoller(Owner owner) {
         Member member = members.get(owner);
         PolledCapabilities polled = holderPollers.get(owner);
         return holderChannelClaims && polled != null && fresh(polled) && (member == null || !member.quiescing)
-                && (!pullOnly || polled.contract() != null && polled.contract().equals(contract));
+                && (!pullOnly || polled.contract() != null);
     }
 
     @Override
@@ -650,6 +715,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         Owner owner = new Owner(instanceId, bootId);
         return workPull() && (members.containsKey(owner) || holderPoller(owner));
+    }
+
+    @Override
+    public boolean servesClaim(Placement placement, LifecycleClaim lifecycle) {
+        // Members share one contract; pollers in pull-only mode may not.
+        return !pullOnly || holderPoller(new Owner(placement.instanceId(), placement.bootId()))
+                && channel(placement).connector.serves(placement.tenantId(), placement.sessionId(), lifecycle);
     }
 
     @Override
@@ -876,8 +948,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsPackagePreparation() {
         // With no member, only a poller can prepare, from object storage it reaches through signed links.
-        return pullOnly ? linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK)
-                : feature(HarnessFeature.PACKAGE_PREPARATION);
+        return pullOnly ? linkedPreparation != null && linkedPreparers : feature(HarnessFeature.PACKAGE_PREPARATION);
     }
 
     private LinkedPackagePreparation linkedPreparation() {

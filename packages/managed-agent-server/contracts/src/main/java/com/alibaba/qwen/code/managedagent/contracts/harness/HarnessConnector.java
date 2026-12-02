@@ -79,7 +79,7 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
     }
 
-    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    /** Whether pull-only mode still waits for a first poller's capabilities; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
 
     /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
@@ -95,6 +95,15 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /**
+     * Whether the claimer of this placement has the features that its Session needs or, for the claim of a lifecycle
+     * operation, that the operation needs.
+     */
+    public default boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return true;
+    }
 
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
