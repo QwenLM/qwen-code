@@ -176,10 +176,11 @@ function parseFenceOpen(line) {
   let bq = 0;
   let listIndent = 0;
   let sawContainer = false;
+  let prefixHasTab = false;
   for (;;) {
     const bqm = rest.match(/^ {0,3}>[ \t]?/);
     if (bqm) {
-      if (bqm[0].includes('\t')) return { tab: true };
+      if (bqm[0].includes('\t')) prefixHasTab = true;
       bq += 1;
       sawContainer = true;
       rest = rest.slice(bqm[0].length);
@@ -187,7 +188,7 @@ function parseFenceOpen(line) {
     }
     const lm = rest.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
     if (lm) {
-      if (lm[0].includes('\t')) return { tab: true };
+      if (lm[0].includes('\t')) prefixHasTab = true;
       sawContainer = true;
       listIndent += lm[0].length;
       rest = rest.slice(lm[0].length);
@@ -198,6 +199,10 @@ function parseFenceOpen(line) {
   if (!sawContainer) return null;
   const cm = rest.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
   if (!cm || (cm[2][0] === '`' && cm[3].includes('`'))) return null;
+  // Only a line that actually OPENS a fence is subject to the tab guard: an
+  // ordinary list item or blockquote whose marker is followed by a tab has no
+  // fence whose indent could be mismeasured, and must keep rendering.
+  if (prefixHasTab) return { tab: true };
   return {
     bq,
     container: true,
@@ -418,6 +423,44 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     if (n > 0) for (const f of folds) f.body += n;
   };
 
+  // Rewrite hosted images nested inside a link label. Everything that is not a
+  // hosted image stays escaped text, so a fold tag quoted in a label can never
+  // reach the fold accounting through this path.
+  const rewriteInnerImages = (raw) => {
+    const pairs = indexBracketPairs(raw);
+    let out = '';
+    let plainStart = 0;
+    let idx = 0;
+    while (idx < raw.length) {
+      const hit = raw.indexOf('![', idx);
+      if (hit === -1) break;
+      if (isEscapedAt(raw, hit)) {
+        idx = hit + 2;
+        continue;
+      }
+      const cb = pairs.get(hit + 1);
+      if (cb === undefined || raw[cb + 1] !== '(') {
+        idx = hit + 2;
+        continue;
+      }
+      const parsed = parseLinkTarget(raw, cb + 1);
+      const match = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
+      if (!match) {
+        idx = hit + 2;
+        continue;
+      }
+      out += escText(raw.slice(plainStart, hit));
+      out += `![${escText(raw.slice(hit + 2, cb))}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
+      if (!linePlaced.includes(match.img.name)) {
+        linePlaced.push(match.img.name);
+      }
+      idx = parsed.closeIdx + 1;
+      plainStart = idx;
+    }
+    out += escText(raw.slice(plainStart));
+    return out;
+  };
+
   const renderLine = (raw, rewriteImages, htmlBlock = false) => {
     // Inside a <details> HTML block, backticks and brackets are literal text
     // per CommonMark/GitHub — not code spans or link constructs.
@@ -526,6 +569,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           if (!linePlaced.includes(match.img.name)) {
             linePlaced.push(match.img.name);
           }
+        } else if (!isImg && parsed && rewriteImages && hosted.length > 0) {
+          // A clickable capture: `[![alt](evidence/x.png)](https://…)`. Rewrite
+          // the INNER image in place and keep the outer link, so the published
+          // comment has one working image that is still clickable instead of a
+          // dead relative link plus a detached duplicate.
+          out += `[${rewriteInnerImages(altRaw)}]${escUrl(tailRaw)}`;
         } else {
           out += `[${escText(altRaw)}]${escUrl(tailRaw)}`;
           if (rewriteImages && isImg && hosted.length > 0) {

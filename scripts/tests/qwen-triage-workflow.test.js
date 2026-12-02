@@ -5371,6 +5371,68 @@ describe('qwen-triage verify hardening', () => {
     expect(sanitizeVerifyReport(cases.listFence, '').ok).toBe(true);
   });
 
+  it('keeps a clickable capture clickable, renders tab-prefixed prose, and keeps the appended heading a heading', async () => {
+    const cliRequire = createRequire(
+      join(process.cwd(), 'packages', 'cli', 'package.json'),
+    );
+    const MarkdownIt = cliRequire('markdown-it');
+    const md = new MarkdownIt({ html: true });
+    const { sanitizeVerifyReport } = await import(
+      '../verify-pr-sanitize-report.mjs'
+    );
+    const manifest = 'ui.png\thttps://raw/ui.png\tevidence/ui.png\t0\n';
+
+    // A clickable capture keeps its outer link and its INNER image is rewritten
+    // in place: one working, still-clickable image, no dead relative address and
+    // no detached duplicate appended by Pass 2.
+    const badge = sanitizeVerifyReport(
+      '[![inner](evidence/ui.png)](https://example.com)\n',
+      manifest,
+    );
+    expect(badge.ok).toBe(true);
+    expect(badge.output).not.toContain('evidence/ui.png');
+    expect(badge.output).toContain('](https://example.com)');
+    expect(badge.placed).toEqual(['ui.png']);
+    const badgeHtml = md.render(badge.output);
+    expect((badgeHtml.match(/<img /g) || []).length).toBe(1);
+    expect((badgeHtml.match(/<a /g) || []).length).toBe(1);
+    expect(badgeHtml).toContain('src="https://raw/ui.png"');
+
+    // A tab after a list/quote marker only matters when a FENCE opens there;
+    // ordinary prose (including a table cell) must keep rendering.
+    for (const prose of [
+      '-\tjust a list line\n',
+      '>\tjust a quote line\n',
+      '-\t| a | b |\n',
+    ]) {
+      expect(sanitizeVerifyReport(prose, '').ok, prose).toBe(true);
+    }
+    // ...while a tab-prefixed container that DOES open a fence stays fail-closed.
+    expect(
+      sanitizeVerifyReport('-\t```bash\n  <img src=x> @everyone\n  ```\n', '')
+        .ok,
+    ).toBe(false);
+    expect(
+      sanitizeVerifyReport('>\t```bash\n> <img src=x>\n> ```\n', '').ok,
+    ).toBe(false);
+
+    // The publisher's appended heading stays a HEADING both for a valid closer
+    // (3 columns) and for one the renderer rejects (4 columns, fail-closed).
+    for (const closerIndent of [3, 4]) {
+      const source = `<details>\n<summary>中文摘要</summary>\n\n判定\n\n \`\`\`\ncode\n${' '.repeat(closerIndent)}\`\`\`\n\nREPORT-END\n`;
+      const res = sanitizeVerifyReport(source, '');
+      const body = res.ok
+        ? res.output
+        : `<details>\n<summary>Verification report (report.md, escaped fallback)</summary>\n\n<pre><code>${source.replace(/</g, '&lt;')}</code></pre>\n\n</details>\n`;
+      const html = md.render(`${body}\n\n### Evidence images\n`);
+      const at = html.indexOf('Evidence images');
+      expect(at, `closer ${closerIndent}`).toBeGreaterThan(-1);
+      expect(html.slice(0, at), `closer ${closerIndent} heading`).toMatch(
+        /<h3>\s*$/,
+      );
+    }
+  });
+
   it('escapes and size-caps the verify report body', () => {
     const publishStep = step('Post verification report comment');
     const body = publishStep.match(/run: \|-\n([\s\S]*)$/)?.[1];
