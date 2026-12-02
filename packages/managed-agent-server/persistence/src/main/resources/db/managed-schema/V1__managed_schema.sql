@@ -1070,7 +1070,7 @@ CREATE TABLE ma_runtime_session (
 
 CREATE TABLE ma_tool_execution (
     execution_call_id VARCHAR(256) NOT NULL COMMENT 'Raw stable identity of the tool execution.',
-    idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same request.',
+    idempotency_key VARCHAR(257) NOT NULL COMMENT 'Original key identifying retries of the same tool execution.',
     binding_id VARCHAR(128) NOT NULL COMMENT 'Runtime binding identity.',
     runtime_generation BIGINT UNSIGNED NOT NULL COMMENT 'Generation of the referenced Runtime binding.',
     harness_session_id VARCHAR(64) NOT NULL COMMENT 'Originating Harness Session identity.',
@@ -1566,10 +1566,10 @@ CREATE INDEX idx_ma_terminal_ticket_expiry ON ma_terminal_ticket (expires_at);
 
 CREATE TABLE ma_harness_request (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
+    session_id VARCHAR(64) COMMENT 'Managed Session identity, or NULL for Session-free work that any capable poller may receive.',
     request_id VARCHAR(64) NOT NULL COMMENT 'Control-plane identity of the relayed exchange.',
-    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Harness placement epoch the request was queued for.',
-    holder_boot_id VARCHAR(64) NOT NULL COMMENT 'Boot identity of the placement holder that alone may receive and answer the request.',
+    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Harness placement epoch the request was queued for, or 0 for Session-free work.',
+    holder_boot_id VARCHAR(64) COMMENT 'Boot identity that alone may receive and answer the request: the placement holder, or the poller that received Session-free work; NULL while that work waits for one.',
     method VARCHAR(8) NOT NULL COMMENT 'HTTP method of the relayed Harness exchange.',
     path VARCHAR(2048) NOT NULL COMMENT 'Harness route path and query of the relayed exchange.',
     headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
@@ -1584,10 +1584,11 @@ CREATE TABLE ma_harness_request (
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_harness_request_business_key UNIQUE (tenant_id, request_id),
     CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
+    CONSTRAINT ck_ma_harness_request_address CHECK ((session_id IS NOT NULL AND holder_boot_id IS NOT NULL) OR (session_id IS NULL AND placement_epoch = 0 AND (holder_boot_id IS NOT NULL OR delivered_at IS NULL))),
     CONSTRAINT ck_ma_harness_request_progress CHECK ((state = 'PENDING' AND delivered_at IS NULL AND reply_status IS NULL) OR (state = 'DELIVERED' AND delivered_at IS NOT NULL AND reply_status IS NULL) OR (state = 'ANSWERED' AND delivered_at IS NOT NULL AND reply_status >= 100 AND reply_status <= 599) OR (state = 'EXPIRED' AND reply_status IS NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed to the holder of a pull-held Session through its work poll, never journaled.';
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
 
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);

@@ -2088,6 +2088,13 @@ describe('WriteFileTool', () => {
       // Read back raw bytes to verify CRLF was preserved
       const rawContent = fs.readFileSync(filePath, 'utf8');
       expect(rawContent).toBe('new line1\r\nnew line2\r\nnew line3\r\n');
+      const unchanged = await tool
+        .build({ file_path: filePath, content: rawContent })
+        .execute(abortSignal);
+      expect(
+        JSON.parse(unchanged.data!['tool_observation_json'] as string)
+          .namespaces.file_mutation,
+      ).toMatchObject({ operation: 'update', changed_chars: 0 });
     });
 
     it('should use LF line endings for new files', async () => {

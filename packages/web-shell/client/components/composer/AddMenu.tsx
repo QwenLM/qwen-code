@@ -916,7 +916,8 @@ export function AddMenu({
                       </span>
                       <span className="min-w-0 flex-1 truncate text-start">
                         <span className={menuStyles.actionLabel}>
-                          Workflow{workflowControl.mode?.requested ? ' ✓' : ''}
+                          {t('workflow.title')}
+                          {workflowControl.mode?.requested ? ' ✓' : ''}
                         </span>
                         <span id={workflowDescriptionId} className="sr-only">
                           {workflowControl.description}
@@ -1366,7 +1367,7 @@ export function AddMenu({
                     <GitBranchIcon />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">Workflow</span>
+                    <span className="truncate">{t('workflow.title')}</span>
                     <span
                       className="hidden truncate text-xs text-muted-foreground sm:block"
                       aria-hidden="true"

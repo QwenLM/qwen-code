@@ -41,8 +41,8 @@ import {
   isCommandStyleUserPromptText,
   isWorkflowTask,
   type PastedContent,
+  type SlashCommandSource,
 } from '@qwen-code/core';
-import type { SlashCommandSource } from '../commands/types.js';
 import { AgentSessionRail } from './AgentSessionRail.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 import { useTaskRegistry } from '../contexts/TaskRegistryContext.js';

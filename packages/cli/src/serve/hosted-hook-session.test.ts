@@ -2264,6 +2264,60 @@ it('drains async execution before lifecycle hooks and retains the Runtime owner 
   expect(release.mock.instances[0]).toBe(hooks.broker);
 });
 
+it('drains the original async Hook after its background status poll is fenced', async () => {
+  catalog = { ...catalog, hooks: [{ ...catalog.hooks[0], async: true }] };
+  const control = vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl');
+  const originalControl = control.getMockImplementation()!;
+  let hookId: string;
+  let cancelled = false;
+  let pollsAfterCancel = 0;
+  control.mockImplementation(async function (
+    this: HostedWorkspaceBroker,
+    operation,
+  ) {
+    if (operation.kind === 'hook-execute') {
+      hookId = operation.operationId;
+      requests.push(operation);
+      const running = { operationId: hookId, state: 'running' } as const;
+      replies.set(hookId, running);
+      return running;
+    }
+    if (operation.kind === 'hook-cancel') {
+      expect(operation.targetOperationId).toBe(hookId);
+      cancelled = true;
+    }
+    if (operation.kind === 'hook-status') {
+      expect(operation.targetOperationId).toBe(hookId);
+      if (!cancelled)
+        throw new HostedWorkspaceBrokerRejection(
+          409,
+          'runtime_admission_closed',
+        );
+      if (++pollsAfterCancel === 2)
+        replies.set(hookId, {
+          operationId: hookId,
+          state: 'settled',
+          result: { success: false, outcome: 'cancelled', duration: 0 },
+        });
+    }
+    return originalControl.call(this, operation);
+  });
+  await hooks.fire(HookEventName.PreToolUse, 'call-1', {}, signal());
+  const saved = () =>
+    session.authority.extensionRecord('hook_execution', hookId);
+  await vi.waitFor(() => expect(saved()?.run.state).toBe('recovery_blocked'), {
+    timeout: isSlowTestHost() ? 30_000 : 1_000,
+  });
+
+  await hooks.drain();
+
+  expect(saved()?.run.state).toBe('cancelled');
+  expect(parseHookExecution(saved()!.record).resultRef).not.toBeNull();
+  expect(
+    requests.filter((request) => request.kind === 'hook-execute'),
+  ).toHaveLength(1);
+});
+
 it('names a hold-fenced current-owner release instead of leaking the refusal', async () => {
   await hooks.ensureReady();
   await hooks.acquire();

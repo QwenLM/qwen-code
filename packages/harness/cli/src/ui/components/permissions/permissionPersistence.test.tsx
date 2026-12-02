@@ -118,7 +118,11 @@ describe('permission persistence failure boundaries', () => {
       const view = await render(
         <PermissionRuleList
           onExit={onExit}
-          permission={{} as SessionPermissionManager}
+          permission={
+            {
+              getSessionId: () => 'test-session',
+            } as unknown as SessionPermissionManager
+          }
           autoMode={new AutoClassifier()}
           initialTab="allow"
           settingsWriter={writer}

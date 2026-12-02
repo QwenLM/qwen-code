@@ -622,6 +622,7 @@ type InlineComposerTag = WebShellComposerTag & {
   tooltip?: ReactNode;
   tooltipText?: string;
   onClick?: ComposerTagClickHandler;
+  removeAriaLabel?: string;
 };
 
 function toPublicComposerTag(tag: InlineComposerTag): WebShellComposerTag {
@@ -631,6 +632,7 @@ function toPublicComposerTag(tag: InlineComposerTag): WebShellComposerTag {
   delete publicTag.tooltip;
   delete publicTag.tooltipText;
   delete publicTag.onClick;
+  delete publicTag.removeAriaLabel;
   return publicTag;
 }
 
@@ -641,6 +643,23 @@ export const removeInlineTagEffect = StateEffect.define<{
   predicate?: (tag: WebShellComposerTag) => boolean;
 }>();
 export const clearInlineTagsEffect = StateEffect.define<void>();
+const setInlineTagRemoveLabelEffect =
+  StateEffect.define<(name: string) => string>();
+
+const inlineTagRemoveLabelField = StateField.define<(name: string) => string>({
+  create() {
+    return (name: string) => `Remove ${name}`;
+  },
+  update(value, tr) {
+    let next = value;
+    for (const effect of tr.effects) {
+      if (effect.is(setInlineTagRemoveLabelEffect)) {
+        next = effect.value;
+      }
+    }
+    return next;
+  },
+});
 
 function normalizeInlineTagRemovalChanges(
   view: EditorView,
@@ -691,7 +710,8 @@ class ComposerTagWidget extends WidgetType {
       this.tag.renderContent === other.tag.renderContent &&
       this.tag.tooltip === other.tag.tooltip &&
       this.tag.tooltipText === other.tag.tooltipText &&
-      this.tag.onClick === other.tag.onClick
+      this.tag.onClick === other.tag.onClick &&
+      this.tag.removeAriaLabel === other.tag.removeAriaLabel
     );
   }
 
@@ -891,7 +911,7 @@ class ComposerTagWidget extends WidgetType {
     remove.type = 'button';
     remove.setAttribute(
       'aria-label',
-      `Remove ${getComposerTagDisplay(this.tag)}`,
+      this.tag.removeAriaLabel ?? `Remove ${getComposerTagDisplay(this.tag)}`,
     );
     remove.style.cssText =
       'flex:0 0 auto;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--muted-foreground);font:inherit;line-height:22px;cursor:pointer;';
@@ -968,9 +988,39 @@ const inlineComposerTagField = StateField.define<DecorationSet>({
   },
   update(tags, tr) {
     let next = tags.map(tr.changes);
+    const formatRemove = tr.state.field(inlineTagRemoveLabelField, false);
     for (const effect of tr.effects) {
       if (effect.is(addInlineTagEffect)) {
-        next = next.update({ add: [createInlineTagDecoration(effect.value)] });
+        const tag = effect.value.tag;
+        const localizedTag: InlineComposerTag =
+          tag.removeAriaLabel !== undefined || !formatRemove
+            ? tag
+            : {
+                ...tag,
+                removeAriaLabel: formatRemove(getComposerTagDisplay(tag)),
+              };
+        next = next.update({
+          add: [
+            createInlineTagDecoration({ ...effect.value, tag: localizedTag }),
+          ],
+        });
+      } else if (effect.is(setInlineTagRemoveLabelEffect)) {
+        const rebuilt: Array<ReturnType<typeof createInlineTagDecoration>> = [];
+        next.between(0, tr.state.doc.length, (from, to, value) => {
+          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
+          if (!tag) return;
+          rebuilt.push(
+            createInlineTagDecoration({
+              from,
+              to,
+              tag: {
+                ...tag,
+                removeAriaLabel: effect.value(getComposerTagDisplay(tag)),
+              },
+            }),
+          );
+        });
+        next = Decoration.set(rebuilt, true);
       } else if (effect.is(removeInlineTagEffect)) {
         next = next.update({
           filter: (_from, _to, value) => {
@@ -5348,6 +5398,9 @@ export function useComposerCore(
           () => skillsRef.current ?? [],
         ),
         inputHighlightTheme,
+        inlineTagRemoveLabelField.init(
+          () => (name: string) => tRef.current('composer.removeTag', { name }),
+        ),
         inlineComposerTagField,
         composerUpdateListener,
         triggerCleanupListener,
@@ -5514,6 +5567,23 @@ export function useComposerCore(
       tooltipPortalRef.current = null;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const prevInlineTagRemoveFormatterRef = useRef<{
+    language: typeof language;
+    t: typeof t;
+  }>({ language, t });
+  useEffect(() => {
+    const prev = prevInlineTagRemoveFormatterRef.current;
+    if (prev.language === language && prev.t === t) return;
+    prevInlineTagRemoveFormatterRef.current = { language, t };
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setInlineTagRemoveLabelEffect.of((name: string) =>
+        t('composer.removeTag', { name }),
+      ),
+    });
+  }, [language, t]);
 
   useEffect(() => {
     const previousDraftIdentity = draftIdentityRef.current;
