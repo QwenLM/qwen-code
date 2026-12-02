@@ -2483,6 +2483,12 @@ describe('MemoryManager', () => {
 
     it('reports a flush whose own deadline expired while the slot was held', async () => {
       vi.stubEnv('QWEN_CODE_MEMORY_EXTRACT_NOOP_SKIP_TURNS', '1');
+      // The deadline reads Date.now() while the flush's race timer is
+      // monotonic: a backward clock correction in between would let the
+      // parked run resume "before" its deadline and skip the loss report.
+      // Pin the clock and expire the deadline explicitly.
+      const base = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(base);
       const mgr = new MemoryManager();
       await turn(mgr, 2);
       expect((await turn(mgr, 4)).skippedReason).toBe('cadence');
@@ -2499,6 +2505,7 @@ describe('MemoryManager', () => {
       // The slot is held past the flush's 1ms budget, so the run that finally
       // takes it finds its own deadline already expired.
       await expect(mgr.flushPendingExtract('sess', 1)).resolves.toBe(false);
+      nowSpy.mockReturnValue(base + 1_000);
       release();
       await direct;
       await mgr.drain();
@@ -4681,6 +4688,54 @@ describe('MemoryManager', () => {
 
       // Drain to ensure everything settles
       await mgr.drain({ timeoutMs: 500 });
+    });
+
+    it('preserves FIFO order across sessions sharing a memory store', async () => {
+      const first = deferred<ExtractResult>();
+      const second = deferred<ExtractResult>();
+      const managers = [
+        new MemoryManager(),
+        new MemoryManager(),
+        new MemoryManager(),
+      ];
+      const extract = vi.mocked(runAutoMemoryExtract);
+      extract
+        .mockClear()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+        .mockResolvedValueOnce(extractResult('C', [], 2));
+
+      const a = managers[0].scheduleExtract(
+        extractParams('/project', 'A', 'one'),
+      );
+      expect(
+        (
+          await managers[1].scheduleExtract(
+            extractParams('/project', 'B', 'old B'),
+          )
+        ).skippedReason,
+      ).toBe('queued');
+      expect(
+        (await managers[2].scheduleExtract(extractParams('/project', 'C', 'C')))
+          .skippedReason,
+      ).toBe('queued');
+      const revised = extractParams('/project', 'B', 'new B');
+      expect((await managers[1].scheduleExtract(revised)).skippedReason).toBe(
+        'queued',
+      );
+      expect(extract).toHaveBeenCalledTimes(1);
+
+      first.resolve(extractResult('A', [], 2));
+      await a;
+      expect(extract).toHaveBeenLastCalledWith(revised);
+      expect(extract).toHaveBeenCalledTimes(2);
+      second.resolve(extractResult('B', [], 2));
+      await Promise.all(managers.map((manager) => manager.drain()));
+      expect(extract.mock.calls.map(([p]) => p.sessionId)).toEqual([
+        'A',
+        'B',
+        'C',
+      ]);
     });
 
     // B2: extract is skipped with 'memory_pressure' when the shared

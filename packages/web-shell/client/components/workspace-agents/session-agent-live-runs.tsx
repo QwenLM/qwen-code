@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import {
   CheckIcon,
   LoaderCircleIcon,
@@ -28,6 +35,7 @@ import {
 import { Button } from '../ui/button';
 import type { PermissionOption, PermissionRequest } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { formatElapsed } from './agents-view-logic';
 import { isTerminalRunStatus } from './use-session-agent-runs';
 import assistantStyles from '../messages/AssistantMessage.module.css';
@@ -280,15 +288,25 @@ function RetryableRunActions({
   );
 }
 
+export type RemovedRunFocus = {
+  sessionId: string;
+  runId: string;
+  root: Node;
+};
+
 function LiveRun({
   run,
   now,
+  focusTarget,
+  onFocusedCardRemoved,
   onCancel,
   onRespond,
   onRetry,
 }: {
   run: SessionAgentRunFrame;
   now: number;
+  focusTarget?: RefObject<HTMLDivElement | null>;
+  onFocusedCardRemoved?: (focus: RemovedRunFocus) => void;
   onCancel: (runId: string) => Promise<void>;
   onRespond: (
     runId: string,
@@ -298,6 +316,21 @@ function LiveRun({
   onRetry?: (runId: string) => Promise<void>;
 }) {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useImperativeHandle(focusTarget, () => cardRef.current!, []);
+  const { executionMode, sessionId, runId } = run;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card || !onFocusedCardRemoved || executionMode !== 'managed-host') {
+      return;
+    }
+    // The layout cleanup still sees the focused element before DOM removal.
+    return () => {
+      if (card.contains(getShadowAwareActiveElement(card))) {
+        onFocusedCardRemoved({ sessionId, runId, root: card.getRootNode() });
+      }
+    };
+  }, [executionMode, onFocusedCardRemoved, runId, sessionId]);
   const [stopping, setStopping] = useState(false);
   // A vote hides its card at once; a failed vote brings it back.
   const [answered, setAnswered] = useState<string | undefined>();
@@ -309,6 +342,8 @@ function LiveRun({
       : undefined;
   return (
     <div
+      ref={cardRef}
+      tabIndex={run.executionMode === 'managed-host' ? -1 : undefined}
       className={`${assistantStyles.message} ${styles.run}`}
       data-agent-run-status={run.status}
       data-run-id={run.runId}
@@ -379,6 +414,13 @@ function LiveRun({
             request={toApprovalRequest(permission, run.author.name, t)}
             keyboardActive={false}
             onConfirm={(requestId, optionId) => {
+              const card = cardRef.current;
+              if (
+                executionMode === 'managed-host' &&
+                card?.contains(getShadowAwareActiveElement(card))
+              ) {
+                card.focus({ preventScroll: true });
+              }
               setAnswered(requestId);
               void onRespond(run.runId, requestId, optionId).catch(() =>
                 setAnswered((current) =>
@@ -542,11 +584,15 @@ export function SquadEngagementBar({
  */
 export function SessionAgentLiveRuns({
   runs,
+  focusRequest,
+  onFocusedCardRemoved,
   onCancel,
   onRespond,
   onRetry,
 }: {
   runs: readonly SessionAgentRunFrame[];
+  focusRequest?: { runId: string; target: RefObject<HTMLDivElement | null> };
+  onFocusedCardRemoved?: (focus: RemovedRunFocus) => void;
   onCancel: (runId: string) => Promise<void>;
   onRespond: (
     runId: string,
@@ -566,6 +612,10 @@ export function SessionAgentLiveRuns({
           key={run.runId}
           run={run}
           now={now}
+          focusTarget={
+            focusRequest?.runId === run.runId ? focusRequest.target : undefined
+          }
+          onFocusedCardRemoved={onFocusedCardRemoved}
           onCancel={onCancel}
           onRespond={onRespond}
           onRetry={onRetry}

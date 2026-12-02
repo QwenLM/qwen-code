@@ -600,6 +600,7 @@ export interface ChatCompressionInfo {
   newTokenCountIsEstimated?: boolean;
   compressionStatus: CompressionStatus;
   triggerReason?: CompactionTriggerReason;
+  hookBlockReason?: string;
   /** Set when the compaction model was swapped for the main model at runtime. */
   warning?: string;
 }
@@ -695,6 +696,17 @@ export type ServerLlmStreamEvent =
   | ServerLlmUserCancelledEvent
   | ServerLlmSessionTokenLimitExceededEvent
   | ServerLlmRetryEvent;
+
+/**
+ * Whether a stream event restarts the current attempt from scratch: the
+ * failed attempt's partial output is discarded and streamed again.
+ */
+export function isAttemptRestartEvent(event: ServerLlmStreamEvent): boolean {
+  return (
+    event.type === LlmEventType.Retry ||
+    event.type === LlmEventType.ModelFallback
+  );
+}
 
 /** @deprecated Use `ServerLlmRetryEvent`; retained until a future major release. */
 export type ServerGeminiRetryEvent = ServerLlmRetryEvent;

@@ -209,6 +209,7 @@ describe('convertModelResponse', () => {
     });
     expect(events[3]).toMatchObject({
       type: 'assistant_block',
+      uuid: expect.any(String),
       index: 7,
       requestId: 'request-1',
       message: {

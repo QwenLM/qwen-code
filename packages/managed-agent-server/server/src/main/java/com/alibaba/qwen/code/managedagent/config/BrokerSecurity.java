@@ -21,8 +21,8 @@ import java.util.regex.Pattern;
 
 /**
  * Resolves the broker authentication mode and refuses unsafe listen-address
- * combinations at startup. The public surface (/v1/agents/** and the
- * WebShell adapter) requires SIGNED mode on any non-loopback address; the
+ * combinations at startup. The public surface, including /acp, requires
+ * SIGNED mode on any non-loopback address; the
  * internal surface (/internal/**) requires a configured writer binding key
  * before it may leave the loopback interface.
  */
@@ -157,6 +157,13 @@ public class BrokerSecurity {
                     "qwen.managed-agent.internal-server.port must differ"
                             + " from server.port; the surface routing is"
                             + " port-based.");
+        }
+        if (properties.getRuntimeBroker().isEnabled() && !publicLoopback
+                && internal.getPort() <= 0) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.runtime-broker.enabled requires an"
+                            + " isolated qwen.managed-agent.internal-server.port"
+                            + " when server.address is not loopback.");
         }
         // The trusted channel adapter surface authenticates by the tenant
         // header alone, so its only protection is an isolated internal

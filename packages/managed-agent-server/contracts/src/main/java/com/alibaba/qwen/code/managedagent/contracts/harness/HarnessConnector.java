@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -21,6 +22,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
@@ -60,8 +62,70 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSideQueries() { return false; }
 
-    /** Selects an instance without acquiring or changing Session placement. */
-    public default SideQueryTarget prepareSideQuery() {
+    /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
+    public default boolean supportsEventIngest() { return false; }
+
+    /**
+     * Whether a work-pull poller with this instance and boot may claim: a negotiated pool member, or a holder-channel
+     * poller recorded with {@link #recordHolderPoller}.
+     */
+    public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
+
+    /**
+     * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
+     * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     * {@code placesNew}: whether this poll advertised first-placement/1 with a free slot.
+     */
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
+    }
+
+    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
+    /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
+    public default boolean pullOnly() { return false; }
+
+    /**
+     * In pull-only mode, database-time age of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when not pull-only, no demand is recorded, or a live pull holder holds the Session.
+     */
+    public default Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return null;
+    }
+
+    /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
+    public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
+    public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
+        throw new UnsupportedOperationException("Work-pull claims are unavailable");
+    }
+
+    /** Runs after a push path records claim demand on this Java instance. */
+    public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
+    }
+
+    /**
+     * The boot of the live work poller that holds the Session, which is reached only through that poller's own
+     * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
+     * is unreachable either way, and its Session waits for a claim.
+     */
+    public default String pullHolderBoot(String tenantId, String sessionId) {
+        return null;
+    }
+
+    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
+    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        throw new UnsupportedOperationException("Hosted event push is unavailable");
+    }
+
+    /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
+    public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         throw new UnsupportedOperationException("Side queries are unavailable");
     }
 
@@ -274,6 +338,14 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
+    /**
+     * Reads resident evidence for a Session view without supplying replay identity.
+     * Returns null when the connector has no resident evidence. A failed read throws.
+     */
+    public default RecoveryStatus inspectUnattachedRecovery(StoreModels.SessionRecord session, String promptId) {
+        return null;
+    }
+
     /** Returns only cached replay identity, without loading or acquiring anything. */
     public default Attachment cachedRecoveryAttachment(String tenantId, String sessionId) {
         return null;
@@ -286,6 +358,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest);
+
+    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
+    public default Admission submit(String tenantId, String sessionId, String promptId,
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+        throw new UnsupportedOperationException("Hosted event ingest is unavailable");
+    }
 
     public default Admission continueManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,

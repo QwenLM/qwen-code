@@ -55,6 +55,14 @@ import {
 
 const SERVER = 'qwen-managed-agent-server';
 const HARNESS = 'qwen-hosted-harness';
+const VERIFY_TURN = [
+  'verify',
+  '--tenant',
+  'acme',
+  '--actor',
+  'alice',
+  '--turn',
+];
 const RESOLVER =
   '-Dloader.main=com.alibaba.qwen.code.managedagent.preflight.ResolvedConfiguration';
 
@@ -2407,7 +2415,9 @@ test('verify says what the health endpoint answered instead of UP', async (t) =>
 });
 
 test('verify runs the online preflight and reads the API', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   assert.equal(await host.upgrade('verify'), 1);
   assert.match(host.output.join('\n'), /not running; run start first/);
@@ -2439,12 +2449,21 @@ test('verify runs the online preflight and reads the API', async (t) => {
           ],
         };
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  const requestCount = host.requests.length;
+  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 2);
+  assert.equal(
+    host.output.at(-1),
+    '--turn needs --actor <id> to create a Session in open auth mode.',
+  );
+  assert.equal(host.requests.length, requestCount);
+
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   const rows = rowsOf(host.output);
   assert.equal(rows.session, 'PASS read Session s/1 and 2 item(s)');
   assert.match(rows.turn, /^PASS Session s2 ended with turn.completed/);
   const create = host.requests.find(({ init }) => init.method === 'POST');
   assert.equal(create.init.headers['X-Qwen-Tenant-Id'], 'acme');
+  assert.equal(create.init.headers['X-Actor'], 'alice');
   assert.match(create.init.headers['Idempotency-Key'], /^upgrade-verify-/);
   // The public API keeps no other metadata yet; the title names the Session.
   assert.deepEqual(JSON.parse(create.init.body), {
@@ -2462,7 +2481,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
   host.responses['GET /v1/agents/sessions/s2/events'] = () => ({
     data: [{ sequence: 3, type: 'turn.failed', terminal: true }],
   });
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   assert.match(
     rowsOf(host.output).turn,
     /^FAIL Session s2 ended with turn.failed/,
@@ -2477,7 +2496,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
       : { data: [{ sequence: '5', type: 'turn.completed', terminal: true }] };
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.ok(
     host.requests.some(({ url }) =>
       url.endsWith('/v1/agents/sessions/s2/events?after=4&limit=100'),
@@ -2508,7 +2527,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
       : { data: [{ sequence: 5, type: 'turn.completed', terminal: true }] };
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.deepEqual(
     host.requests
       .map(({ url }) => /\/s2\/events\?after=([^&]*)/.exec(url)?.[1])
@@ -3586,7 +3605,9 @@ test('verify sanitizes a malicious health body over a real socket', async (t) =>
 });
 
 test('verify says why an API read failed, in text the endpoint cannot steer', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -3672,7 +3693,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   host.responses[`GET /v1/agents/sessions/${id}/events`] = {
     data: [{ sequence: 1, type: `turn.completed${steer}`, terminal: true }],
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   const rows = rowsOf(host.output);
   for (const name of ['session', 'turn']) {
     assert.ok(rows[name].startsWith('PASS '), rows[name]);
@@ -3682,7 +3703,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   host.responses[`GET /v1/agents/sessions/${id}/events`] = {
     data: [{ sequence: 2, type: `turn.failed${steer}`, terminal: true }],
   };
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   const turn = rowsOf(host.output).turn;
   assert.ok(turn.startsWith('FAIL Session x'), turn);
   assert.ok(!control.test(turn), JSON.stringify(turn));
@@ -3713,7 +3734,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   ]) {
     host.responses['GET /v1/agents/sessions'] = { data: [{ id: value }] };
     host.responses['POST /v1/agents/sessions'] = { id: value };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     const typed = rowsOf(host.output);
     for (const name of ['session', 'turn']) {
       assert.equal(
@@ -3728,7 +3749,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
     host.responses['GET /v1/agents/sessions/s1/events'] = {
       data: [null, { sequence: value, type: value, terminal: true }],
     };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     assert.equal(
       rowsOf(host.output).turn,
       `FAIL Session s1 ended with ${shown}`,
@@ -3759,7 +3780,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   ]) {
     host.responses['GET /v1/agents/sessions/s1/items'] = { data };
     host.responses['GET /v1/agents/sessions/s1/events'] = { data };
-    assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+    assert.equal(await host.upgrade(...VERIFY_TURN), 1);
     const listless = rowsOf(host.output);
     assert.equal(
       listless.session,
@@ -3814,17 +3835,7 @@ test('verify says why an API read failed, in text the endpoint cannot steer', as
   host.responses['GET /v1/agents/sessions/s1/events'] = {
     data: [{ sequence: 1, type: 'turn.completed', terminal: 'false' }],
   };
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '3',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '3'), 1);
   assert.equal(
     rowsOf(host.output).turn,
     'FAIL Session s1: no terminal event within 3s',
@@ -3876,6 +3887,7 @@ test('verify leaves signed APIs to the ingress', async (t) => {
     rowsOf(host.output).turn,
     'SKIP no Turn without the Session read above',
   );
+  assert.ok(!host.requests.some(({ url }) => url.includes('/v1/')));
   // verify reads no API under signed auth, so an API port fetch would refuse
   // is no reason to refuse it; the health endpoint is checked all the same.
   host.resolved = {
@@ -4633,7 +4645,9 @@ test('check refuses a new script Flyway would not run', async (t) => {
 });
 
 test('verify bounds every request and retries a poll the restart failed', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -4663,7 +4677,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
     return fetch(url, init);
   };
   host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.match(
     rowsOf(host.output).turn,
     /^PASS Session s2 ended with turn.completed/,
@@ -4679,7 +4693,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
   host.system.fetch = fetch;
   delete host.responses['GET /v1/agents/sessions/s2/events'];
   const polled = host.requests.length;
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 1);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 1);
   assert.match(
     rowsOf(host.output).turn,
     /^FAIL Session s2: GET .*events.*: 404 missing/,
@@ -4700,17 +4714,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
           json: async () => ({ error: { message: 'dependency_unavailable' } }),
         }
       : fetch(url, init);
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '3',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '3'), 1);
   assert.equal(
     rowsOf(host.output).turn,
     'FAIL Session s2: no terminal event within 3s; the last poll failed: GET /v1/agents/sessions/s2/events?after=0&limit=100: 503 dependency_unavailable',
@@ -4720,17 +4724,7 @@ test('verify bounds every request and retries a poll the restart failed', async 
   // A control plane that accepts and never answers ends at --timeout.
   host.hang = true;
   const started = Date.now();
-  assert.equal(
-    await host.upgrade(
-      'verify',
-      '--tenant',
-      'acme',
-      '--turn',
-      '--timeout',
-      '1',
-    ),
-    1,
-  );
+  assert.equal(await host.upgrade(...VERIFY_TURN, '--timeout', '1'), 1);
   assert.ok(Date.now() - started < 8000, `${Date.now() - started}ms`);
   const rows = rowsOf(host.output);
   assert.match(
@@ -4846,7 +4840,9 @@ test('verify takes the auth mode from the configuration the server resolves', as
 });
 
 test('verify fails a read whose body breaks off after a success status', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -4893,7 +4889,7 @@ test('verify fails a read whose body breaks off after a success status', async (
   );
   // A poll whose body breaks off once is polled again.
   breakOff('/events', 1);
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
   assert.match(
     rowsOf(host.output).turn,
     /^PASS Session s2 ended with turn.completed/,

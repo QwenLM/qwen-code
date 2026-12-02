@@ -315,6 +315,11 @@ public class JdbcManagedSessionStore
         return resourceReads.readOwnerResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
     }
 
+    public List<StoredResource> readOwnerMessageBatch(String tenantId, String workspaceId,
+            String sessionId, List<String> resourceIds, String writerToken) {
+        return resourceReads.readOwnerMessageBatch(tenantId, workspaceId, sessionId, resourceIds, writerToken);
+    }
+
     @Transactional
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions) {
@@ -352,6 +357,14 @@ public class JdbcManagedSessionStore
     @Transactional
     public boolean hasLiveWriter(String tenantId, String sessionId) {
         return writerLifecycle.hasLiveWriter(tenantId, sessionId);
+    }
+
+    @Transactional
+    public long authenticateEventIngest(String tenantId, String sessionId,
+            String writerToken, String workspaceId, String writerId,
+            long writerGeneration, boolean sealed) {
+        return writerLifecycle.authenticateEventIngest(tenantId, sessionId,
+                writerToken, workspaceId, writerId, writerGeneration, sealed);
     }
 
     static String commandKeyHash(String operation,

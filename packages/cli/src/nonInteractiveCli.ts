@@ -1667,8 +1667,17 @@ export async function runNonInteractive(
             .getWorktreeSessionPath(sessionId);
           const restored = await restoreWorktreeContext(
             sessionPath,
-            (error) => debugLogger.warn('worktree restore warning:', error),
+            (error) => {
+              debugLogger.warn('worktree restore warning:', error);
+              if (
+                error instanceof Error &&
+                error.name === 'WorktreeRestoreRefusedError'
+              ) {
+                process.stderr.write(`⚠ ${error.message}\n`);
+              }
+            },
             sessionId,
+            config.getWorktreeRoot?.(),
           );
           if (restored.contextMessage) {
             remind(restored.contextMessage);

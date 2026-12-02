@@ -16,7 +16,7 @@ export const RU_PART3: Record<
   'daemon.usage.dailyTokensTitle': 'токены',
   'daemon.usage.dailyTokensSub': 'сумма токенов за день',
   'daemon.usage.dailySessionsTitle': 'сессии',
-  'daemon.usage.dailySessionsSub': 'завершённые запуски по дням',
+  'daemon.usage.dailySessionsSub': 'активные сессии по дням',
   'delete.cannotCurrent':
     'Нельзя удалить текущую сессию, пока она выполняется.',
   'delete.action': 'Удалить',
@@ -291,6 +291,7 @@ export const RU_PART3: Record<
   'scheduledTasks.error.goalActive':
     'Нельзя запустить задачу по расписанию, пока активна цель.',
   'scheduledTasks.error.toggleFailed': 'Не удалось обновить задачу',
+  'scheduledTasks.error.cancelFailed': 'Не удалось остановить задачу',
   'scheduledTasks.error.deleteFailed': 'Не удалось удалить задачу',
   'scheduledTasks.edit': 'Изменить',
   'scheduledTasks.editTitle': 'Изменить задачу по расписанию',
@@ -334,6 +335,15 @@ export const RU_PART3: Record<
   'scheduledTasks.model': 'Модель',
   'scheduledTasks.model.workspaceDefault':
     'Модель рабочей области по умолчанию',
+  'scheduledTasks.sessionScopedActive':
+    'Активна в этой сессии. Остановка немедленно отменяет будущие запуски.',
+  'scheduledTasks.sessionScopedPaused':
+    'Приостановлена в этой сессии. Остановка удалит оставшееся расписание.',
+  'scheduledTasks.sessionScopedCancelled':
+    'Задача в рамках сессии больше не активна.',
+  'scheduledTasks.stopSessionTask': 'Остановить задачу',
+  'tasks.pill.scheduled': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'задача по расписанию', 'задачи по расписанию', 'задач по расписанию')}`,
   'scheduledTasks.model.hint':
     'Выбранная модель применяется при создании каждой новой сессии запуска.',
   'scheduledTasks.group': 'Группа сессий',
@@ -431,6 +441,71 @@ export const RU_PART3: Record<
   'autofixPrWatches.stopFailed': 'Не удалось остановить наблюдение',
   'autofixPrWatches.noOwner': (v) =>
     `Ни одна сессия этого Web Shell его не выполняет. В сессии его рабочей области /autofix-pr stop ${v?.pr ?? ''} очистит его, а /autofix-pr resume ${v?.pr ?? ''} запустит снова.`,
+  'autofixPrWatches.addWatch': 'Отслеживать PR',
+  'autofixPrWatches.resume': 'Возобновить',
+  'autofixPrWatches.resumeHint': (v) =>
+    `Запускает /autofix-pr resume ${v?.pr ?? ''} для возобновления наблюдения`,
+  'autofixPrWatches.restart': 'Запустить снова',
+  'autofixPrWatches.restartHint': (v) =>
+    `Запускает /autofix-pr ${v?.pr ?? ''} в новой сессии для повторного наблюдения`,
+  'autofixPrWatches.cleanUp': 'Очистить',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в сессии-владельце для очистки наблюдения`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для очистки наблюдения`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
+  'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
+  'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
+  'autofixPr.action.start': 'Автоисправление',
+  'autofixPr.action.startHint': (v) =>
+    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
+  'autofixPr.action.resume': 'Возобновить',
+  'autofixPr.action.resumeHint': (v) =>
+    `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
+  'autofixPr.action.watching': 'Наблюдение',
+  'autofixPr.action.fixing': 'Исправление',
+  'autofixPr.action.retrying': 'Повтор',
+  'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
+  'autofixPr.dialog.workspace': 'Рабочая область',
+  'autofixPr.dialog.prLabel': 'Пулл-реквест',
+  'autofixPr.dialog.prPlaceholder': 'URL PR или #номер',
+  'autofixPr.dialog.prInvalid':
+    'Введите URL пулл-реквеста GitHub или положительный номер PR.',
+  'autofixPr.dialog.openPrs': 'Открытые пулл-реквесты',
+  'autofixPr.dialog.loadingPrs': 'Загрузка открытых пулл-реквестов…',
+  'autofixPr.dialog.watchedBadge': 'Отслеживается',
+  'autofixPr.dialog.mode': 'Режим',
+  'autofixPr.dialog.modeWatch': 'Постоянное наблюдение',
+  'autofixPr.dialog.modeOnce': 'Один проход (--once)',
+  'autofixPr.dialog.every': 'Интервал проверки (мин)',
+  'autofixPr.dialog.everyInvalid':
+    'Выберите одно из допустимых значений в минутах: 1, 2, 5, 10, 15, 30 или 60.',
+  'autofixPr.dialog.reply': 'Публиковать ответы в PR',
+  'autofixPr.dialog.instructions': 'Дополнительные инструкции (необязательно)',
+  'autofixPr.dialog.instructionsPlaceholder':
+    'например: Не менять публичный API',
+  'autofixPr.dialog.cancel': 'Отмена',
+  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.openWatch': 'Открыть наблюдение',
+  'autofixPr.dialog.alreadyWatched':
+    'Для этого пулл-реквеста уже идёт активное наблюдение.',
+  'autofixPr.error.workspaceUnavailable':
+    'Выбранная рабочая область недоступна или не является доверенной.',
+  'autofixPr.menu.start': (v) =>
+    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
+  'autofixPr.menu.resume': (v) =>
+    `Возобновить наблюдение PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `Наблюдение PR #${v?.number ?? ''} (${v?.status ?? ''})`,
+  'sidebar.prWatchesActive': (v) =>
+    `Наблюдение за PR · активно: ${v?.count ?? 0}`,
+  'sidebar.prWatchesNeedsHuman': (v) =>
+    `Наблюдение за PR · ждёт вас: ${v?.count ?? 0}`,
   'scheduledTasks.gate.notRunYet': 'гейт ещё не запускался',
   'scheduledTasks.gate.neverDelivered': 'никогда',
   'scheduledTasks.gate.lastFailed': 'последний запуск не удался',
@@ -619,6 +694,9 @@ export const RU_PART3: Record<
   'sidebar.toggleMenu': 'Переключить меню',
   'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
+  'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
+  'sidebar.overloadDetail': (v) =>
+    `Коэффициент нагрузки хоста ${v?.['ratio'] ?? '?'}, p99 цикла событий ${v?.['lag'] ?? '?'} мс (${v?.['reason'] ?? 'unknown'}). Новые задачи возобновятся после спада нагрузки.`,
   'sidebar.newWorktreeTask': 'Новая сессия worktree',
   'sidebar.moveWorkspaceUp': 'Выше',
   'sidebar.moveWorkspaceDown': 'Ниже',
@@ -788,6 +866,8 @@ export const RU_PART3: Record<
   'sidebar.openWorkspaceTerminalFailed': 'Не удалось открыть терминал',
   'sidebar.openWorkspaceTerminalOpened': 'Терминал открыт в рабочей области',
   'sidebar.manageWorkspace': 'Управление',
+  'sidebar.trustWorkspace': 'Доверять рабочей области',
+  'sidebar.trustingWorkspace': 'Установка доверия…',
   'sidebar.reloadWorkspace': 'Перезагрузить среду',
   'sidebar.reloadWorkspaceFailed':
     'Не удалось перезагрузить среду рабочей области',
@@ -831,6 +911,13 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.openFacet': (v) =>
+    `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
+  'workspaceHooks.title': 'Hooks',
+  'workspaceHooks.loading': 'Загрузка хуков…',
+  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
+  'workspaceHooks.enabled': 'Включено',
+  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>

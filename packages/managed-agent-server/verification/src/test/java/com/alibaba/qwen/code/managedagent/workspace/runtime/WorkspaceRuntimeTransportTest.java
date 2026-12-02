@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -9,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
@@ -18,6 +20,8 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Instant;
@@ -355,24 +359,159 @@ class WorkspaceRuntimeTransportTest {
         verifyNoInteractions(fixture.http());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"session", "workspace"})
+    void externalExtensionWorkerAcceptsMcpDefinitionsAndWorkerPublisher(String isolation) throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        List<Map<String, Object>> definitions = List.of(Map.of("name", "fixture-tool"));
+        var publisher = Map.<String, Object>of("publicationId", "fixture");
+        var installed = Map.<String, Object>of("state", "installed");
+        when(fixture.http().mcpDefinitions(fixture.runtime())).thenReturn(CompletableFuture.completedFuture(definitions));
+        when(fixture.http().installPublisherV3(fixture.lease(), fixture.session(), publisher, 1L))
+                .thenReturn(CompletableFuture.completedFuture(installed));
+
+        assertThat(fixture.transport().mcpDefinitions(fixture.runtime()).toCompletableFuture().join()).isEqualTo(definitions);
+        assertThat(fixture.transport().installPublisher(fixture.lease(), fixture.session(), publisher, 1L)
+                .toCompletableFuture().join()).isEqualTo(installed);
+        verify(fixture.ownership()).assertHeld(any(), any(), same(fixture.runtime()), same(fixture.bindings()));
+    }
+
+    @Test
+    void externalForegroundShellStillRefusesWorkerPublisherAndMcpDefinitions() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+
+        unavailable(() -> fixture.transport().mcpDefinitions(fixture.runtime()));
+        unavailable(() -> fixture.transport().installPublisher(fixture.lease(), fixture.session(),
+                Map.of("publicationId", "fixture"), 1L));
+        verifyNoInteractions(fixture.http());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"session", "workspace"})
+    void externalExtensionWorkerReachesPublicationStatusCancelAndCaptureDelegates(String isolation) throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        var grant = new RuntimePublicationGrant("publication-1", "fixture-token", "http://127.0.0.1:1", Map.of());
+        Map<String, Object> input = Map.of("command", "echo fixture");
+        Map<String, Object> reference = Map.of("runtimeProtocol", 3, "sessionId", "session-a",
+                "promptId", "prompt-1", "callId", "call-1", "executionCallId", "execution-1",
+                "toolName", "run_shell_command", "input", input, "inputDigest", "sha256:" + "a".repeat(64));
+        Map<String, Object> wire = Map.of("sessionId", "session-a", "promptId", "prompt-1", "callId", "call-1",
+                "toolName", "run_shell_command", "input", input, "argsDigest", "sha256:" + "a".repeat(64));
+        Map<String, Object> capture = Map.of("tenantId", "tenant-a", "sessionId", "session-a", "turnId", "prompt-1",
+                "executionCallId", "execution-1", "bindingGeneration", "9", "capturePolicy", "complete_required");
+        Map<String, Object> result = Map.of("executionStatus", "success", "responseParts", List.of());
+        Map<String, Object> payload = Map.of("input", input);
+        when(fixture.http().installPublication(fixture.lease(), fixture.session(), grant))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        when(fixture.http().executeV3(fixture.lease(), fixture.session(), wire, capture))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled", "result", result)));
+        when(fixture.http().executeV4(fixture.lease(), fixture.session(), reference, payload, capture))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled")));
+        when(fixture.http().statusV3(fixture.lease(), fixture.session(), reference, 0L))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "running")));
+        when(fixture.http().cancelV3(fixture.lease(), fixture.session(), reference))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "cancelled")));
+        when(fixture.http().statusV3(fixture.lease(), fixture.session(), wire, 0L))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled", "result", result)));
+        when(fixture.http().cancelV3(fixture.lease(), fixture.session(), wire))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled", "result", result)));
+
+        fixture.transport().installPublication(fixture.lease(), fixture.session(), grant).toCompletableFuture().join();
+        assertThat(fixture.transport().execute(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(result);
+        assertThat(fixture.transport().executeV4(fixture.lease(), fixture.session(), reference, payload, null)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "settled"));
+        assertThat(fixture.transport().statusV3(fixture.lease(), fixture.session(), reference, 0L)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "running"));
+        assertThat(fixture.transport().cancelV3(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "cancelled"));
+        assertThat(fixture.transport().status(fixture.lease(), fixture.session(), reference, 0L)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "settled", "result", result));
+        assertThat(fixture.transport().cancel(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "settled", "result", result));
+        verify(fixture.http()).installPublication(fixture.lease(), fixture.session(), grant);
+        verify(fixture.http()).executeV3(fixture.lease(), fixture.session(), wire, capture);
+        verify(fixture.http()).executeV4(fixture.lease(), fixture.session(), reference, payload, capture);
+        verify(fixture.http()).statusV3(fixture.lease(), fixture.session(), reference, 0L);
+        verify(fixture.http()).cancelV3(fixture.lease(), fixture.session(), reference);
+        verify(fixture.http()).statusV3(fixture.lease(), fixture.session(), wire, 0L);
+        verify(fixture.http()).cancelV3(fixture.lease(), fixture.session(), wire);
+        verifyNoMoreInteractions(fixture.http());
+    }
+
+    @Test
+    void externalForegroundShellStillRefusesPublicationAndCapturePaths() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var grant = new RuntimePublicationGrant("publication-1", "fixture-token", "http://127.0.0.1:1", Map.of());
+        Map<String, Object> reference = Map.of("runtimeProtocol", 3, "sessionId", "session-a",
+                "promptId", "prompt-1", "callId", "call-1", "executionCallId", "execution-1",
+                "toolName", "run_shell_command", "input", Map.of("command", "echo fixture"),
+                "inputDigest", "sha256:" + "a".repeat(64));
+
+        when(fixture.http().statusV3(fixture.lease(), fixture.session(), reference, 0L))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "running")));
+        when(fixture.http().cancelV3(fixture.lease(), fixture.session(), reference))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "cancelled")));
+
+        unavailable(() -> fixture.transport().installPublication(fixture.lease(), fixture.session(), grant));
+        unavailable(() -> fixture.transport().executeV4(fixture.lease(), fixture.session(), reference, Map.of(), null));
+        unavailable(() -> fixture.transport().status(fixture.lease(), fixture.session(), reference, 0L));
+        unavailable(() -> fixture.transport().cancel(fixture.lease(), fixture.session(), reference));
+        assertThat(fixture.transport().execute(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join())
+                .containsEntry("executionStatus", "not_started")
+                .containsEntry("error", Map.of("type", "workspace_unavailable",
+                        "message", "Workspace execution was refused before dispatch."));
+        // The read-only v3 pair must keep delegating for this lane:
+        // RuntimeExecutionDispatcher polls statusV3 because, for a Shell that
+        // outlived its execute timeout, that poll is the only way its result
+        // arrives, and the cancellation path calls cancelV3 the same way.
+        // Routing either through the worker-capture fence would leave every
+        // refusal above green while the foreground result poll started failing.
+        assertThat(fixture.transport().statusV3(fixture.lease(), fixture.session(), reference, 0L)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "running"));
+        assertThat(fixture.transport().cancelV3(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "cancelled"));
+        verify(fixture.http()).statusV3(fixture.lease(), fixture.session(), reference, 0L);
+        verify(fixture.http()).cancelV3(fixture.lease(), fixture.session(), reference);
+        verifyNoMoreInteractions(fixture.http());
+    }
+
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
             java.util.concurrent.CompletionStage<Void>> verifier) throws Exception {
-        var fixture = sshAcquisitionFixture();
-        var scope = fixture.session().getScope();
-        var request = new RuntimeProvisionRequest(scope, fixture.session().getHarnessSessionId(), "external-workspace", scope.getWorkspaceId());
+        return externalFixture(verifier, WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+    }
+
+    private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
+            java.util.concurrent.CompletionStage<Void>> verifier, String digest, String isolation) throws Exception {
+        var fixture = fixture();
+        var previous = fixture.session();
+        var originalScope = previous.getScope();
+        var scope = new RuntimeScope(originalScope.getTenantId(), originalScope.getWorkspaceId(), originalScope.getWorkspaceGeneration(),
+                originalScope.getCanonicalCwd(), digest, isolation);
+        var session = new RuntimeSession(previous.getHarnessSessionId(), previous.getRuntimeSessionId(), previous.getTurnKind(), scope);
+        String isolationKey = "session".equals(isolation) ? session.getHarnessSessionId() : null;
+        var request = new RuntimeProvisionRequest(scope, isolationKey, "external-workspace", scope.getWorkspaceId());
         var context = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), Long.parseLong(scope.getWorkspaceGeneration()),
                 scope.getWorkspaceId(), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         var runtime = new RuntimeBindingRecord(fixture.runtime().getBindingId(), request, fixture.runtime().getProvisionSeed(),
                 fixture.runtime().getGeneration(), RuntimeBindingRecord.State.READY, fixture.lease(),
                 new RuntimeResourceHandle("external-workspace", 1, Map.of("component-only", true)), 3, false,
                 null, null, 0, 1, null, Instant.now(), Instant.now());
+        var record = new RuntimeSessionRecord(session, runtime.getBindingId(), runtime.getGeneration(),
+                RuntimeSessionRecord.State.READY, 1, Instant.now());
         when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(runtime);
-        when(fixture.resolver().savedBinding(fixture.session().getHarnessSessionId())).thenReturn(context);
-        when(fixture.resolver().resolve(fixture.session().getHarnessSessionId(), null))
+        when(fixture.sessions().findById(scope, session.getRuntimeSessionId())).thenReturn(record);
+        when(fixture.resolver().savedBinding(session.getHarnessSessionId())).thenReturn(context);
+        when(fixture.resolver().resolve(session.getHarnessSessionId(), null))
                 .thenReturn(new WorkspaceRuntimeResolver.Resolved(context, scope));
         return new Fixture(new WorkspaceRuntimeTransport(fixture.http(), fixture.resolver(), fixture.ownership(), fixture.bindings(),
                 fixture.sessions(), verifier), fixture.http(), fixture.resolver(), fixture.ownership(), fixture.bindings(), fixture.sessions(),
-                runtime, fixture.record(), fixture.lease(), fixture.session());
+                runtime, record, fixture.lease(), session);
     }
 
     private static void unavailable(Runnable action) {
