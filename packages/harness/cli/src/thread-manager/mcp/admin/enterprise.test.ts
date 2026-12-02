@@ -226,7 +226,6 @@ describe('enterprise daemon management', () => {
     expect(result).toMatchObject({
       configVersion: before.configVersion,
       results: [{ server: { enabled: false, status: 'disabled' } }],
-      sessionsSettled: true,
     });
     expect((await s.admin.reload({ serverIds: [id] })).unchanged).toEqual([id]);
   });
@@ -499,7 +498,8 @@ it.each(['reload', 'edit'] as const)(
       });
       await vi.waitFor(() => expect(s.refresh).toHaveBeenCalledTimes(2));
       await enterprise;
-      expect(ordinarySettled).toBe(false);
+      // edit returns once config is written and connects in the background; reload still waits.
+      expect(ordinarySettled).toBe(operation === 'edit');
       expect((await s.admin.getServer(id)).server?.enabled).toBe(false);
     } finally {
       connected.release();
@@ -514,7 +514,7 @@ it('refreshes a newly created ordinary name through the verified internal path w
   await s.admin.edit({ mode: 'apply', expectedVersion: mcpConfigVersion({ ordinary: { command: 'node' } }), items: [
     { op: 'create', configKey: 'new-server', config: { command: 'node' } },
   ] });
-  expect(s.refresh).toHaveBeenCalledWith({ plugins: false, serverNames: ['new-server'], enterprise: { targets: [], assertCurrent: expect.any(Function) } });
+  expect(s.refresh).toHaveBeenCalledWith({ serverNames: ['new-server'], enterprise: { targets: [], assertCurrent: expect.any(Function) } });
   expect(JSON.parse(await readFile(s.path, 'utf8')).mcpServers['new-server']).toEqual({ command: 'node' });
 });
 

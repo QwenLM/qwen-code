@@ -62,6 +62,7 @@ import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import {
   HostedHookRecoveryRequiredError,
+  hostedHookOccurrenceId,
   type HostedHookSession,
   type HostedPromptHookRunner,
 } from './hosted-hook-session.js';
@@ -77,7 +78,12 @@ import {
   HookEventName,
   createHookOutput,
   type HookInput,
+  type StopHookOutput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  formatStopHookBlockingCapWarning,
+  resolveStopHookBlockingCap,
+} from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
 
 const HOSTED_EXPLICIT_HOOK_EVENTS = new Set<string>([
   HookEventName.SessionStart,
@@ -478,6 +484,10 @@ export async function runHostedHarnessTextTurn(input: {
     skipWorkspaceSettings: true,
     workspaceTrusted: false,
   });
+  // Safe mode disables locally loaded hooks, so resolve the hosted cap here.
+  const stopHookBlockingCap = resolveStopHookBlockingCap(
+    settings.merged.stopHookBlockingCap,
+  );
   const argv = {
     acp: true,
     safeMode: true,
@@ -523,16 +533,28 @@ export async function runHostedHarnessTextTurn(input: {
     // Config falls back to its own generator until authentication fills this frame.
     const view = {} as RuntimeContentGeneratorView;
     return runWithRuntimeContentGenerator(view, () =>
-      runPreparedHostedHarnessTextTurn(input, config, model, view),
+      runPreparedHostedHarnessTextTurn(
+        input,
+        config,
+        model,
+        stopHookBlockingCap,
+        view,
+      ),
     );
   }
-  return runPreparedHostedHarnessTextTurn(input, config, model);
+  return runPreparedHostedHarnessTextTurn(
+    input,
+    config,
+    model,
+    stopHookBlockingCap,
+  );
 }
 
 async function runPreparedHostedHarnessTextTurn(
   input: Parameters<typeof runHostedHarnessTextTurn>[0],
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
+  stopHookBlockingCap: number,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
   const modelRecords = normalizeHostedTurnRecords(
@@ -1137,8 +1159,17 @@ async function runPreparedHostedHarnessTextTurn(
       pendingToolResults = true;
     }
     let preparedRecovery = input.resumeModel?.prepared;
-    let stopHookActive =
-      (await input.hooks?.wasStopBlocked(input.promptId)) ?? false;
+    const latestGuidance = input.history.findLast(
+      (record) =>
+        record.type === 'user' &&
+        record.subtype === 'mid_turn_user_message' &&
+        record.daemonPromptId === input.promptId,
+    );
+    const stopContinuations =
+      (await input.hooks?.getStopContinuationOccurrences(
+        input.promptId,
+        latestGuidance?.uuid,
+      )) ?? new Set<string>();
     let guidanceRequest = false;
     const drainUserMessages = async (
       includeRequest: boolean,
@@ -1177,6 +1208,7 @@ async function runPreparedHostedHarnessTextTurn(
         await input.userMessages.commit(message.id, parts);
         additions.push({ role: 'user', parts });
       }
+      stopContinuations.clear();
       client
         .getChat()
         .setHistory([
@@ -1632,16 +1664,29 @@ async function runPreparedHostedHarnessTextTurn(
       }
       let suppressDisplay = false;
       if (calls.length === 0) {
+        const stopOccurrence = hostedHookOccurrenceId(
+          HookEventName.Stop,
+          modelOccurrence,
+        );
+        // The current occurrence can already be saved when replaying a round.
+        stopContinuations.delete(stopOccurrence);
         const stopped = await fire(HookEventName.Stop, modelOccurrence, {
-          stop_hook_active: stopHookActive,
+          stop_hook_active: stopContinuations.size > 0,
           last_assistant_message: text,
         });
-        if (stopped?.isBlockingDecision()) {
-          stopHookActive = true;
-          request = [
-            { text: stopped.getEffectiveReason() || 'Continue working.' },
-          ];
-          continue;
+        input.signal.throwIfAborted();
+        const continuation = (
+          stopped as StopHookOutput | undefined
+        )?.getContinuationReason();
+        if (continuation !== undefined) {
+          stopContinuations.add(stopOccurrence);
+          if (stopContinuations.size < stopHookBlockingCap) {
+            request = [{ text: continuation }];
+            continue;
+          }
+          writeStderrLineSafe(
+            formatStopHookBlockingCapWarning('Stop', stopHookBlockingCap),
+          );
         }
         const display = await fire(
           HookEventName.MessageDisplay,

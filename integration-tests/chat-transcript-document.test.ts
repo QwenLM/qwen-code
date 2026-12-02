@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -23,6 +22,7 @@ import {
 } from '../packages/cli/src/ui/utils/export/formatters/html.js';
 import { escapeJsonForHtmlScriptData } from '../packages/cli/src/ui/utils/export/html-script-data.js';
 import { documentExportBudgetMs } from './document-export-budget.js';
+import { loadPublishedRendererAssets } from './published-renderer-assets.js';
 
 const RENDERER_VERSION = EXPORT_TRANSCRIPT_RENDERER_VERSION;
 const RENDERER_URL = `https://unpkg.com/@qwen-code/qwen-code@${RENDERER_VERSION.split('+')[0]}/export-transcript-document.js`;
@@ -756,41 +756,12 @@ describe('ExportTranscriptDocument browser gate', () => {
         bytes: 2_426_053,
       },
     ].map((asset) => ({ ...asset, url: legacyBase + asset.file }));
-    const readPublishedFile = async (url: string, timeoutMs: number) => {
-      const response = await fetch(url, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-      return Buffer.from(await response.arrayBuffer());
-    };
-    let publishedAssets: Buffer[];
-    try {
-      publishedAssets = await Promise.all(
-        legacyAssets.map(({ url }) => readPublishedFile(url, 10_000)),
-      );
-    } catch (cdnFailure) {
-      try {
-        // Some CI runners cannot reach unpkg. Use the original npm package's
-        // identical, immutable bytes when the CDN is unavailable.
-        const tarball = await readPublishedFile(
-          `https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-${legacyVersion}.tgz`,
-          180_000,
-        );
-        publishedAssets = legacyAssets.map(({ file, bytes }) =>
-          execFileSync('tar', ['-xOzf', '-', `package/${file}`], {
-            input: tarball,
-            maxBuffer: bytes + 1,
-            timeout: 30_000,
-          }),
-        );
-      } catch (registryFailure) {
-        throw new AggregateError(
-          [cdnFailure, registryFailure],
-          'Cannot load the published renderer from the CDN or npm',
-        );
-      }
-    }
-    // Both sources must match the same pinned bytes before Chromium uses them.
+    const publishedAssets = await loadPublishedRendererAssets({
+      packageName: '@qwen-code/qwen-code',
+      version: legacyVersion,
+      assets: legacyAssets,
+    });
+    // Every source must match the same pinned bytes before Chromium uses them.
     legacyAssets.forEach(({ url, integrity, bytes }, index) => {
       const asset = publishedAssets[index]!;
       expect(asset.byteLength, url).toBe(bytes);

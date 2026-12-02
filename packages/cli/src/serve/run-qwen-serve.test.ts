@@ -1615,6 +1615,64 @@ describe('workspace skill settings persistence', () => {
     );
   });
 
+  it('persists and publishes a case-only change to an existing workspace Skill opt-in', async () => {
+    writeSkillSettings([]);
+    const file = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ skills: { enabled: ['Review'] } }));
+    const bridge = makeRuntimeBridge();
+    bridge.queryWorkspaceStatus = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: workspace,
+      initialized: true,
+      skills: [],
+    });
+    vi.mocked(bridge.isChannelLive).mockReturnValue(false);
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      { bridge, trustedWorkspace: true, preheatBridge: false },
+    );
+    await handle.runtimeReady;
+
+    const response = await fetch(
+      `${handle.url}/workspace/skills/review/enable`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      skillName: 'review',
+      changed: true,
+      activation: 'deferred',
+      sessionsRefreshed: 0,
+      sessionsFailed: 0,
+    });
+    expect(bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills).toEqual({
+      enabled: ['review'],
+    });
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'settings_changed',
+        data: expect.objectContaining({
+          scope: 'workspace',
+          key: 'skills.enabled',
+          value: ['review'],
+        }),
+      }),
+    );
+  });
+
   it('uses catalog identity for a non-extension skill whose name contains a colon', async () => {
     writeSkillSettings(['rust:chat', 'chat']);
     const { persistDisabledSkills } = await captureSkillPersistence([
@@ -7933,6 +7991,18 @@ describe('runQwenServe deployment profiles', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-cohost-b-')),
     );
     vi.stubEnv(QWEN_CODE_MANAGED_RUNTIME_ENV, undefined);
+    // Clear ambient proxy env before loadCliConfig below: Config installs a
+    // process-global undici EnvHttpProxyAgent when any proxy resolves, which
+    // persists across later tests in the same worker and routes non-NO_PROXY
+    // hosts (such as 0.0.0.0) to the runner's egress proxy.
+    for (const key of [
+      'HTTPS_PROXY',
+      'https_proxy',
+      'HTTP_PROXY',
+      'http_proxy',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
     let a: RunHandle | undefined;
     let b: RunHandle | undefined;
     try {
@@ -7977,6 +8047,7 @@ describe('runQwenServe deployment profiles', () => {
         sessionIdGenerated: true,
       } as CliArgs);
       expect(turnConfig.getChannel()).toBe('managed');
+      expect(turnConfig.getProxy()).toBeUndefined();
       await b.close();
       b = undefined;
       await a.close();
@@ -13469,6 +13540,32 @@ describe('runQwenServe runtime startup failures', () => {
       serveOptions: { hostname: '0.0.0.0' },
     });
     try {
+      // Dial 127.0.0.1 directly via node:http rather than fetch('http://0.0.0.0:…'):
+      // NO_PROXY omits 0.0.0.0, so any process-global undici EnvHttpProxyAgent
+      // routes http://0.0.0.0 probes through the runner's egress proxy (which
+      // cannot reach the container's local listener and resets the write with
+      // ECONNRESET), and 0.0.0.0 is not a portable connect target. Sending the
+      // non-loopback Host header alongside matching Origin still exercises
+      // installRemoteSelfOriginMiddleware rather than loopback self-origin strip.
+      const { host: authority, port } = new URL(handle.url);
+      const probe = (headers: Record<string, string>) =>
+        new Promise<number | undefined>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/capabilities',
+              headers: { Host: authority, ...headers },
+              agent: false,
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode);
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
       // Pin the premises, not just the statuses: the daemon really bound the
       // wildcard (read from the socket, not from the option echoed back), and
       // every request below is answered by the bootstrap app — the runtime
@@ -13479,24 +13576,19 @@ describe('runQwenServe runtime startup failures', () => {
       // The single-workspace bootstrap capabilities handler answers 200; a
       // multi-workspace boot would be 503, which the guard's own retry loop
       // tolerates but this exception test is not about.
-      const authed = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+      expect(
+        await probe({
           Origin: handle.url,
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(authed.status).toBe(200);
-      const unauthed = await fetch(`${handle.url}/capabilities`, {
-        headers: { Origin: handle.url },
-      });
-      expect(unauthed.status).toBe(401);
-      const crossOrigin = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+        }),
+      ).toBe(200);
+      expect(await probe({ Origin: handle.url })).toBe(401);
+      expect(
+        await probe({
           Origin: 'http://evil.test',
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(crossOrigin.status).toBe(403);
+        }),
+      ).toBe(403);
       expect(createBridge).not.toHaveBeenCalled();
     } finally {
       await handle.close();
@@ -15439,6 +15531,66 @@ describe('runQwenServe runtime startup failures', () => {
       mockTotalMemBytes.value = undefined;
     }
   });
+
+  it.each([true, false])(
+    'advertises workspace generation options on both bootstrap envelopes only for a trusted workspace (trusted: %s)',
+    async (trusted) => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-generation-')),
+      );
+      vi.spyOn(
+        trustPolicyRuntime,
+        'readDaemonTrustPolicySnapshot',
+      ).mockResolvedValue({
+        revision: 'workspace-generation',
+        folderTrustEnabled: !trusted,
+        ideTrust: undefined,
+        trustedFolders: {},
+      });
+      const createBridge = vi
+        .spyOn(acpBridge, 'createAcpSessionBridge')
+        .mockImplementation(() => {
+          throw new Error('runtime boom');
+        });
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+        },
+      );
+      try {
+        const [capabilities, status] = await Promise.all([
+          fetch(`${handle.url}/capabilities`).then(
+            (res) => res.json() as Promise<{ features: string[] }>,
+          ),
+          fetch(`${handle.url}/daemon/status`).then(
+            (res) =>
+              res.json() as Promise<{ capabilities: { features: string[] } }>,
+          ),
+        ]);
+        for (const features of [
+          capabilities.features,
+          status.capabilities.features,
+        ]) {
+          expect(features).toContain('workspace_generation');
+          expect(features.includes('workspace_generation_options')).toBe(
+            trusted,
+          );
+        }
+        expect(createBridge).not.toHaveBeenCalled();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it.each([true, false])(
     'mirrors the native directory picker probe on the bootstrap envelopes (available: %s)',

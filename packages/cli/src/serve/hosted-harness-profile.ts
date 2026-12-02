@@ -6,8 +6,24 @@
 
 import { resolveManagedRuntimeBrokerBaseUrl } from './managed-runtime-broker-url.js';
 import type { ServeOptions } from './types.js';
-import { isHostedHarnessCapabilityDigest } from './hosted-harness-contract.js';
+import {
+  HOSTED_HARNESS_WORK_URL_ENV,
+  isHostedHarnessCapabilityDigest,
+} from './hosted-harness-contract.js';
+import { resolveHostedHarnessWorkUrl } from './hosted-harness-work-poll.js';
 import { isLoopbackBind } from './loopback-binds.js';
+
+const HOSTED_HARNESS_MAX_SESSIONS_ENV = 'QWEN_HOSTED_HARNESS_MAX_SESSIONS';
+
+export function hostedHarnessMaxSessions(): number | undefined {
+  const value = process.env[HOSTED_HARNESS_MAX_SESSIONS_ENV];
+  if (value === undefined) return undefined;
+  if (!/^[1-9][0-9]{0,8}$/u.test(value))
+    throw new Error(
+      `${HOSTED_HARNESS_MAX_SESSIONS_ENV} must be a positive integer.`,
+    );
+  return Number(value);
+}
 
 export function validateHostedHarnessProfile(
   opts: Omit<ServeOptions, 'workspace'>,
@@ -85,4 +101,17 @@ export function validateHostedHarnessProfile(
       '--profile hosted-harness requires a sha256 capability digest.',
     );
   }
+  const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
+  if (workUrl !== undefined) {
+    resolveHostedHarnessWorkUrl(workUrl);
+    // Only a pool member may claim, and claims are loaded through this
+    // process's own plain loopback listener.
+    if (process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] === undefined)
+      throw new Error(
+        `${HOSTED_HARNESS_WORK_URL_ENV} requires QWEN_HOSTED_HARNESS_INSTANCE_ID.`,
+      );
+    if (opts.tlsCert !== undefined)
+      throw new Error(`${HOSTED_HARNESS_WORK_URL_ENV} does not support TLS.`);
+  }
+  hostedHarnessMaxSessions();
 }

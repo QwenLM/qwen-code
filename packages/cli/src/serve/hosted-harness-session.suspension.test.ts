@@ -29,6 +29,7 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { HostedMcpSession } from './hosted-mcp-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import { HostedContextCompression } from './hosted-context-compression.js';
 
 // Phase 1 of the stateless Hosted Harness design: an idle Session drains
 // its non-terminal owners and seals its writer, and the next load cold-opens
@@ -693,6 +694,14 @@ describe('idle suspension', () => {
   // wait, and the slot frees when the in-flight open completes.
   it('refuses cold opens past the instance cap until a slot frees', async () => {
     const server = await app(false, undefined, true, { coldOpenLimit: 1 });
+    // The work poll reports this count as its free slots.
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    expect(freeSlots()).toBe(1);
     let release!: () => void;
     const stall = new Promise<void>((resolve) => {
       release = resolve;
@@ -726,8 +735,10 @@ describe('idle suspension', () => {
     expect(refused.status).toBe(409);
     expect(refused.body.code).toBe('hosted_session_open_busy');
     expect(statsOf(server).openBusyRefusals).toBe(1);
+    expect(freeSlots()).toBe(0);
     release();
     expect((await creating).status).toBe(200);
+    expect(freeSlots()).toBe(1);
     const retried = await headers(supertest(server).post('/session')).send({
       sessionId: '44444444-4444-4444-8444-444444444444',
       sessionScope: 'thread',
@@ -736,6 +747,95 @@ describe('idle suspension', () => {
     expect(retried.status).toBe(200);
     expect(statsOf(server).coldOpens).toBeGreaterThanOrEqual(2);
     expect(statsOf(server).coldOpenStoreMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reports no free cold-open slots once the instance drains', async () => {
+    const server = await app(false, 'pod-a', true, { coldOpenLimit: 1 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    expect(freeSlots()).toBe(1);
+    await headers(
+      supertest(server).post('/internal/hosted-harness/v1/instance:drain'),
+    )
+      .send({ operationId: randomUUID(), expectedBootId: BOOT_ID })
+      .expect(202);
+    expect(freeSlots()).toBe(0);
+  });
+
+  it('counts opening and resident Sessions against the resident limit for claims only', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 1 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    expect(freeSlots()).toBe(1);
+    let release!: () => void;
+    const stall = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stalled = false;
+    state.appendFault = async (_journal, _records, _append) => {
+      if (!stalled) {
+        stalled = true;
+        await stall;
+      }
+      return false;
+    };
+    const creating = headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+      })
+      .then((response) => response);
+    await vi.waitFor(
+      async () => {
+        expect(stalled).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    expect(freeSlots()).toBe(0);
+    release();
+    expect((await creating).status).toBe(200);
+    expect(freeSlots()).toBe(0);
+    const pushed = await headers(supertest(server).post('/session')).send({
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(pushed.status).toBe(200);
+    expect(freeSlots()).toBe(0);
+  });
+
+  it('counts a Session only once while its open finishes', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 2 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    const original = HostedContextCompression.prototype.resume;
+    let duringOpen: number | undefined;
+    const resume = vi
+      .spyOn(HostedContextCompression.prototype, 'resume')
+      .mockImplementation(function (this: HostedContextCompression) {
+        duringOpen = freeSlots();
+        original.call(this);
+      });
+    try {
+      await createIdleSession(server);
+      expect(duringOpen).toBe(1);
+    } finally {
+      resume.mockRestore();
+    }
+    expect(freeSlots()).toBe(1);
   });
 
   it('a cap-refused create publishes nothing and leaves no opening debt', async () => {

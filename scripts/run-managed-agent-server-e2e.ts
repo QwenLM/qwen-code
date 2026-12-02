@@ -14,6 +14,10 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from '../packages/core/src/core/environmentContext.js';
 import { prepareManagedExtensionPackage } from '../packages/core/src/extension/managed-package.js';
 import {
   fakeToolCall,
@@ -278,6 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Durable local-process builds a host identity on Linux and macOS only, so
+// Windows keeps the flag off. The long-answer arm needs it for the replacement
+// to reconcile the persisted binding, and drives no tools, so no W0e reclaim
+// gate applies to it.
+const durableLocalProcess = workspaceTurns && process.platform !== 'win32';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -2281,6 +2290,7 @@ async function readPublicSse(
   sessionId: string,
   options: {
     tenantId: string;
+    headers: Record<string, string>;
     after?: number;
     lastEventId?: string;
     until: (events: PublicEvent[]) => boolean;
@@ -2293,6 +2303,7 @@ async function readPublicSse(
     sessionId,
     storeUrl,
     tenantId: options.tenantId,
+    headers: options.headers,
     timeoutMs: options.timeoutMs,
   });
   b2SseObservers.add(observer);
@@ -2735,6 +2746,44 @@ function assertScheduledFireWitness(
   return { occurrenceKey };
 }
 
+// The text a message carries, whether the wire spelled it as a string or as
+// an array of content parts.
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      const text = (part as { text?: unknown }).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
+}
+
+// The client input for a model round: the newest user message that is not an
+// injected context block. The runtime appends its effective-permission
+// snapshot as a trailing user message, so "the last user message" is no longer
+// the client's turn — reading that made every /loop branch fall through to the
+// fake's default and no cron tool but create was ever driven. Kept a top-level
+// pure declaration so the meta-test can execute it against hostile histories.
+function latestClientUserText(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i] as { role?: string; content?: unknown };
+    if (message.role !== 'user') continue;
+    const text = messageText(message.content);
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    if (
+      trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
+      trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
+    ) {
+      continue;
+    }
+    return text;
+  }
+  return '';
+}
+
 // The classifier side-query answer for a respond_in_schema tool's properties,
 // or undefined when the schema is not the block schema. Other structured side
 // queries (title, tool-use summary, next speaker) also emit respond_in_schema;
@@ -2755,6 +2804,47 @@ function classifierBlockAnswer(
   if ('thinking' in blockProperties) answer['thinking'] = '';
   if ('reason' in blockProperties) answer['reason'] = '';
   return answer;
+}
+
+// The whole classifier side-query decision for one arm: the schema lookup, the
+// narrowing, the gate and the answer site. Returns the fake response for a
+// block-schema side query, or undefined when the request is not one — the
+// caller then falls through to the rest of the fake. Both arms delegate here
+// with their own call id, so a fix cannot reach one arm and miss the other.
+// Kept a top-level pure declaration so the meta-test executes the decision
+// itself against hostile bodies rather than inventorying its shape: an additive
+// fallback, a fabricated schema, a dropped gate or a wrong call id each redden
+// a direction there, and no spelling of the same value can evade it.
+function loopClassifierResponse(
+  body: Record<string, unknown>,
+  callId: string,
+): { toolCalls: ReturnType<typeof fakeToolCall>[] } | undefined {
+  const tools = Array.isArray(body['tools']) ? body['tools'] : [];
+  const schemaTool = tools.find(
+    (tool) =>
+      (tool as { function?: { name?: string } } | null | undefined)?.function
+        ?.name === 'respond_in_schema',
+  ) as
+    | {
+        function?: {
+          parameters?: { properties?: Record<string, unknown> };
+        };
+      }
+    | undefined;
+  // The body is parsed JSON arriving over HTTP, so a malformed entry falls
+  // through instead of throwing: a null element would otherwise lose the allow
+  // for a block schema behind it, and a non-object `properties` would throw in
+  // the narrowing's `in` check.
+  const properties = schemaTool?.function?.parameters?.properties;
+  const blockAnswer = classifierBlockAnswer(
+    typeof properties === 'object' && properties !== null
+      ? properties
+      : undefined,
+  );
+  if (blockAnswer === undefined) return undefined;
+  return {
+    toolCalls: [fakeToolCall('respond_in_schema', blockAnswer, callId)],
+  };
 }
 
 // The minted schedule id printed by the create tool result, matched by
@@ -3093,31 +3183,11 @@ try {
       // query delivered as a respond_in_schema synthetic tool. Answer that
       // query with an allow so cron_create is admitted; without this the
       // classifier reports unavailable and cron_create is denied unreviewed.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      // Match the block schema, not the tool name (classifierBlockAnswer):
-      // other structured side queries (title, tool-use summary, next speaker)
-      // also emit respond_in_schema and must not be mis-answered with a
-      // schema-invalid allow.
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      const blockAnswer = classifierBlockAnswer(blockProperties);
-      if (blockAnswer !== undefined) {
-        return {
-          toolCalls: [
-            fakeToolCall('respond_in_schema', blockAnswer, 'loop-classifier'),
-          ],
-        };
-      }
+      // The whole decision — lookup, narrowing, gate, answer — lives in
+      // loopClassifierResponse, which the meta-test executes against hostile
+      // bodies. Only a block schema is answered; anything else falls through.
+      const classified = loopClassifierResponse(body, 'loop-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       // Confirm only when this turn's own cron call has a tool result in the
@@ -3130,16 +3200,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // Each /loop turn drives one cron tool; only that tool's own call id in
       // the history means it executed (a prior turn's cron id must not confirm
       // this turn). The skill tool result alone never confirms.
@@ -3191,32 +3252,10 @@ try {
     fake = await startFakeOpenAIServer(({ body }) => {
       // Same block-schema match as the skill arm: cron_create's arm-time
       // review arrives as a respond_in_schema side query, and only the block
-      // schema may be answered with an allow.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      const blockAnswer = classifierBlockAnswer(blockProperties);
-      if (blockAnswer !== undefined) {
-        return {
-          toolCalls: [
-            fakeToolCall(
-              'respond_in_schema',
-              blockAnswer,
-              'loop-fire-classifier',
-            ),
-          ],
-        };
-      }
+      // schema may be answered with an allow. One shared decision, this arm's
+      // own call id.
+      const classified = loopClassifierResponse(body, 'loop-fire-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       const hasToolResult = (callId: string) =>
@@ -3224,16 +3263,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // The wake round is the fire's own turn: its latest user text carries
       // the automation framing header, never a client /loop input. The
       // scheduled-trigger discrimination lives in the guard, not here, so a
@@ -3379,10 +3409,7 @@ try {
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        // Trusted reboot recovery stays pinned off in every runner mode;
-        // durable local process follows runtimeTakeover. Both pins keep each
-        // mode's previously verified behavior and keep the runner starting
-        // off Linux.
+        // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
           ? {
@@ -3409,14 +3436,8 @@ try {
               commandRewriteExtensionCache,
             )
           : {}),
-        ...(runtimeTakeover
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                process.platform === 'linux' ? 'true' : 'false',
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-            }),
+        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+          String(durableLocalProcess),
         ...(durableFailover
           ? {
               QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
@@ -3985,19 +4006,8 @@ try {
       (fake?.requests ?? []).filter(
         (request) => request.body['stream'] === true,
       );
-    const latestUserText = (request: { body: Record<string, unknown> }) => {
-      const messages = Array.isArray(request.body['messages'])
-        ? request.body['messages']
-        : [];
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        return typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content ?? '');
-      }
-      return '';
-    };
+    const latestUserText = (request: { body: Record<string, unknown> }) =>
+      latestClientUserText(request.body['messages']);
     // The create turn's rounds are exactly those whose latest user text is
     // the /loop input (the wake round's latest user text is the framing, so
     // it never joins this set — the negative below is race-free). None of
@@ -4457,6 +4467,7 @@ try {
         // projection is observed (R1-2).
         b2LiveCapture = readPublicSse(springUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           after: 0,
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 240_000,
@@ -4646,7 +4657,8 @@ try {
     } else {
       await Promise.all([
         crashChild(harness.child, `${hostedHarnessLabel} (original)`),
-        inflightFailover || continuationFailover
+        // A replacement Broker can adopt the registered worker if it survives.
+        durableLocalProcess
           ? crashProcess(spring.child, 'Spring Managed Agent Server (original)')
           : crashChild(spring.child, 'Spring Managed Agent Server (original)'),
       ]);
@@ -4661,7 +4673,10 @@ try {
       // scrapped like any dead owner's.
       rmSync(harnessHome, { recursive: true, force: true });
     }
-    if (!harnessOnly && !frozenControlPlane) {
+    if (!harnessOnly && !frozenControlPlane && !durableLocalProcess) {
+      // A durably registered worker survives this crash with its HOME under
+      // runtimeHome; scrapping the tree now would strand the adopted worker
+      // on a missing QWEN_HOME. Teardown removes the temporary tree.
       rmSync(runtimeHome, { recursive: true, force: true });
     }
     await waitUntil(
@@ -4764,14 +4779,8 @@ try {
               : {}),
             QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
             QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            ...(runtimeTakeover
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                    process.platform === 'linux' ? 'true' : 'false',
-                }
-              : {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-                }),
+            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+              String(durableLocalProcess),
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
             QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
@@ -6924,6 +6933,7 @@ try {
         const b2Live = await b2LiveCapture;
         const b2Replay = await readPublicSse(replacementSpringUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           lastEventId: '0',
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 60_000,

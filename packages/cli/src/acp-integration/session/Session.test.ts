@@ -37,6 +37,7 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { UserTurnInput } from '@qwen-code/qwen-code-core/core/client.js';
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
@@ -1262,12 +1263,15 @@ describe('Session', () => {
     mockSettings = {
       merged: {},
       isTrusted: false,
-      user: { settings: {} },
-      workspace: { settings: {} },
+      user: { settings: {}, originalSettings: {} },
+      workspace: { settings: {}, originalSettings: {} },
+      recomputeMerged: vi.fn(),
       forScope: vi.fn((scope: SettingScope) =>
         scope === SettingScope.Workspace
           ? mockSettings.workspace
-          : mockSettings.user,
+          : scope === SettingScope.User
+            ? mockSettings.user
+            : { settings: {}, originalSettings: {} },
       ),
       setValue: vi.fn(),
       reloadScopeFromDisk: vi.fn(),
@@ -3419,12 +3423,59 @@ describe('Session', () => {
         content: [],
         _meta: {
           toolName: 'run_shell_command',
+          titleIsMachine: true,
           workflowApproval: true,
           backgroundWorkflowApproval: true,
           [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: channelWorkflowOrigin,
           approvalOutcome: 'approved',
         },
       },
+    });
+  });
+
+  it('stamps machine-title provenance on a workflow approval frame', async () => {
+    mockToolRegistry.getTool.mockReturnValue({
+      displayName: 'WriteFile',
+      kind: core.Kind.Edit,
+      build: vi.fn().mockReturnValue({
+        getDescription: vi.fn().mockReturnValue('Writing to مجلد/ملف.ts'),
+        toolLocations: vi.fn().mockReturnValue([]),
+      }),
+    });
+    const callback = mockWorkflowRunRegistry.setApprovalRequestCallback.mock
+      .calls[0]?.[0] as core.WorkflowApprovalRequestCallback | undefined;
+    expect(callback).toBeTypeOf('function');
+
+    await callback?.(
+      { runId: 'wf_machine' } as core.WorkflowTask,
+      {
+        approvalId: 'wfap_machine',
+        subagentId: 'agent-1',
+        callId: 'call-1',
+        name: 'write_file',
+        description: 'Write file',
+        confirmationDetails: {
+          type: 'edit',
+          title: 'Write file',
+          fileName: 'ملف.ts',
+          filePath: '/repo/مجلد/ملف.ts',
+          fileDiff: '+x',
+          originalContent: '',
+          newContent: 'x',
+          hideAlwaysAllow: true,
+        },
+        at: 1,
+      },
+      { file_path: '/repo/مجلد/ملف.ts', content: 'x' },
+      new AbortController().signal,
+    );
+
+    const request = vi.mocked(mockClient.requestPermission).mock.calls[0]?.[0];
+    expect(request?.toolCall.title).toBe('WriteFile: Writing to مجلد/ملف.ts');
+    expect(request?.toolCall._meta).toMatchObject({
+      toolName: 'write_file',
+      workflowApproval: true,
+      titleIsMachine: true,
     });
   });
 
@@ -15373,6 +15424,167 @@ describe('Session', () => {
   });
 
   describe('setModel', () => {
+    it('discovers an explicitly selected subscription model for a normal new session before saving it', async () => {
+      const model = {
+        id: 'new-session-model',
+        label: 'New session model',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+        subscriptionChatModel: true,
+      };
+      let discovered = false;
+      let switched = false;
+      vi.mocked(mockConfig.getAuthType).mockReturnValue(AuthType.USE_OPENAI);
+      vi.mocked(mockConfig.getAllConfiguredModels).mockImplementation(() =>
+        discovered ? [model] : [],
+      );
+      mockConfig.refreshSubscriptionModels = vi.fn(async () => {
+        discovered = true;
+        return { models: [model.id], cached: false };
+      });
+      vi.mocked(mockConfig.switchModel).mockImplementation(async () => {
+        switched = true;
+      });
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockImplementation(
+        () =>
+          ({
+            authType: switched
+              ? AuthType.QWEN_SUBSCRIPTION
+              : AuthType.USE_OPENAI,
+            model: switched ? model.id : 'previous',
+          }) as ReturnType<Config['getContentGeneratorConfig']>,
+      );
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+      });
+      expect(mockConfig.refreshSubscriptionModels).toHaveBeenCalledOnce();
+      expect(mockSettings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'modelProviders.qwen-subscription',
+        [expect.objectContaining({ id: model.id })],
+      );
+    });
+
+    it.each(['default', 'session-only', 'managed'] as const)(
+      'persists selected subscription configuration for %s without changing unrelated defaults',
+      async (mode) => {
+        const model = {
+          id: 'qwen-selected',
+          label: 'Selected',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+          subscriptionChatModel: true,
+          modalities: { image: true },
+          contextWindowSize: 1000000,
+        };
+        vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+        vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          model: model.id,
+        } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'managed') {
+          session.dispose();
+          vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
+            'standalone',
+          );
+          session = new Session(
+            'test-session-id',
+            mockConfig,
+            mockClient,
+            mockSettings,
+          );
+        }
+        await session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: mode === 'default' },
+        );
+        expect(mockSettings.setValue).toHaveBeenCalledWith(
+          SettingScope.User,
+          'modelProviders.qwen-subscription',
+          [
+            expect.objectContaining({
+              id: model.id,
+              subscriptionChatModel: true,
+              generationConfig: {
+                modalities: { image: true },
+                contextWindowSize: 1000000,
+              },
+            }),
+          ],
+        );
+        if (mode !== 'default') {
+          expect(
+            vi.mocked(mockSettings.setValue).mock.calls.map(([, key]) => key),
+          ).toEqual(['modelProviders.qwen-subscription']);
+        }
+      },
+    );
+
+    it('rejects a shadowed definition save before switching a session-only model', async () => {
+      const model = {
+        id: 'qwen-selected',
+        label: 'Selected',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+        baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+      };
+      vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+      vi.mocked(mockSettings.forScope).mockImplementation((scope) =>
+        scope === SettingScope.System
+          ? ({
+              settings: { modelProviders: { 'qwen-subscription': [] } },
+              originalSettings: {},
+              path: '/mock/settings.json',
+            } as ReturnType<LoadedSettings['forScope']>)
+          : mockSettings.user,
+      );
+      await expect(
+        session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: false },
+        ),
+      ).rejects.toThrow('higher-precedence');
+      expect(mockConfig.switchModel).not.toHaveBeenCalled();
+      expect(mockSettings.setValue).not.toHaveBeenCalled();
+      expect(
+        mockChatRecordingService.recordSessionModel,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('restores the previous route if saving a session-only definition fails', async () => {
+      const model = {
+        id: 'qwen-selected',
+        label: 'Selected',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+      };
+      vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+      vi.mocked(mockSettings.setValue).mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      await expect(
+        session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: false },
+        ),
+      ).rejects.toThrow('disk full');
+      expect(mockConfig.getAuthType()).toBe(AuthType.USE_OPENAI);
+      expect(mockConfig.getModel()).toBe('qwen3-code-plus');
+      expect(
+        mockChatRecordingService.recordSessionModel,
+      ).not.toHaveBeenCalled();
+    });
+
     function installReasoningPreference(
       selection: 'none' | 'low' | 'max',
       options: {
@@ -19722,7 +19934,11 @@ describe('Session', () => {
                     : { blob: 'AP8B' }),
                 },
               };
-        attachment._meta = { 'qwen.daemon.attachmentContext': context };
+        const absolutePath = path.join(os.tmpdir(), 'attached-file');
+        attachment._meta = {
+          'qwen.daemon.attachmentContext': context,
+          'qwen.daemon.attachmentPath': absolutePath,
+        };
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -19739,13 +19955,37 @@ describe('Session', () => {
         });
 
         expect(firstSentMessage()).toContainEqual({ text: context });
+        expect(
+          firstSentMessage().filter(
+            (part) => part.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+          ),
+        ).toEqual(
+          kind === 'text'
+            ? [
+                {
+                  text: 'File: attachment:///file.txt\ncontents',
+                  partMetadata: {
+                    [TEXT_ATTACHMENT_METADATA]: {
+                      uri: 'attachment:///file.txt',
+                      absolutePath,
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
         if (kind === 'image') {
           expect(firstSentMessage()).toContainEqual({
             inlineData: { data: 'AQID', mimeType: 'image/png' },
           });
         }
         expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-          userText,
+          kind === 'text'
+            ? [
+                { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+                { text: userText },
+              ]
+            : userText,
           undefined,
           expect.objectContaining({
             displayText: userText,
@@ -23309,9 +23549,14 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'monitor',
+                taskId: 'monitor-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'monitor-1',
-                description: 'ab c' + 'x'.repeat(73) + '...',
+                description: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23330,6 +23575,7 @@ describe('Session', () => {
         {
           id: 'shell-1',
           description: `a\u202eb\tc\n${'x'.repeat(90)}`,
+          toolUseId: 'call_shell_1',
         },
       ]);
 
@@ -23342,13 +23588,13 @@ describe('Session', () => {
         .calls[0][0] as (
         displayText: string,
         modelText: string,
-        meta: { shellId: string; status: string },
+        meta: { shellId: string; status: string; toolUseId?: string },
       ) => void;
 
       callback(
         'Background shell "a..." completed.',
         '<task-notification><kind>shell</kind></task-notification>',
-        { shellId: 'shell-1', status: 'completed' },
+        { shellId: 'shell-1', status: 'completed', toolUseId: 'call_shell_1' },
       );
 
       await vi.waitFor(() => {
@@ -23356,10 +23602,16 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'shell',
+                taskId: 'shell-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+                toolUseId: 'call_shell_1',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'shell-1',
                 kind: 'shell',
-                commandLabel: 'ab c' + 'x'.repeat(73) + '...',
+                commandLabel: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23415,7 +23667,7 @@ describe('Session', () => {
               backgroundTask: expect.objectContaining({
                 taskId: 'agent-1',
                 kind: 'agent',
-                description: 'Explore: ab c' + 'x'.repeat(33) + '\u2026',
+                description: 'Explore: ab c ' + 'x'.repeat(33) + '\u2026',
               }),
             }),
           }),
@@ -26387,6 +26639,16 @@ describe('Session', () => {
         message: Array<Record<string, unknown>>;
       };
       const parts = request.message;
+      // Embedded, so no part is a stored attachment's reference. The text
+      // the person typed carries its own mark (#9455), which is not one.
+      expect(
+        parts.every(
+          (part) =>
+            !(part['partMetadata'] as Record<string, unknown> | undefined)?.[
+              TEXT_ATTACHMENT_METADATA
+            ],
+        ),
+      ).toBe(true);
       expect(
         parts.some(
           (p) =>
@@ -26403,6 +26665,57 @@ describe('Session', () => {
             (p['text'] as string).includes('@attachment:///app.log'),
         ),
       ).toBe(true);
+    });
+
+    it('preserves stored text attachment metadata through custom commands', async () => {
+      const absolutePath = path.join(os.tmpdir(), 'report.txt');
+      vi.mocked(
+        nonInteractiveCliCommands.handleSlashCommand,
+      ).mockResolvedValueOnce({
+        type: 'submit_prompt',
+        content: [{ text: 'Inspect the attached report.' }],
+        resolvedCommand: { name: 'inspect', kind: CommandKind.FILE },
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [
+          { type: 'text', text: '/inspect' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'attachment:///report.txt',
+              mimeType: 'text/plain',
+              text: 'report contents',
+            },
+            _meta: { 'qwen.daemon.attachmentPath': absolutePath },
+          },
+        ],
+      });
+      expect(firstSentMessage()).toContainEqual({
+        text: 'File: attachment:///report.txt\nreport contents',
+        partMetadata: {
+          [TEXT_ATTACHMENT_METADATA]: {
+            uri: 'attachment:///report.txt',
+            absolutePath,
+          },
+        },
+      });
+      expect(textParts(firstSentMessage())).toContain(
+        'Inspect the attached report.',
+      );
+      expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+        [
+          { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+          { text: '/inspect' },
+        ],
+        undefined,
+        expect.objectContaining({ displayText: '/inspect' }),
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('degrades an oversized inline image to a text placeholder before sending to the model', async () => {
@@ -30666,6 +30979,12 @@ describe('Session', () => {
                     mimeType: 'text/plain',
                     text: 'private attachment contents',
                   },
+                  _meta: {
+                    'qwen.daemon.attachmentPath': path.join(
+                      os.tmpdir(),
+                      'notes.txt',
+                    ),
+                  },
                 },
               ],
               displayText: 'inspect notes',
@@ -30749,6 +31068,15 @@ describe('Session', () => {
         );
         expect(secondCall?.[1].message).toContainEqual({
           text: 'Attachment absolutePath: /tmp/image-2.png',
+        });
+        expect(secondCall?.[1].message).toContainEqual({
+          text: 'File: attachment:///notes.txt\nprivate attachment contents',
+          partMetadata: {
+            [TEXT_ATTACHMENT_METADATA]: {
+              uri: 'attachment:///notes.txt',
+              absolutePath: path.join(os.tmpdir(), 'notes.txt'),
+            },
+          },
         });
         expect(runVisionBridgeSpy).not.toHaveBeenCalled();
         expect(secondCall?.[1].message).not.toEqual(
@@ -30839,6 +31167,11 @@ describe('Session', () => {
           mockChatRecordingService.recordMidTurnUserMessage,
         ).toHaveBeenCalledWith(
           [
+            {
+              text: expect.stringContaining(
+                JSON.stringify(path.join(os.tmpdir(), 'notes.txt')),
+              ),
+            },
             {
               text: '\n[User message received during tool execution]: inspect notes@attachment:///notes.txt',
             },
@@ -45897,6 +46230,84 @@ describe('Session', () => {
       );
     });
 
+    it.each([
+      [
+        'a decorated command',
+        { command: 'npm test', timeout: 60000 },
+        'npm test [timeout: 60000ms]',
+        true,
+      ],
+      [
+        'a command carrying model prose',
+        { command: 'npm test', description: 'شغّل الاختبارات' },
+        'npm test (شغّل الاختبارات)',
+        false,
+      ],
+    ] as const)(
+      'stamps shell approval provenance for %s',
+      async (_label, args, title, machine) => {
+        const invocation = {
+          params: args,
+          getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+          getConfirmationDetails: vi.fn().mockResolvedValue({
+            type: 'exec',
+            title: 'Confirm shell command',
+            command: 'npm test',
+            rootCommand: 'npm',
+            onConfirm: vi.fn(),
+          }),
+          getDescription: vi.fn().mockReturnValue(title),
+          toolLocations: vi.fn().mockReturnValue([]),
+          execute: vi.fn(),
+        };
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: vi.fn().mockReturnValue(invocation),
+        });
+        mockConfig.getApprovalMode = vi
+          .fn()
+          .mockReturnValue(ApprovalMode.DEFAULT);
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+        mockClient.requestPermission = vi.fn().mockResolvedValue({
+          outcome: { outcome: 'selected', optionId: 'proceed_once' },
+        });
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'call-shell-provenance',
+                    name: core.ToolNames.SHELL,
+                    args,
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the tests' }],
+        });
+
+        const request = vi.mocked(mockClient.requestPermission).mock
+          .calls[0]![0];
+        expect(request.toolCall.title).toBe(title);
+        if (machine) {
+          expect(request.toolCall._meta).toMatchObject({
+            toolName: core.ToolNames.SHELL,
+            titleIsMachine: true,
+          });
+        } else {
+          expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
+        }
+      },
+    );
+
     it('keeps the amend approval human-only in ACP', async () => {
       const command = 'git commit --amend --no-edit';
       const onConfirm = vi.fn();
@@ -49692,6 +50103,51 @@ describe('Session', () => {
             .calls[1]?.[1] as { message: Part[] };
           expect(textParts(continuation.message)).toEqual([
             'External stop hook feedback',
+          ]);
+        });
+
+        it('continues with a Stop hook additionalContext', async () => {
+          const messageBus = {
+            request: vi
+              .fn()
+              .mockResolvedValueOnce({
+                success: true,
+                output: {
+                  hookSpecificOutput: {
+                    hookEventName: 'Stop',
+                    additionalContext: 'Run the tests before finishing.',
+                  },
+                },
+              })
+              .mockResolvedValueOnce({ success: true, output: {} }),
+          };
+          mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
+          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+          mockConfig.hasHooksForEvent = vi
+            .fn()
+            .mockImplementation((eventName: string) => eventName === 'Stop');
+          mockChat.getHistory = vi
+            .fn()
+            .mockReturnValue([
+              { role: 'model', parts: [{ text: 'response text' }] },
+            ]);
+          mockChat.getLastModelMessageText = vi
+            .fn()
+            .mockReturnValue('response text');
+          mockChat.sendMessageStream = vi
+            .fn()
+            .mockResolvedValue(createEmptyStream());
+
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+          });
+
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+          const continuation = vi.mocked(mockChat.sendMessageStream).mock
+            .calls[1]?.[1] as { message: Part[] };
+          expect(textParts(continuation.message)).toEqual([
+            'Run the tests before finishing.',
           ]);
         });
 
@@ -54600,6 +55056,41 @@ describe('Session', () => {
       });
     });
 
+    it('stamps machine-title provenance on the permission frame', async () => {
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'executed',
+        returnDisplay: 'executed',
+      });
+      const tool = mockConfirmingTool('write_file', execute);
+      tool.displayName = 'WriteFile';
+      const invocation = tool.build();
+      invocation.getDescription.mockReturnValue('Writing to مجلد/ملف.ts');
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      vi.mocked(mockClient.requestPermission).mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+      await (session as unknown as ToolCallInternals).runToolCalls(
+        new AbortController().signal,
+        'machine-title-prompt',
+        [
+          {
+            id: 'machine-title-call',
+            name: 'write_file',
+            args: { file_path: 'مجلد/ملف.ts', content: 'x' },
+          },
+        ],
+      );
+      const request = vi.mocked(mockClient.requestPermission).mock
+        .calls[0]?.[0];
+      expect(request?.toolCall).toMatchObject({
+        toolCallId: 'machine-title-call',
+        title: 'Writing to مجلد/ملف.ts',
+        _meta: { toolName: 'write_file', titleIsMachine: true },
+      });
+    });
+
     it('executes an approved tool even if timing notification fails', async () => {
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
       const execute = vi.fn().mockResolvedValue({
@@ -55095,6 +55586,89 @@ describe('Session', () => {
         mockConfig.getToolMode = vi
           .fn()
           .mockReturnValue(core.ToolMode.CodeModeOnly);
+      });
+
+      it.each(['success', 'error'] as const)(
+        'records the union of overlapping Code Mode tool durations on %s',
+        async (status) => {
+          let now = Date.now();
+          vi.spyOn(Date, 'now').mockImplementation(() => now);
+          const log = vi
+            .spyOn(core, 'logToolCall')
+            .mockImplementation(() => {});
+          const started = [deferred(), deferred()];
+          const release = [deferred(), deferred()];
+          const tools = ['read_a', 'read_b'].map((name, index) =>
+            nestedTool(name, core.Kind.Read, async () => {
+              started[index].resolve();
+              await release[index].promise;
+              if (index === 1) throw new Error('nested failure');
+              return output(name);
+            }),
+          );
+          await runCode(tools, async (runtime, signal) => {
+            now += 10;
+            const first = runtime.dispatch(tools[0].name, {}, signal);
+            await started[0].promise;
+            now += 10;
+            const second = runtime.dispatch(tools[1].name, {}, signal);
+            const finished = Promise.allSettled([first, second]);
+            await started[1].promise;
+            now += 20;
+            release[0].resolve();
+            await first;
+            now += 10;
+            release[1].resolve();
+            await finished;
+            now += 5;
+            if (status === 'error') throw new Error('exec failure');
+            return 'done';
+          });
+
+          const events = log.mock.calls.map(([, event]) => event);
+          expect(events).toHaveLength(3);
+          expect(events).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                call_id: 'exec-parent:code:1',
+                status: 'success',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent:code:2',
+                status: 'error',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent',
+                status,
+                duration_ms: 55,
+                duration_overlap_ms: 40,
+                duration_attributed_ms: 15,
+              }),
+            ]),
+          );
+        },
+      );
+
+      it('records zero overlap when Code Mode calls no tools', async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const log = vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+        await runCode([], async () => {
+          now += 5_000;
+          return 'done';
+        });
+
+        expect(log).toHaveBeenCalledWith(
+          mockConfig,
+          expect.objectContaining({
+            call_id: 'exec-parent',
+            status: 'success',
+            duration_overlap_ms: 0,
+            duration_attributed_ms: 5_000,
+          }),
+        );
       });
 
       it('overlaps safe calls and keeps reversed results and persistence with their call IDs', async () => {
@@ -56231,6 +56805,7 @@ describe('Session', () => {
       expect(timing?.started_at_ms).toBeGreaterThanOrEqual(before);
       expect(timing?.started_at_ms).toBeLessThanOrEqual(Date.now());
       expect(timing?.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(timing).not.toHaveProperty('duration_overlap_ms');
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({

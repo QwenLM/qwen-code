@@ -303,6 +303,30 @@ describe('AddMenu', () => {
     ).toBe('false');
   });
 
+  it('labels the workflow menu item in Chinese', async () => {
+    renderWith(
+      baseProps({
+        workflow: {
+          workflowModeStatus: 'ready',
+          workflowMode: {
+            requested: false,
+            available: true,
+            effective: false,
+          },
+          onWorkflowModeChange: vi.fn(),
+        },
+      }),
+      'zh-CN',
+    );
+    await openMenu();
+    const row = menuItem('composer-add-menu-workflow')!;
+    const label = row.querySelector('.truncate')?.textContent ?? '';
+    const aria = row.getAttribute('aria-label') ?? '';
+    expect(label).toBe('工作流');
+    expect(aria).toBe('工作流模式');
+    expect(aria).toContain(label);
+  });
+
   it.each([false, true])(
     'toggles Workflow from the menu (simple: %s)',
     async (simpleMode) => {
@@ -385,6 +409,13 @@ describe('AddMenu', () => {
     renderWith(baseProps());
     await openMenu();
     // The menu is open, so the missing entry is not an unopened menu.
+    expect(menuItem('composer-add-menu-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
+  it('hides a host-supplied Plan entry in the simple desktop menu', async () => {
+    renderWith(baseProps({ simpleMode: true, plan: planControl() }));
+    await openMenu();
     expect(menuItem('composer-add-menu-file')).not.toBeNull();
     expect(menuItem('composer-add-menu-plan')).toBeNull();
   });
@@ -1117,6 +1148,24 @@ describe('mobile AddMenu', () => {
       expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
     },
   );
+  it('hides a host-supplied Plan entry in the simple mobile drawer', async () => {
+    renderWith(
+      mobileProps({
+        simpleMode: true,
+        plan: { checked: false, onToggle: vi.fn() },
+        getWorkspaceActions: () => ({
+          listDirectory: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    );
+    await openMenu();
+    expect(
+      portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+    ).not.toBeNull();
+    expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
   it('uses the scoped bottom drawer and supports reference search and back', async () => {
     const props = mobileProps({
       getWorkspaceActions: () => ({

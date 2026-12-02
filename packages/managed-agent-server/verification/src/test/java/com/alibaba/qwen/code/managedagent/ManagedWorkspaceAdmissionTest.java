@@ -2625,40 +2625,6 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
-    void onlyAWorkspaceCreateWithoutInputRequestsTheSessionCreateWarm() {
-        String tenant = UUID.randomUUID().toString();
-        register(tenant, "ws-a", "storage-a",
-                WorkspaceExecutionProfile.CONFIG_REF,
-                WorkspaceExecutionProfile.POLICY_REF);
-        grant(tenant, "ws-a", "actor-a", true);
-        var selection = new WorkspaceSelection("ws-a", ".");
-        HarnessCoordinator coordinator = mock(HarnessCoordinator.class);
-        ManagedAgentService warming = workspaceFilesService(tenant, true,
-                coordinator);
-        TransactionTemplate transaction = new TransactionTemplate(
-                transactionManager);
-        CommandAdmission empty = transaction.execute(status ->
-                warming.createWorkspaceSession(tenant, "actor-a",
-                        "create-empty", "qwen-code", null, "empty", null,
-                        List.of(), selection));
-        CommandAdmission prompted = transaction.execute(status ->
-                warming.createWorkspaceSession(tenant, "actor-a",
-                        "create-prompted", "qwen-code", null, "prompted",
-                        null, List.of(new InputBlock("text", "go")),
-                        selection));
-        assertThat(empty.turnId()).isNull();
-        assertThat(prompted.turnId()).isNotNull();
-        verify(coordinator).warmSession(tenant, empty.sessionId());
-        verify(coordinator, never()).warmSession(tenant,
-                prompted.sessionId());
-    }
-
-    private ManagedAgentService workspaceFilesService(String tenant,
-            boolean workspaceFiles) {
-        return workspaceFilesService(tenant, workspaceFiles, null);
-    }
-
-    @Test
     void preparingWorktreesProjectTheirTargetWithoutAdmittingMoreInput() throws Exception {
         String tenant = UUID.randomUUID().toString();
         String session = boundSession(tenant);
@@ -2753,12 +2719,12 @@ class ManagedWorkspaceAdmissionTest {
         var enabled = boundServiceWithWorkingHarness();
         var admission = enabled.submitTurn(tenant, "actor-a", "initial", session, List.of(new InputBlock("text", "go")));
         persistWorktree(tenant, session, "PREPARING");
-        assertThat(store.findDispatchable(System.currentTimeMillis(), 1000))
+        assertThat(store.findDispatchable(1000))
                 .noneMatch(target -> target.sessionId().equals(session));
         assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isEmpty();
 
         enabled.cancelTurn(tenant, "actor-a", "cancel-initial", session, admission.turnId());
-        assertThat(store.findDispatchable(System.currentTimeMillis(), 1000))
+        assertThat(store.findDispatchable(1000))
                 .anyMatch(target -> target.sessionId().equals(session));
         assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isPresent();
         store.cancelBeforeAdmission(tenant, session, admission.turnId(), "owner");
@@ -2814,7 +2780,7 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     private ManagedAgentService workspaceFilesService(String tenant,
-            boolean workspaceFiles, HarnessCoordinator coordinator) {
+            boolean workspaceFiles) {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setWorkspaceFilesEnabled(workspaceFiles);
         properties.getRuntimeBroker().setWorkspaceMounts(List.of(
@@ -2822,7 +2788,7 @@ class ManagedWorkspaceAdmissionTest {
                         "storage-a", "/workspace")));
         ManagedAgentStore gated = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper,
                 Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
-        return new ManagedAgentService(gated, new RequestDigests(), coordinator,
+        return new ManagedAgentService(gated, new RequestDigests(), null,
                 new UnavailableHarnessConnector() {
                     @Override
                     public boolean isWorkspaceFilesAvailable() {
