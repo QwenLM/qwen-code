@@ -15,6 +15,7 @@
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
+import { blocksOnHookFailure } from './hook-on-failure.js';
 import {
   HookType,
   type HookEventName,
@@ -76,13 +77,14 @@ export function registerSkillHooks(
         // Unloading a skill body (/unskill, eviction sync) never unregisters
         // its session hooks, so without this dedup every unload/reload cycle
         // would push a duplicate entry and the hook would fire once per cycle.
+        const key = hookConfigKey(hookConfig, eventName);
         const alreadyRegistered = sessionHooksManager
           .getHooksForEvent(sessionId, eventName)
           .some(
             (entry) =>
               entry.matcher === matcherPattern &&
               entry.skillRoot === skill.skillRoot &&
-              hookConfigKey(entry.config) === hookConfigKey(hookConfig),
+              hookConfigKey(entry.config, eventName) === key,
           );
         if (alreadyRegistered) {
           debugLogger.debug(
@@ -125,10 +127,14 @@ export function registerSkillHooks(
  * admits per matcher (same command with different timeout/shell, same
  * URL with different headers) — the second of the pair is skipped even
  * on first registration. Prepared configs from frontmatter carry no
- * functions, so a structural key is stable across reload cycles.
+ * functions, so a structural key is stable across reload cycles. Keep only
+ * the effective failure policy so an explicit default does not register twice.
  */
-function hookConfigKey(hook: HookConfig): string {
-  return `${hook.type}:${JSON.stringify(hook)}`;
+function hookConfigKey(hook: HookConfig, eventName: HookEventName): string {
+  return JSON.stringify([
+    { ...hook, onFailure: undefined },
+    blocksOnHookFailure(hook, eventName),
+  ]);
 }
 
 /**

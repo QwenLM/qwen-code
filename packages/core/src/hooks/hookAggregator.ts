@@ -223,7 +223,7 @@ export class HookAggregator {
   ): HookOutput {
     const merged: HookOutput = {};
     const reasons: string[] = [];
-    const preCompactVetoReasons: string[] = [];
+    const blockingReasons: string[] = [];
     const additionalContexts: string[] = [];
     const artifacts: unknown[] = [];
     let hasBlock = false;
@@ -231,7 +231,10 @@ export class HookAggregator {
     let stopReason: string | undefined;
     const otherHookSpecificFields: Record<string, unknown> = {};
     const isPreToolUse = eventName === HookEventName.PreToolUse;
-    const isPreCompact = eventName === HookEventName.PreCompact;
+    const preferBlockingReasons =
+      eventName === HookEventName.PreCompact ||
+      eventName === HookEventName.PostToolUse ||
+      eventName === HookEventName.PostToolBatch;
     let winningPermissionDecision: 'allow' | 'ask' | 'deny' | undefined;
     let winningPermissionRank = 0;
     const winningPermissionReasons: string[] = [];
@@ -241,11 +244,11 @@ export class HookAggregator {
       // Check for blocking decisions
       if (output.decision === 'block' || output.decision === 'deny') {
         hasBlock = true;
-        if (isPreCompact) {
+        if (preferBlockingReasons) {
           const reason = [output.stopReason, output.reason].find(
             (value) => typeof value === 'string' && value.trim(),
           );
-          if (reason) preCompactVetoReasons.push(reason);
+          if (reason) blockingReasons.push(reason);
         }
       }
 
@@ -345,8 +348,8 @@ export class HookAggregator {
     }
 
     // Set merged reason
-    const useVetoReasons = isPreCompact && hasBlock;
-    const mergedReasons = useVetoReasons ? preCompactVetoReasons : reasons;
+    const useVetoReasons = preferBlockingReasons && hasBlock;
+    const mergedReasons = useVetoReasons ? blockingReasons : reasons;
     if (mergedReasons.length > 0) {
       merged.reason = mergedReasons.join('\n');
     }

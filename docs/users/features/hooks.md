@@ -548,7 +548,7 @@ Hook output is returned via `stdout` (command) or HTTP response body (http) as J
 | `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                                                                        |
 | Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues, unless the hook sets [`onFailure: "block"`](#block-the-action-when-a-hook-fails).                                                                                                                                                                                                                                                                |
 
-Adding plain text to the model context applies only to a command hook's `stdout`. An HTTP hook's response body is read as JSON only when its `Content-Type` is `application/json`; any other non-empty body becomes a `systemMessage` on every event. An HTTP hook that adds context must return JSON with `hookSpecificOutput.additionalContext`.
+Adding plain text to the model context applies only to a command hook's `stdout`. For HTTP hooks, Qwen Code recognizes the `application/json` media type regardless of case or parameters such as `charset=utf-8`. A JSON object can supply hook decisions and `hookSpecificOutput.additionalContext`. JSON scalars, arrays, and bodyless 204 or 205 responses complete the hook without a decision. A non-empty body with another media type becomes a `systemMessage`.
 
 **Output Structure:**
 

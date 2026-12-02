@@ -441,19 +441,74 @@ describe('HttpHookRunner', () => {
       expect(result.output?.reason).toBe('Blocked by policy');
     });
 
-    it('reports a JSON response that does not parse as a failure', async () => {
-      mockFetch.mockResolvedValueOnce(
-        new Response('{', { headers: { 'content-type': 'application/json' } }),
-      );
+    it.each([
+      ['application/json', '{'],
+      ['Application/JSON; charset=utf-8', '{'],
+      ['application/json', ''],
+    ])(
+      'reports malformed %s responses as failures (%j)',
+      async (type, body) => {
+        mockFetch.mockResolvedValueOnce(
+          new Response(body, { headers: { 'content-type': type } }),
+        );
 
-      const result = await run();
+        const result = await run();
 
-      expect(result.outcome).toBe('non_blocking_error');
-      expect(result.error?.message).toBe(
-        'HTTP hook response is not valid JSON',
-      );
-      expect(result.output).toEqual({ continue: true });
-    });
+        expect(result.outcome).toBe('non_blocking_error');
+        expect(result.error?.message).toBe(
+          'HTTP hook response is not valid JSON',
+        );
+        expect(result.output).toEqual({ continue: true });
+      },
+    );
+
+    it.each(['application/json-seq', 'text/plain; profile="application/json"'])(
+      'treats %s as text',
+      async (type) => {
+        mockFetch.mockResolvedValueOnce(
+          new Response('ok', { headers: { 'content-type': type } }),
+        );
+        expect(await run()).toMatchObject({
+          outcome: 'success',
+          output: { systemMessage: 'ok' },
+        });
+      },
+    );
+
+    it.each([204, 205])(
+      'accepts a bodyless %i JSON response',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+        const result = await httpRunner.execute(
+          createMockConfig(),
+          HookEventName.PreToolUse,
+          createMockInput(),
+          undefined,
+          true,
+        );
+        expect(result).toMatchObject({
+          outcome: 'success',
+          output: { continue: true },
+          httpRequestState: 'response_received',
+        });
+      },
+    );
+
+    it.each([null, true, 42, 'ok'])(
+      'accepts a JSON scalar acknowledgment (%j)',
+      async (value) => {
+        mockFetch.mockResolvedValueOnce(Response.json(value));
+        expect(await run()).toMatchObject({
+          outcome: 'success',
+          output: { continue: true },
+        });
+      },
+    );
 
     it.each([
       { outcome: 'cancelled', reason: 'turn cancelled' },

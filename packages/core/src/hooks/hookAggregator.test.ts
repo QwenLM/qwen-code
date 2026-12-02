@@ -824,29 +824,45 @@ describe('HookAggregator', () => {
         result.finalOutput?.hookSpecificOutput?.['additionalContext'],
       ).toBe('keep file list\nkeep open todos');
     });
+  });
 
-    it('reports only the effective reasons from PreCompact vetoes', () => {
-      const output = accessorsFor(HookEventName.PreCompact, [
-        { decision: 'block', reason: 'archive pending' },
-        { decision: 'deny', continue: false, stopReason: 'deploy pending' },
+  describe.each([
+    HookEventName.PreCompact,
+    HookEventName.PostToolUse,
+    HookEventName.PostToolBatch,
+  ])('%s blocking reasons', (event) => {
+    it('reports each blocking hook diagnostic when another hook requests a turn stop', () => {
+      const blocks: HookOutput[] = [
+        { decision: 'deny', continue: false, reason: 'guard failed' },
+        { decision: 'block', continue: false, stopReason: 'deploy pending' },
+      ];
+      const stop: HookOutput = {
+        decision: 'allow',
+        reason: 'preflight allowed',
+        continue: false,
+        stopReason: 'preflight finished',
+      };
+      for (const outputs of [
+        [stop, ...blocks],
+        [...blocks, stop],
+      ]) {
+        const output = accessorsFor(event, outputs);
+        expect(output.isBlockingDecision()).toBe(true);
+        expect(output.getEffectiveReason()).toBe(
+          'guard failed\ndeploy pending',
+        );
+      }
+    });
+
+    it('uses the fallback reason when a blocking hook supplies none', () => {
+      const output = accessorsFor(event, [
+        { decision: 'block' },
         {
           decision: 'allow',
           reason: 'preflight allowed',
           continue: false,
           stopReason: 'preflight finished',
         },
-      ]);
-
-      expect(output.isBlockingDecision()).toBe(true);
-      expect(output.getEffectiveReason()).toBe(
-        'archive pending\ndeploy pending',
-      );
-    });
-
-    it('does not report an allowing reason for a reasonless PreCompact veto', () => {
-      const output = accessorsFor(HookEventName.PreCompact, [
-        { decision: 'block' },
-        { decision: 'allow', reason: 'preflight allowed' },
       ]);
 
       expect(output.getEffectiveReason()).toBe('No reason provided');

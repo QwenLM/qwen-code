@@ -192,6 +192,35 @@ describe('registerSkillHooks', () => {
     expect(register(skill)).toBe(2);
   });
 
+  it.each([
+    [HookEventName.PreToolUse, [undefined, 'block']],
+    [HookEventName.Notification, [undefined]],
+  ] as const)(
+    'deduplicates by effective failure policy on %s',
+    (event, expected) => {
+      const hook = command('audit');
+      const skill = testSkill({
+        [event]: [
+          {
+            hooks: [
+              hook,
+              { ...hook, onFailure: 'continue' },
+              { ...hook, onFailure: 'block' },
+            ],
+          },
+        ],
+      });
+      register(skill);
+      const entries = sessionHooksManager.getHooksForEvent(sessionId, event);
+      expect(
+        entries.map(({ config }) =>
+          'onFailure' in config ? config.onFailure : undefined,
+        ),
+      ).toEqual(expected);
+      expect(register(skill)).toBe(0);
+    },
+  );
+
   it('registers same-URL http hooks that differ only in headers (R1-1)', () => {
     const skill = testSkill(
       preToolUse(

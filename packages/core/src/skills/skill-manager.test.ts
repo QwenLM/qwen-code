@@ -20,6 +20,10 @@ import { type SkillConfig, type SkillLevel, SkillError } from './types.js';
 import type { Config } from '../config/config.js';
 import type { Extension } from '../extension/extensionManager.js';
 import { makeFakeConfig } from '../test-utils/config.js';
+import { HookRunner } from '../hooks/hookRunner.js';
+import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { SessionHooksManager } from '../hooks/sessionHooksManager.js';
+import { HookEventName } from '../hooks/types.js';
 
 // Mock file system operations
 vi.mock('fs/promises');
@@ -1827,6 +1831,44 @@ describe('SkillManager', () => {
         }),
       ]);
     });
+
+    it.each([
+      ['block', undefined, 'blocking'],
+      ['block', '   ', 'blocking'],
+      ['continue', undefined, 'non_blocking_error'],
+      [undefined, undefined, 'non_blocking_error'],
+    ] as const)(
+      'applies the %s failure policy when the skill hook command is %j',
+      async (policy, command, outcome) => {
+        const definition = { type: 'command', command, onFailure: policy };
+        const skill = parseHooks(
+          'name: guard-skill\ndescription: Skill with a missing hook command',
+          `  PreToolUse:
+    - hooks: [${JSON.stringify(definition)}]`,
+        );
+        const manager = new SessionHooksManager();
+        const sessionId = 'skill-test';
+        expect(registerSkillHooks(manager, sessionId, skill)).toBe(1);
+        const eventName = HookEventName.PreToolUse;
+        const [hook] = manager.getHooksForEvent(sessionId, eventName);
+        const result = await new HookRunner().executeHook(
+          hook.config,
+          eventName,
+          {
+            session_id: sessionId,
+            transcript_path: '',
+            cwd: process.cwd(),
+            hook_event_name: eventName,
+            timestamp: new Date().toISOString(),
+          },
+        );
+        expect(result.error?.message).toBe('Command hook missing command');
+        expect(result.outcome).toBe(outcome);
+        expect(result.output?.hookSpecificOutput?.['permissionDecision']).toBe(
+          policy === 'block' ? 'deny' : undefined,
+        );
+      },
+    );
 
     it('keeps onFailure and the async exemption on skill hooks', () => {
       const config = parseHooks(

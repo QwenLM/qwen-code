@@ -14,6 +14,7 @@ import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   HookEventName,
   HookType,
+  isNonBlankHookCommand,
 } from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
@@ -1201,7 +1202,7 @@ export class HookRunner {
     );
 
     return new Promise((resolve) => {
-      if (!hookConfig.command) {
+      if (!isNonBlankHookCommand(hookConfig.command)) {
         const errorMessage = 'Command hook missing command';
         debugLogger.warn(
           `Hook configuration error (non-fatal): ${errorMessage}`,
@@ -1210,6 +1211,7 @@ export class HookRunner {
           hookConfig,
           eventName,
           success: false,
+          outcome: 'non_blocking_error',
           error: new Error(errorMessage),
           duration: Date.now() - startTime,
         });

@@ -417,19 +417,29 @@ export class HttpHookRunner {
     eventName: HookEventName,
     onBodyReceived?: () => void,
   ): Promise<HookOutput | undefined> {
-    const contentType = response.headers.get('content-type') || '';
     // A cancelled or interrupted body read is a transport outcome.
     const body = await response.text();
     onBodyReceived?.();
 
-    // Try to parse as JSON
-    if (contentType.includes('application/json')) {
+    if (response.status === 204 || response.status === 205) {
+      return { continue: true };
+    }
+
+    const mediaType = response.headers
+      .get('content-type')
+      ?.split(';', 1)[0]
+      .trim()
+      .toLowerCase();
+    if (mediaType === 'application/json') {
+      let json: unknown;
       try {
-        return this.normalizeOutput(JSON.parse(body), eventName);
+        json = JSON.parse(body);
       } catch {
         debugLogger.warn('HTTP hook response is not valid JSON');
         return undefined;
       }
+      if (json === null || typeof json !== 'object') return { continue: true };
+      return this.normalizeOutput(json, eventName);
     }
 
     // For plain text responses, add as context (truncated if needed)
@@ -463,10 +473,7 @@ export class HttpHookRunner {
   /**
    * Normalize response JSON into HookOutput format
    */
-  private normalizeOutput(
-    json: Record<string, unknown>,
-    eventName: HookEventName,
-  ): HookOutput {
+  private normalizeOutput(json: object, eventName: HookEventName): HookOutput {
     const output: HookOutput = {};
 
     // Map standard fields

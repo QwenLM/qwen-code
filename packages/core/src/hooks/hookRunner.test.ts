@@ -341,7 +341,7 @@ describe('HookRunner', () => {
     });
 
     it('should execute hook and return success for exit code 0', async () => {
-      const result = await runHook('echo hello', 0, 'hello');
+      const result = await runHook('  echo hello  ', 0, 'hello');
 
       expect(result.success).toBe(true);
       expect(result.stdout).toBe('hello');
