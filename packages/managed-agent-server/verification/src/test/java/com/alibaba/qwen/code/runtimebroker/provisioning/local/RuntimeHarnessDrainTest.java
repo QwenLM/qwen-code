@@ -793,9 +793,13 @@ public class RuntimeHarnessDrainTest {
                             () -> local.provision(request, seed).toCompletableFuture().get(8, TimeUnit.SECONDS));
                     assertEquals("The Runtime did not join its original cgroup.", refused.getCause().getCause().getMessage());
                     assertFalse(Files.exists(marker));
-                    assertTrue(unit.empty());
+                    var registration = store.locked(request, seed, handle, false, (resource, saved) -> saved);
+                    assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                    assertTrue(Files.notExists(procs.getParent()) || unit.empty());
                 } finally {
-                    mountCommand("umount", procs.toString());
+                    if (Files.exists(procs)) {
+                        mountCommand("umount", procs.toString());
+                    }
                 }
             }
         } finally {

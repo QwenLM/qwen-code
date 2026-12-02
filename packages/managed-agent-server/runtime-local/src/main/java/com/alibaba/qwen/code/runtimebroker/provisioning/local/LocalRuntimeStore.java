@@ -109,7 +109,7 @@ final class LocalRuntimeStore {
                     || ((state == State.REGISTERED || state == State.READY) && pid == 0)
                     || ((state == State.INTENT || state == State.LAUNCHING) && pid != 0)
                     || (state == State.RETIRING
-                            && (pid == 0 || endpoint != null || !RuntimeProviderKinds.isLocalProcessCgroup(handle)))
+                            && (endpoint != null || !RuntimeProviderKinds.isLocalProcessCgroup(handle)))
                     || (state == State.READY && endpoint == null)) {
                 throw new IllegalArgumentException("Invalid local worker registration");
             }

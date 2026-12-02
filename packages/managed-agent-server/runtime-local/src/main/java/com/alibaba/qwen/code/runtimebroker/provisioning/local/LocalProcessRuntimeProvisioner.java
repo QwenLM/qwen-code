@@ -406,6 +406,7 @@ public final class LocalProcessRuntimeProvisioner
                 if (!originalBootStopped && (!store.sameBoot(registration)
                         || registration.state() == LocalRuntimeStore.State.LAUNCHING
                         || registration.pid() == 0 && registration.state() != LocalRuntimeStore.State.INTENT
+                                && registration.state() != LocalRuntimeStore.State.RETIRING
                                 && registration.state() != LocalRuntimeStore.State.RETIRED)) {
                     throw LocalRuntimeStore.blocked();
                 }
@@ -857,6 +858,9 @@ public final class LocalProcessRuntimeProvisioner
                 } catch (IOException | RuntimeException error) {
                     // No boot byte was sent; this process cannot have accepted work.
                     process.destroyForcibly();
+                    if (unit != null) {
+                        retireFailedLaunch(resource, original, process, error);
+                    }
                     throw error;
                 }
                 try (var input = process.getOutputStream()) {
@@ -887,6 +891,23 @@ public final class LocalProcessRuntimeProvisioner
                 }
             }
         });
+    }
+
+    private static void retireFailedLaunch(LocalRuntimeStore.Resource resource,
+            LocalRuntimeStore.Registration original, Process trampoline, Exception failure) {
+        try {
+            // An empty unit alone cannot rule out a trampoline still joining it.
+            if (trampoline.waitFor(GRACE_BEFORE_FORCE.toMillis(), TimeUnit.MILLISECONDS)) {
+                var retiring = original.withState(LocalRuntimeStore.State.RETIRING);
+                resource.save(retiring);
+                stopCgroup(resource, retiring, false);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failure.addSuppressed(interrupted);
+        } catch (IOException | RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
+        }
     }
 
     private RuntimeLease adoptDurable(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,

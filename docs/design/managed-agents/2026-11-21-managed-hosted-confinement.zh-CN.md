@@ -44,6 +44,8 @@ Broker 和 worker 是受信服务进程。部署端控制状态目录、cgroup �
 
 provisioner 记录 `LAUNCHING`，检查准确的单元，再按字面 argv 启动固定的本地 shell trampoline。它将自己的 PID 加入单元，并通过 Broker 的 stdin 管道等候启动行。Broker 在同一资源锁下重开原单元并核验身份，观察该存活 PID 已加入，持久化 `REGISTERED`，然后先通过 stdin 发送启动行，再发送现有启动信封。trampoline 收到启动行后才 exec 配置好的 worker。EOF、迁移失败或归属不符均不能授权 exec。若崩溃留下 `LAUNCHING`，继续阻止恢复，因为尚未登记的 trampoline 仍有可能正进入单元。接管就绪 worker 时重新检查单元与存活 worker 的归属。已登记或退休的身份不启动新的 worker。
 
+如果在发送启动行前失败，provisioner 可以在确认原 trampoline 已退出后将记录移到 `RETIRING`。此时没有登记 worker PID。确认原 cgroup 已停止后才能完成退休。若暂时无法获得停止证明，重试或 drain 可从 `RETIRING` 继续停止。
+
 ### 停止与恢复
 
 现有 Broker drain 先封住新执行并保留绑定的操作权限，再调用 provider。版本 3 的整绑定终止 drain（包括资源 drain 和存储退休）对 Broker 开始 drain 时仍持有的 member 使用现有的证明优先分支。要求工作已结算，在释放 Session 或 member 前持久化停止回执。尚无回执的 stopped-only 路径仍要求匹配的 worker 缺失证据。在内核 I/O 前重新验证 drain claim 和相关生命周期权限。过期 claim 无法提交回执或清除 member。迟到的停止可留下以后能复用的本地停止事实。版本 3 由 provider 持有原登记的锁，重新打开记录的准确单元。核验目录描述符绑定的身份，通过相对路径以 no-follow 打开文件。kill 文件以写方式打开，禁止创建或截断，从而防止同名替代单元接收 kill 或提供证据。核对登记身份后，若单元中还有进程，向 `cgroup.kill` 写入 `1`，在时限内等待内核在 `cgroup.events` 中给出递归的 `populated 0`。确认原 worker 已退出。写入成功或 PID 不存在均无法单独证明停止。尚无证明时，单元不可读、被替换、缺失或仍有进程均保留 storage holder，并返回停止未确认。观察可独立证明 journal 丢失。worker 已不在且原单元已经为空时，观察可持久化停止事实并返回两份证据，不发送信号。单元仍 populated 或无法验证时不给出 writer 停止证据。

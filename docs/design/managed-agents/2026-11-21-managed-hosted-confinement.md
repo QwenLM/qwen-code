@@ -44,6 +44,8 @@ Version 3 local resource handles retain host, boot, PID and time namespace, and 
 
 The provisioner records `LAUNCHING`, inspects the exact unit, and starts a fixed shell trampoline with a literal argument vector. The trampoline joins the unit and waits on the Broker's stdin pipe. Under the same resource lock, the Broker reopens and verifies the unit, observes the live PID in it, persists `REGISTERED`, then sends the start line and the existing boot envelope. The start line authorizes exec. EOF, failed migration, or failed membership checks prevent exec. A crash leaving `LAUNCHING` stays blocked because an unregistered trampoline can still be joining. Adopting a ready Worker verifies the unit and its live membership again. Registered and retired identities cannot launch another Worker.
 
+On a pre-start failure, the provisioner can move the record to `RETIRING` once the original trampoline has exited. No Worker PID is recorded in this case. Retirement completes only after the original cgroup's stop is verified. If that proof is temporarily unavailable, retry or drain can resume the stop from `RETIRING`.
+
 ### Stop and recovery
 
 The Broker closes admission and holds the binding's operation authority before calling the provider. Version 3 terminal binding drains, including resource drain and storage retirement, use the existing proof-first path for members still held at drain start. Work must be settled and the receipt persisted before Session or member release. Without a receipt, the stopped-only path still requires matching Worker absence evidence. The Broker checks the drain claim and lifecycle authority again before kernel I/O. An expired claim cannot persist a receipt or release a member. A late stop can leave a local fact for a later claim.
