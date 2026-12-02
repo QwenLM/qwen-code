@@ -178,6 +178,14 @@ request) before the helper is called, and is refused with the same
 no gate, since gh resolves it against github.com or `GH_HOST`; a malformed
 slug is left to the argv gate so it keeps its own `invalid_repo` answer.
 
+The host is compared in `URL.host` spelling (`ghRepoArgHost`), so an explicit
+default port names the same endpoint as the bare host instead of being refused.
+The slug handed to the helper is canonicalised the same way
+(`canonicalGhRepoArg`): gh builds its API base from the selector's host
+verbatim, so `host:443` would reach `https://host:443/api/graphql` and GitHub
+answers 422. A non-default port survives both steps, since it is a different
+endpoint.
+
 ### Diagnostics
 
 Three conditions are reported, each with its own latch:

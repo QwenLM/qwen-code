@@ -402,6 +402,21 @@ export function ghRepoArgHost(repo: string): string | undefined {
 }
 
 /**
+ * The slug with its host in canonical `URL.host` spelling, or `undefined` for
+ * a hostless or malformed slug (which the caller passes through unchanged).
+ * gh builds its API base from the selector's host verbatim, so an explicit
+ * default port reaches `https://github.com:443/api/graphql` and GitHub answers
+ * 422; the canonical spelling names the same endpoint and works. A non-default
+ * port survives, since it is a different endpoint.
+ */
+export function canonicalGhRepoArg(repo: string): string | undefined {
+  const host = ghRepoArgHost(repo);
+  if (host === undefined) return undefined;
+  const parts = repo.split('/');
+  return `${host}/${parts[1]}/${parts[2]}`;
+}
+
+/**
  * Run gh in `cwd` with the wrappers' shared conventions (the resolved
  * binary, the scrubbed env, the buffer cap) and resolve its stdout. A
  * failure rejects with execFile's error carrying gh's stderr: the callback

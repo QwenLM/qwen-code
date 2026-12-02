@@ -814,11 +814,13 @@ describe('workspace GitHub PR routes', () => {
     );
 
     expect(response.status).toBe(200);
+    // gh builds its API base from the selector's host verbatim and answers 422
+    // for an explicit :443, so the route hands over the canonical spelling.
     expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
       '/work/main',
       42,
       { GH_HOST: 'ghe.corp.example' },
-      'ghe.corp.example:443/o/r',
+      'ghe.corp.example/o/r',
     );
   });
 

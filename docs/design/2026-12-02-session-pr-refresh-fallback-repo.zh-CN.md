@@ -147,6 +147,12 @@ closing issue 腿上，这样的槽位会被**跳过**并计入已消耗，于�
 `owner/repo` 不需要闸，因为 gh 会按 github.com 或 `GH_HOST` 解析；畸形 slug 交
 给 argv 闸，保留它自己的 `invalid_repo` 答复。
 
+主机按 `URL.host` 拼写比较（`ghRepoArgHost`），因此显式默认端口与裸主机命名同
+一个端点，不会被拒。交给封装的 slug 也按同样方式规范化
+（`canonicalGhRepoArg`）：gh 会用 selector 里的主机原样拼 API base，`host:443`
+会打到 `https://host:443/api/graphql` 而 GitHub 回 422。非默认端口在两步中都保
+留，因为它是另一个端点。
+
 ### 诊断
 
 三个条件各自上报，各有自己的 latch：
