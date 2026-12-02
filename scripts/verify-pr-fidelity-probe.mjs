@@ -484,6 +484,13 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   return { ...payload, manifestSha256 };
 }
 
+export function buildAssertionsTransformRecord(probe) {
+  return {
+    sourcePath: probe.sourceRealpath,
+    targetPath: probe.targetRealpath,
+  };
+}
+
 export function buildAssertionsFidelityAxes(probe) {
   const axes = [];
   for (const name of [

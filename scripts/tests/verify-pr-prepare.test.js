@@ -6128,11 +6128,18 @@ describe('trust classification and mandatory escalation (§4)', () => {
         detectFidelityTriggerPaths([
           'scripts/tar-repacker.mjs',
           'scripts/vm-rootfs.mjs',
+          'tools/build-image.sh',
+          'scripts/build-vm.sh',
           'docs/design/verify-pr.md',
           'scripts/tests/vm.test.js',
           'scripts/verify-pr-check.mjs',
         ]),
-      ).toEqual(['scripts/tar-repacker.mjs', 'scripts/vm-rootfs.mjs']);
+      ).toEqual([
+        'scripts/build-vm.sh',
+        'scripts/tar-repacker.mjs',
+        'scripts/vm-rootfs.mjs',
+        'tools/build-image.sh',
+      ]);
 
       // End-to-end prepare writes fidelityTriggerPaths into the digest-bound
       // host snapshot even when `.gitattributes` marks the file `-diff`.

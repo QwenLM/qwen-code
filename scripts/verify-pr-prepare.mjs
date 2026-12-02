@@ -2225,11 +2225,7 @@ function main(argv) {
       repo: slug,
       trustClassification,
       reviewSha256,
-      ...(fidelityTriggerPaths === null
-        ? { fidelityTriggerPaths: null }
-        : fidelityTriggerPaths.length > 0
-          ? { fidelityTriggerPaths }
-          : {}),
+      fidelityTriggerPaths,
       ...(executionApproval ? { executionApproval } : {}),
     },
     null,

@@ -431,6 +431,7 @@ describe('verify-pr-vm-runner backend launch plans', () => {
       baseRefOid: BASE_OID,
       headRefOid: HEAD_OID,
       reviewSha256: revSha,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',
@@ -529,6 +530,7 @@ describe('verify-pr-vm-runner runHardwareRound orchestrator', () => {
       baseRefOid: BASE_OID,
       headRefOid: HEAD_OID,
       reviewSha256,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',

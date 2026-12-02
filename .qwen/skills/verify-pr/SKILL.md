@@ -1957,7 +1957,14 @@ secondary claims. Budget by value:
    (mode/uid/gid plus extended attributes `xattrsSupported` true and
    `xattrsObservedCount` at least 1), `content` (SHA-256 content manifests), and
    `sparse-layout` (non-negative `allocatedBytes` strictly smaller than
-   `logicalBytes`, including fully sparse `st_blocks` = 0 files).
+   `logicalBytes`, including fully sparse `st_blocks` = 0 files), **AND**
+   `assertions.json` `transformRecord` (`{ sourcePath, targetPath }`) matching
+   the probe's `sourceRealpath` and `targetRealpath` plus a reference to the
+   probe's 12-hex `manifestSha256` prefix in `report.md`. On CI `publish-verify`,
+   the lane forwards a host-held probe from the publish context directory when
+   present and otherwise refuses transform `merge-ready` fail-closed (use
+   the local `--publish` path with host `--fidelity-probe` to certify transform
+   rounds).
    `sparse-layout` additionally carries `{ sparse: true, sparseBytes }`: non-negative
    and smaller than `logicalBytes` (for example `0` on a fully sparse `truncate`
    file or `4096` / `131072`), measured on the fixture itself. A non-array,
@@ -3480,14 +3487,15 @@ the report what the count holds.
    `{ kind: "issueComments", detail }` in `assertions.json` `notCovered` — that
    structured entry is the only disclosure `verify-pr-check.mjs` reads, and it
    refuses `merge-ready` without it. Also say it under _Not covered_ for the
-   reader; prose alone is advisory and never satisfies the gate. Likewise, when `reviewCount > 100`
-   and fewer than 100 maintainer `reviewBodies` were returned (excess bot or
-   empty-body reviews), disclose under _Not covered_ that only the latest 100
-   formal reviews were snapshotted (or record `{ kind: "reviews", detail }` in
-   `assertions.json` `notCovered`); when maintainer `reviewBodies` fill the
-   100-item window or a thread's `commentCount` exceeds its fetched comments,
-   `verify-pr-check.mjs` refuses `merge-ready` so the round degrades to
-   `inconclusive`.
+   reader; prose alone is advisory and never satisfies the gate. Likewise, when
+   `reviewCount > 100` and fewer than 100 maintainer `reviewBodies` were
+   returned (excess bot or empty-body reviews), record
+   `{ kind: "reviews", detail }` in `assertions.json` `notCovered` (that
+   structured entry is mandatory — also disclose it under _Not covered_ for the
+   reader; prose alone never satisfies the gate); when maintainer
+   `reviewBodies` fill the 100-item window or a thread's `commentCount` exceeds
+   its fetched comments, `verify-pr-check.mjs` refuses `merge-ready` so the
+   round degrades to `inconclusive`.
    When `verify-pr-check.mjs` is invoked with `--review-threads` (required on
    any local round — publish or not — run against a host `pr.json` carrying
    `reviewSha256`, including container step 7, and enforced by the CI

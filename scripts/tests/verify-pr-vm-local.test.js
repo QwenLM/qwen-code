@@ -376,7 +376,10 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         vfkit: { available: false, reasons: ['requires-darwin-arm64'] },
       });
 
-      const makeStubRunCommand = ({ guardDirty = false } = {}) => {
+      const makeStubRunCommand = ({
+        guardDirty = false,
+        uncoveredBlocker = false,
+      } = {}) => {
         const calls = [];
         const seenEnvs = [];
         const fn = (_cmd, args, opts = {}) => {
@@ -386,7 +389,40 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
           if (script.endsWith('verify-pr-prepare.mjs')) {
             const outIdx = args.indexOf('--context-out');
             const outFile = args[outIdx + 1];
-            const reviewText = `${JSON.stringify({ threads: [{ resolved: false, comments: [] }], changeRequests: [], reviewCount: 1, reviewBodies: [{ author: 'maintainer', association: 'OWNER', state: 'COMMENTED', url: 'https://github.com/QwenLM/qwen-code/pull/18600#pullrequestreview-1', body: 'Reviewed.' }], issueCommentCount: 5, issueComments: [] })}\n`;
+            const reviewText = `${JSON.stringify({
+              threads: uncoveredBlocker
+                ? [
+                    {
+                      resolved: false,
+                      path: 'src/auth.ts',
+                      line: 10,
+                      commentCount: 1,
+                      comments: [
+                        {
+                          author: 'maintainer',
+                          association: 'OWNER',
+                          url: 'https://github.com/QwenLM/qwen-code/pull/18600#discussion_r999999',
+                          review: null,
+                          body: '- [P1] Uncovered auth bypass.',
+                        },
+                      ],
+                    },
+                  ]
+                : [{ resolved: false, comments: [] }],
+              changeRequests: [],
+              reviewCount: 1,
+              reviewBodies: [
+                {
+                  author: 'maintainer',
+                  association: 'OWNER',
+                  state: 'COMMENTED',
+                  url: 'https://github.com/QwenLM/qwen-code/pull/18600#pullrequestreview-1',
+                  body: 'Reviewed.',
+                },
+              ],
+              issueCommentCount: 5,
+              issueComments: [],
+            })}\n`;
             const reviewSha256 = sha256Text(reviewText);
             const artifactDir = join(repoDir, 'tmp', 'pr18600-verify-1');
             mkdirSync(artifactDir, { recursive: true });
@@ -417,6 +453,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
                 body: 'test body',
                 author: { login: 'contributor' },
                 reviewSha256,
+                fidelityTriggerPaths: [],
                 baseRefOid,
                 headRefOid,
                 commits: [{ oid: headRefOid, messageHeadline: 'head' }],
@@ -540,18 +577,6 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(res1.ok, JSON.stringify(res1, null, 2)).toBe(true);
       expect(res1.backend).toBe('firecracker');
       expect(res1.verdict).toBe('merge-ready');
-      const reviewBytes = readFileSync(
-        join(runOut, 'context', 'pr18600-review-threads.json'),
-        'utf8',
-      );
-      const projected = JSON.parse(
-        readFileSync(
-          join(repoDir, 'tmp', 'pr18600-verify-1', 'context.json'),
-          'utf8',
-        ),
-      );
-      expect(projected.reviewSha256).toBe(sha256Text(reviewBytes));
-      expect(projected.headRefOid).toBe(headRefOid);
       expect(res1.checkExitCode).toBe(0);
       expect(res1.guardStatus).toBe('clean');
       expect(res1.sourceRootfsUnchanged).toBe(true);
@@ -569,6 +594,35 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       // Upstream saw the host-only secret, never leaked to guest
       expect(upstream.seen).toHaveLength(1);
       expect(upstream.seen[0].auth).toBe('Bearer local-upstream-secret');
+
+      // Deferred 553: prove runLocalMicrovmRound actually forwards the sibling
+      // review-threads snapshot to real verify-pr-check.mjs — an uncovered P1
+      // blocker in the host snapshot must cause checkExitCode !== 0 and ok=false.
+      const stubBlocked = makeStubRunCommand({ uncoveredBlocker: true });
+      const resBlocked = await runLocalMicrovmRound({
+        pr: 18600,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: upstream.baseUrl,
+        outDir: join(root, 'host-run-uncovered-blocker'),
+        jailBaseDir: jailBase,
+        env: { REVIEW_OPENAI_API_KEY: 'local-upstream-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        runCommand: stubBlocked.fn,
+        probeCapabilities: stubProbe,
+        launchBackend: makeGuestLauncher(join(root, 'guest-blocked')),
+        verifyLivePid: false,
+        applyChown: false,
+      });
+      expect(resBlocked.ok).toBe(false);
+      expect(resBlocked.checkExitCode).toBe(1);
 
       // 2. Guard dirty blocks publication (ok=false) while keeping vault artifacts
       const stub2 = makeStubRunCommand({ guardDirty: true });

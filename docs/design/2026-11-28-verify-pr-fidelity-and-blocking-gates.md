@@ -398,9 +398,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       (`symlink` + `fifo` when `mkfifo` is supported), `inode-topology`
       (bidirectional hardlink equivalence classes), `metadata` (mode/uid/gid +
       extended attributes `xattrsSupported=true`, `xattrsObservedCount >= 1`,
-      and `uid` matching `boundary-gate.json` which carries `container_uid` on
-      CI too), `content`, and `sparse-layout` (failing closed and naming every
-      failing axis).
+      and `uid` matching `boundary-gate.json` which carries `container_uid`
+      recorded from the non-root `node` battery user on CI too), `content`, and
+      `sparse-layout` (failing closed and naming every failing axis), plus
+      `assertions.json` `transformRecord` (`{ sourcePath, targetPath }`) matching
+      `sourceRealpath`/`targetRealpath` and a 12-hex `manifestSha256` reference
+      in `report.md`. CI `publish-verify` forwards a host-held probe from
+      `$pub_ctx_dir/fidelity-probe.json` when present and otherwise refuses
+      transform `merge-ready` fail-closed (certify transform rounds via local
+      `--publish` with host `--fidelity-probe`).
     - Treat any visible `P0`, `P1`, `P0s`, `P1s`, `Critical`, `Blocker(s)`,
       leading `🔴` defect labels, or Chinese blocking labels (`阻塞项：`,
       `严重缺陷：`, `关键漏洞：`) outside fenced code, HTML comments, URLs,

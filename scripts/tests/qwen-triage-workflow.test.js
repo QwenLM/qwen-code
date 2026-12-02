@@ -8894,7 +8894,7 @@ describe('qwen-triage verify publish fidelity', () => {
         "const revSha = createHash('sha256').update(rev).digest('hex');",
         'writeFileSync(`${outDir}/review-threads.json`, rev);',
         "writeFileSync(`${outDir}/review-threads.sha256`, revSha + '\\n');",
-        'const ctx = JSON.stringify({ repo, pr: Number(pr), headRefOid: head, reviewSha256: revSha }, null, 2) + String.fromCharCode(10);',
+        'const ctx = JSON.stringify({ repo, pr: Number(pr), headRefOid: head, reviewSha256: revSha, fidelityTriggerPaths: [] }, null, 2) + String.fromCharCode(10);',
         'writeFileSync(`${outDir}/pr.json`, ctx);',
         "writeFileSync(`${outDir}/pr.sha256`, createHash('sha256').update(ctx).digest('hex') + '\\n');",
       ].join('\n'),
@@ -9106,9 +9106,19 @@ describe('qwen-triage verify publish fidelity', () => {
         },
       ]);
 
+    const defaultMetaBody = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: { totalCount: 1, nodes: [{ commit: { oid: HEAD40 } }] },
+            files: { totalCount: 0, nodes: [] },
+          },
+        },
+      },
+    });
     const runCase = ({
       graphqlBody,
-      metaBody = null,
+      metaBody = defaultMetaBody,
       graphqlExit = 0,
       report,
       assertions,
@@ -9320,8 +9330,11 @@ describe('qwen-triage verify publish fidelity', () => {
         data: {
           repository: {
             pullRequest: {
-              commits: { nodes: [{ commit: { oid: HEAD40 } }] },
-              files: { nodes: [{ path: 'scripts/tar-repacker.mjs' }] },
+              commits: { totalCount: 1, nodes: [{ commit: { oid: HEAD40 } }] },
+              files: {
+                totalCount: 1,
+                nodes: [{ path: 'scripts/tar-repacker.mjs' }],
+              },
             },
           },
         },
@@ -9344,6 +9357,112 @@ describe('qwen-triage verify publish fidelity', () => {
     });
     expect(triggerRefused.body).not.toContain('merge-ready (agent verdict)');
     expect(triggerRefused.body).toContain('fail the consistency check');
+
+    // 7b. R11-1 & Verify C1: truncated files window (totalCount > nodes.length),
+    //     `files: null` (oversized diff), and data-less GraphQL error responses
+    //     must ALL write `fidelityTriggerPaths: null` and refuse transform="none".
+    for (const [label, badMeta] of [
+      [
+        'truncated-101-files',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: {
+                  totalCount: 101,
+                  nodes: Array.from({ length: 100 }, (_, i) => ({
+                    path: `docs/file-${i}.md`,
+                  })),
+                },
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'null-files-oversized',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: null,
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'null-file-node-partial',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: {
+                  totalCount: 2,
+                  nodes: [{ path: 'docs/a.md' }, null],
+                },
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'data-less-errors',
+        JSON.stringify({ errors: [{ message: 'partial' }] }),
+      ],
+    ]) {
+      const failOpenRes = runCase({
+        graphqlBody: makeReviewPages(),
+        metaBody: badMeta,
+        extraEnv: { VERIFY_CONTAINER_UID: '1000' },
+        report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          transform: 'none',
+          reviewCoverage: [
+            {
+              url: BLOCKER_URL,
+              status: 'not-reproduced',
+              evidence: 'verified on head',
+            },
+          ],
+        }),
+      });
+      expect(failOpenRes.body, label).not.toContain(
+        'merge-ready (agent verdict)',
+      );
+      expect(failOpenRes.body, label).toContain('fail the consistency check');
+    }
+
+    // 7c. R10-5: verify job must record container_uid from the non-root `node`
+    //     user that executes the battery (`runuser -u node -- id -u`), never
+    //     from the root setup step (`id -u`).
+    const wfSource = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+    expect(wfSource).toContain(
+      'echo "container_uid=$(runuser -u node -- id -u)" >> "$GITHUB_OUTPUT"',
+    );
+    expect(wfSource).not.toContain(
+      'echo "container_uid=$(id -u)" >> "$GITHUB_OUTPUT"',
+    );
+    // 7d. R11-3 / C3: publish-verify forwards host-bound fidelity-probe + sha256
+    //     when present in $pub_ctx_dir.
+    expect(wfSource).toContain(
+      'check_extra_args+=(--fidelity-probe "$pub_ctx_dir/fidelity-probe.json" --fidelity-probe-sha256 "$pub_probe_sha")',
+    );
 
     // 8. Verify M21: execute the exact workflow `(sha256sum ... || shasum -a 256 ...)`
     //    line with `sha256sum` hidden from PATH and a `shasum` shim on PATH
@@ -16404,7 +16523,7 @@ describe('qwen-triage workflow-command containment', () => {
               pullRequest: {
                 latestOpinionatedReviews: { nodes: [] },
                 reviews: {
-                  totalCount: 2,
+                  totalCount: 3,
                   nodes: [
                     {
                       state: 'COMMENTED',
@@ -16420,6 +16539,17 @@ describe('qwen-triage workflow-command containment', () => {
                       submittedAt: '2026-12-01T00:01:00Z',
                       url: 'https://github.com/o/r/pull/1#pullrequestreview-2',
                       body: 'DEL byte: \x7f end',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // R11-2: U+0085 (NEL) is matched by jq Oniguruma `\s` but
+                    // kept by JS String.prototype.trim(); both sides must agree.
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:02:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-3',
+                      body: '\u0085',
                       author: { login: 'm' },
                       authorAssociation: 'MEMBER',
                       commit: { oid: 'c'.repeat(40) },

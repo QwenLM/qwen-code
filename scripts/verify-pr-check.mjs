@@ -128,11 +128,11 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
 // zero count (`Critical (0)`, `P1: 0`, `0 open P1s`). Never exempt missing-fix
 // or zero-fixed statements (`No P1 fix landed`, `0 P1 bugs resolved`).
 const NEGATED_TAG_CUE_RE =
-  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有新增|无新增|未发现|没有|无任何|零|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/iu;
+  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有新增|无新增|未发现|没有|无任何|零|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|outstanding|new|real|actual|blocking|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/iu;
 const VISIBLE_BLOCKING_SEVERITY_RE =
   /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])|(?<![无非不未没零])(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?=(?:\*\*|__)?\s*[:：—–-]|】|\])/giu;
 const ZERO_BEFORE_SEVERITY_RE =
-  /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/i;
+  /(?:\b0|\bzero|零)\s+(?:(?:open|outstanding|new|remaining|blocking|real|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/i;
 const RED_CIRCLE_BLOCKING_LINE_RE =
   /^\s*(?:>\s*|\|\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?🔴(?:\*\*|__)?\s+(?!(?:0|none|n\/a|无)(?:\b|$))[\p{L}\p{N}`*_[【]/iu;
 const MISSING_OR_ZERO_FIX_AFTER_RE =
@@ -411,7 +411,7 @@ const BLOCKING_SECTION_HEADING_RE = new RegExp(
   'iu',
 );
 const EMPTY_BLOCKING_PARAGRAPH_RE =
-  /^\s*(?:>\s*)*(?:(?:all\s+clear|clean)(?:[,;—–:\s-]+(?:(?:nothing|none|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?))?|(?:none|nothing|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|for\s+this\s+head|at\s+the\s+verified\s+head|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?|无(?:新增|开放|未解决)?阻塞(?:项|问题)?|未发现(?:阻塞|严重)?(?:问题|缺陷)|没有(?:阻塞|严重)?(?:问题|缺陷)|全部清零)\s*[.!?。！]?\s*$/i;
+  /^\s*(?:>\s*)*(?:(?:all\s+clear|clean)(?:[,;—–:\s-]+(?:(?:nothing|none|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|outstanding|left|found|to\s+(?:fix|address|report)|issues?\s+(?:found|open|outstanding|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|outstanding\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|outstanding|left|found))?))?|(?:none|nothing|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|outstanding|left|found|to\s+(?:fix|address|report)|for\s+this\s+head|at\s+the\s+verified\s+head|issues?\s+(?:found|open|outstanding|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|outstanding\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|outstanding|left|found))?|无(?:新增|开放|未解决)?阻塞(?:项|问题)?|未发现(?:阻塞|严重)?(?:问题|缺陷)|没有(?:阻塞|严重)?(?:问题|缺陷)|全部清零)\s*[.!?。！]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别|严重性)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const LEADING_SEVERITY_KV_NO_COLON_RE = new RegExp(
@@ -499,16 +499,16 @@ const REVIEW_ANCHOR_TOKEN_RE =
 const THEMATIC_BREAK_LINE_RE =
   /^\s*(?:>\s*)*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them)\b|\b(?:this|that|these|those)\b(?![ \t]+[a-z]))`;
-const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|include|quote|report|discuss|list|audit|inspect)`;
+const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|run|execute|exercise|probe|evaluate|review|validate|confirm|measure|open|read|examine|touch|investigate|look\s+at|include|quote|report|discuss|list|audit|inspect)`;
 const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|skipped|ignores?|ignored|excludes?|excluded|leaves?\s+out|left\s+out)`;
 const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
 const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)(?:\s*[:：—–-]|\b))[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|ci|nobody|no\s+one|(?:this|the|our)\s+(?:report|round|pr|patch|run|check|verifier|agent|team|author|reviewer|runner|harness|pipeline|bot|job|workflow|suite))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)(?:\s*[:：—–-]|\b))[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
-  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:has|have|had)\s+not\s+(?:yet\s+)?been\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:is|was|were|are|remains?|will\s+not\s+be|cannot\s+be|could\s+not\s+be)\s+(?:not\s+(?:yet\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|(?:unable|not\s+able|failed|fails|failing)\s+to\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:could|did|do|does|would|can)\s+not\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:couldn['\u2019]t|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|won['\u2019]t|can['\u2019]t|cannot)\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:(?:has|have|had)\s+not|hasn['\u2019]t|haven['\u2019]t|hadn['\u2019]t)\s+(?:(?:yet|actually|really|fully|ever)\s+){0,2}been\s+(?:(?:actually|really|fully|directly|truly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:(?:is|was|were|are|remains?|will\s+not\s+be|won['\u2019]t\s+be|cannot\s+be|can['\u2019]t\s+be|could\s+not\s+be|couldn['\u2019]t\s+be)\s+(?:not\s+)?|(?:isn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|aren['\u2019]t)\s+)(?:(?:yet|actually|really|fully|directly|truly|even|ever)\s+){0,2}(?:(?<=(?:\b(?:not|cannot)|n['\u2019]t)\s+(?:(?:be|yet|actually|really|fully|directly|truly|even|ever)\s+){0,3})(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:(?:yet|actually|really|fully)\s+)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|(?:unable|not\s+able|failed|fails|failing)\s+to\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:could|did|do|does|would|will|can)\s+not\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:couldn['\u2019]t|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|won['\u2019]t|can['\u2019]t|cannot)\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
   'i',
 );
 const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
@@ -2800,6 +2800,13 @@ function historySectionStates(lines, fenced) {
   let sectionQuoteDepth = 0;
   let underlineIdx = -1;
   let sawSectionMarker = false;
+  // Isolate `<details>` folds so a fold inherits the outer section it sits in
+  // (per doc contract above) while a heading inside `<details>` (such as
+  // `## 历史发现` inside a Chinese translation fold) NEVER leaks out to change
+  // the section state of lines after `</details>` (R1-1 invariant-c).
+  let detailsDepth = 0;
+  let savedOuterInSection = false;
+  let savedOuterQuoteDepth = 0;
 
   const lineQuoteDepth = (rawLine) => {
     const prefix = /^\s*(?:>\s*)+/.exec(rawLine)?.[0] ?? '';
@@ -2820,6 +2827,12 @@ function historySectionStates(lines, fenced) {
       sectionQuoteDepth = 0;
     }
     const unquotedLine = line.replace(/^\s*(?:>\s*)+/, '');
+    const { opens, closes } = countDetailsTagDelta(unquotedLine);
+    const prevDetailsDepth = detailsDepth;
+    if (prevDetailsDepth === 0 && opens > 0) {
+      savedOuterInSection = inSection;
+      savedOuterQuoteDepth = sectionQuoteDepth;
+    }
 
     if (/^\s*#{1,6}\s+/.test(unquotedLine)) {
       inSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(
@@ -2849,6 +2862,15 @@ function historySectionStates(lines, fenced) {
     }
     states[i] = inSection;
     sawMarker[i] = sawSectionMarker;
+    detailsDepth = Math.max(0, detailsDepth + opens - closes);
+    if (
+      (prevDetailsDepth > 0 || opens > 0) &&
+      detailsDepth === 0 &&
+      closes > 0
+    ) {
+      inSection = savedOuterInSection;
+      sectionQuoteDepth = savedOuterQuoteDepth;
+    }
   }
   return { states, sawMarker, skip };
 }
@@ -3637,8 +3659,34 @@ function extractBlockingFindingsFromSection(
           !hasNonTerminalGeneralStatus &&
           atCommitTerminal &&
           (decidingAtCols.length > 0 || hasTerminalGeneralStatus);
+        // R1-1: a disposition row whose description cell still asserts an
+        // ongoing/contradictory defect (`replay still double-charges on main`,
+        // `remains open`, `unfixed`, `重放仍会重复扣款`) must NOT be exempted
+        // as resolved even if its Status cell says `fixed`, while historical
+        // bug titles (`Login fails on empty password | P1 | fixed`) stay exempt.
+        const hasActiveDefectInRow = cells.some((cell, idx) => {
+          if (
+            severityCellIndices.has(idx) ||
+            countCols.includes(idx) ||
+            statusCols.includes(idx)
+          ) {
+            return false;
+          }
+          const cleaned = normalizeFullwidthSeverity(
+            stripInlineCodeSpans(cell),
+          ).replace(
+            /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+[a-z-]+(?:\s+[a-z-]+)?\b/gi,
+            ' ',
+          );
+          return /\b(?:still\b(?!\s+(?:pass\w*|work\w*|green|clean|safe|ok|valid|enforced|guarded|fixed|resolved|holds?|good)\b)|reopen(?:ed|s|ing)?\b|unfixed\b|unresolved\b|unpatched\b|remains?\s+(?:open|broken|unfixed|unresolved|unpatched|exploitable|failing|present|reproducible)\b|persists?\b|not\s+(?:yet\s+)?(?:fixed|resolved|addressed|patched|remediated)\b)|(?:仍(?:然|在|会|可|旧)?(?!正常|通过|有效|成立|保持正常|安全|已修复)|依然(?!正常|通过|有效|安全)|尚未修复|未修复|未解决|未打补丁|漏洞仍在|重开)/i.test(
+            cleaned,
+          );
+        });
         const isResolvedStatusRow =
-          isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
+          isDispositionTable &&
+          !hasInlineTagInRow &&
+          !hasActiveDefectInRow &&
+          rowStatusTerminal;
         const isPureCountSummaryRow =
           rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
         const explicitOpenCountCol = countCols.find((c) =>
@@ -5045,21 +5093,35 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
   const matchedMain = new Set();
   const matchedTrans = new Set();
 
-  // Pass 1: greedy 1-to-1 match by shared non-citation technical tokens,
-  // never merging items whose explicit item numbers or finding IDs conflict.
+  const nonFileTokenSet = (tokSet) =>
+    new Set([...tokSet].filter((tok) => !CODE_FILE_TOKEN_RE.test(tok)));
+  const effectivePairingId = (item) => {
+    const candidate = item.pairingFindingId ?? item.identityClaims?.idColumn;
+    return typeof candidate === 'string' && isPairingToken(candidate)
+      ? candidate
+      : null;
+  };
+
+  // Pass 1: greedy 1-to-1 match by positive identity beyond a bare file path
+  // (shared valid finding/ledger ID OR shared non-file technical token), never
+  // collapsing distinct defects that happen to mention the same file (R1-5).
   const candidates = [];
   for (let tIdx = 0; tIdx < translationFindings.length; tIdx++) {
     const t = translationFindings[tIdx];
+    const tNonFile = nonFileTokenSet(t.tokens);
+    const tPairId = effectivePairingId(t);
     for (let mIdx = 0; mIdx < mainFindings.length; mIdx++) {
       const m = mainFindings[mIdx];
       if (!severitiesCompatible(m, t)) continue;
       if (!rowsHaveBilingualDescriptionEvidence(m, t)) continue;
       if (findingsExplicitlyConflict(m, t)) continue;
-      // Require at least one non-generic token overlap for Pass-1 merging so
-      // two unrelated findings sharing only `pnpm test` / `pnpm run test:unit`
-      // never collapse; equal-length true translations of a broken command
-      // (`npm run build` vs `npm run build`) still pair cleanly in Pass 2.
-      const overlap = specificTokenOverlapCount(m.tokens, t.tokens);
+      const mPairId = effectivePairingId(m);
+      const sharesFindingId = mPairId !== null && mPairId === tPairId;
+      const mNonFile = nonFileTokenSet(m.tokens);
+      const nonFileOverlap = specificTokenOverlapCount(mNonFile, tNonFile);
+      const overlap = sharesFindingId
+        ? Math.max(1, specificTokenOverlapCount(m.tokens, t.tokens))
+        : nonFileOverlap;
       if (overlap > 0) {
         const numBonus =
           m.listNumber !== null && m.listNumber === t.listNumber ? 1 : 0;
@@ -5105,19 +5167,19 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
         if (!severitiesCompatible(m, t)) continue;
         if (!rowsHaveBilingualDescriptionEvidence(m, t)) continue;
         if (findingsExplicitlyConflict(m, t)) continue;
-        // Positional pairing needs positive identity evidence on BOTH sides —
-        // either a shared valid pairing finding ID or a shared token (such as a
-        // broken command in an equal-length mirror). Bare row ordinals, round
-        // labels, versions, or commit SHAs never collapse unrelated rows.
-        const sharesFindingId =
-          typeof m.pairingFindingId === 'string' &&
-          isPairingToken(m.pairingFindingId) &&
-          m.pairingFindingId === t.pairingFindingId;
-        const sharesToken =
-          m.tokens.size > 0 &&
-          t.tokens.size > 0 &&
-          tokenOverlapCount(m.tokens, t.tokens) > 0;
-        if (!sharesFindingId && !sharesToken) {
+        // Positional pairing needs positive identity evidence BEYOND a bare
+        // file path — either a shared valid pairing finding ID or a shared
+        // non-file technical token (such as a broken command or symbol).
+        const mPairId = effectivePairingId(m);
+        const tPairId = effectivePairingId(t);
+        const sharesFindingId = mPairId !== null && mPairId === tPairId;
+        const mNonFile = nonFileTokenSet(m.tokens);
+        const tNonFile = nonFileTokenSet(t.tokens);
+        const sharesNonFileToken =
+          mNonFile.size > 0 &&
+          tNonFile.size > 0 &&
+          tokenOverlapCount(mNonFile, tNonFile) > 0;
+        if (!sharesFindingId && !sharesNonFileToken) {
           continue;
         }
         matchedMain.add(mIdx);
@@ -6448,7 +6510,7 @@ const EVASIVE_CITATION_NEGATION_RE =
 // sentence (`The build ran clean.`).
 const AFFIRMATIVE_CITATION_CUE_RE = new RegExp(
   [
-    String.raw`(?<!\b(?:not|never|will|should|probably|likely)\s+)\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
+    String.raw`(?<!\b(?:not|never|will|should|probably|likely)\s+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)\s+){0,2})(?<!n['\u2019]t\s+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)\s+){0,2})\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
     String.raw`(?:已验证|验证|已核验|核验|已核实|核实|已确认|确认|已修复|修复|已解决|解决|已复核|复核|已实测|实测|已测试|测试|已覆盖|覆盖|已关闭|已处理|未复现|不再复现|没有再?复现|通过|正常|无缺陷|无回归|击杀|实证)`,
   ].join('|'),
   'i',
@@ -7167,6 +7229,8 @@ export function checkArtifacts({
   let fidelityAxesHeadError = null;
   let transform = null;
   let transformError = null;
+  let transformRecord = null;
+  let transformRecordError = null;
   if (files.assertions && files.assertions.trim() !== '') {
     let parsed;
     let parsedOk = true;
@@ -7216,6 +7280,28 @@ export function checkArtifacts({
         } else {
           fidelityAxesHeadError = `assertions.json fidelityAxesHead must be a 7-40 hex commit OID (got ${JSON.stringify(parsed.fidelityAxesHead)})`;
           errors.push(fidelityAxesHeadError);
+        }
+      }
+      if (parsed.transformRecord !== undefined) {
+        if (
+          !isPlainObject(parsed.transformRecord) ||
+          typeof parsed.transformRecord.sourcePath !== 'string' ||
+          parsed.transformRecord.sourcePath.trim() === '' ||
+          typeof parsed.transformRecord.targetPath !== 'string' ||
+          parsed.transformRecord.targetPath.trim() === ''
+        ) {
+          transformRecordError =
+            'assertions.json transformRecord must be { sourcePath, targetPath } with non-empty directory paths';
+          errors.push(transformRecordError);
+        } else {
+          transformRecord = {
+            sourcePath: parsed.transformRecord.sourcePath
+              .trim()
+              .replace(/[\\/]+$/, ''),
+            targetPath: parsed.transformRecord.targetPath
+              .trim()
+              .replace(/[\\/]+$/, ''),
+          };
         }
       }
       if (parsed.transform !== undefined) {
@@ -7833,9 +7919,21 @@ export function checkArtifacts({
       }
     }
     if (transform === 'none') {
-      if (fidelityTriggerPaths === null) {
+      // R6-1: fail closed whenever a review-bound host --context cannot supply
+      // an array of changed-path triggers (BOTH explicit `null` AND omitted
+      // `undefined`), while keeping pre-reviewSha256 legacy snapshots working
+      // and preserving single-line reviewSha256=null awk error routing (when
+      // expectedReviewSha256 === null, the reviewSha256=null refusal already
+      // blocks merge-ready fail-closed).
+      if (
+        expectedReviewSha256 !== null &&
+        (fidelityTriggerPaths === null ||
+          (hasHostContext &&
+            expectedReviewSha256 !== undefined &&
+            !Array.isArray(fidelityTriggerPaths)))
+      ) {
         errors.push(
-          'host --context could not compute changed paths (fidelityTriggerPaths=null): merge-ready cannot certify transform="none" fail-closed — re-run prepare/publish metadata fetch',
+          'host --context could not compute changed paths (fidelityTriggerPaths is missing or null): merge-ready cannot certify transform="none" fail-closed — re-run prepare/publish metadata fetch',
         );
       } else if (
         Array.isArray(fidelityTriggerPaths) &&
@@ -7870,31 +7968,12 @@ export function checkArtifacts({
     fidelityAxesEntriesValid &&
     (transform === 'extract-repack' || transform === 'full-differential-oracle')
   ) {
-    const reportLeadText = (readableReportText ?? '')
-      .split('\n')
-      .filter((line) => line.trim() !== '')
-      .slice(0, 10)
-      .join('\n');
-    const reportLeadOids = [
-      ...new Set(
-        (
-          reportLeadText.match(
-            /\b(?:[0-9a-f]{40}|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39})\b/gi,
-          ) ?? []
-        )
-          .map((oid) => oid.toLowerCase())
-          // Exclude month+year words like `dec2026` / `feb2025`.
-          .filter((oid) => !/^(?:dec|feb)(?:19|20)\d\d$/.test(oid)),
-      ),
-    ];
-    // R8-1(c): when host --context is bound, never scrape the head OID from
-    // free-form report prose; require the host-held expectedHead.
-    const bindingHead = hasHostContext
-      ? effectiveHead
-      : (effectiveHead ?? reportLeadOids[0] ?? null);
-    if (hasHostContext && bindingHead === null) {
+    // R8-1 + deferred 7886: bind transform rounds directly to host/explicit
+    // `expectedHead` (never scraping OIDs from free-form report prose).
+    const bindingHead = effectiveHead;
+    if (bindingHead === null) {
       errors.push(
-        `merge-ready on a ${transform} round with host --context requires a verified headRefOid in --context to bind fidelityAxes and --fidelity-probe`,
+        `merge-ready on a ${transform} round requires a verified headRefOid in --context (expectedHead) to bind fidelityAxes and --fidelity-probe`,
       );
     }
     const missing = FIDELITY_AXES.filter((axis) => {
@@ -7964,6 +8043,11 @@ export function checkArtifacts({
     // measured, host-held `--fidelity-probe` artifact (never a round-written
     // file inside the PR-writable artifact directory). Shape-only declarations
     // or a missing host probe fail closed and name the exact failing axis.
+    if (transformRecordError === null && transformRecord === null) {
+      errors.push(
+        `merge-ready on a ${transform} round requires assertions.json transformRecord { sourcePath, targetPath } matching --fidelity-probe sourceRealpath and targetRealpath`,
+      );
+    }
     const rawProbe =
       typeof fidelityProbeText === 'string' ? fidelityProbeText : null;
     if (rawProbe === null || rawProbe.trim() === '') {
@@ -8043,6 +8127,40 @@ export function checkArtifacts({
             errors.push(
               'fidelity-probe.json sourceRealpath and targetRealpath must be distinct non-overlapping directories (validating the extract directory against itself is refused)',
             );
+          }
+          // R8-1: tie the host probe's sourceRealpath/targetRealpath directly
+          // to the round's declared `assertions.json transformRecord` and bind
+          // visible `report.md` text (HTML comments stripped) to the probe's
+          // `manifestSha256` prefix so a probe run against two unrelated trees
+          // cannot certify an unmeasured repack.
+          if (
+            transformRecordError === null &&
+            transformRecord !== null &&
+            (normSrc !== transformRecord.sourcePath ||
+              normDst !== transformRecord.targetPath)
+          ) {
+            errors.push(
+              `fidelity-probe.json paths (${normSrc} -> ${normDst}) do not match assertions.json transformRecord (${transformRecord.sourcePath} -> ${transformRecord.targetPath})`,
+            );
+          }
+          if (
+            readableReportText !== null &&
+            typeof parsedProbe.manifestSha256 === 'string' &&
+            /^[0-9a-f]{64}$/i.test(parsedProbe.manifestSha256)
+          ) {
+            const fullManifestSha = parsedProbe.manifestSha256.toLowerCase();
+            const visibleReport = scanMarkdownVisibility(readableReportText)
+              .lines.join('\n')
+              .toLowerCase();
+            const hexTokens =
+              visibleReport.match(
+                /(?<![0-9a-f])[0-9a-f]{12,64}(?![0-9a-f])/g,
+              ) ?? [];
+            if (!hexTokens.some((tok) => fullManifestSha.startsWith(tok))) {
+              errors.push(
+                `report.md must cite the host fidelity probe manifestSha256 prefix (${fullManifestSha.slice(0, 12)}) to bind the report to the measured transform`,
+              );
+            }
           }
           if (boundaryGateUid !== null && parsedProbe.uid !== boundaryGateUid) {
             errors.push(

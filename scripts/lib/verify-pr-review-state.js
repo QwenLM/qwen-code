@@ -142,6 +142,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       commits(last: 100) {
+        totalCount
         nodes {
           commit {
             oid
@@ -149,6 +150,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       files(first: 100) {
+        totalCount
         nodes {
           path
         }
@@ -161,7 +163,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
   /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe|vm-runner|vm-local)\./i;
 const FIDELITY_TRIGGER_PATH_RE =
-  /(?:^|\/)[^/]*(?:repack|unpack|extract|archive|tar(?:ball)?|cpio|initrd|initramfs|squashfs|rootfs|ext[234]|mkfs|disk[-_]?image|vm[-_]?image|vm[-_]?host|vm[-_]?disk|image[-_]?build|fs[-_]?image|overlayfs)[^/]*\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
+  /(?:^|\/)[^/]*(?:repack|unpack|extract|archive|tar(?:ball)?|cpio|initrd|initramfs|squashfs|rootfs|ext[234]|mkfs|disk[-_]?image|vm[-_]?image|vm[-_]?host|vm[-_]?disk|image[-_]?build|build[-_]?(?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|fs[-_]?image|overlayfs)[^/]*\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
 
 /**
  * Host-verifiable path-based detector for extract-repack / archive / image-
@@ -224,10 +226,12 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
     reviewSha256 = null;
   }
   // Enrich the host-held publish context with the PR's real commits (R8-2)
-  // and path-based fidelityTriggerPaths (R10-6 / R6-1) BEFORE computing
-  // pr.sha256 so the digest cryptographically binds all enriched fields.
+  // and path-based fidelityTriggerPaths (R10-6 / R11-1 / Verify C1) BEFORE
+  // computing pr.sha256. Default fidelityTriggerPaths to `null` (fail-closed)
+  // so truncated (>100 files), null, data-less GraphQL replies, or failed
+  // fetches never fail open for `transform: "none"`.
   let commits = undefined;
-  let fidelityTriggerPaths = undefined;
+  let fidelityTriggerPaths = null;
   if (reviewSha256 !== null) {
     try {
       const metaRaw = execFileSync(
@@ -250,20 +254,32 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
       const rootMeta = Array.isArray(parsedMeta) ? parsedMeta[0] : parsedMeta;
       const prMeta = rootMeta?.data?.repository?.pullRequest;
       if (prMeta && typeof prMeta === 'object') {
-        if (Array.isArray(prMeta.commits?.nodes)) {
-          commits = prMeta.commits.nodes
+        const commitNodes = prMeta.commits?.nodes;
+        const commitTotal = prMeta.commits?.totalCount;
+        if (Array.isArray(commitNodes) && typeof commitTotal === 'number') {
+          const validCommitOids = commitNodes
             .map((n) => n?.commit?.oid)
             .filter(
               (oid) => typeof oid === 'string' && /^[0-9a-f]{7,40}$/i.test(oid),
             )
             .map((oid) => ({ oid: oid.toLowerCase() }));
+          if (validCommitOids.length === commitTotal) {
+            commits = validCommitOids;
+          }
         }
-        if (Array.isArray(prMeta.files?.nodes)) {
-          fidelityTriggerPaths = detectFidelityTriggerPaths(
-            prMeta.files.nodes
-              .map((n) => n?.path)
-              .filter((p) => typeof p === 'string'),
-          );
+        const fileNodes = prMeta.files?.nodes;
+        const fileTotal = prMeta.files?.totalCount;
+        if (Array.isArray(fileNodes) && typeof fileTotal === 'number') {
+          const validFilePaths = fileNodes
+            .map((n) => n?.path)
+            .filter((p) => typeof p === 'string');
+          if (validFilePaths.length === fileTotal) {
+            fidelityTriggerPaths = detectFidelityTriggerPaths(validFilePaths);
+          } else {
+            fidelityTriggerPaths = null;
+          }
+        } else {
+          fidelityTriggerPaths = null;
         }
       }
     } catch {
@@ -276,7 +292,7 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
     headRefOid: headOid,
     reviewSha256,
     ...(commits !== undefined ? { commits } : {}),
-    ...(fidelityTriggerPaths !== undefined ? { fidelityTriggerPaths } : {}),
+    fidelityTriggerPaths,
   };
   const ctxText = `${JSON.stringify(ctxObj, null, 2)}\n`;
   const ctxSha = createHash('sha256').update(ctxText, 'utf8').digest('hex');

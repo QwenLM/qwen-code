@@ -10730,7 +10730,19 @@ describe('local container recipe pins', () => {
         mkdirSync(guardDir, { recursive: true });
         mkdirSync(artDir, { recursive: true });
         const headOid = 'a'.repeat(40);
-        const ctxText = `${JSON.stringify({ repo: 'QwenLM/qwen-code', pr: 42, headRefOid: headOid, reviewSha256: null })}\n`;
+        const ctxText = `${JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 42,
+          headRefOid: headOid,
+          reviewSha256: null,
+          fidelityTriggerPaths: [],
+          trustClassification: {
+            prTrust: 'maintainer',
+            executionClass: 'container',
+            escalationReasons: [],
+            headRefOid: headOid,
+          },
+        })}\n`;
         writeFileSync(join(cacheDir, 'pr.json'), ctxText);
         writeFileSync(
           join(cacheDir, 'pr.sha256'),

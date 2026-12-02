@@ -33,6 +33,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   FIDELITY_PROBE_SCHEMA,
   buildAssertionsFidelityAxes,
+  buildAssertionsTransformRecord,
   measureFidelityTrees,
 } from '../verify-pr-fidelity-probe.mjs';
 import {
@@ -94,6 +95,7 @@ function publishLaneContextArgs() {
     pr: 18609,
     headRefOid: HEAD,
     reviewSha256: rev.reviewSha256,
+    fidelityTriggerPaths: [],
   });
   const ctx = join(hostDir, 'pr.json');
   writeFileSync(ctx, text);
@@ -125,6 +127,7 @@ function writeEmptyReviewBinding(parentDir, filename = 'review-threads.json') {
   writeFileSync(revPath, EMPTY_REVIEW_TEXT);
   return {
     reviewSha256: EMPTY_REVIEW_SHA256,
+    fidelityTriggerPaths: [],
     reviewArgs: [
       '--review-threads',
       revPath,
@@ -1525,6 +1528,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       JSON.stringify({
         headRefOid: HEAD,
         reviewSha256: rev.reviewSha256,
+        fidelityTriggerPaths: [],
         trustClassification: TRUSTED_OWNER_TC,
       }),
     );
@@ -1651,6 +1655,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       pr: 17185,
       headRefOid: HEAD,
       reviewSha256: rev.reviewSha256,
+      fidelityTriggerPaths: [],
       trustClassification: TRUSTED_OWNER_TC,
       executionApproval: approval,
     });
@@ -1735,6 +1740,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
           author: { login: 'maintainer' },
           isCrossRepository: true,
           reviewSha256: rev.reviewSha256,
+          fidelityTriggerPaths: [],
           trustClassification: TRUSTED_OWNER_TC,
           executionApproval: approval,
         });
@@ -1839,6 +1845,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       pr: 17185,
       headRefOid: HEAD,
       reviewSha256: rev.reviewSha256,
+      fidelityTriggerPaths: [],
       trustClassification: TRUSTED_OWNER_TC,
     });
     const hostSnapshot = hostFile('legacy-snapshot.json', trustedText);
@@ -1979,6 +1986,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
         author: { login: 'maintainer' },
         isCrossRepository: true,
         reviewSha256: rev.reviewSha256,
+        fidelityTriggerPaths: [],
         trustClassification: TRUSTED_OWNER_TC,
         executionApproval: approval,
       });
@@ -2668,6 +2676,7 @@ describe('round-10 witnesses', () => {
           author: { login: 'maintainer' },
           isCrossRepository: true,
           reviewSha256: rev.reviewSha256,
+          fidelityTriggerPaths: [],
           trustClassification: TRUSTED_OWNER_TC,
           executionApproval: approval,
         });
@@ -3292,6 +3301,7 @@ describe('round-14 witnesses', () => {
         pr: 17185,
         headRefOid: HEAD,
         reviewSha256: rev.reviewSha256,
+        fidelityTriggerPaths: [],
         trustClassification: TRUSTED_OWNER_TC,
         executionApproval: commentApproval({ reason: 'why' }),
       });
@@ -3800,6 +3810,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
     pr: 7,
     headRefOid: HEAD,
     reviewSha256: EMPTY_REVIEW_SHA256,
+    fidelityTriggerPaths: [],
     trustClassification: TRUSTED_OWNER_TC,
   });
   const run = (args) =>
@@ -4084,6 +4095,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
         author: { login: 'maintainer' },
         isCrossRepository: true,
         reviewSha256: rev.reviewSha256,
+        fidelityTriggerPaths: [],
         trustClassification: TRUSTED_OWNER_TC,
         executionApproval: approval,
       });
@@ -4542,6 +4554,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
       baseRefOid: BASE_OID,
       headRefOid: HEAD,
       reviewSha256: rev.reviewSha256,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',
@@ -6358,6 +6371,7 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
           pr: 18494,
           headRefOid: HEAD,
           reviewSha256: rev.reviewSha256,
+          fidelityTriggerPaths: [],
           trustClassification: TRUSTED_OWNER_TC,
         });
         writeFileSync(hostCtxPath, hostCtxRaw);
@@ -6693,6 +6707,7 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
             baseRefOid: BASE_OID,
             headRefOid: HEAD,
             reviewSha256: rev.reviewSha256,
+            fidelityTriggerPaths: [],
             trustClassification: {
               prTrust: 'external',
               executionClass: 'hardware-isolated',
@@ -7584,6 +7599,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         baseRefOid: BASE_OID,
         headRefOid: HEAD_OID,
         reviewSha256: reviewSha,
+        fidelityTriggerPaths: [],
         trustClassification: {
           prTrust: 'local-owner',
           executionClass: 'trusted-shared-kernel',
@@ -7763,6 +7779,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         baseRefOid: BASE_OID,
         headRefOid: HEAD_OID,
         reviewSha256: reviewSha2,
+        fidelityTriggerPaths: [],
         trustClassification: {
           prTrust: 'local-owner',
           executionClass: 'trusted-shared-kernel',
@@ -8224,6 +8241,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         baseRefOid: BASE_OID,
         headRefOid: HEAD_OID,
         reviewSha256: realReviewSha,
+        fidelityTriggerPaths: [],
         trustClassification: {
           prTrust: 'local-owner',
           executionClass: 'trusted-shared-kernel',
@@ -8506,12 +8524,12 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
 
     // 3. Extra independent P1 inside <details><summary>中文说明</summary> is preserved alongside the main P1.
     const extraInChineseFold = [
-      '1. **[P1] `verify-pr-prepare.mjs` omits container uid.**',
+      '1. **[P1] `verify-pr-prepare.mjs` omits `containerUid`.**',
       '',
       '<details>',
       '<summary>中文说明</summary>',
       '',
-      '1. **[P1] `verify-pr-prepare.mjs` 遗漏容器 uid。**',
+      '1. **[P1] `verify-pr-prepare.mjs` 遗漏 `containerUid`。**',
       '2. **[P1] `verify-pr-check.mjs` 仅在中文补充区记录的独立阻塞项。**',
       '',
       '</details>',
@@ -8869,7 +8887,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ['### Blockers\n\nTwo issues block merge:\n\n- bug a\n- bug b', 2],
       ['### Blockers\n\n1. First bug\n> quoted error line\n2. Second bug', 2],
       [
-        '1. **[P1] `a.ts` drops notes.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] `a.ts` 丢备注。**\n<details><summary>note</summary>x</details>\n\n</details>\n\n2. **[P1] `b.ts` leaks token.**',
+        '1. **[P1] `a.ts` `exportNotes` drops notes.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] `a.ts` `exportNotes` 丢备注。**\n<details><summary>note</summary>x</details>\n\n</details>\n\n2. **[P1] `b.ts` leaks token.**',
         2,
       ],
       [
@@ -8886,7 +8904,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         1,
       ],
       [
-        '> 1. **[P1] `a.ts` drops notes.**\n>\n> <details>\n> <summary>中文说明</summary>\n>\n> 1. **[P1] `a.ts` 丢备注。**\n>\n> </details>',
+        '> 1. **[P1] `a.ts` `exportNotes` drops notes.**\n>\n> <details>\n> <summary>中文说明</summary>\n>\n> 1. **[P1] `a.ts` `exportNotes` 丢备注。**\n>\n> </details>',
         1,
       ],
       // F1 & F2 from #issuecomment-7249902524: CommonMark 4-space/tab indented
@@ -9236,7 +9254,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         2,
       ],
       [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
         1,
       ],
       [
@@ -9250,11 +9268,11 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       // Item numbers are compared numerically in both column kinds, so `01` and
       // `1` name the same item across languages.
       [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
         1,
       ],
       [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
         1,
       ],
       // A canonical id in the ID column still outranks a different id leading the
@@ -9302,7 +9320,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         2,
       ],
       [
-        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` export drops notes. |\n\n</details>',
+        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` drops notes. |\n\n</details>',
         1,
       ],
       [
@@ -9356,13 +9374,13 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       // `R1-1`), so it cannot conflict with the EN id; the rows then pair by
       // their shared file token like any unnumbered same-file pair.
       [
-        '**[P1]** R1-2: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1-extra: `codec.ts` 导出时丢备注。\n\n</details>',
+        '**[P1]** R1-2: `codec.ts` `exportNotes` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1-extra: `codec.ts` `exportNotes` 导出时丢备注。\n\n</details>',
         1,
       ],
       // A decimal after the id (`R1-1.5`) is not a terminator either: no
       // identity, so it cannot conflict with the EN id.
       [
-        '**[P1]** R1-2: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1.5: `codec.ts` 导出时丢备注。\n\n</details>',
+        '**[P1]** R1-2: `codec.ts` `exportNotes` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1.5: `codec.ts` `exportNotes` 导出时丢备注。\n\n</details>',
         1,
       ],
       // #7252501065 F4: a historical `# | Finding | Severity | Status` table under a
@@ -9443,7 +9461,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         2,
       ],
       [
-        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n</details>',
+        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` 导出丢备注。 |\n\n</details>',
         1,
       ],
       [
@@ -9546,7 +9564,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         2,
       ],
       [
-        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`export.ts` 导出时丢备注。\n\n</details>',
+        '**[P1]** R1-8 (fixed last round) `export.ts` `exportNotes` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`export.ts` 的 `exportNotes` 导出时丢备注。\n\n</details>',
         1,
       ],
       [
@@ -9574,7 +9592,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         3,
       ],
       [
-        '## Previous findings (still open)\n\n| # | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` export drops notes. |\n| 2 | R1-8 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` 导出丢备注。 |\n| 2 | R1-8 | P1 | `codec.ts` 重试重复。 |\n\n</details>',
+        '## Previous findings (still open)\n\n| # | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` `exportNotes` drops notes. |\n| 2 | R1-8 | P1 | `codec.ts` `importOrders` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` `exportNotes` 导出丢备注。 |\n| 2 | R1-8 | P1 | `codec.ts` `importOrders` 重试重复。 |\n\n</details>',
         2,
       ],
       [
@@ -9721,6 +9739,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       evidence: ['01-ab.png'],
       expectedHead: HEAD_OID,
       expectedReviewSha256: 'b'.repeat(64),
+      fidelityTriggerPaths: [],
     });
     expect(omittedSnapshot.errors).toEqual(
       expect.arrayContaining([
@@ -9809,7 +9828,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     ).toHaveLength(2);
     expect(
       extractBlockingFindings(
-        '1. **[P1] `alpha.ts` drops FIFO.**\n2. **[P1] `beta.ts` splits links.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] `beta.ts` 拆散硬链接。**\n- **[P1] `alpha.ts` 丢弃 FIFO。**\n\n</details>',
+        '1. **[P1] `alpha.ts` drops `FIFO`.**\n2. **[P1] `beta.ts` `splitHardlinks` splits links.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] `beta.ts` `splitHardlinks` 拆散硬链接。**\n- **[P1] `alpha.ts` 丢弃 `FIFO`。**\n\n</details>',
       ),
     ).toHaveLength(2);
     expect(
@@ -10048,8 +10067,16 @@ describe('bilingual pairing shape cross-product', () => {
     ['', '', false],
   ];
   const SUBJECTS = [
-    ['in `export.ts` lose notes', '在 `export.ts` 导出丢备注', false],
-    ['in `export.ts` lose notes', '在 `import.ts` 重试重复创建订单', true],
+    [
+      'in `export.ts` `exportNotes` lose notes',
+      '在 `export.ts` 的 `exportNotes` 导出丢备注',
+      false,
+    ],
+    [
+      'in `export.ts` `exportNotes` lose notes',
+      '在 `import.ts` `importOrders` 重试重复创建订单',
+      true,
+    ],
     ['lose the invoice notes', '丢失发票备注', false],
   ];
   it('never merges distinct subjects or distinct stated ids across the prose shape space', () => {
@@ -10105,8 +10132,16 @@ describe('bilingual pairing shape cross-product', () => {
     ];
     const SEP = '| --- | --- | --- |';
     const SUBJECTS = [
-      ['`export.ts` drops notes', '`export.ts` 导出丢备注', false],
-      ['`export.ts` drops notes', '`import.ts` 重试重复创建订单', true],
+      [
+        '`export.ts` `exportNotes` drops notes',
+        '`export.ts` `exportNotes` 导出丢备注',
+        false,
+      ],
+      [
+        '`export.ts` `exportNotes` drops notes',
+        '`import.ts` `importOrders` 重试重复创建订单',
+        true,
+      ],
     ];
     const IDS = [
       ['BUG-1', 'BUG-1', false],
@@ -10193,9 +10228,21 @@ describe('lead-in / reference / subject family', () => {
     [' (see also R1-8)', ''],
   ];
   const SUB = [
-    ['in `export.ts` lose notes', '在 `export.ts` 导出丢备注', false],
-    ['in `export.ts` lose notes', '在 `import.ts` 重试重复创建订单', true],
-    ['in `src/codec.ts` lose notes', '在 `codec.ts` 导出丢备注', false],
+    [
+      'in `export.ts` `exportNotes` lose notes',
+      '在 `export.ts` 的 `exportNotes` 导出丢备注',
+      false,
+    ],
+    [
+      'in `export.ts` `exportNotes` lose notes',
+      '在 `import.ts` `importOrders` 重试重复创建订单',
+      true,
+    ],
+    [
+      'in `src/codec.ts` `parseCodec` lose notes',
+      '在 `codec.ts` 的 `parseCodec` 导出丢备注',
+      false,
+    ],
     ['lose the invoice notes', '丢失发票备注', false],
   ];
   it('counts by the current defect across 528 prose shapes', () => {
@@ -10247,9 +10294,21 @@ describe('lead-in / reference / subject family', () => {
     const TLEAD = [LEAD[0], LEAD[1], LEAD[2], LEAD[4], LEAD[7], LEAD[10]];
     const TREF = [REF[0], REF[1], REF[2]];
     const TSUB = [
-      ['`export.ts` drops notes', '`export.ts` 导出丢备注', false],
-      ['`export.ts` drops notes', '`import.ts` 重试重复创建订单', true],
-      ['`src/codec.ts` drops notes', '`codec.ts` 导出丢备注', false],
+      [
+        '`export.ts` `exportNotes` drops notes',
+        '`export.ts` `exportNotes` 导出丢备注',
+        false,
+      ],
+      [
+        '`export.ts` `exportNotes` drops notes',
+        '`import.ts` `importOrders` 重试重复创建订单',
+        true,
+      ],
+      [
+        '`src/codec.ts` `parseCodec` drops notes',
+        '`codec.ts` `parseCodec` 导出丢备注',
+        false,
+      ],
     ];
     let cases = 0;
     for (const [hEn, hZh, role] of HEADERS)
@@ -10438,8 +10497,8 @@ describe('current-statement boundary family', () => {
     expect(
       extractBlockingFindings(
         fold(
-          '**[P1]** In export (see R1-8), `export.ts` drops notes.',
-          '**[P1]** 导出时（另见 R1-8），`export.ts` 丢备注。',
+          '**[P1]** In export (see R1-8), `export.ts` `exportNotes` drops notes.',
+          '**[P1]** 导出时（另见 R1-8），`export.ts` 的 `exportNotes` 丢备注。',
         ),
       ).length,
     ).toBe(1);
@@ -10518,12 +10577,12 @@ describe('current-statement boundary family', () => {
     // Unequal counts: the equal-length mirror pass must not pair by position.
     for (const [en, zh] of [
       [
-        'Reviewers cannot see `codec.ts` notes after export.',
-        '导出后审阅者看不到 `codec.ts` 的备注。',
+        'Reviewers cannot see `codec.ts` `parseNotes` after export.',
+        '导出后审阅者看不到 `codec.ts` 的 `parseNotes` 备注。',
       ],
       [
-        'The `ref` field of `codec.ts` is dropped.',
-        '`codec.ts` 的 `ref` 字段被丢弃。',
+        'The `refField` of `codec.ts` is dropped.',
+        '`codec.ts` 的 `refField` 字段被丢弃。',
       ],
     ]) {
       const body = fold(
@@ -10705,8 +10764,8 @@ describe('current-statement boundary family', () => {
     expect(
       extractBlockingFindings(
         fold(
-          '- **[P1]** `export.ts` drops notes.\n  - Repro: run `pnpm test`',
-          '- **[P1]** `export.ts` 导出丢备注。\n  - 复现：运行 `pnpm test`',
+          '- **[P1]** `export.ts` `exportNotes` drops notes.\n  - Repro: run `pnpm test`',
+          '- **[P1]** `export.ts` `exportNotes` 导出丢备注。\n  - 复现：运行 `pnpm test`',
         ),
       ).length,
     ).toBe(1);
@@ -10762,8 +10821,8 @@ describe('current-statement boundary family', () => {
     expect(
       extractBlockingFindings(
         fold(
-          '- **[P1]** Exporting invoices drops notes.\n  - Repro:\n    1. Run `pnpm test`\n  - File: `export.ts`',
-          '- **[P1]** 导出发票丢备注。\n  - 复现：\n    1. 运行 `pnpm test`\n  - 文件：`export.ts`',
+          '- **[P1]** Exporting invoices via `exportNotes` drops notes.\n  - Repro:\n    1. Run `pnpm test`\n  - File: `export.ts`',
+          '- **[P1]** `exportNotes` 导出发票丢备注。\n  - 复现：\n    1. 运行 `pnpm test`\n  - 文件：`export.ts`',
         ),
       ).length,
     ).toBe(1);
@@ -10970,6 +11029,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       headRefOid: HEAD,
       author: { login: 'wenshao' },
       reviewSha256: revSha,
+      fidelityTriggerPaths: [],
       trustClassification: TRUSTED_OWNER_TC,
     });
     const ctxSha = createHash('sha256').update(ctxText).digest('hex');
@@ -11914,13 +11974,13 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
 
   it('R1-5: a bare comma ends a finite fix lead-in but not an adjective enumeration', () => {
     const threeEn = [
-      '- **[P1]** R1-8 was fixed, `import.ts` still duplicates orders.',
-      '- **[P1]** `export.ts` drops notes.',
-      '- **[P1]** `sync.ts` loses cursor.',
+      '- **[P1]** R1-8 was fixed, `import.ts` `importOrders` still duplicates orders.',
+      '- **[P1]** `export.ts` `exportNotes` drops notes.',
+      '- **[P1]** `sync.ts` `syncCursor` loses cursor.',
     ].join('\n');
     const twoZh = [
-      '- **[P1]** `import.ts` 重试重复下单。',
-      '- **[P1]** `export.ts` 导出丢备注。',
+      '- **[P1]** `import.ts` `importOrders` 重试重复下单。',
+      '- **[P1]** `export.ts` `exportNotes` 导出丢备注。',
     ].join('\n');
     expect(extractBlockingFindings(fold(threeEn, twoZh)).length).toBe(3);
     for (const zh of [
@@ -11940,9 +12000,9 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
 
   it('R1-5: a mirrored fold dropping the Finding ID column does not conflict on the ordinal', () => {
     const main =
-      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-1 | P1 | `export.ts` drops notes |\n| 2 | R1-2 | P1 | `import.ts` retries |';
+      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-1 | P1 | `export.ts` `exportNotes` drops notes |\n| 2 | R1-2 | P1 | `import.ts` `importOrders` retries |';
     const ordinalOnly =
-      '| # | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `export.ts` 导出丢备注 |\n| 2 | P1 | `import.ts` 重试重复下单 |';
+      '| # | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `export.ts` `exportNotes` 导出丢备注 |\n| 2 | P1 | `import.ts` `importOrders` 重试重复下单 |';
     expect(extractBlockingFindings(fold(main, ordinalOnly)).length).toBe(2);
     const differentIds =
       '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-9 | P1 | `export.ts` drops notes |\n| 2 | R1-8 | P1 | `import.ts` retries |';
@@ -12042,6 +12102,7 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
         publishLane: true,
         hasHostContext: true,
         expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
+        fidelityTriggerPaths: [],
         reviewThreadsText: rev,
       }).errors,
     ).toEqual([]);
@@ -12068,6 +12129,7 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
           publishLane: true,
           hasHostContext: true,
           expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
+          fidelityTriggerPaths: [],
           reviewThreadsText: rev,
         }).errors,
         header,
@@ -12103,6 +12165,7 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       checkArtifacts({
         hasHostContext: true,
         expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
+        fidelityTriggerPaths: [],
         prCommitOids,
         files: passingFiles({
           assertions: JSON.stringify({
@@ -12172,6 +12235,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
   const CTX = {
     hasHostContext: true,
     expectedReviewSha256: createHash('sha256').update(REV104).digest('hex'),
+    fidelityTriggerPaths: [],
     reviewThreadsText: REV104,
   };
 
@@ -12290,8 +12354,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       extractBlockingFindings(
         fold(
-          '- **[P1]** retries in `payments.ts` double-charge the customer.\n- **[P1]** retries in `orders.ts` lose the receipt.',
-          '- **[P1]** `orders.ts` 重试丢收据。\n- **[P1]** 重试导入会重复创建订单。',
+          '- **[P1]** retries in `payments.ts` `chargeOrder` double-charge the customer.\n- **[P1]** retries in `orders.ts` `emitReceipt` lose the receipt.',
+          '- **[P1]** `orders.ts` `emitReceipt` 重试丢收据。\n- **[P1]** 重试导入会重复创建订单。',
         ),
       ).length,
     ).toBe(3);
@@ -12569,6 +12633,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
     const CLEAN = {
       hasHostContext: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: rev(),
     };
     const gate0 = JSON.stringify({ gate: 'ci-lane', passed: true, uid: 0 });
@@ -12681,6 +12746,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       baseRefOid: '0'.repeat(40),
       headRefOid: HEAD,
       reviewSha256: rev.reviewSha256,
+      fidelityTriggerPaths: [],
     };
     const missing = runWithSnapshot(compact);
     expect(missing.status).toBe(1);
@@ -12699,6 +12765,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       pr: 17185,
       headRefOid: HEAD,
       reviewSha256: rev.reviewSha256,
+      fidelityTriggerPaths: [],
     };
     expect(runWithSnapshot(publishCtx, ['--publish-lane']).status).toBe(0);
     expect(
@@ -12716,6 +12783,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
     const CLEAN = {
       hasHostContext: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: rev(),
     };
     const report = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract-repack via debugfs rdump then repack.\n**Transform.** extract-repack.\n`;
@@ -12801,6 +12869,17 @@ describe('review 6111651489 (round 5) witnesses', () => {
         .digest('hex');
       return JSON.stringify({ ...payload, manifestSha256 });
     };
+    const defaultProbe = mkProbe();
+    const defaultProbeSha12 = JSON.parse(defaultProbe).manifestSha256.slice(
+      0,
+      12,
+    );
+    const defaultTransformRecord = {
+      sourcePath: '/tmp/fidelity-src',
+      targetPath: '/tmp/fidelity-dst',
+    };
+    const reportWithProbe = `${report}\nProbe manifest: \`${defaultProbeSha12}\`.\n`;
+    const oracleReportWithProbe = `${oracleReport}\nProbe manifest: \`${defaultProbeSha12}\`.\n`;
     const axes = [
       'file-type',
       'inode-topology',
@@ -12818,15 +12897,16 @@ describe('review 6111651489 (round 5) witnesses', () => {
       checkArtifacts({
         ...CLEAN,
         expectedHead: HEAD_OID,
-        fidelityProbeText: mkProbe(),
+        fidelityProbeText: defaultProbe,
         publishLane: true,
         files: files({
-          report,
+          report: reportWithProbe,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecord,
             fidelityAxes: axes,
           }),
         }),
@@ -12837,14 +12917,15 @@ describe('review 6111651489 (round 5) witnesses', () => {
       checkArtifacts({
         ...CLEAN,
         expectedHead: HEAD_OID,
-        fidelityProbeText: mkProbe(),
+        fidelityProbeText: defaultProbe,
         files: files({
-          report,
+          report: reportWithProbe,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecord,
             fidelityAxes: axes.map((axis) =>
               axis.axis === 'sparse-layout' ? { ...axis, sparse: false } : axis,
             ),
@@ -12858,15 +12939,16 @@ describe('review 6111651489 (round 5) witnesses', () => {
       checkArtifacts({
         ...CLEAN,
         expectedHead: HEAD_OID,
-        fidelityProbeText: mkProbe(),
+        fidelityProbeText: defaultProbe,
         publishLane: true,
         files: files({
-          report: oracleReport,
+          report: oracleReportWithProbe,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform: 'full-differential-oracle',
+            transformRecord: defaultTransformRecord,
           }),
         }),
       }).errors.join('\n'),
@@ -12875,15 +12957,16 @@ describe('review 6111651489 (round 5) witnesses', () => {
       checkArtifacts({
         ...CLEAN,
         expectedHead: HEAD_OID,
-        fidelityProbeText: mkProbe(),
+        fidelityProbeText: defaultProbe,
         publishLane: true,
         files: files({
-          report: oracleReport,
+          report: oracleReportWithProbe,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform: 'full-differential-oracle',
+            transformRecord: defaultTransformRecord,
             fidelityAxes: axes,
           }),
         }),
@@ -12895,15 +12978,16 @@ describe('review 6111651489 (round 5) witnesses', () => {
       checkArtifacts({
         ...CLEAN,
         expectedHead: HEAD_OID,
-        fidelityProbeText: mkProbe(),
+        fidelityProbeText: defaultProbe,
         publishLane: true,
         files: files({
-          report,
+          report: reportWithProbe,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform,
+            transformRecord: defaultTransformRecord,
             fidelityAxes: measuredAxes,
           }),
         }),
@@ -13073,6 +13157,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       hasHostContext: true,
       publishLane: true,
       expectedReviewSha256: createHash('sha256').update(foldSnap).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: foldSnap,
       files: files({
         report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\nVerified finding 1 of ${A}.\n\n## Methodology\n\n**Boundary.** container\n`,
@@ -13112,6 +13197,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       hasHostContext: true,
       publishLane: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: rev(),
     };
     const e2fsReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Real e2fsprogs derivation (debugfs + mkfs.ext4) in container.\n**Transform.** none.\n`;
@@ -13238,6 +13324,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       hasHostContext: true,
       publishLane: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: rev(),
     };
     const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
@@ -13311,7 +13398,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
     }
     expect(
       extractBlockingFindings(
-        'P1: auth.ts bypass\n\n<details><summary>中文说明</summary> P1: auth.ts 绕过 </details> P1: export.ts data loss',
+        'P1: auth.ts `authBypass` bypass\n\n<details><summary>中文说明</summary> P1: auth.ts `authBypass` 绕过 </details> P1: export.ts data loss',
       ),
     ).toHaveLength(2);
 
@@ -13612,6 +13699,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       hasHostContext: true,
       publishLane: true,
       expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: rev(),
     };
     const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
@@ -14024,6 +14112,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expectedReviewSha256: createHash('sha256')
         .update(CLEAN_REV)
         .digest('hex'),
+      fidelityTriggerPaths: [],
       reviewThreadsText: CLEAN_REV,
     };
 
@@ -14291,11 +14380,20 @@ describe('review 6111651489 (round 5) witnesses', () => {
         .digest('hex');
       return JSON.stringify({ ...payload, manifestSha256 });
     };
-    const erReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`;
+    const defaultProbeR9 = mkProbeR9(HEAD_R9);
+    const defaultProbeR9Sha12 = JSON.parse(defaultProbeR9).manifestSha256.slice(
+      0,
+      12,
+    );
+    const defaultTransformRecordR9 = {
+      sourcePath: '/tmp/r9-src',
+      targetPath: '/tmp/r9-dst',
+    };
+    const erReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack (probe \`${defaultProbeR9Sha12}\`).\n`;
     expect(
       checkArtifacts({
         ...CLEAN_R9,
-        fidelityProbeText: mkProbeR9(HEAD_R9),
+        fidelityProbeText: defaultProbeR9,
         files: files({
           report: erReport,
           assertions: JSON.stringify({
@@ -14303,6 +14401,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecordR9,
             fidelityAxes: mkAxes(HEAD_R9),
           }),
         }),
@@ -14320,6 +14419,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecordR9,
             fidelityAxes: mkAxes(HEAD_R9),
           }),
         }),
@@ -14515,6 +14615,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         expectedReviewSha256: createHash('sha256')
           .update(r82Snap)
           .digest('hex'),
+        fidelityTriggerPaths: [],
         reviewThreadsText: r82Snap,
         files: files({
           report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
@@ -14701,12 +14802,12 @@ describe('review 6111651489 (round 5) witnesses', () => {
         '**[P1]** R2-1: is closed on the main thread; the worker leaks handles.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 主线程关闭后，worker 泄漏句柄。\n\n</details>',
       ),
     ).toHaveLength(1);
-    // M7 & Minor 4: uppercase measuredAt matches lowercase head, `dec2026` filtered
-    // on non-host-context local checks; with host context, missing expectedHead refuses.
+    // M7 & Minor 4: uppercase measuredAt matches lowercase head; deferred 7886:
+    // transform rounds require explicit expectedHead (never scraping report prose).
     expect(
       checkArtifacts({
         ...CLEAN_R9,
-        fidelityProbeText: mkProbeR9(HEAD_R9),
+        fidelityProbeText: defaultProbeR9,
         files: files({
           report: erReport,
           assertions: JSON.stringify({
@@ -14714,6 +14815,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecordR9,
             fidelityAxes: mkAxes(HEAD_R9.toUpperCase()),
           }),
         }),
@@ -14725,8 +14827,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
         hasHostContext: false,
         publishLane: false,
         expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
+        fidelityTriggerPaths: [],
         reviewThreadsText: CLEAN_REV,
-        fidelityProbeText: mkProbeR9(HEAD_R9),
+        fidelityProbeText: defaultProbeR9,
         files: files({
           boundaryGate: JSON.stringify({
             gate: 'require-isolation',
@@ -14735,45 +14838,19 @@ describe('review 6111651489 (round 5) witnesses', () => {
             credentialFree: true,
             signals: ['/.dockerenv'],
           }),
-          report: `Verdict: merge-ready · dec2026 · 4 passed · 0 failed · 4 total · ${HEAD_R9.slice(0, 8)} (base ${BASE_R9.slice(0, 8)})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
+          report: erReport,
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: defaultTransformRecordR9,
             fidelityAxes: mkAxes(HEAD_R9),
           }),
         }),
         evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
-        hasHostContext: false,
-        publishLane: false,
-        expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
-        reviewThreadsText: CLEAN_REV,
-        fidelityProbeText: mkProbeR9(HEAD_R9),
-        files: files({
-          boundaryGate: JSON.stringify({
-            gate: 'require-isolation',
-            passed: true,
-            observed: ['/.dockerenv'],
-            credentialFree: true,
-            signals: ['/.dockerenv'],
-          }),
-          report: `Verdict: merge-ready · dec2026 · 4 passed · 0 failed · 4 total · ${HEAD_R9.slice(0, 8)} (base ${BASE_R9.slice(0, 8)})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: mkAxes(OLD_R9),
-          }),
-        }),
-        evidence: ['01.png'],
       }).errors.join('\n'),
-    ).toMatch(/does not match verified head/);
+    ).toMatch(/requires a verified headRefOid/);
 
     // R10 (review 6143649002 + verify 7330981564): R1-1 (6 holes), F1 (6 table
     // shapes), F2 (1-space category header), S1 (Previous findings table), R1-5
@@ -14995,6 +15072,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
           expectedBase: BASE_R9,
           expectedHead: HEAD_R9,
           expectedReviewSha256: replyFreeSha,
+          fidelityTriggerPaths: [],
           reviewThreadsText: replyFreeSnap,
           prCommitOids,
           files: files({
@@ -15025,6 +15103,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         expectedBase: BASE_R9,
         expectedHead: HEAD_R9,
         expectedReviewSha256: replyFreeSha,
+        fidelityTriggerPaths: [],
         reviewThreadsText: replyFreeSnap,
         prCommitOids: [HEAD_R9],
         files: files({
@@ -15116,6 +15195,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
         headRefOid: HEAD_R9,
       });
       const realAxes = buildAssertionsFidelityAxes(realProbe);
+      const realTransformRecord = buildAssertionsTransformRecord(realProbe);
+      const realProbeReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack (probe \`${realProbe.manifestSha256.slice(0, 12)}\`).\n`;
       expect(realProbe.axes['sparse-layout'].passed).toBe(true);
       expect(realProbe.axes.metadata.passed).toBe(true);
       expect(
@@ -15123,12 +15204,13 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ...CLEAN_R9,
           fidelityProbeText: JSON.stringify(realProbe),
           files: files({
-            report: erReport,
+            report: realProbeReport,
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
               total: 4,
               transform: 'extract-repack',
+              transformRecord: realTransformRecord,
               fidelityAxes: realAxes,
             }),
           }),
@@ -15136,18 +15218,72 @@ describe('review 6111651489 (round 5) witnesses', () => {
         }).errors,
       ).toEqual([]);
 
+      // R8-1: a probe whose sourceRealpath/targetRealpath are unrelated to the
+      // round's transformRecord, or whose manifestSha256 prefix is absent from
+      // report.md, MUST be refused.
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(realProbe),
+          files: files({
+            report: realProbeReport,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              transformRecord: {
+                sourcePath: '/tmp/unrelated-src',
+                targetPath: '/tmp/unrelated-dst',
+              },
+              fidelityAxes: realAxes,
+            }),
+          }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+      ).toMatch(/do not match assertions\.json transformRecord/);
+      for (const [label, hiddenSuffix] of [
+        ['missing', ''],
+        ['html-comment', `\n<!-- ${realProbe.manifestSha256.slice(0, 12)} -->`],
+        [
+          'wrong-64-hex',
+          `\nmanifestSha256=${realProbe.manifestSha256.slice(0, 12)}${'0'.repeat(52)}`,
+        ],
+      ]) {
+        expect(
+          checkArtifacts({
+            ...CLEAN_R9,
+            fidelityProbeText: JSON.stringify(realProbe),
+            files: files({
+              report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.${hiddenSuffix}\n`,
+              assertions: JSON.stringify({
+                pass: 4,
+                fail: 0,
+                total: 4,
+                transform: 'extract-repack',
+                transformRecord: realTransformRecord,
+                fidelityAxes: realAxes,
+              }),
+            }),
+            evidence: ['01.png'],
+          }).errors.join('\n'),
+          label,
+        ).toMatch(/manifestSha256 prefix/);
+      }
+
       // Verify M16: probe/assertions logicalBytes disagreement fails closed.
       expect(
         checkArtifacts({
           ...CLEAN_R9,
           fidelityProbeText: JSON.stringify(realProbe),
           files: files({
-            report: erReport,
+            report: realProbeReport,
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
               total: 4,
               transform: 'extract-repack',
+              transformRecord: realTransformRecord,
               fidelityAxes: realAxes.map((ax) =>
                 ax.axis === 'content'
                   ? { ...ax, logicalBytes: ax.logicalBytes + 1 }
@@ -15410,11 +15546,12 @@ describe('review 6111651489 (round 5) witnesses', () => {
             headRefOid: HEAD_R9,
             baseRefOid: BASE_R9,
             reviewSha256: hostRevSha,
+            fidelityTriggerPaths: [],
             commits: [{ oid: HEAD_R9 }],
           }),
         );
         mkdirSync(join(cliRoundDir, 'evidence'), { recursive: true });
-        writeFileSync(join(cliRoundDir, 'report.md'), erReport);
+        writeFileSync(join(cliRoundDir, 'report.md'), realProbeReport);
         writeFileSync(join(cliRoundDir, 'verdict.txt'), 'merge-ready\n');
         writeFileSync(
           join(cliRoundDir, 'boundary.json'),
@@ -15431,6 +15568,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             fail: 0,
             total: 4,
             transform: 'extract-repack',
+            transformRecord: realTransformRecord,
             fidelityAxes: realAxes,
           }),
         );
@@ -15634,6 +15772,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
         expectedBase: BASE_R9,
         expectedHead: HEAD_R9,
         expectedReviewSha256: twoFindingSha,
+        fidelityTriggerPaths: [],
         reviewThreadsText: twoFindingSnap,
         files: files({
           report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nRegarding ${A}, finding 1. The build ran clean.\nRegarding ${A}, finding 2.\n`,
@@ -15670,22 +15809,147 @@ describe('review 6111651489 (round 5) witnesses', () => {
       }).errors,
     ).toEqual([]);
 
-    // R6-1: fidelityTriggerPaths === null (git diff failure) fails closed on transform="none".
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        fidelityTriggerPaths: null,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
+    // R6-1: fidelityTriggerPaths === null OR omitted undefined on review-bound
+    // host context both fail closed on transform="none".
+    for (const badTriggers of [null, undefined]) {
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityTriggerPaths: badTriggers,
+          files: files({
+            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'none',
+            }),
           }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+        String(badTriggers),
+      ).toMatch(/fidelityTriggerPaths is missing or null/);
+    }
+
+    // Round-11 body Criticals + Verify-10 F6 item-level pin + deferred 423:
+    // 1. R1-1 active defect inside Previous-findings `fixed` table row -> 1,
+    //    while historical bug titles (`Login fails on empty password | P1 | fixed`)
+    //    and positive `still passes` stay exempt -> 0.
+    expect(
+      extractBlockingFindings(
+        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| 1 | replay still double-charges on main | P1 | fixed |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '## 历史发现\n\n| # | 发现 | 严重度 | 状态 |\n| --- | --- | --- | --- |\n| 1 | 重放仍会重复扣款 | P1 | 已修复 |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Login fails on empty password | P1 | fixed |\n| R1-2 | Broken redirect on logout; still passes E2E | P1 | resolved |',
+      ),
+    ).toHaveLength(0);
+    // 2. R1-1 invariant-c: `- [P1]` after a `<details>` fold containing `## 历史发现` -> 1
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            url: A,
+            author: 'maint',
+            association: 'MEMBER',
+            body: 'Verdict: merge-ready\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现\n\n- R1-1: 已修复\n\n</details>\n\n- [P1] Post-fold open blocker\n\n_— m via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+          },
+        ],
+      }).items,
+    ).toHaveLength(1);
+    // 3. Verify F6 item-level pin (kills reverting EMPTY_BLOCKING_PARAGRAPH_RE)
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            url: A,
+            author: 'maint',
+            association: 'MEMBER',
+            body: '### Blockers\n\nAll clear — no P1 fix landed',
+          },
+        ],
+      }).items,
+    ).toHaveLength(1);
+    // 4. Deferred 423: "outstanding" zero/empty phrases -> 0
+    expect(extractBlockingFindings('No outstanding P1 blockers.')).toHaveLength(
+      0,
+    );
+    expect(
+      extractBlockingFindings('### Blockers\n\nZero outstanding issues.'),
+    ).toHaveLength(0);
+    // 5. R1-4: contraction + adverb (`isn't actually verified`, `will not actually verify`)
+    //    and allowlist-external retraction subjects (`The team did not verify`, `CI did not run`,
+    //    `The external nightly suite did not run`), while keeping non-actor
+    //    affirmative sentences (`Confirmed A: the parser did not accept the review`) passing.
+    for (const r11BadCite of [
+      `${A} isn't actually verified.`,
+      `Confirmed setup, though ${A} isn't actually verified.`,
+      `We will not actually verify ${A}.`,
+      `${A} wasn't really checked.`,
+      `The team did not verify ${A}.`,
+      `CI did not run ${A}.`,
+      `The external nightly suite did not run ${A}.`,
+      `The external nightly suite confirmed setup but did not run ${A}.`,
+      `QA never checked ${A}.`,
+    ]) {
+      expect(reportMentionsReviewFinding(r11BadCite, A, 1, 1), r11BadCite).toBe(
+        false,
+      );
+    }
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A}: our fix did not change this behavior.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Confirmed ${A}: the parser did not accept the review payload.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    // 6. R1-5 acceptance: bilingual pair sharing ONLY a bare file path remains 2 findings
+    expect(
+      extractBlockingFindings(
+        '**[P1]** `src/auth.ts` bypasses validation.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `src/auth.ts` 令牌泄漏。\n\n</details>',
+      ),
+    ).toHaveLength(2);
+    // 7. Pass-1 audit: reviewSha256=null + fidelityTriggerPaths=null preserves
+    //    single-error reviewSha256=null classification for qwen-triage.yml awk.
+    const outageErrors = checkArtifacts({
+      ...CLEAN_R9,
+      expectedReviewSha256: null,
+      fidelityTriggerPaths: null,
+      files: files({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          transform: 'none',
         }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/fidelityTriggerPaths=null/);
+      }),
+      evidence: ['01.png'],
+    }).errors;
+    expect(outageErrors).toHaveLength(1);
+    expect(outageErrors[0]).toMatch(
+      /^merge-ready is not allowed when host --context recorded reviewSha256=null/,
+    );
   });
 });

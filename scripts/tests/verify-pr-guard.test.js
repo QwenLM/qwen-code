@@ -1674,6 +1674,7 @@ esac
       pr: 7,
       headRefOid: HEAD,
       reviewSha256: revSha,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'local-owner',
         executionClass: 'trusted-shared-kernel',

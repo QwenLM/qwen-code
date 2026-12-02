@@ -298,8 +298,13 @@
       在互不重叠的独立目录上实测 `file-type`（支持 `mkfifo` 时必含 `symlink` 与
       `fifo`）、`inode-topology`（双向硬链接等价类）、`metadata`（权限/属主 +
       扩展属性 `xattrsSupported=true` 且 `xattrsObservedCount >= 1`，且 `uid` 与
-      包含 CI `container_uid` 的 `boundary-gate.json` 对账）、`content` 与
-      `sparse-layout`，缺失或失败时点名具体轴。
+      包含 CI 非 root `node` 执行用户 `container_uid` 的 `boundary-gate.json` 对账）、
+      `content` 与 `sparse-layout`，缺失或失败时点名具体轴，同时要求 `assertions.json`
+      提供与 `sourceRealpath`/`targetRealpath` 精确匹配的 `transformRecord`
+      （`{ sourcePath, targetPath }`）并在 `report.md` 引用探针 12 位 `manifestSha256`
+      前缀。CI `publish-verify` 存在宿主 `$pub_ctx_dir/fidelity-probe.json` 时自动
+      透传，否则对变换轮 `merge-ready` fail-closed（变换轮通过本地 `--publish` 加宿主
+      `--fidelity-probe` 认证）。
     - 围栏代码、HTML 注释、URL 和已闭合行内代码之外的可见 `P0`、`P1`、`P0s`、
       `P1s`、`Critical`、`Blocker(s)`、行首 `🔴` 缺陷标记与中文阻塞标签
       （`阻塞项：`、`严重缺陷：`、`关键漏洞：`）默认视为阻塞，仅命中封闭豁免集合
