@@ -39,8 +39,9 @@ mandatory and do not translate an off request into unsupported `none`.
 Recognize the explicit GPT-6 / 6.1 / 6.2 variants (using dotted `6.1` / `6.2`
 minor naming), along with their dated snapshots, numeric patch versions, and
 provider prefixes, while leaving bare `gpt-6` and unknown suffixes unrecognized.
-GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`) and
-requires thinking. The other recognized GPT-6 / 6.1 / 6.2 variants cap at
+GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`),
+requires thinking, and starts enabled at `medium`. The other recognized
+GPT-6 / 6.1 / 6.2 variants cap at
 `xhigh` (`low`, `medium`, `high`, `xhigh`) and start enabled at `medium`:
 `gpt-6-luna`, `gpt-6-sol`, and `gpt-6.1-terra` allow disabling (`none`), while
 `gpt-6.1-sol`, `gpt-6.2-astra`, and `gpt-6.2-sol` require thinking and reject
@@ -119,9 +120,13 @@ on before a session is created.
 ACP `default` retains its reset semantics. There are no new daemon routes or persistence
 formats. Responses-only models still require a compatible Chat Completions
 gateway; adding a Responses transport is outside this change.
-GPT-6 Astra supports Chat Completions, but its official tool-calling API
-requires Responses; the configured gateway remains responsible for that
-compatibility.
+Recognized GPT-6 / 6.1 / 6.2 variants support Chat Completions, but on Chat
+Completions function tools require `reasoning_effort: 'none'`: only the
+disable-capable variants (`gpt-6-luna`, `gpt-6-sol`, and `gpt-6.1-terra`) can
+use Chat Completions function tools when thinking is disabled, while the
+mandatory-thinking variants (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`,
+and `gpt-6.2-sol`) reject `none` and require Responses for official tool
+calling; the configured gateway remains responsible for that compatibility.
 
 ## Affected areas and validation
 
