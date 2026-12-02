@@ -2370,6 +2370,13 @@ export function createSubSessionLauncher(
   const outgoing = new Map<string, OutgoingSubSessionTask[]>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
+  const trimOutgoing = (list: OutgoingSubSessionTask[]) => {
+    while (list.length > MAX_OUTGOING_PER_CALLER) {
+      const settled = list.findIndex((entry) => entry.status !== 'running');
+      if (settled === -1) break;
+      list.splice(settled, 1);
+    }
+  };
   const take = (counts: Map<string, number>, key: string) => {
     const count = counts.get(key) ?? 0;
     if (count >= MAX_OUTGOING_PER_CALLER) return undefined;
@@ -2418,11 +2425,7 @@ export function createSubSessionLauncher(
           waitingForInput: false,
         };
         const list = [...(outgoing.get(key) ?? []), record];
-        while (list.length > MAX_OUTGOING_PER_CALLER) {
-          const settled = list.findIndex((entry) => entry.status !== 'running');
-          if (settled === -1) break;
-          list.splice(settled, 1);
-        }
+        trimOutgoing(list);
         outgoing.set(key, list);
         outgoingChanged(callerSessionId);
       },
@@ -2437,6 +2440,8 @@ export function createSubSessionLauncher(
         record.status = status;
         record.endTime = Date.now();
         record.waitingForInput = false;
+        const list = outgoing.get(key);
+        if (list) trimOutgoing(list);
         outgoingChanged(callerSessionId);
       },
     };

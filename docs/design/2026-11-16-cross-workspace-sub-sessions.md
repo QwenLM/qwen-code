@@ -370,8 +370,8 @@ launches, so the child's task list does not know them. The caller's
 launcher keeps a record of every `sent` launch it reports back to a caller,
 a person's send and the model's cross-workspace or follow-up `sent` launches
 alike, and of every `first-turn` launch the model makes, from the launch
-until the target's turn settles (completed, failed, or cancelled when the
-daemon stops). `GET /session/:id/tasks?includeSubSessions=true`
+until the target's turn settles or the observation limit expires.
+`GET /session/:id/tasks?includeSubSessions=true`
 adds them as `subSessions` beside the child's tasks. A record names the target
 by its title when a person sent to an existing session, and carries
 `waitingForInput`, which the launcher initializes from the target's pending
@@ -393,11 +393,12 @@ observation budget, which pauses while the target waits on a person. One
 shared budget would let an unanswered approval hold the caller's turn
 indefinitely. When the tool stops waiting first, because the five minutes
 pass or the caller's turn is cancelled, the chip keeps showing the target
-until its turn settles. A `first-turn` record brings no completion
-notification, and listing never refuses a launch: these records do not count
-toward the 20 active sends, and past 20 running ones a `first-turn` launch
-runs unlisted. Settled records of either kind are dropped, oldest first,
-once a caller has more than 20.
+until its turn settles or the observation limit expires. A `first-turn`
+record brings no completion notification, and listing never refuses a
+launch. These records do not count toward the 20 active sends. Past 20
+running `first-turn` records, additional launches run unlisted. Settled
+records of either kind are dropped, oldest first, once a caller has more
+than 20.
 
 ## Files
 

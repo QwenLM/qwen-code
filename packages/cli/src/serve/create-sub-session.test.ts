@@ -2152,7 +2152,7 @@ describe('sub-session launcher', () => {
     ]);
     await vi.waitFor(() => {
       const list = launcher.listOutgoing('parent-1');
-      expect(list).toHaveLength(MAX_OUTGOING_PER_CALLER + 1);
+      expect(list).toHaveLength(MAX_OUTGOING_PER_CALLER);
       expect(list.every(({ status }) => status !== 'running')).toBe(true);
     });
     const last = await firstTurn('last');

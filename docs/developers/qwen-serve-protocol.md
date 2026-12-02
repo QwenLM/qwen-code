@@ -2951,8 +2951,8 @@ With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
 model's `create_sub_session`, and the model's `first-turn` launches. A
-`first-turn` record follows the target's turn on its own, so it stays
-`running` after the tool's five-minute wait ends if the turn has not.
+`first-turn` record can stay `running` after the tool's five-minute wait,
+until the target's turn ends or the observation limit expires.
 Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
