@@ -86,6 +86,7 @@ import {
 } from './i18n.js';
 import {
   getEnvContents,
+  clearWorkspaceExtensionSettings,
   maybePromptForSettings,
   prepareWorkspaceExtensionSettings,
   promptForSetting,
@@ -3140,6 +3141,9 @@ export class ExtensionManager {
           initialActivation.scope === 'workspace' &&
           initialActivation.versioned === true;
         if (useVersionedSlot) {
+          const contentHashDir = externalContent
+            ? localSourcePath
+            : sourceBeforeConversion;
           const contentHash =
             installMetadata.type === 'local' ||
             installMetadata.type === 'archive-url' ||
@@ -3147,7 +3151,7 @@ export class ExtensionManager {
               installMetadata.type !== 'link' &&
               installMetadata.credentialPersistence !== 'stored' &&
               installMetadata.type !== 'snapshot')
-              ? await computeDirectoryContentHash(localSourcePath, skipSymlinks)
+              ? await computeDirectoryContentHash(contentHashDir, skipSymlinks)
               : undefined;
           const versionKey = computeVersionKey(
             newExtensionConfig,
@@ -4102,6 +4106,9 @@ export class ExtensionManager {
         credentialCleanupError = error;
       }
     }
+    const loadedExtension = this.getAllLoadedExtensions().find(
+      (candidate) => candidate.id === identity.id,
+    );
     const pruned =
       policy?.versionSlot && !isUpdate
         ? await this.pruneUnusedVersions({
@@ -4119,7 +4126,36 @@ export class ExtensionManager {
     const artifactRemoved = !uninstallSnapshot.extensions[identity.id];
     if (artifactRemoved) this.dropCachedExtension(identity.id);
     if (isUpdate) return uninstallSnapshot;
-    const warnings = pruned?.warnings ?? [];
+    const warnings = [...(pruned?.warnings ?? [])];
+    if (policy?.versionSlot && (pruned?.removedWorkspaceRefs ?? 0) > 0) {
+      let extensionConfig = loadedExtension?.config;
+      if (!extensionConfig) {
+        try {
+          extensionConfig = this.loadExtensionManifest({
+            extensionDir: destinationDirectory,
+            workspaceDir,
+          }).config;
+        } catch {
+          // Best-effort manifest lookup for sensitive keychain cleanup.
+        }
+      }
+      if (extensionConfig) {
+        try {
+          await clearWorkspaceExtensionSettings(extensionConfig, identity.id, {
+            workspaceDir,
+            workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
+              identity.id,
+              workspaceDir,
+            ),
+          });
+        } catch (error) {
+          warnings.push({
+            code: 'extension_private_data_cleanup_failed',
+            error: getErrorMessage(error),
+          });
+        }
+      }
+    }
     if (artifactRemoved && deleteGitCredential) {
       try {
         await deleteGitCredential();

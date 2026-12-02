@@ -765,4 +765,137 @@ describe('single-store multi-version extensions', () => {
     const catalogC = await mgrC.refreshCatalogSnapshot();
     expect(catalogC.extensions.map((ext) => ext.id)).toEqual([primary.id]);
   });
+
+  it('clears workspace-scoped sensitive keychain settings on versioned uninstall without touching other workspaces', async () => {
+    const { root, sourcesDir, wsA, wsB, makeManager } = await setupHarness();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const secretSrc = await createLocalExtensionSource(
+        sourcesDir,
+        'secret-ext',
+        '1.0.0',
+        {
+          settings: [
+            {
+              name: 'API Token',
+              description: 'Secret token',
+              envVar: 'API_TOKEN',
+              sensitive: true,
+            },
+          ],
+        },
+      );
+      const mgrA = await makeManager(wsA);
+      const mgrB = await makeManager(wsB);
+      const installedA = await installWorkspaceVersion(
+        mgrA,
+        wsA,
+        { type: 'local', source: secretSrc },
+        async () => 'secret-a',
+      );
+      await installWorkspaceVersion(
+        mgrB,
+        wsB,
+        { type: 'local', source: secretSrc },
+        async () => 'secret-b',
+      );
+
+      const optsA = mgrA.getExtensionSettingsPathOptions(installedA, wsA);
+      const optsB = mgrB.getExtensionSettingsPathOptions(installedA, wsB);
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsA,
+          )
+        )['API_TOKEN'],
+      ).toBe('secret-a');
+
+      await mgrA.uninstallExtensionById(installedA.id, false);
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsA,
+          )
+        )['API_TOKEN'],
+      ).toBeUndefined();
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsB,
+          )
+        )['API_TOKEN'],
+      ).toBe('secret-b');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reuses one versioned slot for byte-identical hooked Claude plugins installed from different paths', async () => {
+    const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
+      await setupHarness();
+
+    const makeHookedClaudePlugin = async (dirName: string) => {
+      const dir = path.join(sourcesDir, dirName);
+      await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+      await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({
+          name: 'claude-hooked',
+          version: '1.0.0',
+          hooks: './hooks/hooks.json',
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'hooks', 'hooks.json'),
+        JSON.stringify({
+          hooks: {
+            PostToolUse: [
+              {
+                matcher: 'test',
+                hooks: [
+                  {
+                    type: 'command',
+                    command: '${CLAUDE_PLUGIN_ROOT}/scripts/run.sh',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      return dir;
+    };
+
+    const copyA = await makeHookedClaudePlugin('claude-copy-a');
+    const copyB = await makeHookedClaudePlugin('claude-copy-b');
+
+    const mgrA = await makeManager(wsA);
+    const mgrB = await makeManager(wsB);
+    const first = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: copyA,
+    });
+    const second = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: copyB,
+    });
+
+    expect(second.id).toBe(first.id);
+    expect(second.versionSlot).toBe(first.versionSlot);
+    expect(second.path).toBe(first.path);
+    expect(await fs.readdir(path.join(versionsDir, 'claude-hooked'))).toEqual([
+      first.versionSlot,
+    ]);
+  });
 });

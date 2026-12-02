@@ -1867,7 +1867,9 @@ export class ExtensionStore {
         }
       } else {
         policy.defaultActivation = 'disabled';
-        policy.workspaceOverrides = {};
+        if (!policy.versionSlot) {
+          policy.workspaceOverrides = {};
+        }
         this.setWorkspacePolicyActivation(
           snapshot,
           policy,

@@ -1324,7 +1324,7 @@ describe('ExtensionStore', () => {
     ).toBe(destinationDirectory);
   });
 
-  it('derives primary shadowing when moving or clearing a slot', async () => {
+  it('preserves other workspaces bindings when setActivationScope binds a shared slot and restores primary on clear', async () => {
     const store = makeStore();
     const primary = { id: 'a'.repeat(64), name: 'demo' };
     const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
@@ -1334,12 +1334,19 @@ describe('ExtensionStore', () => {
     await store.setLegacyPathActivation(primary, '/', 'enabled');
     await store.setWorkspaceActivation(slot, a, 'enabled');
 
-    const moved = await store.setActivationScope(slot, {
+    const bound = await store.setActivationScope(slot, {
       scope: 'workspace',
       workspacePath: b,
     });
+    expect(bound.extensions[slot.id]?.workspaceOverrides[a]).toBe('enabled');
+    expect(bound.extensions[slot.id]?.workspaceOverrides[b]).toBe('enabled');
     expect(
-      store.getActivation(moved, primary.id, primary.name, a).effective,
+      store.getActivation(bound, primary.id, primary.name, a).effective,
+    ).toBe('disabled');
+
+    const clearedA = await store.clearWorkspaceActivation(slot, a);
+    expect(
+      store.getActivation(clearedA, primary.id, primary.name, a).effective,
     ).toBe('enabled');
 
     const clearedPrimary = await store.clearWorkspaceActivation(primary, b);

@@ -651,3 +651,28 @@ async function clearKeychainSettings(keychain: HybridTokenStorage) {
   }
   return;
 }
+
+export async function clearWorkspaceExtensionSettings(
+  extensionConfig: ExtensionConfig,
+  extensionId: string,
+  options: ExtensionSettingsPathOptions,
+): Promise<void> {
+  const sensitiveSettings =
+    extensionConfig.settings?.filter((setting) => setting.sensitive) ?? [];
+  if (sensitiveSettings.length === 0) {
+    return;
+  }
+  const serviceName = getKeychainStorageName(
+    extensionConfig.name,
+    extensionId,
+    ExtensionSettingScope.WORKSPACE,
+    options,
+  );
+  const keychain = new HybridTokenStorage(serviceName);
+  if (!(await keychain.isAvailable())) {
+    return;
+  }
+  for (const setting of sensitiveSettings) {
+    await keychain.deleteSecret(setting.envVar);
+  }
+}
