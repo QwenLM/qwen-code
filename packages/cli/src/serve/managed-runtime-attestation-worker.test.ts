@@ -5,7 +5,10 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'node:http';
+import * as tar from 'tar';
+import { compileManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,7 +52,10 @@ import {
 import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
 import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
 import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
-import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
+import {
+  WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CONTEXT_CONFIG_REF,
+} from './managed-workspace-activation.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -681,6 +687,163 @@ describe('Managed Runtime attestation worker', () => {
       );
       child.kill('SIGTERM');
       expect(await exited).toBe(process.platform === 'win32' ? null : 0);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'serves Shell and Monitor and degrades package agents on the external extension worker',
+    async () => {
+      const directory = await realpath(
+        await mkdtemp(path.join(tmpdir(), 'qwen-external-routes-')),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(path.join(workspace, 'services', 'api'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const source = path.join(directory, 'source');
+      await mkdir(path.join(source, 'agents'), { recursive: true });
+      await writeFile(
+        path.join(source, 'qwen-extension.json'),
+        JSON.stringify({ name: 'agents-fixture', version: '1.0.0' }),
+      );
+      await writeFile(
+        path.join(source, 'agents', 'reviewer.md'),
+        '---\nname: reviewer\ndescription: Reviews changes.\n---\nReview the change.\n',
+      );
+      const compiled = await compileManagedExtensionPackage(source, {
+        target:
+          process.platform === 'darwin'
+            ? { platform: 'darwin', arch: process.arch as 'arm64' | 'x64' }
+            : { platform: 'linux', arch: 'x64' },
+        resolveRecipes: false,
+      });
+      const archive = path.join(directory, 'upload.tgz');
+      await tar.c({ cwd: source, file: archive, gzip: true }, [
+        'qwen-extension.json',
+        'agents',
+      ]);
+      const bytes = readFileSync(archive);
+      const pin = {
+        extensionId: 'one',
+        packageRevision: 1,
+        packageDigest: createHash('sha256').update(bytes).digest('hex'),
+      };
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'private-cache'),
+        },
+      };
+      const externalBoot: ManagedExternalContextBoot = {
+        ...contextBoot,
+        storageId: contextBoot.workspaceId,
+        storage: {
+          kind: 'ephemeral',
+          mountRoot: workspace,
+          workspaceId: contextBoot.workspaceId,
+          registrationRevision: 1,
+          provisionRequestId: contextBoot.provisionRequestId,
+          runtimeIncarnation: contextBoot.runtimeIncarnation,
+        },
+      };
+      const containerBootPath = path.join(directory, 'boot.json');
+      await writeFile(containerBootPath, JSON.stringify(externalBoot), {
+        mode: 0o600,
+      });
+      const child = spawnWorker(containerBootPath);
+      const ready = await waitForReady(child);
+      const headers = {
+        authorization: `Bearer ${contextBoot.token}`,
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-qwen-managed-lease-id': contextBoot.leaseId,
+        'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+      };
+      const post = (route: string, body: unknown) =>
+        fetch(ready.url + route, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+
+      // The full-execution lane keeps the background Shell and Monitor routes:
+      // a foreground-only regression would answer 501 here instead.
+      const shell = await post(MANAGED_SHELL_WORKER_ROUTE.path, {});
+      expect(shell.status).toBe(400);
+      expect(await shell.json()).toEqual({ code: 'managed_shell_invalid' });
+      const monitor = await post(MANAGED_MONITOR_WORKER_ROUTE.path, {});
+      expect(monitor.status).toBe(400);
+      expect(await monitor.json()).toEqual({ code: 'managed_monitor_invalid' });
+
+      const uploaded = await fetch(
+        `${ready.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(uploaded.status).toBe(200);
+      const operationId = randomUUID();
+      const prepared = await post('/internal/managed-runtime/v3/extensions', {
+        protocolVersion: 1,
+        sessionKey: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          sessionId: '550e8400-e29b-41d4-a716-446655440201',
+        },
+        contextBinding: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          workspaceGeneration: contextBoot.workspaceGeneration,
+          storageId: contextBoot.workspaceId,
+          cwdRelative: 'services/api',
+          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+          contextRevision: '1',
+        },
+        operation: {
+          kind: 'extension-prepare',
+          operationId,
+          command: {
+            operationId,
+            actorKey: 'a'.repeat(64),
+            expectedRevision: 0,
+            extensions: [pin],
+          },
+          expectedRevision: 0,
+          extensions: [pin],
+          baseMcpServers: [],
+          baseHookCatalog: null,
+          toolProfile: 'hosted-workspace-shell/1',
+          packageManifests: { one: compiled.manifest },
+        },
+      });
+      expect(prepared.status).toBe(200);
+      const body = (await prepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      // developer-process-group cannot launch package agents on the external
+      // worker: prepare must report them degraded, not silently enable them.
+      expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
+      expect(body.result.packages[0]!.contributions.agents).toEqual([]);
+
+      const exited = new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
     },
     30_000,
   );
