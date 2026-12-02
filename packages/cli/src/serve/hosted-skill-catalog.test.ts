@@ -58,6 +58,18 @@ it('advertises only published descriptions and loads a fixed Workspace-relative 
   expect(new HostedSkillCatalog([]).instructions()).toBeUndefined();
 });
 
+it('directs extension Skills to their pinned assets and runtime Shell path', () => {
+  const catalog = new HostedSkillCatalog([
+    { ...skill, asset_directory: 'extension://review-tools/pkg/' },
+  ]);
+
+  const response = catalog.response({ skill: skill.name });
+
+  expect(response).toContain('extension_source pin for review-tools');
+  expect(response).toContain('same pin in extension_context');
+  expect(response).toContain('$QWEN_EXTENSION_ROOT/pkg/');
+});
+
 it.each([
   { ...skill, hooks: {} },
   { ...skill, allowedTools: ['Bash'] },

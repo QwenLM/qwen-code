@@ -28,6 +28,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -1323,7 +1324,7 @@ class HostedAutomationFaultGatesIT {
     private List<String> sessionLedger(String session) {
         return jdbc.queryForList("SELECT CONCAT(sequence_id, ' ', CAST(event_id AS CHAR), ' ', event_type) FROM"
                 + " ma_public_event WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
-                + " stream_id = X'' ORDER BY sequence_id", String.class, tenant, session);
+                + " stream_id = '' ORDER BY sequence_id", String.class, tenant, session);
     }
 
     // The ledger once every Runtime warm a Turn started has reported: the
@@ -1606,8 +1607,25 @@ class HostedAutomationFaultGatesIT {
         return () -> {
             awaitDecidedSlots(id, 2);
             List<Map<String, Object>> rows = decidedSlots(id);
-            assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
-                    .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
+            try {
+                assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
+                        .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
+            } catch (AssertionError failure) {
+                var replies = operations.stream()
+                        .filter(operation -> id.equals(operation.scheduleId()) && "fire_run".equals(operation.kind()))
+                        .limit(8).map(operation -> operation.occurrenceKey() + " HTTP " + operation.status()
+                                + (operation.dropped() ? " dropped" : "")).toList();
+                failure.addSuppressed(new AssertionError("Harness fire replies: " + replies));
+                try (var lines = Files.lines(temporary.resolve("harness.log"))) {
+                    var errors = lines
+                            .filter(line -> line.contains("automation operation fire_run") && line.contains(session))
+                            .limit(8).toList();
+                    failure.addSuppressed(new AssertionError("Harness fire errors: " + errors));
+                } catch (IOException | UncheckedIOException diagnosticFailure) {
+                    failure.addSuppressed(diagnosticFailure);
+                }
+                throw failure;
+            }
             assertThat(executions("fg11g-quiet")).as("one probe per slot").isEqualTo(rows.size());
             assertThat(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ?"
                     + " AND session_id = ? AND domain = 'automation_run'", String.class, tenant, session))
@@ -1984,6 +2002,9 @@ class HostedAutomationFaultGatesIT {
                 "fg11d-close-active");
         assertThat(refused.statusCode()).as("a close cannot cut an active turn").isEqualTo(409);
         assertThat(refused.body()).as("the refusal names the turn").contains("turn_active");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_kind = 'CLOSE'", Integer.class, tenant, session))
+                .as("the refusal leaves no close operation to deliver").isZero();
         heldModel.countDown();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-active-retire", 202);
     }
@@ -2270,7 +2291,7 @@ class HostedAutomationFaultGatesIT {
         Files.setLastModifiedTime(root, FileTime.fromMillis(1));
         port = reservePort();
         harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
         model.setExecutor(modelExecutor);
@@ -2304,7 +2325,7 @@ class HostedAutomationFaultGatesIT {
                 }
             });
         }
-        startSpring(cli, root, brokerPort);
+        startSpring(cli, root);
         harnessCli = cli;
         startHarness();
         register(root);
@@ -2394,7 +2415,7 @@ class HostedAutomationFaultGatesIT {
         return !drop;
     }
 
-    private void startSpring(Path cli, Path root, int brokerPort) {
+    private void startSpring(Path cli, Path root) {
         List<String> arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=" + port,
                 "--spring.datasource.url=" + System.getProperty("mysql.url"),
                 "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
@@ -2412,7 +2433,6 @@ class HostedAutomationFaultGatesIT {
                 "--qwen.managed-agent.automation.enabled=true",
                 "--qwen.managed-agent.automation.scan-delay=1s",
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 "--qwen.managed-agent.runtime-broker.durable-local-process="

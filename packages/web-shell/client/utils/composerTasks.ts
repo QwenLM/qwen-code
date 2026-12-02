@@ -1,13 +1,39 @@
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
 import { formatRuntime } from './formatRuntime';
 
-/** A task the chip row can show: the child's own, or a send it made. */
+interface RemoteRunChipTask {
+  kind: 'remote-run';
+  id: string;
+  label: string;
+  status: 'queued' | 'running' | 'awaiting_approval';
+}
+
+/** Background work of this session, its sends, and its managed-host runs. */
 export type ComposerChipTask =
   | DaemonSessionTaskWithWorkflowStatus
-  | DaemonSessionSubSessionTaskStatus;
+  | DaemonSessionSubSessionTaskStatus
+  | RemoteRunChipTask;
+
+export function getRemoteRunChipTasks(
+  runs: readonly SessionAgentRunFrame[],
+): RemoteRunChipTask[] {
+  const tasks: RemoteRunChipTask[] = [];
+  for (const { executionMode, runId, author, status } of runs) {
+    if (
+      executionMode === 'managed-host' &&
+      (status === 'queued' ||
+        status === 'running' ||
+        status === 'awaiting_approval')
+    ) {
+      tasks.push({ kind: 'remote-run', id: runId, label: author.name, status });
+    }
+  }
+  return tasks;
+}
 
 /**
  * Tasks that belong to THIS session's live background state — what the
@@ -52,6 +78,7 @@ function chipKindFor(
   task: ComposerChipTask,
   includeAgents: boolean,
 ): ComposerTaskChipKind | undefined {
+  if (task.kind === 'remote-run') return 'session';
   // A message sent to another session: shown until its turn there ends.
   if (task.kind === 'session') {
     return task.status === 'running' ? 'session' : undefined;
@@ -122,8 +149,9 @@ function explainExcerpt(text: string, max: number): string {
   return `${trimmed.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
 
-// The panel echo and the aria label are UI text: a shell's label is its full
-// command, so they must stay short even when the facts carry a multi-KB one.
+// The panel echo and the aria label are UI text: a shell's label is now its
+// model-authored description (falling back to the full command), both of which
+// are unbounded, so display labels stay capped at 120 chars.
 const EXPLAIN_DISPLAY_LABEL_MAX = 120;
 
 export function explainDisplayLabel(label: string): string {
@@ -132,18 +160,24 @@ export function explainDisplayLabel(label: string): string {
 
 function taskExplainFacts(task: DaemonSessionTaskWithWorkflowStatus): string {
   const lines = [`Kind: ${task.kind}`];
-  // The daemon sets a shell's label to its command; the Command line below
-  // already carries that text, so an oversized label must not eat the budget
-  // twice nor crowd out the kind-specific facts.
-  if (!(task.kind === 'shell' && task.label === task.command)) {
+  // The daemon sets a shell's label to its description (falling back to its
+  // command). Both Description and Command are emitted below, so skip Label
+  // whenever it duplicates either to avoid spending the excerpt budget twice.
+  if (
+    !(
+      task.kind === 'shell' &&
+      (task.label === task.command || task.label === task.description)
+    )
+  ) {
     lines.push(`Label: ${explainExcerpt(task.label, EXPLAIN_LABEL_MAX)}`);
   }
   lines.push(
     `Status: ${task.status}`,
     `Elapsed: ${formatRuntime(task.runtimeMs)}`,
   );
-  // Shells synthesize the description from the command and monitors from
-  // their display label; emit it only when it adds a distinct fact.
+  // Shells carry a caller-supplied description (falling back to the command)
+  // and monitors use their description as the display label; emit Description
+  // only when it adds a distinct fact beyond Command / Label.
   const displayLabel =
     task.kind === 'shell'
       ? task.command

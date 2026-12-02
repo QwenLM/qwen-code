@@ -1297,8 +1297,9 @@ export type PullRequestReferenceResolution =
 export function fetchPullRequestByReference(
   cwd: string,
   reference: string,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Promise<PullRequestReferenceResolution> {
-  const childEnv = ghEnv();
+  const childEnv = ghEnv(env);
   // A missing cwd spawns the same ENOENT as a missing gh binary; classify
   // it as 'failed' so 'unavailable' keeps meaning "gh is not installed".
   // Check the caller-named cwd BEFORE resolving the git root: findGitRoot

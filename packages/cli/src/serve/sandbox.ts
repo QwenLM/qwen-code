@@ -40,6 +40,7 @@ import {
 } from '../utils/processUtils.js';
 import {
   QWEN_CODE_DESKTOP_ENV,
+  QWEN_CODE_MANAGED_RUNTIME_ENV,
   QWEN_CODE_SERVE_ENV,
 } from '../config/acp-channel-fallback.js';
 
@@ -96,6 +97,7 @@ export function getSandboxPassthroughEnvArgs(
     HOST_UPDATE_RELAUNCH_ENV_VAR,
     QWEN_CODE_SERVE_ENV,
     QWEN_CODE_DESKTOP_ENV,
+    QWEN_CODE_MANAGED_RUNTIME_ENV,
     // Workflow enablement is an operator decision; the inner CLI would
     // otherwise read only the mounted settings and ignore the exported switch.
     'QWEN_CODE_ENABLE_WORKFLOWS',
@@ -769,6 +771,12 @@ export async function start_sandbox(
   }
   if (process.env['OPENAI_MODEL']) {
     args.push('--env', `OPENAI_MODEL=${process.env['OPENAI_MODEL']}`);
+  }
+  if (process.env['OPENAI_WIRE_API']) {
+    args.push('--env', `OPENAI_WIRE_API=${process.env['OPENAI_WIRE_API']}`);
+  }
+  if (process.env['QWEN_MODEL']) {
+    args.push('--env', `QWEN_MODEL=${process.env['QWEN_MODEL']}`);
   }
 
   // copy GOOGLE_GENAI_USE_VERTEXAI
