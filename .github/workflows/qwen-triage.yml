@@ -7044,11 +7044,12 @@ jobs:
               "0:  ok: verdict=${word} ("*) printf 'ok' ;;
               '1:  failed: verdict='*)
                 grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
-                # When publish-time review-state fetch failed and the ONLY
-                # refusal was the resulting reviewSha256=null, classify as
-                # `error` (checker could not fetch live state) rather than
+                # When publish-time review-state fetch failed and EVERY error
+                # line is the resulting reviewSha256=null refusal (single awk,
+                # no pipe -> no SIGPIPE 141 under pipefail, exact prefix match
+                # prevents substring spoofing), classify as `error` rather than
                 # falsely blaming the round's own artifacts.
-                if [ "$review_fetch_failed" = '1' ] && grep -q '^  error ' "$check_log" && ! grep '^  error ' "$check_log" | grep -vq 'reviewSha256=null'; then
+                if [ "$review_fetch_failed" = '1' ] && awk 'BEGIN { found=0; bad=0 } /^  error / { found=1; if (index($0, "  error merge-ready is not allowed when host --context recorded reviewSha256=null") != 1) { bad=1; exit 1 } } END { exit (found && !bad) ? 0 : 1 }' "$check_log"; then
                   printf 'error'
                 else
                   printf 'refused'

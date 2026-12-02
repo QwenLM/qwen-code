@@ -2980,7 +2980,7 @@ async function main(argv) {
     for (let i = 1; i < argv.length; i += 1) {
       if (argv[i] === '--config') {
         const val = argv[(i += 1)];
-        if (!val || val.startsWith('-')) {
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
           process.stderr.write(
             'verify-pr vm-runner run: --config requires a value\n',
           );
@@ -2989,7 +2989,7 @@ async function main(argv) {
         configPath = val;
       } else if (argv[i] === '--review-threads') {
         const val = argv[(i += 1)];
-        if (!val || val.startsWith('-')) {
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
           process.stderr.write(
             'verify-pr vm-runner run: --review-threads requires a path\n',
           );

@@ -128,9 +128,9 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
 // zero count (`Critical (0)`, `P1: 0`, `0 open P1s`). Never exempt missing-fix
 // or zero-fixed statements (`No P1 fix landed`, `0 P1 bugs resolved`).
 const NEGATED_TAG_CUE_RE =
-  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有|无任何|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking)\s+)*$/iu;
+  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有新增|无新增|未发现|没有|无任何|零|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking)\s+)*$/iu;
 const VISIBLE_BLOCKING_SEVERITY_RE =
-  /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])|(?<![无非不未没])(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?=\s*[:：—–-]|】|\])/giu;
+  /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])|(?<![无非不未没零])(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?=(?:\*\*|__)?\s*[:：—–-]|】|\])/giu;
 const ZERO_BEFORE_SEVERITY_RE =
   /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real)\s+)*$/i;
 const MISSING_OR_ZERO_FIX_AFTER_RE =
@@ -197,7 +197,7 @@ function stripUrlsForSeverityScan(line) {
 }
 
 const CLAUSE_SPLIT_RE =
-  /(?:[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)|(?:[,，]\s*|\s+)(?:but|however|while|yet|still)\b|(?:[,，]\s*|\s*)(?:但是|不过|然而|但|仍))/gi;
+  /(?:[;；。!?！？\n]|(?<![A-Za-z]\.[A-Za-z])\.(?=\s|$)|(?:[,，]\s*|\s+)(?:but|however|while|yet|still|although|though)\b|(?:[,，]\s*|\s*)(?:但是|不过|然而|虽然|尽管|但|仍))/gi;
 
 function computeClauseBreaks(text) {
   const breaks = [];
@@ -267,7 +267,10 @@ function findUnexemptedBlockingSeverityMatches(
         !startsLineOrList &&
         !introducesDefect &&
         explicitDocRef &&
-        !ACTIVE_DEFECT_RE.test(sanitized)
+        !ACTIVE_DEFECT_RE.test(sanitized) &&
+        !/\b(?:bypass(?:es|ed|ing)?|crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|deadlocks?|exploits?|vuln\w*|breaks?|drops?\s+\w+|regressions?)\b|绕过|崩溃|泄漏|损坏|死锁/i.test(
+          sanitized,
+        )
       ) {
         continue;
       }
@@ -334,18 +337,20 @@ function findUnexemptedBlockingSeverityMatches(
           ? restOfLine
           : restOfLine.slice(0, sentenceEndIdx);
       const trailingIsContrastive =
-        /^\s*(?:[,，]\s*)?(?:(?:but|however|while|yet|still|though)\b|但|但是|不过|然而|仍)/i.test(
+        /^\s*(?:[,，]\s*)?(?:(?:but|however|while|yet|still|although|though)\b|但|但是|不过|然而|虽然|尽管|仍)/i.test(
           trailingSameSentence,
         );
       // Fail closed on ANY contrastive clause (`fixed but the auth bypass
-      // works.`, `fixed, but the server crashes`) unless it exclusively notes
-      // non-blocking P2/P3/nit/suggestion items with no active-defect cue.
+      // works.`, `fixed although the bypass stays as a minor follow-up`) unless
+      // it exclusively notes non-blocking P2/P3/nit/suggestion count items with
+      // no active-defect or defect-noun cue.
       const trailingIsBenignNonBlockingAside =
-        /(?:\b(?:p[2-9]|nits?|suggestions?|minor|style|cosmetic|docs?|follow[- ]?ups?)\b|建议|轻微|非阻塞)/i.test(
+        /(?:\b(?:p[2-9]|nits?|suggestions?|style|cosmetic)\b|建议|轻微|非阻塞)/i.test(
           trailingSameSentence,
         ) &&
+        !/\bas\s+a\s+minor\s+follow[- ]?up\b/i.test(trailingSameSentence) &&
         !ACTIVE_DEFECT_RE.test(trailingSameSentence) &&
-        !/\b(?:bypass(?:es|ed|ing)?|crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|deadlocks?|exploits?|vuln\w*|broken|fail\w*)\b|崩溃|泄漏|绕过|丢失|损坏|死锁/i.test(
+        !/\b(?:bypass(?:es|ed|ing)?|crash(?:es|ed|ing)?|leaks?|leaking|corrupt(?:s|ed|ing)?|overflow(?:s|ed|ing)?|deadlocks?|exploits?|vuln\w*|broken|fail\w*|bugs?|defects?|regressions?|stays?)\b|崩溃|泄漏|绕过|丢失|损坏|死锁/i.test(
           trailingSameSentence,
         );
       const trailingHasContrastiveActiveDefect =
@@ -492,14 +497,14 @@ const THEMATIC_BREAK_LINE_RE =
 const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them)\b|\b(?:this|that|these|those)\b(?![ \t]+[a-z]))`;
 const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|include|quote|report|discuss|list|audit|inspect)`;
 const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|skipped|ignores?|ignored|excludes?|excluded|leaves?\s+out|left\s+out)`;
-const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
+const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
 const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|不)\s*(?!复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查|审阅|查看|打开)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查|审阅|查看|打开)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
-  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:is|was|were|are|remains?)\s+(?:not\s+(?:restated|cited|mentioned|referenced|covered|addressed|verified|checked|tested|included)|unmentioned|uncited|unaddressed|unverified|omitted|skipped|ignored|excluded|left\s+out)\b|[:：—–-]\s*(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned)|unverified|omitted|skipped|ignored|excluded)\b|(?:未|没有|并未)(?:验证|核验|覆盖|处理|提及|复述|引用|检查)|(?:已|被)(?:跳过|忽略|略过))`,
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:is|was|were|are|remains?)\s+(?:not\s+(?:restated|cited|mentioned|referenced|covered|addressed|verified|checked|re-?checked|tested|included|inspected|reviewed|opened|read|examined|evaluated)|unmentioned|uncited|unaddressed|unverified|omitted|skipped|ignored|excluded|left\s+out)\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|unverified|omitted|skipped|ignored|excluded)\b|(?:未|没有|并未)(?:验证|核验|覆盖|处理|提及|复述|引用|检查|审阅)|(?:已|被)(?:跳过|忽略|略过))`,
   'i',
 );
 const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
@@ -698,9 +703,11 @@ function withinRoot(root, p) {
   );
 }
 
-/** OIDs are quoted at every length from 7 to 40; compare by prefix. */
+/** OIDs are quoted at every length from 7 to 40; compare case-insensitively by prefix. */
 function sameCommit(a, b) {
-  return a.startsWith(b) || b.startsWith(a);
+  const al = String(a).toLowerCase();
+  const bl = String(b).toLowerCase();
+  return al.startsWith(bl) || bl.startsWith(al);
 }
 
 /**
@@ -1988,82 +1995,86 @@ function extractMethodologyTransform(text) {
       /^[-*•]\s+Methodology\s*$/i.test(trimmed)
     );
   };
-  let startIdx = lines.findIndex((line, i) => isMethodologyOpening(line, i));
-  let sectionLevel = 0;
-  if (startIdx === -1) {
-    startIdx = lines.findIndex(
-      (line, i) =>
-        !fenced[i] &&
-        /^Methodology\s*$/i.test(line.trim()) &&
+  const extractSection = (openIdx, level) => {
+    const out = [lines[openIdx]];
+    for (let i = openIdx + 1; i < lines.length; i++) {
+      if (fenced[i]) continue;
+      const trimmed = lines[i].trim();
+      const atx = /^(#{1,6})\s+/.exec(trimmed);
+      if (atx && atx[1].length <= level) break;
+      if (
         i + 1 < lines.length &&
         !fenced[i + 1] &&
-        /^(?:={3,}|-{3,})\s*$/.test(lines[i + 1].trim()),
-    );
-    if (startIdx !== -1) {
-      sectionLevel = lines[startIdx + 1].trim().startsWith('=') ? 1 : 2;
+        trimmed !== '' &&
+        /^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())
+      ) {
+        const nextLvl = lines[i + 1].trim().startsWith('=') ? 1 : 2;
+        if (nextLvl <= level && i > openIdx) break;
+      }
+      out.push(lines[i]);
     }
-  } else {
-    const m = /^(\s*)(#{1,6})\s+/.exec(lines[startIdx]);
-    sectionLevel = m ? m[2].length : 2;
-  }
-  if (startIdx === -1) {
-    return { present: false, raw: null, normalized: null, conflicting: false };
-  }
-  const sectionLines = [lines[startIdx]];
-  for (let i = startIdx + 1; i < lines.length; i++) {
-    if (fenced[i]) continue;
-    const trimmed = lines[i].trim();
-    const atx = /^(#{1,6})\s+/.exec(trimmed);
-    if (atx && atx[1].length <= sectionLevel) break;
-    if (
+    return out;
+  };
+  // Collect every candidate Methodology opening (ATX, numbered/bold, Setext `--`/`==`)
+  // and skip bare TOC list entries (`2. Methodology` immediately followed by
+  // `3. Findings` with no Boundary/Transform body) so a TOC never hijacks the
+  // real Methodology section below.
+  const candidates = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isMethodologyOpening(lines[i], i)) {
+      const m = /^(\s*)(#{1,6})\s+/.exec(lines[i]);
+      candidates.push({ idx: i, level: m ? m[2].length : 2 });
+    } else if (
+      !fenced[i] &&
+      /^Methodology\s*$/i.test(lines[i].trim()) &&
       i + 1 < lines.length &&
       !fenced[i + 1] &&
-      trimmed !== '' &&
-      /^(?:={3,}|-{3,})\s*$/.test(lines[i + 1].trim())
+      /^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())
     ) {
-      const nextLvl = lines[i + 1].trim().startsWith('=') ? 1 : 2;
-      if (nextLvl <= sectionLevel && i > startIdx) break;
+      candidates.push({
+        idx: i,
+        level: lines[i + 1].trim().startsWith('=') ? 1 : 2,
+      });
     }
-    sectionLines.push(lines[i]);
   }
-  const found = [];
-  // Require **Transform.** at line start (optional bullet/numbering) or after
-  // the Methodology opening label (`8. **Methodology** — **Boundary.** ...
-  // **Transform.** none.`) — never accept incidental mid-sentence prose like
-  // "The checker requires **Transform.** none on clean rounds." or inline code.
+  if (candidates.length === 0) {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
   const lineStartTokenRe =
-    /^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_-]+)`?/i;
-  const openingLineTokenRe =
-    /(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_-]+)`?/gi;
-  for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
-    const line = sectionLines[sIdx];
-    if (/^\s*>/.test(line)) continue;
-    // Strip inline code spans that wrap the label itself (`` `**Transform.**` ``),
-    // while keeping `` **Transform.** `none` `` intact.
-    const cleanLine = line.replace(/`[^`]*\*\*Transform[^`]*`/gi, ' ');
-    if (sIdx === 0) {
-      for (const m of cleanLine.matchAll(openingLineTokenRe)) {
-        const raw = m[1];
-        found.push({
-          raw,
-          normalized: raw
-            .trim()
-            .toLowerCase()
-            .replace(/[\s_]+/g, '-'),
-        });
+    /^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_/-]+)`?/i;
+  const anyTokenRe =
+    /(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_/-]+)`?/gi;
+  const collectFromSection = (sectionLines) => {
+    const hits = [];
+    for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
+      const line = sectionLines[sIdx];
+      if (/^\s*>/.test(line)) continue;
+      // Strip inline code spans that wrap the label itself (`` `**Transform.**` ``),
+      // while keeping `` **Transform.** `none` `` intact.
+      const cleanLine = line.replace(/`[^`]*\*\*Transform[^`]*`/gi, ' ');
+      if (sIdx === 0 || lineStartTokenRe.test(cleanLine)) {
+        // Use matchAll so same-line dual declarations (`**Transform.** none.
+        // **Transform.** extract-repack.`) are both collected and flagged.
+        for (const m of cleanLine.matchAll(anyTokenRe)) {
+          const raw = m[1];
+          hits.push({
+            raw,
+            normalized: raw
+              .trim()
+              .toLowerCase()
+              .replace(/[\s_]+/g, '-'),
+          });
+        }
       }
-    } else {
-      const m = lineStartTokenRe.exec(cleanLine);
-      if (m) {
-        const raw = m[1];
-        found.push({
-          raw,
-          normalized: raw
-            .trim()
-            .toLowerCase()
-            .replace(/[\s_]+/g, '-'),
-        });
-      }
+    }
+    return hits;
+  };
+  let found = [];
+  for (const cand of candidates) {
+    const sec = extractSection(cand.idx, cand.level);
+    const hits = collectFromSection(sec);
+    if (hits.length > 0) {
+      found = found.concat(hits);
     }
   }
   if (found.length === 0) {
@@ -4126,16 +4137,46 @@ function extractBlockingFindingsFromSection(
       const unexemptedOnLine =
         findUnexemptedBlockingSeverityMatches(strippedLineForTags);
       const sanitizedForTags = stripUrlsForSeverityScan(strippedLineForTags);
-      const bracketTagCount = unexemptedOnLine.filter((m) => {
-        const b = sanitizedForTags.slice(0, m.index);
-        const a = sanitizedForTags.slice(m.index + m[0].length);
-        return /(?:\[|【)\s*$/.test(b) && /^\s*(?:\]|】)/.test(a);
-      }).length;
-      const formattedTagCount = unexemptedOnLine.filter((m) => {
-        const b = sanitizedForTags.slice(0, m.index);
-        const a = sanitizedForTags.slice(m.index + m[0].length);
-        return /(?:\*\*|__)$/.test(b) && /^(?:\*\*|__)/.test(a);
-      }).length;
+      // Collapse immediately adjacent redundant severity labels (`**P1**
+      // **Critical** auth bypass`, `[P1] [Blocker] leak`) into one tag, while
+      // keeping separated tags (`- **P1** A. **P0** B.`, `P1: A, P0: B`) distinct.
+      const distinctNonAdjacent = (matches) => {
+        let count = 0;
+        let prevEnd = -Infinity;
+        for (const m of matches) {
+          const between = sanitizedForTags.slice(Math.max(0, prevEnd), m.index);
+          if (count === 0 || !/^[\s\]】*_,，/:：—–-]*$/.test(between)) {
+            count++;
+          }
+          prevEnd = m.index + m[0].length;
+        }
+        return count;
+      };
+      const bracketTagCount = distinctNonAdjacent(
+        unexemptedOnLine.filter((m) => {
+          const b = sanitizedForTags.slice(0, m.index);
+          const a = sanitizedForTags.slice(m.index + m[0].length);
+          return /(?:\[|【)\s*$/.test(b) && /^\s*(?:\]|】)/.test(a);
+        }),
+      );
+      const formattedTagCount = distinctNonAdjacent(
+        unexemptedOnLine.filter((m) => {
+          const b = sanitizedForTags.slice(0, m.index);
+          const a = sanitizedForTags.slice(m.index + m[0].length);
+          return /(?:\*\*|__)$/.test(b) && /^(?:\*\*|__)/.test(a);
+        }),
+      );
+      const commaLabeledCount = distinctNonAdjacent(
+        unexemptedOnLine.filter((m) => {
+          const b = sanitizedForTags.slice(0, m.index);
+          const a = sanitizedForTags.slice(m.index + m[0].length);
+          return (
+            /(?:^|[,，;；]\s*)(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|\[|【)?\s*$/.test(
+              b,
+            ) && /^(?:\*\*|__|\]|】)?\s*[:：]/.test(a)
+          );
+        }),
+      );
       const sentenceTagCount = strippedLineForTags
         .split(/(?:[;；。!?！？]+|(?<![A-Za-z]\.[A-Za-z])\.(?=\s+))/)
         .filter(
@@ -4149,6 +4190,7 @@ function extractBlockingFindingsFromSection(
         1,
         bracketTagCount,
         formattedTagCount,
+        commaLabeledCount,
         sentenceTagCount,
       );
       if (
@@ -4198,14 +4240,12 @@ const FIX_VERB_NON_CLOSED_EN_SOURCE = String.raw`(?:fixed|resolved|addressed|ver
 const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
   [
     // English with auxiliary or completion adverb: `was fixed`, `already resolved`.
-    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    // Keep `closed` restricted to explicit resolution targets even with `is/was`
+    // so `R2-1: is closed on the main thread; worker leaks` retains its ID.
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)*closed(?![\w-])(?:\s+(?:in\s+(?:commit|pr|round|r\d+|#?\d+|head|main)|at\s+[0-9a-f]{7,40}|(?:last|previous|earlier)\s+round|previously|already|now|upstream|above|here)\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,2})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // English terse form (`R1-8: fixed.`, `R1-8: fixed last round.`, `R1-8: fixed in legacy.ts.`):
-    // keep bare `closed` restricted to explicit resolution context (`closed.`,
-    // `closed in commit/round/PR`, `closed last round`, `closed upstream`) so
-    // runtime participle clauses (`R2-1: Closed on the main thread; the worker
-    // leaks handles.`) never lose their finding ID.
     String.raw`^\s*${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
-    String.raw`^\s*closed(?![\w-])(?:\s+(?:in\s+(?:commit|pr|round|r\d+|#?\d+|head|main)|at\s+[0-9a-f]{7,40}|(?:last|previous|earlier)\s+round|previously|already|now|upstream|above|here)\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,2})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // CJK must carry a completion/prior-round prefix and reach a clause boundary
     // right after the completion verb (so `已关闭的会话…` / `已关闭会话时…` never match).
     String.raw`^\s*(?:均已|都已|已经|已|在上一轮|上一轮(?:已|已经)?|上轮(?:已|已经)?|此前(?:已|已经)?|之前(?:已|已经)?|原(?:本)?已)(?:\s*(?:在|于|由|被)\s*(?:` +
@@ -5495,18 +5535,19 @@ export function extractBlockingReviewItems(
           reply.body,
         );
         const visibleReply = rLines
-          .filter((_, li) => !rFenced[li])
+          .filter((ln, li) => !rFenced[li] && !/^\s*>/.test(ln))
           .join('\n')
-          // Strip explicit non-reproduction statements ("no longer reproduces",
-          // "does not reproduce", "did not reproduce") before testing active
-          // defect cues so a maintainer confirming a fix does not reopen it.
+          // Strip explicit non-reproduction / non-failure confirmations
+          // ("no longer reproduces/fails/breaks", "not broken/failing",
+          // "does not reproduce") before checking active defect cues so a
+          // maintainer confirming a fix does not reopen a resolved thread.
           .replace(
-            /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+reproduc\w*\b/gi,
+            /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+(?:reproduc\w*|fail\w*|break\w*|crash\w*|leak\w*|occur\w*|happen\w*)\b|\b(?:not|no\s+longer)\s+(?:broken|failing|vulnerable|exploitable|open|present)\b|不再(?:复现|报错|崩溃|失败)|没有再复现/gi,
             ' ',
           );
         if (
           ACTIVE_DEFECT_RE.test(visibleReply) ||
-          /\bstill\s+(?:works|happens|occurs|hits|triggers|exists|an\s+issue)\b/i.test(
+          /\b(?:still\s+(?:works|happens|occurs|hits|triggers|exists|an\s+issue)|(?:did\s+not|didn['\u2019]t|doesn['\u2019]t|does\s+not)\s+(?:fix|resolve|address)|same\s+(?:bug|issue|crash|bypass|leak|error|failure))\b|还是(?:不行|报错|崩溃|失败|有\s*bug|有问题)|依然(?:报错|崩溃|失败|有问题)|仍(?:然)?(?:报错|崩溃|失败|有问题|未修|可利用|存在)/i.test(
             visibleReply,
           )
         ) {
@@ -5951,14 +5992,50 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
         if (cut > 0) forward = forward.slice(0, cut);
       }
       // Only carry the tail of `betweenPrev` AFTER its last clause separator
-      // (`and`, `but`, `—`, `/`, `(`, `;`) so a completed clause owned by the
-      // previous anchor (`<B> findings 1 and 2 were verified and <A> ...`)
-      // never leaks B's finding numbers onto A.
+      // (`and`, `but`, `—`, `;`, `/` not joining negated verbs, or `(` only
+      // when its parenthesized content carries its own predicate) so a
+      // completed clause owned by the previous anchor (`<B> findings 1 and 2
+      // were verified and <A> ...`) never leaks B's finding numbers onto A,
+      // while `did not verify (B)` and `did not check / verify B` keep their
+      // negation intact.
       if (prevOtherIdx >= 0 && INTERVENING_PREDICATE_RE.test(betweenPrev)) {
-        const localBetween = betweenPrev.replace(
-          /^[\s\S]*(?:\b(?:and|but|however|while|whereas|yet)\b|[—–/(（;；])\s*/i,
-          '',
-        );
+        let localBetween = betweenPrev;
+        const sepRe =
+          /(?:\b(?:and|but|however|while|whereas|yet)\b|[—–;；]|\/|\(|（)/gi;
+        const seps = [...betweenPrev.matchAll(sepRe)];
+        for (let si = seps.length - 1; si >= 0; si--) {
+          const sep = seps[si];
+          const head = betweenPrev.slice(0, sep.index);
+          const tail = betweenPrev.slice(sep.index + sep[0].length);
+          const tok = sep[0];
+          if (tok === '(' || tok === '（') {
+            if (INTERVENING_PREDICATE_RE.test(tail)) {
+              localBetween = tail;
+              break;
+            }
+            continue;
+          }
+          if (tok === '/') {
+            if (
+              /(?:not|n['\u2019]t|never)\s+[a-z]+(?:-[a-z]+)?\s*$/i.test(
+                head,
+              ) ||
+              !INTERVENING_PREDICATE_RE.test(tail)
+            ) {
+              continue;
+            }
+            localBetween = tail;
+            break;
+          }
+          if (
+            INTERVENING_PREDICATE_RE.test(tail) ||
+            INTERVENING_PREDICATE_RE.test(head) ||
+            extractReferencedFindingIntervals(head).length > 0
+          ) {
+            localBetween = tail;
+            break;
+          }
+        }
         kept.push(
           INTERVENING_PREDICATE_RE.test(localBetween)
             ? `${localBetween}${forward}`
@@ -6894,7 +6971,7 @@ export function checkArtifacts({
       if (parsed.fidelityAxesHead !== undefined) {
         if (
           typeof parsed.fidelityAxesHead === 'string' &&
-          OID.test(parsed.fidelityAxesHead.trim())
+          /^[0-9a-f]{7,40}$/i.test(parsed.fidelityAxesHead.trim())
         ) {
           fidelityAxesHead = parsed.fidelityAxesHead.trim();
         } else {
@@ -7533,11 +7610,13 @@ export function checkArtifacts({
           reportLeadText.match(
             /\b(?:[0-9a-f]{40}|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39})\b/gi,
           ) ?? []
-        ).map((oid) => oid.toLowerCase()),
+        )
+          .map((oid) => oid.toLowerCase())
+          // Exclude month+year words like `dec2026` / `feb2025`.
+          .filter((oid) => !/^(?:dec|feb)(?:19|20)\d\d$/.test(oid)),
       ),
     ];
-    const bindingHead =
-      effectiveHead ?? (reportLeadOids.length === 1 ? reportLeadOids[0] : null);
+    const bindingHead = effectiveHead ?? reportLeadOids[0] ?? null;
     const missing = FIDELITY_AXES.filter((axis) => {
       const row = declaredAxes.get(axis);
       if (!row || row.measured !== true) return true;
@@ -7573,7 +7652,10 @@ export function checkArtifacts({
           );
           continue;
         }
-        if (typeof axisHead !== 'string' || !OID.test(axisHead.trim())) {
+        if (
+          typeof axisHead !== 'string' ||
+          !/^[0-9a-f]{7,40}$/i.test(axisHead.trim())
+        ) {
           errors.push(
             `assertions.json fidelityAxes axis ${JSON.stringify(axis)} has invalid measuredAt ${JSON.stringify(axisHead)}: expected 7-40 hex commit OID`,
           );

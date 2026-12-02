@@ -3273,5 +3273,12 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
     );
     expect(missingVal.status).toBe(2);
     expect(missingVal.stderr).toMatch(/--review-threads requires a path/);
+    const blankVal = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--review-threads', '   '],
+      { encoding: 'utf8' },
+    );
+    expect(blankVal.status).toBe(2);
+    expect(blankVal.stderr).toMatch(/--review-threads requires a path/);
   });
 });

@@ -14342,5 +14342,237 @@ describe('review 6111651489 (round 5) witnesses', () => {
         evidence: ['01.png'],
       }).errors.join('\n'),
     ).toMatch(/cannot dismiss open blocking/);
+
+    // Round-29 M1–M7 + Minors hardening:
+    // M1: localBetween keeps negation before `(` and `/` (`did not verify (B)`, `did not check / verify B`)
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} and did not verify (${B}).`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${A} and did not check / verify ${B}.`,
+        B,
+        1,
+        1,
+        { knownUrls: [A, B] },
+      ),
+    ).toBe(false);
+    // M2: inverted citation negation allows double-negatives (`did not mock/skip it`,
+    // Chinese `没有再复现`/`未跳过该阻塞项`/`未修改该文件…该问题`) and catches adverbs/hyphens/passive
+    for (const okCite of [
+      `Verified ${A}: we did not mock it.`,
+      `Verified ${A}: we did not skip it.`,
+      `已验证 ${A}，没有再复现该问题。`,
+      `已验证 ${A}，未跳过该阻塞项。`,
+      `已验证 ${A}，未修改该文件即可验证该问题。`,
+    ]) {
+      expect(reportMentionsReviewFinding(okCite, A, 1, 1), okCite).toBe(true);
+    }
+    for (const badCite of [
+      `We did not actually verify ${A}.`,
+      `We did not re-check ${A}.`,
+      `${A} was not inspected in this round.`,
+    ]) {
+      expect(reportMentionsReviewFinding(badCite, A, 1, 1), badCite).toBe(
+        false,
+      );
+    }
+    // M3 & Minor 2: TOC `2. Methodology` does not hijack real Methodology, Setext `--`,
+    // same-line dual declarations, and `none/extract-repack` unknown transform
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n1. Summary\n2. Methodology\n3. Findings\n\nMethodology\n--\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none. **Transform.** extract-repack.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/conflicting \*\*Transform\.\*\*/);
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none/extract-repack.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/unknown transform/);
+    // M5: threadReassertedAfter ignores `> quote`, `no longer fails`, `not broken`,
+    // and catches `didn't fix`, `same bug`, and Chinese re-assertions
+    for (const benignReply of [
+      '> still reproduces\n\nFixed now, resolving.',
+      'Verified: no longer fails and not broken at HEAD.',
+    ]) {
+      const items = extractBlockingReviewItems({
+        threads: [
+          {
+            resolved: true,
+            path: 'a.ts',
+            line: 1,
+            commentCount: 2,
+            comments: [
+              {
+                author: 'm',
+                association: 'MEMBER',
+                url: A,
+                review: null,
+                body: '[P1] bug',
+              },
+              {
+                author: 'm',
+                association: 'MEMBER',
+                url: B,
+                review: null,
+                body: benignReply,
+              },
+            ],
+          },
+        ],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [],
+      }).items;
+      expect(items).toHaveLength(1);
+      expect(items[0].resolved, benignReply).toBe(true);
+    }
+    for (const reopenReply of [
+      "This commit didn't fix it — same bug hits on retry.",
+      '复测后还是报错，依然存在。',
+    ]) {
+      const items = extractBlockingReviewItems({
+        threads: [
+          {
+            resolved: true,
+            path: 'a.ts',
+            line: 1,
+            commentCount: 2,
+            comments: [
+              {
+                author: 'm',
+                association: 'MEMBER',
+                url: A,
+                review: null,
+                body: '[P1] bug',
+              },
+              {
+                author: 'm',
+                association: 'MEMBER',
+                url: B,
+                review: null,
+                body: reopenReply,
+              },
+            ],
+          },
+        ],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [],
+      }).items;
+      expect(items).toHaveLength(1);
+      expect(items[0].resolved, reopenReply).toBe(false);
+    }
+    // M6 & Minor 1: `as a minor follow-up`, `although`, `See [P1](url)` with defect,
+    // mid-line `**阻塞项**：`, `零/未发现/无新增阻塞项`, comma-separated `P1: A, P0: B`,
+    // adjacent `**P1** **Critical**` not inflated, and `is closed on` keeps ID
+    expect(
+      extractBlockingFindings(
+        'All P1 issues are fixed, although the auth bypass stays as a minor follow-up.',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        'See [P1](https://x.test/1) auth bypass breaks login.',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('这里有一个 **阻塞项**：认证绕过 in login.ts'),
+    ).toHaveLength(1);
+    for (const zeroZh of [
+      '零阻塞项：none',
+      '未发现阻塞项：0',
+      '无新增阻塞项：无',
+    ]) {
+      expect(extractBlockingFindings(zeroZh), zeroZh).toHaveLength(0);
+    }
+    expect(
+      extractBlockingFindings('P1: auth bypass, P0: data loss'),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings('- **P1** **Critical** auth bypass in login.ts'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '**[P1]** R2-1: is closed on the main thread; the worker leaks handles.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 主线程关闭后，worker 泄漏句柄。\n\n</details>',
+      ),
+    ).toHaveLength(1);
+    // M7 & Minor 4: uppercase measuredAt matches lowercase head, `dec2026` filtered
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(HEAD_R9.toUpperCase()),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        hasHostContext: true,
+        publishLane: true,
+        expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
+        reviewThreadsText: CLEAN_REV,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9.slice(0, 8)} (dec2026, base ${BASE_R9.slice(0, 8)})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(OLD_R9),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/does not match verified head/);
   });
 });
