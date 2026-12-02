@@ -210,9 +210,9 @@ export function BackgroundTaskViewProvider({
   // would approve the background command (#16432 R1-2). Entering detail
   // stays an explicit user navigation.
   const surfacedApprovalIdsRef = useRef<Set<string>>(new Set());
-  // Remember each parked head at dismissal: unrelated task churn must not
-  // re-open another head that was already parked. A new queue head is not
-  // in this snapshot, so it still surfaces when its predecessor drains.
+  // Remember each parked head when the list is dismissed. Unrelated task
+  // churn must not re-open those heads. A queued successor still surfaces
+  // when its predecessor drains.
   const closedParkedHeadIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (dialogMode !== 'closed') return;
@@ -287,16 +287,18 @@ export function BackgroundTaskViewProvider({
     // removes. Swallow it like the other composer-aimed keys; Ctrl+C reaches
     // here through `closeAnyOpenDialog` too (#16432 R3-1).
     if (autoOpened) return;
-    closedParkedHeadIdsRef.current = new Set(
-      entries.flatMap((entry) =>
-        entry.kind === 'workflow' && entry.pendingApprovals[0]
-          ? [entry.pendingApprovals[0].approvalId]
-          : [],
-      ),
-    );
+    if (dialogMode === 'list') {
+      closedParkedHeadIdsRef.current = new Set(
+        entries.flatMap((entry) =>
+          entry.kind === 'workflow' && entry.pendingApprovals[0]
+            ? [entry.pendingApprovals[0].approvalId]
+            : [],
+        ),
+      );
+    }
     setAutoOpened(false);
     setDialogMode('closed');
-  }, [autoOpened, entries]);
+  }, [autoOpened, dialogMode, entries]);
 
   const acknowledgeAutoOpen = useCallback(() => {
     setAutoOpened(false);
