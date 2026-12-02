@@ -6,7 +6,6 @@
 
 import { describe, expect, it } from 'vitest';
 import { reply } from './helpers/fake-model.js';
-import { pending } from './helpers/pending.js';
 import { SHELL_SCRIPT, runQwen, type Observation } from './helpers/run-qwen.js';
 
 // Usages this version drops must fail loudly: non-zero exit, a stderr
@@ -44,23 +43,15 @@ describe('0.x SDKs', () => {
     expect(r.stderr).toMatch(/0\.x release/);
   });
 
-  pending(
-    '[H-IN-sj-control] a control_request line in stream-json input is an error',
-    [/exit code: expected \+0 not to be \+0/, /"subtype":"init"/],
-    async () => {
-      const r = await runQwen({
-        args: [
-          '--input-format',
-          'stream-json',
-          '--output-format',
-          'stream-json',
-        ],
-        stdin: initialize,
-        model: [reply('hi')],
-      });
-      expectRejected(r, /control_request/);
-    },
-  );
+  // Not planned: current 0.x SDKs pass --channel=SDK, which is rejected above.
+  it.skip('[H-IN-sj-control] a control_request line in stream-json input is an error', async () => {
+    const r = await runQwen({
+      args: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+      stdin: initialize,
+      model: [reply('hi')],
+    });
+    expectRejected(r, /control_request/);
+  });
 });
 
 describe('removed flags', () => {
