@@ -251,6 +251,7 @@ export type {
   WebShellApi,
   WebShellComposerPlaceholders,
   WebShellComposerPlaceholderState,
+  WebShellCustomPageRenderContext,
   WebShellSlashCommand,
   WebShellSlashCommandHandler,
   WebShellProps,
@@ -262,6 +263,7 @@ export type { WebShellShadowDom, WebShellShadowDomOptions } from './shadowDom';
 export type { ToastTone } from './components/ToastHost';
 export type {
   WebShellSidebarBranding,
+  WebShellSidebarCustomNavItem,
   WebShellSidebarFooterItem,
   WebShellSidebarFooterOptions,
   WebShellSidebarLockedWorkspace,

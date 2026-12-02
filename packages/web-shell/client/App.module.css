@@ -242,6 +242,17 @@
   flex-direction: column;
   overflow: hidden;
 }
+.customPageHost {
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
 .fullPageHeader {
   flex: 0 0 auto;
   display: flex;

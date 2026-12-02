@@ -347,6 +347,20 @@
   color: var(--success-color);
 }
 
+.customNavBadgeOverlay {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  pointer-events: none;
+}
+
+.customNavBadgeTrailing {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
 .navIcon svg,
 .iconButton svg,
 .collapseButton svg {
@@ -1068,6 +1082,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
     var(--collapsed-session-popover-width, 260px),
@@ -3014,7 +3029,7 @@ button.livePendingSession:hover {
 
 .railLayout
   .rail
-  :is(.pluginButton, .footerButton, .collapseButton):is(
+  :is(.pluginButton, .footerButton, .collapseButton):not(:disabled):is(
     :hover,
     :focus-visible,
     [aria-current='page']
@@ -3025,6 +3040,11 @@ button.livePendingSession:hover {
     var(--sidebar-background)
   );
   color: var(--sidebar-accent-foreground);
+}
+
+.pluginButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .rail .navIcon svg,
@@ -3119,6 +3139,31 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+.moreOverflowNav {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+}
+
+.moreMenuDivider {
+  height: 1px;
+  width: 100%;
+  margin: 4px 0;
+  background: var(--sidebar-border);
+}
+
+.moreMenu .footerButton[aria-current='page'] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.moreMenu .footerButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .moreMenu .footerButtonLabel,
 .moreMenu .collapseButton > span {
   min-width: 0;
@@ -3134,8 +3179,8 @@ button.livePendingSession:hover {
   flex-basis: 16px;
 }
 
-.moreMenu button:hover,
-.moreMenu button:focus-visible {
+.moreMenu button:not(:disabled):hover,
+.moreMenu button:not(:disabled):focus-visible {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -3168,6 +3213,7 @@ button.livePendingSession:hover {
 }
 
 .homePopover {
+  z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   width: min(
     var(--collapsed-session-popover-width, 300px),
     var(--radix-popover-content-available-width)
