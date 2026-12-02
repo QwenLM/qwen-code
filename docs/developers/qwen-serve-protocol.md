@@ -2954,7 +2954,7 @@ model's `create_sub_session`, and the model's `first-turn` launches. A
 `first-turn` record follows the target's turn on its own, so it stays
 `running` after the tool's five-minute wait ends if the turn has not.
 Each is `{ kind: "session", id, sessionId,
-workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
+workspaceCwd, standaloneParentSessionId?, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
@@ -2967,6 +2967,10 @@ once a caller has more than 20. A restart forgets them. When one starts, settles
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.
+
+When a task has `standaloneParentSessionId`, open its target through
+the standalone load route with that value as `parentSessionId`. The
+target belongs to its parent's No workspace conversation.
 
 ### `GET /session/:id/tasks/:taskId/runtime`
 
@@ -3271,7 +3275,7 @@ When `/capabilities.features` contains `standalone_sessions_v1`, the daemon expo
 | `GET /standalone/session-options`                | none; any query field is rejected with 400                                                                                                                                           | `200` with `{ v, initialized, current?, approvalMode?, providers, errors? }`; the internal workspace path and ACP-channel state are omitted    |
 | `GET /standalone/sessions`                       | Query: `cursor?`, `size?` (1-100), `archiveState?` (`active` or `archived`)                                                                                                          | `200 { sessions, nextCursor?, liveMergeFailed?, truncated? }`                                                                                  |
 | `GET /standalone/sessions/:id`                   | none                                                                                                                                                                                 | `202 { sessionId, state: "creating" }` while local creation is in flight, otherwise `200` with the exact summary.                              |
-| `POST /standalone/sessions/:id/load`             | Existing restore options only: `historyPageSize?`, `liveReplayMode?`, `compactedReplayMode?`, `hideInheritedHistory?`, `approvalMode?`; client identity stays in `X-Qwen-Client-Id`. | `200` restored standalone session.                                                                                                             |
+| `POST /standalone/sessions/:id/load`             | JSON body: `historyPageSize?`, `liveReplayMode?`, `compactedReplayMode?`, `hideInheritedHistory?`, `approvalMode?`, `parentSessionId?`; client identity stays in `X-Qwen-Client-Id`. | `200` restored standalone session.                                                                                                             |
 | `POST /standalone/sessions/:id/resume`           | Same restore options as `load`.                                                                                                                                                      | `200` restored standalone session without load-history replay.                                                                                 |
 | `POST /standalone/sessions/:id/repair-directory` | Empty body or `{}`                                                                                                                                                                   | `200` with the verified or recreated managed directory.                                                                                        |
 | `PATCH /standalone/sessions/:id/metadata`        | `{ "displayName": string }`                                                                                                                                                          | `200 { sessionId, displayName }`                                                                                                               |
@@ -3284,7 +3288,7 @@ When `POST /standalone/sessions` carries the legacy `modelServiceId`, the respon
 
 Bodies must be JSON objects with no unknown fields. IDs are RFC UUID v1-v5 values; the daemon canonicalizes them to lowercase. Batch requests contain 1-100 strings and are validated and de-duplicated before mutation. A batch failure is reported as `{ sessionId, code, message }` and does not roll back successful operations on other IDs. `fileCleanupPending` means transcript deletion committed but journal-authorized sidecar or managed-directory cleanup must be retried by reconciliation; the session is already logically removed.
 
-Only explicit standalone transcripts and the documented top-level legacy compatibility shape are visible. Child, Live, project, worktree, ambiguous, unreadable, or deletion-journaled records fail closed. Creation continues if its HTTP response disconnects; a committed session is not deleted, and the response client is detached. Recover by exact GET followed by load/resume instead of retrying create as an attach.
+Standalone listing and lookup expose explicit top-level standalone sessions and the documented top-level legacy compatibility shape. A caller opening a standalone child through its task list supplies the child's recorded `parentSessionId` to load or resume. A successful child restore echoes this ID in `context.parentSessionId` for reconnects. Without that field on the request, restore selects top-level sessions. A mismatched parent returns `404`. Live, project, worktree, ambiguous, unreadable, or deletion-journaled records fail closed. Creation continues if its HTTP response disconnects; a committed session is not deleted, and the response client is detached. Recover by exact GET followed by load/resume instead of retrying create as an attach.
 
 Archive, unarchive, repair, rename, and delete share the same per-session lifecycle admission as load/resume and prompts. Delete uses transcript unlink as its durable commit point and a private journal plus atomic managed-directory staging for crash recovery. Recovery restores the directory when the transcript remains intact and completes cleanup when the transcript is gone; any mismatched identity, conflicting path, foreign owner, or ambiguous transcript returns a structured fail-closed error.
 

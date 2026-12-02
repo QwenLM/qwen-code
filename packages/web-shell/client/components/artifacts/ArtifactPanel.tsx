@@ -373,6 +373,7 @@ export type ArtifactPanelTab =
       title: string;
       sessionId: string;
       workspaceCwd: string;
+      standaloneParentSessionId?: string;
     }
   | {
       id: string;
@@ -1906,6 +1907,7 @@ export function ArtifactPanel({
             tabId={activeTab.id}
             sessionId={activeTab.sessionId}
             workspaceCwd={activeTab.workspaceCwd}
+            standaloneParentSessionId={activeTab.standaloneParentSessionId}
             title={activeTab.title}
             onRightPanelOpen={onNestedRightPanelOpen}
             onArtifactsChange={onNestedArtifactsChange}

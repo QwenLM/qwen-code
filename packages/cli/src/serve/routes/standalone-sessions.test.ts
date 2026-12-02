@@ -412,11 +412,13 @@ describe('standalone session routes', () => {
     'accepts only restore options on %s',
     async (action) => {
       const { app, service } = createHarness();
+      const parentSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
       const response = await request(app)
         .post(`/standalone/sessions/${sessionId}/${action}`)
         .set('X-Qwen-Client-Id', 'client-1')
         .send({
+          parentSessionId: parentSessionId.toUpperCase(),
           historyPageSize: 20,
           liveReplayMode: 'summary',
           compactedReplayMode: 'summary',
@@ -426,6 +428,7 @@ describe('standalone session routes', () => {
       expect(response.status).toBe(200);
       expect(service[action]).toHaveBeenCalledWith(sessionId, {
         clientId: 'client-1',
+        parentSessionId,
         historyPageSize: 20,
         liveReplayMode: 'summary',
         compactedReplayMode: 'summary',
@@ -436,6 +439,10 @@ describe('standalone session routes', () => {
         .post(`/standalone/sessions/${sessionId}/${action}`)
         .send({ workspaceCwd: '/tmp' });
       expect(forbidden.status).toBe(400);
+      await request(app)
+        .post(`/standalone/sessions/${sessionId}/${action}`)
+        .send({ parentSessionId: null })
+        .expect(400);
       expect(service[action]).toHaveBeenCalledOnce();
     },
   );

@@ -217,6 +217,8 @@ export interface OutgoingSubSessionTask {
   id: string;
   sessionId: string;
   workspaceCwd: string;
+  /** Parent used to open a standalone child from its caller's page. */
+  standaloneParentSessionId?: string;
   label: string;
   status: OutgoingSubSessionStatus;
   startTime: number;
@@ -245,7 +247,12 @@ interface OutgoingReport {
   started(
     task: Pick<
       OutgoingSubSessionTask,
-      'id' | 'sessionId' | 'workspaceCwd' | 'label' | 'byPerson'
+      | 'id'
+      | 'sessionId'
+      | 'workspaceCwd'
+      | 'standaloneParentSessionId'
+      | 'label'
+      | 'byPerson'
     >,
     sentRecord?: BridgeSessionExternalRecordRequest,
   ): void;
@@ -1940,6 +1947,14 @@ export function createSubSessionLauncher(
       // One session can report several completions to the same caller, and
       // the caller treats a repeated task id as one it already has.
       const completionTaskId = reusing ? `${sessionId}:${promptId}` : sessionId;
+      const fromSession = { sessionId, workspaceCwd: boundWorkspace };
+      const listedTarget = {
+        id: completionTaskId,
+        ...fromSession,
+        ...(standalone
+          ? { standaloneParentSessionId: info.callerSessionId }
+          : {}),
+      };
       const waitForFirstTurn = observeFirstTurn(
         bridge,
         sessionId,
@@ -1966,8 +1981,7 @@ export function createSubSessionLauncher(
           : label;
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
-        const fromSession = { sessionId, workspaceCwd: boundWorkspace };
-        const task = { id: completionTaskId, ...fromSession, label, byPerson };
+        const task = { ...listedTarget, label, byPerson };
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
@@ -2105,9 +2119,7 @@ export function createSubSessionLauncher(
         if (firstTurnReport && releaseListed) {
           const listed = firstTurnReport;
           listed.started({
-            id: completionTaskId,
-            sessionId,
-            workspaceCwd: boundWorkspace,
+            ...listedTarget,
             label: subSessionName(info.name ?? info.prompt),
             byPerson: false,
           });

@@ -399,6 +399,11 @@ toward the 20 active sends, and past 20 running ones a `first-turn` launch
 runs unlisted. Settled records of either kind are dropped, oldest first,
 once a caller has more than 20.
 
+For a No workspace caller, a listed standalone child carries its parent's
+session ID. The side panel loads the child through the standalone route,
+which checks the recorded parent before attaching. Ordinary workspace
+targets use their workspace and session ID.
+
 ## Files
 
 - `packages/core/src/tools/create-sub-session.ts`: the parameters, their

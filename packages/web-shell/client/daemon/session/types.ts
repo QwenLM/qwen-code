@@ -91,7 +91,7 @@ export interface DaemonSessionOwnerGuard {
 
 export type DaemonProductSessionContext =
   | { kind: 'workspace'; cwd: string }
-  | { kind: 'standalone' }
+  | { kind: 'standalone'; parentSessionId?: string }
   | { kind: 'live' };
 
 export interface DaemonStandaloneConnectionState {

@@ -11,6 +11,7 @@ interface SessionPanelProps {
   tabId: string;
   sessionId: string;
   workspaceCwd: string;
+  standaloneParentSessionId?: string;
   title: string;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   onArtifactsChange?: (
@@ -30,6 +31,7 @@ export function SessionPanel({
   tabId,
   sessionId,
   workspaceCwd,
+  standaloneParentSessionId,
   title,
   onRightPanelOpen,
   onArtifactsChange,
@@ -41,7 +43,14 @@ export function SessionPanel({
       <div className="min-h-0 flex-1">
         <DaemonSessionProvider
           sessionId={sessionId}
-          workspaceCwd={workspaceCwd}
+          sessionContext={
+            standaloneParentSessionId === undefined
+              ? { kind: 'workspace', cwd: workspaceCwd }
+              : {
+                  kind: 'standalone',
+                  parentSessionId: standaloneParentSessionId,
+                }
+          }
           // Its own attachment, apart from the main view and split panes.
           clientId={`session-tab:${tabId}`}
           autoConnect

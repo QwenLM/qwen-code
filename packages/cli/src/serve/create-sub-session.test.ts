@@ -1137,6 +1137,12 @@ describe('sub-session launcher', () => {
       stopReason: 'end_turn',
       parentSessionPersisted: true,
     });
+    expect(launcher.listOutgoing('caller-standalone')).toEqual([
+      expect.objectContaining({
+        sessionId: result.sessionId,
+        standaloneParentSessionId: 'caller-standalone',
+      }),
+    ]);
     expect(fake.subscriptions).toEqual([
       { sessionId: result.sessionId, lastEventId: 19 },
     ]);

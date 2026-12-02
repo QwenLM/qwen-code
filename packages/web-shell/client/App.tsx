@@ -7405,7 +7405,7 @@ export function App({
     (
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
-        'sessionId' | 'workspaceCwd' | 'label'
+        'sessionId' | 'workspaceCwd' | 'standaloneParentSessionId' | 'label'
       >,
     ) => {
       if (lockedWorkspaceCwd && task.workspaceCwd !== lockedWorkspaceCwd) {
@@ -7418,10 +7418,20 @@ export function App({
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
+        standaloneParentSessionId: task.standaloneParentSessionId,
       };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
-      );
+      setArtifactPanelTabs((tabs) => {
+        const existing = tabs.find((item) => item.id === tab.id);
+        if (!existing) return [...tabs, tab];
+        if (
+          existing.kind === 'session' &&
+          task.standaloneParentSessionId !== undefined &&
+          existing.standaloneParentSessionId !== task.standaloneParentSessionId
+        ) {
+          return tabs.map((item) => (item === existing ? tab : item));
+        }
+        return tabs;
+      });
       setActiveArtifactPanelTabId(tab.id);
       setArtifactPanelWidth((width) =>
         artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
@@ -21775,6 +21785,11 @@ export function App({
         (activeTabId === undefined || tab.id === activeTabId) &&
         (tab.kind === taskTabKind ||
           (tab.kind === 'pending' && tab.targetKind === taskTabKind)) &&
+        (task.kind !== 'session' ||
+          task.standaloneParentSessionId === undefined ||
+          (tab.kind === 'session' &&
+            tab.standaloneParentSessionId ===
+              task.standaloneParentSessionId)) &&
         ids.includes(tab.id),
     );
   }

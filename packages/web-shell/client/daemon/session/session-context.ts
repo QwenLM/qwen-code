@@ -122,6 +122,9 @@ export function resolveLiveSessionWorkspaceCwd(
 export function sessionContextKey(
   context: DaemonProductSessionContext | undefined,
 ): string {
+  if (context?.kind === 'standalone' && context.parentSessionId !== undefined) {
+    return `standalone:${context.parentSessionId.toLowerCase()}`;
+  }
   return context?.kind === 'workspace'
     ? `workspace:${normalizeWorkspaceCwd(context.cwd)}`
     : (context?.kind ?? 'legacy');
@@ -190,7 +193,8 @@ export function getStandaloneConnectionState(
 
 export function isStandaloneDaemonSession(
   session: DaemonSessionClient['session'] | undefined,
-): boolean {
+): session is DaemonSessionClient['session'] &
+  Pick<DaemonStandaloneSession, 'context'> {
   if (!session) return false;
   const standalone = session as Partial<DaemonStandaloneSession>;
   return (
@@ -204,7 +208,7 @@ export function daemonClientSessionContext(
 ): DaemonProductSessionContext | undefined {
   if (!client) return undefined;
   if (isStandaloneDaemonSession(client.session)) {
-    return { kind: 'standalone' };
+    return client.session.context;
   }
   const cwd = client.workspaceCwd;
   return cwd ? { kind: 'workspace', cwd } : undefined;

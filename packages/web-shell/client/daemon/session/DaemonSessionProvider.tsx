@@ -2665,6 +2665,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               resolveSessionRestoreTimeouts(capabilities).requestTimeoutMs;
             const restoreRequest = {
               timeoutMs: restoreRequestTimeoutMs,
+              ...(effectSessionContext?.kind === 'standalone' &&
+              effectSessionContext.parentSessionId !== undefined
+                ? { parentSessionId: effectSessionContext.parentSessionId }
+                : {}),
               // Workspace restores only: the standalone request type omits
               // source attribution, and the daemon applies it solely when the
               // restored session has none persisted (legacy upgrade path).
@@ -2751,6 +2755,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       requestClientId,
                     );
             } else if (effectSessionContext?.kind === 'standalone') {
+              if (effectSessionContext.parentSessionId !== undefined) {
+                throw new Error(
+                  'A standalone child requires a session ID to restore.',
+                );
+              }
               standaloneCreateAttempted = true;
               const createOptions: CreateStandaloneSessionOptions = {
                 ...(modelServiceId !== undefined ? { modelServiceId } : {}),
@@ -3002,17 +3011,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }
 
           const activeSession = session;
-          const activeStandaloneState = getStandaloneConnectionState(
+          const activeProductSessionContext = isStandaloneDaemonSession(
             activeSession.session,
-          );
-          const activeProductSessionContext =
-            activeStandaloneState !== undefined ||
-            isStandaloneDaemonSession(activeSession.session) ||
-            activeSessionContextRef.current?.kind === 'standalone'
-              ? ({ kind: 'standalone' } as const)
-              : activeSessionContextRef.current?.kind === 'live'
-                ? activeSessionContextRef.current
-                : daemonClientSessionContext(activeSession);
+          )
+            ? activeSession.session.context
+            : activeSessionContextRef.current?.kind === 'standalone' ||
+                activeSessionContextRef.current?.kind === 'live'
+              ? activeSessionContextRef.current
+              : daemonClientSessionContext(activeSession);
           if (!activeProductSessionContext) {
             throw new Error(
               'The session did not identify its workspace or standalone context',

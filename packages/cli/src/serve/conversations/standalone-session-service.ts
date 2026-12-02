@@ -289,11 +289,16 @@ export type RestoreStandaloneSessionOptions = Pick<
   | 'compactedReplayMode'
   | 'hideInheritedHistory'
   | 'approvalMode'
->;
+> & {
+  /** Restore a child only when its persisted parent matches this id. */
+  parentSessionId?: string;
+};
+
+type StandaloneRestoreScope = 'top-level' | 'any' | { parentSessionId: string };
 
 export interface RestoredStandaloneSession extends BridgeRestoredSession {
   sourceType: typeof STANDALONE_SESSION_SOURCE_TYPE;
-  context: { kind: 'standalone' };
+  context: { kind: 'standalone'; parentSessionId?: string };
   projectlessOutputDirectory: string;
   workingDirectory: {
     state: 'ready' | 'recreated';
@@ -2282,6 +2287,11 @@ export class StandaloneSessionService {
     requiredScope: 'top-level' | 'any' = 'top-level',
   ): Promise<RestoredStandaloneSession> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
+    const parentId = options.parentSessionId;
+    const scope =
+      parentId === undefined
+        ? requiredScope
+        : { parentSessionId: parseRequiredSessionId(parentId).sessionId };
     const runtime = await this.options.ensureRuntime();
     let reservation: { release(): void } | undefined;
     try {
@@ -2308,7 +2318,7 @@ export class StandaloneSessionService {
               runtime,
               sessionId,
               requiredPersistence,
-              requiredScope,
+              scope,
             );
 
             let existing: BridgeSessionSummary | undefined;
@@ -2541,7 +2551,10 @@ export class StandaloneSessionService {
               workspaceCwd: runtime.workspaceCwd,
               currentCwd: prepared.identity.canonicalPath,
               sourceType: STANDALONE_SESSION_SOURCE_TYPE,
-              context: { kind: 'standalone' },
+              context: {
+                kind: 'standalone',
+                ...(typeof scope === 'object' ? scope : {}),
+              },
               projectlessOutputDirectory: prepared.identity.canonicalPath,
               workingDirectory: {
                 state: prepared.state,
@@ -3227,7 +3240,7 @@ export class StandaloneSessionService {
     runtime: WorkspaceRuntime,
     sessionId: string,
     requiredPersistence: 'any' | 'legacy' = 'any',
-    requiredScope: 'top-level' | 'any' = 'top-level',
+    requiredScope: StandaloneRestoreScope = 'top-level',
   ): Promise<{
     storageSessionId: string;
     source: LoadableConversationSession;
@@ -3250,7 +3263,10 @@ export class StandaloneSessionService {
         source?.kind !== 'standalone' ||
         (requiredPersistence === 'legacy' && source.persistence !== 'legacy') ||
         (requiredScope === 'top-level' &&
-          source.metadata.parentSessionId !== undefined)
+          source.metadata.parentSessionId !== undefined) ||
+        (typeof requiredScope === 'object' &&
+          normalizeSessionIdForLookup(source.metadata.parentSessionId ?? '') !==
+            requiredScope.parentSessionId)
       ) {
         return { kind: 'not-found' } as const;
       }

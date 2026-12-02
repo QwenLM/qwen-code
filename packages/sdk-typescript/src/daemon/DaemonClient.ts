@@ -3718,7 +3718,13 @@ export class DaemonClient {
     return await this.standaloneJsonRequest(
       `/standalone/sessions/${urlEncode(normalized)}/${action}`,
       route,
-      (response) => parseRestoredStandaloneSession(response, route, normalized),
+      (response) =>
+        parseRestoredStandaloneSession(
+          response,
+          route,
+          normalized,
+          request.parentSessionId,
+        ),
       {
         method: 'POST',
         body,

@@ -4263,6 +4263,8 @@ export interface DaemonSessionSubSessionTaskStatus {
   id: string;
   /** The session the message went to. */
   sessionId: string;
+  /** Parent to supply when restoring a standalone child. */
+  standaloneParentSessionId?: string;
   workspaceCwd: string;
   label: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';

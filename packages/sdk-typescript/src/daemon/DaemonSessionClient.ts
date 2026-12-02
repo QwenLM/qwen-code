@@ -107,7 +107,7 @@ export interface DaemonReplaySnapshot {
 /** Standalone session metadata supplied by a host without a local workspace. */
 export type StandaloneSessionMetadata = Omit<DaemonSession, 'workspaceCwd'> & {
   sourceType: 'standalone';
-  context: { kind: 'standalone' };
+  context: DaemonRestoredStandaloneSession['context'];
   workspaceCwd?: string;
 };
 
@@ -174,7 +174,7 @@ export interface DaemonSessionClientOptions {
 
 export type DaemonSessionRestoreStrategy =
   | { kind: 'workspace'; workspaceCwd: string }
-  | { kind: 'standalone' };
+  | DaemonRestoredStandaloneSession['context'];
 
 export interface DaemonSessionSubscribeOptions
   extends Omit<
@@ -363,7 +363,7 @@ export class DaemonSessionClient {
       opts.session.sourceType === 'standalone' &&
       'context' in opts.session &&
       opts.session.context?.kind === 'standalone'
-        ? { kind: 'standalone' }
+        ? { ...opts.session.context }
         : { kind: 'workspace', workspaceCwd };
     this.session = { ...opts.session, workspaceCwd };
     this.updateGeneratedUi(this.session.generatedUi);
@@ -1031,7 +1031,9 @@ export class DaemonSessionClient {
     // route and never fall back to the primary runtime.
     const resume =
       this.restoreStrategy.kind === 'standalone'
-        ? this.client.resumeStandaloneSession(this.sessionId)
+        ? this.client.resumeStandaloneSession(this.sessionId, {
+            parentSessionId: this.restoreStrategy.parentSessionId,
+          })
         : this.client.resumeSession(this.sessionId, {
             workspaceCwd: this.restoreStrategy.workspaceCwd,
           });

@@ -5131,6 +5131,51 @@ describe('DaemonSessionClient clientId self-heal', () => {
     expect(session.clientId).toBe('client-2');
   });
 
+  it('retains the standalone parent across a child load and client re-registration', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+    const parentSessionId = '07d153e9-841b-42ea-b50c-27ecf4a39b97';
+    const { fetch, calls } = recordingFetch((req) => {
+      const path = new URL(req.url).pathname;
+      if (path === '/capabilities') {
+        return jsonResponse(200, { features: ['standalone_sessions_v1'] });
+      }
+      if (path === `/session/${sessionId}/prompt`) {
+        return req.headers['x-qwen-client-id'] === 'resumed'
+          ? jsonResponse(200, { stopReason: 'end_turn' })
+          : invalidClientIdResponse();
+      }
+      if (
+        path === `/standalone/sessions/${sessionId}/load` ||
+        path === `/standalone/sessions/${sessionId}/resume`
+      ) {
+        return jsonResponse(200, {
+          sessionId,
+          attached: true,
+          workspaceCwd: '/conversations',
+          clientId: path.endsWith('/resume') ? 'resumed' : 'loaded',
+          context: { kind: 'standalone', parentSessionId },
+          sourceType: 'standalone',
+          projectlessOutputDirectory: '/output/child',
+          workingDirectory: { state: 'ready' },
+          state: {},
+        });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const child = await DaemonSessionClient.loadStandalone(client, sessionId, {
+      parentSessionId,
+    });
+    await expect(
+      child.prompt({ prompt: [{ type: 'text', text: 'hi' }] }),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' });
+    const restores = calls.filter(({ url }) => /\/(load|resume)$/.test(url));
+    expect(restores.map(({ body }) => JSON.parse(body ?? '{}'))).toEqual([
+      { parentSessionId },
+      { parentSessionId },
+    ]);
+  });
+
   it('re-registers and retries attachment upload, removal, and hydration', async () => {
     let resumeCalls = 0;
     const attempts = new Map<string, number>();

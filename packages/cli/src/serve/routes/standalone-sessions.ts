@@ -13,6 +13,7 @@ import {
   type SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
 import type {
   CreateStandaloneSessionRequest,
   CreatedStandaloneSession,
@@ -109,6 +110,7 @@ function parseRestoreOptions(
   res: Response,
 ): RestoreStandaloneSessionOptions | undefined {
   const body = requireExactBody(req, res, [
+    'parentSessionId',
     'historyPageSize',
     'liveReplayMode',
     'compactedReplayMode',
@@ -116,6 +118,14 @@ function parseRestoreOptions(
     'approvalMode',
   ]);
   if (!body) return undefined;
+  const parentSessionId = parseCallerSuppliedSessionId(body['parentSessionId']);
+  if (
+    body['parentSessionId'] !== undefined &&
+    parentSessionId.kind !== 'valid'
+  ) {
+    sendInvalidRequest(res, '`parentSessionId` must be an RFC UUID v1-v5.');
+    return undefined;
+  }
   const clientId = parseClientIdHeader(req, res);
   if (clientId === null) return undefined;
   const historyPageSize = body['historyPageSize'];
@@ -166,6 +176,9 @@ function parseRestoreOptions(
     return undefined;
   }
   return {
+    ...(parentSessionId.kind === 'valid'
+      ? { parentSessionId: parentSessionId.sessionId }
+      : {}),
     ...(clientId !== undefined ? { clientId } : {}),
     ...(historyPageSize !== undefined
       ? { historyPageSize: historyPageSize as number }

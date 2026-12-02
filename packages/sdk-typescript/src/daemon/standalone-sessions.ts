@@ -33,6 +33,8 @@ export interface CreateStandaloneSessionOptions {
 }
 
 export interface RestoreStandaloneSessionRequest {
+  /** Required to restore a child of this standalone session. */
+  parentSessionId?: string;
   approvalMode?: DaemonApprovalMode;
   historyPageSize?: number;
   liveReplayMode?: 'full' | 'summary';
@@ -48,7 +50,7 @@ export interface DaemonStandaloneWorkingDirectory {
 
 export interface DaemonStandaloneFields {
   sourceType: 'standalone';
-  context: { kind: 'standalone' };
+  context: { kind: 'standalone'; parentSessionId?: string };
   projectlessOutputDirectory: string;
   workingDirectory: DaemonStandaloneWorkingDirectory;
 }
@@ -436,9 +438,16 @@ export function parseRestoredStandaloneSession(
   value: unknown,
   route: string,
   expectedSessionId: string,
+  parentSessionId?: string,
 ): DaemonRestoredStandaloneSession {
   const raw = asRecord(value, route);
-  parseStandaloneSession(raw, route, expectedSessionId);
+  const { context } = parseStandaloneSession(raw, route, expectedSessionId);
+  if (context.parentSessionId !== parentSessionId?.toLowerCase()) {
+    throw new DaemonStandaloneProtocolError(
+      route,
+      'unexpected standalone parent',
+    );
+  }
   asRecord(raw['state'], route, 'state');
   return raw as unknown as DaemonRestoredStandaloneSession;
 }

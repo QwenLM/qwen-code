@@ -3118,6 +3118,14 @@ export function createDaemonSessionActions({
         }
         if (
           targetSessionContext?.kind === 'standalone' &&
+          targetSessionContext.parentSessionId !== undefined
+        ) {
+          throw new Error(
+            'A standalone child requires a session ID to restore.',
+          );
+        }
+        if (
+          targetSessionContext?.kind === 'standalone' &&
           (options?.sourceType !== undefined ||
             options?.worktree !== undefined ||
             options?.branch !== undefined)

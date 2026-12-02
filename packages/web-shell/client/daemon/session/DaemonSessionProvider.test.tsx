@@ -1736,6 +1736,63 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.listStandaloneSessions).toHaveBeenCalledOnce();
   });
 
+  it('keeps the parent on standalone child reload and answers approvals on the child', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      features: ['standalone_sessions_v1'],
+    });
+    const sessionId = 'child';
+    const sessionContext = {
+      kind: 'standalone',
+      parentSessionId: 'parent',
+    } as const;
+    const respondToSessionPermission = vi.fn(async () => true);
+    const child = createMockSession({
+      sessionId,
+      session: { sessionId, sourceType: 'standalone', context: sessionContext },
+      respondToSessionPermission,
+    });
+    sdkMocks.sessions.push(child, child);
+    let actions: DaemonSessionActions | undefined;
+    function Harness() {
+      actions = useDaemonActions();
+      return null;
+    }
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId,
+      sessionContext,
+    });
+    let reload!: Promise<void>;
+    act(() => {
+      reload = requireActions(actions).reloadSession(
+        new AbortController().signal,
+      );
+    });
+    await act(async () => flushPromises());
+    await reload;
+    const { loadStandalone, load } = sdkMocks.MockDaemonSessionClient;
+    expect(loadStandalone).toHaveBeenCalledTimes(2);
+    for (const [, targetId, request] of loadStandalone.mock.calls) {
+      expect(targetId).toBe(sessionId);
+      expect(request).toMatchObject({ parentSessionId: 'parent' });
+    }
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => {
+      await requireActions(actions).submitPermission('p1', 'proceed_once');
+    });
+    expect(respondToSessionPermission).toHaveBeenCalledWith('p1', {
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    await act(async () => {
+      await expect(
+        requireActions(actions).createSession({ sessionContext }),
+      ).rejects.toThrow('A standalone child requires a session ID to restore.');
+    });
+    expect(
+      sdkMocks.MockDaemonSessionClient.createStandalone,
+    ).not.toHaveBeenCalled();
+  });
+
   it('resumes standalone sessions through the dedicated route', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       workspaceCwd: '/primary',

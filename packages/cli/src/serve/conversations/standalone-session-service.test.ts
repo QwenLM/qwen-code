@@ -3160,10 +3160,14 @@ describe('StandaloneSessionService', () => {
     vi.spyOn(
       SessionService.prototype,
       'readCreationMetadataIfReadable',
-    ).mockResolvedValue({
-      sourceType: 'standalone',
-      parentSessionId: '22222222-2222-4222-8222-222222222222',
-    });
+    ).mockImplementation(async (targetSessionId) =>
+      targetSessionId === sessionId
+        ? {
+            sourceType: 'standalone',
+            parentSessionId: '22222222-2222-4222-8222-222222222222',
+          }
+        : { sourceType: 'standalone' },
+    );
     const harness = createHarness();
 
     await expect(harness.service.load(sessionId)).rejects.toMatchObject({
@@ -3174,10 +3178,15 @@ describe('StandaloneSessionService', () => {
       code: 'standalone_session_not_found',
       sessionId,
     });
+    await expect(
+      harness.service.load(sessionId, {
+        parentSessionId: '33333333-3333-4333-8333-333333333333',
+      }),
+    ).rejects.toMatchObject({ code: 'standalone_session_not_found' });
     expect(harness.bridge.restoreStandaloneSession).not.toHaveBeenCalled();
   });
 
-  it('restores a child transcript for an internal task', async () => {
+  it('restores a child for an internal task and attaches its parent panel during the turn', async () => {
     const parentSessionId = '22222222-2222-4222-8222-222222222222';
     vi.spyOn(
       SessionService.prototype,
@@ -3207,19 +3216,20 @@ describe('StandaloneSessionService', () => {
       hasActivePrompt: false,
       clientCount: 0,
     });
+    const childSummary = {
+      sessionId,
+      workspaceCwd: root.canonicalRoot,
+      createdAt: '2026-08-24T00:00:00.000Z',
+      sourceType: 'standalone',
+      parentSessionId,
+      clientCount: 0,
+      hasActivePrompt: false,
+    };
     harness.bridge.getSessionSummary
       .mockImplementationOnce(() => {
         throw new SessionNotFoundError(sessionId);
       })
-      .mockReturnValue({
-        sessionId,
-        workspaceCwd: root.canonicalRoot,
-        createdAt: '2026-08-24T00:00:00.000Z',
-        sourceType: 'standalone',
-        parentSessionId,
-        clientCount: 0,
-        hasActivePrompt: false,
-      });
+      .mockReturnValue(childSummary);
 
     await expect(
       harness.service.resumeForInternalTask(sessionId),
@@ -3237,6 +3247,27 @@ describe('StandaloneSessionService', () => {
         parentSessionId,
       },
     );
+    harness.bridge.getSessionSummary.mockReturnValue({
+      ...childSummary,
+      hasActivePrompt: true,
+    });
+    harness.bridge.restoreStandaloneSession.mockResolvedValueOnce({
+      ...childSummary,
+      currentCwd: identity.canonicalPath,
+      attached: true,
+      hasActivePrompt: true,
+      clientId: 'panel',
+    });
+    await expect(
+      harness.service.load(sessionId, { parentSessionId, clientId: 'panel' }),
+    ).resolves.toMatchObject({
+      sessionId,
+      parentSessionId,
+      context: { kind: 'standalone', parentSessionId },
+      attached: true,
+      hasActivePrompt: true,
+    });
+    expect(harness.bridge.changeSessionCwd).toHaveBeenCalledOnce();
   });
 
   it('repairs through prompt-less resume and detaches its response client', async () => {
