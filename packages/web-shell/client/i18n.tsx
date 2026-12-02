@@ -1269,6 +1269,8 @@ const EN: Messages = {
   'at.category.extensions.description': 'Reference active extensions',
   'at.category.files': 'Files',
   'at.category.files.description': 'Reference workspace files',
+  'at.category.sessions': 'Sessions',
+  'at.category.sessions.description': 'Reference past workspace sessions',
   'at.files.upload': 'Upload file',
   'at.files.upload.description': 'Upload a file into this folder',
   'composer.upload.pending': 'Waiting',

@@ -1184,6 +1184,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'at.category.extensions.description': '引用已啟用擴充',
   'at.category.files': '檔案',
   'at.category.files.description': '引用工作區檔案',
+  'at.category.sessions': '工作階段',
+  'at.category.sessions.description': '引用工作區先前的工作階段',
   'at.files.upload': '上傳檔案',
   'at.files.upload.description': '上傳檔案到此資料夾',
   'composer.upload.pending': '等待中',

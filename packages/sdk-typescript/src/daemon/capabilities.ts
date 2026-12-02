@@ -71,6 +71,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
   session_prompt: { since: 'v1' },
+  session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
   // `POST /session/:id/feedback` records a per-turn satisfied/not-satisfied
   // mark into the owning session's telemetry pipeline (`user_feedback`).

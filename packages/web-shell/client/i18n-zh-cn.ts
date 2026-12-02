@@ -1295,6 +1295,8 @@ export const ZH: Messages = {
   'at.category.extensions.description': '引用已启用扩展',
   'at.category.files': '文件',
   'at.category.files.description': '引用工作区文件',
+  'at.category.sessions': '会话',
+  'at.category.sessions.description': '引用工作区历史会话',
   'at.files.upload': '上传文件',
   'at.files.upload.description': '上传文件到此文件夹',
   'composer.upload.pending': '等待中',

@@ -115,7 +115,9 @@ afterEach(() => {
 describe('mention parsing', () => {
   it('follows core: no word character before @, no path after', () => {
     expect(
-      mentionTokens('请@迁移助手 看一下, mail a@b.dev, @Lead/x, @Rev'),
+      mentionTokens(
+        '请@迁移助手 看一下, mail a@b.dev, @Lead/x, @session:Notes\\ @Alice, @Rev',
+      ),
     ).toEqual(['迁移助手', 'rev']);
   });
 

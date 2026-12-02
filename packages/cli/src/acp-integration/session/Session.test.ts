@@ -135,6 +135,7 @@ import {
 } from './history-replay-page.js';
 import type { DaemonTodoStopGuard } from './daemon-todo-stop-guard.js';
 import { AcpModSession } from './acp-mod-session.js';
+import * as sessionReferences from './session-references.js';
 
 const debugLoggerWarnSpy = vi.hoisted(() => vi.fn());
 const readActualSettingsSnapshot = settingsModule.readSettingsSnapshot;
@@ -30380,7 +30381,23 @@ describe('Session', () => {
         );
       });
 
-      it('injects drained mid-turn user messages with tool responses', async () => {
+      it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
+        const text = '  please also check @session:Prior  ';
+        const reference = { text: 'Referenced session content' };
+        let startLookup!: () => void;
+        let finishLookup!: (parts: Part[]) => void;
+        const lookupStarted = new Promise<void>((resolve) => {
+          startLookup = resolve;
+        });
+        const unfinishedLookup = new Promise<Part[]>((resolve) => {
+          finishLookup = resolve;
+        });
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferenceParts')
+          .mockImplementation(async () => {
+            startLookup();
+            return stop ? unfinishedLookup : [reference];
+          });
         const todoReminder =
           '<system-reminder>unfinished todo: check tests</system-reminder>';
         const activeTodoReminders = new Map<string, string>();
@@ -30417,7 +30434,7 @@ describe('Session', () => {
         mockToolRegistry.getTool.mockReturnValue(tool);
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
-          messages: ['  please also check tests  '],
+          messages: [text],
         });
         mockChat.sendMessageStream = vi
           .fn()
@@ -30439,13 +30456,27 @@ describe('Session', () => {
           )
           .mockResolvedValueOnce(createEmptyStream());
 
-        await session.prompt(
+        const turn = session.prompt(
           {
             sessionId: 'test-session-id',
             prompt: [{ type: 'text', text: 'read file' }],
           },
           { version: 1, sessionId: 'test-session-id', promptId: 'rpc-drain' },
         );
+        const midTurnPart = {
+          text: `\n[User message received during tool execution]: ${text}`,
+        };
+        if (stop) {
+          await lookupStarted;
+          await session.cancelPendingPrompt();
+          expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+          finishLookup([]);
+          expect(
+            mockChatRecordingService.recordMidTurnUserMessage,
+          ).toHaveBeenCalledWith([midTurnPart], text);
+          return;
+        }
+        await turn;
 
         expect(mockClient.extMethod).toHaveBeenCalledWith(
           'craft/drainMidTurnQueue',
@@ -30455,9 +30486,6 @@ describe('Session', () => {
           },
         );
         const secondCall = vi.mocked(mockChat.sendMessageStream).mock.calls[1];
-        const midTurnPart = {
-          text: '\n[User message received during tool execution]:   please also check tests  ',
-        };
         const nextMessage = secondCall?.[1].message as Part[];
         const functionResponseIndex = nextMessage.findIndex(
           (part) => part.functionResponse !== undefined,
@@ -30471,9 +30499,15 @@ describe('Session', () => {
         expect(functionResponseIndex).toBeGreaterThanOrEqual(0);
         expect(reminderIndex).toBeGreaterThan(functionResponseIndex);
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
+        expect(nextMessage[midTurnIndex + 1]).toEqual(reference);
+        expect(resolveReference).toHaveBeenCalledWith(
+          text,
+          mockConfig,
+          expect.any(AbortSignal),
+        );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage,
-        ).toHaveBeenCalledWith([midTurnPart], '  please also check tests  ');
+        ).toHaveBeenCalledWith([midTurnPart, reference], text);
       });
 
       it('injects drained structured mid-turn user messages with images', async () => {
@@ -45571,6 +45605,37 @@ describe('Session', () => {
       expect(sentText).toContain('- Resources: 1');
       expect(sentText).toContain('- Prompts: 1');
     });
+
+    it.each([false, true])(
+      'keeps the submitted text and resolves only a user session reference (channel=%s)',
+      async (channel) => {
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferenceParts')
+          .mockResolvedValue([{ text: 'Referenced session content' }]);
+        const text = 'Compare @session:Prior';
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text }],
+          ...(channel ? { _meta: { [CHANNEL_PROMPT_META_KEY]: true } } : {}),
+        });
+
+        expect(textParts(firstSentMessage())).toEqual(
+          channel ? [text] : ['Referenced session content', text],
+        );
+        expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+          text,
+          undefined,
+          undefined,
+          expect.any(String),
+          undefined,
+        );
+        expect(resolveReference).toHaveBeenCalledTimes(channel ? 0 : 1);
+      },
+    );
 
     it('dedupes repeated extension mentions and skips unknown mentions', async () => {
       const extension = makeExtension();

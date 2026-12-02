@@ -506,6 +506,9 @@ import {
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
 import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
+import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
+import { resolveSessionReferenceParts } from './session-references.js';
 import {
   startSharedLoopRound,
   type SharedLoopRound,
@@ -7720,6 +7723,21 @@ export class Session implements SessionContext {
                 pendingSend.signal,
                 { promptLast: true, onFullTurnModel },
               );
+              if (
+                !channelTurn &&
+                goalTurn?.origin !== 'runtime' &&
+                modelPrompt === undefined &&
+                promptText.includes(`@${SESSION_MENTION_PREFIX}`)
+              ) {
+                const references = await raceWithAbort(pendingSend.signal, () =>
+                  resolveSessionReferenceParts(
+                    promptText,
+                    this.config,
+                    pendingSend.signal,
+                  ),
+                );
+                parts = [...references, ...parts];
+              }
             }
 
             const hooksEnabled = !this.config.getDisableAllHooks?.();
@@ -12691,6 +12709,12 @@ export class Session implements SessionContext {
     }
     const parts: Part[] = [];
     for (const [index, message] of messages.entries()) {
+      const userText =
+        message.kind === 'text'
+          ? message.message
+          : message.content
+              .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+              .join(' ');
       const displayText =
         message.kind === 'text' ? message.message : message.displayText;
       let rawParts: Part[];
@@ -12718,6 +12742,20 @@ export class Session implements SessionContext {
           );
           // Bridges report cancellation as skipped instead of throwing.
           resolveSignal.throwIfAborted();
+        }
+        if (
+          !this.servesChannel &&
+          options.deadline === undefined &&
+          (message.kind !== 'structured' || !message.queueOnly) &&
+          userText.includes(`@${SESSION_MENTION_PREFIX}`)
+        ) {
+          const references = await withTimeoutSignal(
+            resolveSignal,
+            MID_TURN_QUEUE_RESOLVE_TIMEOUT_MS,
+            (signal) =>
+              resolveSessionReferenceParts(userText, this.config, signal),
+          ).catch(() => []);
+          rawParts.push(...references);
         }
       } catch (messageError) {
         if (abortSignal.aborted && !options.preserveFallbackOnAbort) {
@@ -12761,13 +12799,7 @@ export class Session implements SessionContext {
         try {
           decision = await runUserPromptSubmit(
             this.config,
-            message.kind === 'text'
-              ? message.message
-              : message.content
-                  .flatMap((block) =>
-                    block.type === 'text' ? [block.text] : [],
-                  )
-                  .join(' '),
+            userText,
             undefined,
             abortSignal,
           );

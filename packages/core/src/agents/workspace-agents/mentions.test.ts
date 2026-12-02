@@ -48,6 +48,20 @@ describe('parseMentions', () => {
     });
   });
 
+  it('keeps session references out of agent routing', () => {
+    const roster = [
+      ...agents,
+      { id: 'ag_session', name: 'session', createdAt: 1 },
+    ];
+    expect(
+      parseMentions('compare @session:Notes\\ @Bob and ask @alice', roster),
+    ).toEqual({
+      ids: ['ag_alice'],
+      unknown: [],
+    });
+    expect(parseMentions('ask @session', roster).ids).toEqual(['ag_session']);
+  });
+
   it('reports an unmatched token so a typo is visible', () => {
     expect(parseMentions('@alicce can you look', agents)).toEqual({
       ids: [],

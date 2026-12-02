@@ -78,10 +78,12 @@ import { subscribeSidechannelRemotePrompt } from '../utils/remote-prompt-sidecha
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import {
+  isBuiltinProviderEnabled,
   useAtMentionMenu,
   type AtMentionMenuState,
   type AtMentionWorkspaceActions,
 } from './useAtMentionMenu';
+import { SESSION_PROVIDER_ID } from './useAtMentionSources';
 import { useI18n } from '../i18n';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import {
@@ -2187,8 +2189,25 @@ export function useComposerCore(
     workspaceActionsRef.current = undefined;
   } else if (workspace && atWorkspaceCwd) {
     const client = workspace.client.workspaceByCwd(atWorkspaceCwd);
+    const referenceWorkspace = workspace.capabilities?.workspaces?.find(
+      ({ cwd }) => cwd === atWorkspaceCwd,
+    );
     workspaceActionsRef.current = {
       ...workspace.actions,
+      ...(workspace.capabilities?.features?.includes('session_references') &&
+      isBuiltinProviderEnabled(SESSION_PROVIDER_ID, builtinAtProviders) &&
+      referenceWorkspace?.trusted &&
+      !referenceWorkspace.ssh &&
+      referenceWorkspace.kind !== 'live'
+        ? {
+            currentSessionId: sessionId,
+            listSessionReferences: () =>
+              client.listWorkspaceSessions({
+                archiveState: 'active',
+                pageSize: 20,
+              }),
+          }
+        : {}),
       async globWorkspace(pattern, options) {
         options?.signal?.throwIfAborted();
         const result = (await client.glob(pattern, {
@@ -2302,6 +2321,7 @@ export function useComposerCore(
     shellModeRef,
     workspaceActionsRef,
     workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
+    workspaceClient: workspace?.client,
     builtinProviders: builtinAtProviders,
     providers: atProviders,
     onUploadRequest: onFileUploadRequest,

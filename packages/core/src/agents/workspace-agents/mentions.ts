@@ -24,10 +24,11 @@ import type { WorkspaceAgent } from './types.js';
  * put no space before `@`, still address agents ("请@迁移助手看一下").
  * Trailing punctuation is left outside the capture so "ask @alice, then @bob."
  * resolves both names. A slash immediately after the token marks a scoped
- * package or repository such as `@scope/name`, not an agent address.
+ * package or repository such as `@scope/name`. A session reference consumes
+ * its escaped title without producing an agent token.
  */
 const MENTION_PATTERN =
-  /(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+  /@session:(?:\\[\s\S]|[^\\,\s;!?()[\]{}])*|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
 
 /**
  * The agent a token names. Scripts without spaces run the name into the next
