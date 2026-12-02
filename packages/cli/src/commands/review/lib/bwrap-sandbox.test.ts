@@ -744,6 +744,119 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(spec.args[idx + 1]).toBe('/qwen-review-pnpm');
     expect(spec.env['XDG_CACHE_HOME']).toBe('/qwen-review-pnpm/cache');
   });
+
+  it('blocks sibling env-declared credential homes and file vars (GNUPGHOME, AZURE_CONFIG_DIR, AWS_SHARED_CREDENTIALS_FILE, GIT_CONFIG_GLOBAL, PIP_CONFIG_FILE, pattern-matched *_CONFIG_DIR/*_TOKEN_FILE) while keeping toolchain homes like JAVA_HOME/M2_HOME/GRADLE_HOME working (Verify R3 Finding 1)', () => {
+    const base = makeTemp('bwrap-sibling-creds-');
+    const fakeHome = join(base, 'home');
+    const localBin = join(fakeHome, '.local', 'bin');
+    const gnupgDir = join(base, 'creds', 'gnupg');
+    const gnupgKeys = join(gnupgDir, 'private-keys-v1.d');
+    const azureDir = join(base, 'creds', 'azure');
+    const awsDir = join(base, 'creds', 'aws');
+    const gitCfgDir = join(base, 'creds', 'git');
+    const pipDir = join(base, 'creds', 'pip');
+    const customCfgDir = join(base, 'creds', 'custom-cli');
+    const customTokDir = join(base, 'creds', 'custom-tok');
+    const javaHome = join(base, 'toolchains', 'jdk-21');
+    const javaBin = join(javaHome, 'bin');
+    const javaLib = join(javaHome, 'lib');
+    const m2Home = join(base, 'toolchains', 'maven-3.9');
+    const m2Bin = join(m2Home, 'bin');
+    const m2Lib = join(m2Home, 'lib');
+    const gradleHome = join(base, 'toolchains', 'gradle-8.5');
+    const gradleBin = join(gradleHome, 'bin');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
+
+    for (const d of [
+      localBin,
+      gnupgKeys,
+      azureDir,
+      awsDir,
+      gitCfgDir,
+      pipDir,
+      customCfgDir,
+      customTokDir,
+      javaBin,
+      javaLib,
+      m2Bin,
+      m2Lib,
+      gradleBin,
+      tmpDir,
+    ]) {
+      mkdirSync(d, { recursive: true });
+    }
+
+    writeFileSync(join(gnupgKeys, 'key'), 'gpg-privkey');
+    writeFileSync(join(azureDir, 'accessTokens.json'), 'azure-tok');
+    writeFileSync(join(awsDir, 'credentials'), 'aws-secret');
+    writeFileSync(join(gitCfgDir, 'gitconfig'), 'git-cred');
+    writeFileSync(join(pipDir, 'pip.conf'), 'pip-cred');
+    writeFileSync(join(customCfgDir, 'session.json'), 'custom-cfg');
+    writeFileSync(join(customTokDir, 'token.txt'), 'custom-tok');
+    writeFileSync(join(javaBin, 'java'), '#!/bin/sh\n');
+    writeFileSync(join(javaLib, 'rt.jar'), 'jar');
+    writeFileSync(join(m2Bin, 'mvn'), '#!/bin/sh\n');
+    writeFileSync(join(m2Lib, 'maven.jar'), 'jar');
+    writeFileSync(join(gradleBin, 'gradle'), '#!/bin/sh\n');
+
+    // Symlinks in trusted PATH bin dir targeting every sibling credential surface.
+    symlinkSync(join(gnupgKeys, 'key'), join(localBin, 'link-gnupg'));
+    symlinkSync(
+      join(azureDir, 'accessTokens.json'),
+      join(localBin, 'link-azure'),
+    );
+    symlinkSync(join(awsDir, 'credentials'), join(localBin, 'link-aws'));
+    symlinkSync(join(gitCfgDir, 'gitconfig'), join(localBin, 'link-git'));
+    symlinkSync(join(pipDir, 'pip.conf'), join(localBin, 'link-pip'));
+    symlinkSync(
+      join(customCfgDir, 'session.json'),
+      join(localBin, 'link-custom-cfg'),
+    );
+    symlinkSync(
+      join(customTokDir, 'token.txt'),
+      join(localBin, 'link-custom-tok'),
+    );
+    // Benign toolchain symlinks under JAVA_HOME / M2_HOME / GRADLE_HOME MUST keep working.
+    symlinkSync(join(javaBin, 'java'), join(localBin, 'java'));
+    symlinkSync(join(m2Bin, 'mvn'), join(localBin, 'mvn'));
+    symlinkSync(join(gradleBin, 'gradle'), join(localBin, 'gradle'));
+
+    const res = resolveBwrapToolchainMounts({
+      tmpDir,
+      homeDir: fakeHome,
+      execPath: '/usr/bin/node',
+      env: {
+        GNUPGHOME: gnupgDir,
+        AZURE_CONFIG_DIR: azureDir,
+        AWS_SHARED_CREDENTIALS_FILE: join(awsDir, 'credentials'),
+        GIT_CONFIG_GLOBAL: join(gitCfgDir, 'gitconfig'),
+        PIP_CONFIG_FILE: join(pipDir, 'pip.conf'),
+        ACME_CONFIG_DIR: customCfgDir,
+        ACME_TOKEN_FILE: join(customTokDir, 'token.txt'),
+        JAVA_HOME: javaHome,
+        M2_HOME: m2Home,
+        GRADLE_HOME: gradleHome,
+        PATH: [localBin, '/usr/bin'].join(delimiter),
+      },
+      fileSourced: () => false,
+    });
+
+    for (const forbidden of [
+      gnupgDir,
+      gnupgKeys,
+      azureDir,
+      awsDir,
+      gitCfgDir,
+      pipDir,
+      customCfgDir,
+      customTokDir,
+    ]) {
+      expect(res.roMounts).not.toContain(forbidden);
+    }
+    expect(res.roMounts).toContain(javaHome);
+    expect(res.roMounts).toContain(m2Home);
+    expect(res.roMounts).toContain(gradleHome);
+  });
 });
 
 // R1-10: opt-in hard failure when an operator or CI job requires live bwrap

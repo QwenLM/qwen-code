@@ -311,14 +311,26 @@ function stripUtf8Bom(text: string): string {
 }
 
 const GIT_DEP_SPEC_RE =
-  /^(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|github:|gitlab:|bitbucket:)/i;
+  /^(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|github:|gitlab:|bitbucket:|gist:|sourcehut:)/i;
+const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:[#?].*)?$/;
+const NPM_ALIAS_SPEC_RE = /^npm:(?:@[^/@]+\/)?[^@]+@(.+)$/i;
 const GIT_URL_SUFFIX_RE = /\.git(?:[#?]|$)/i;
 
-function isGitResolvedSpec(value: unknown): boolean {
+function isGitResolvedSpec(
+  value: unknown,
+  opts?: { allowBareShorthand?: boolean },
+): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
+  const aliasMatch = NPM_ALIAS_SPEC_RE.exec(trimmed);
+  if (aliasMatch) {
+    return isGitResolvedSpec(aliasMatch[1], { allowBareShorthand: true });
+  }
   if (GIT_DEP_SPEC_RE.test(trimmed)) return true;
+  if (opts?.allowBareShorthand && GITHUB_SHORTHAND_RE.test(trimmed)) {
+    return true;
+  }
   // Catch https://.../repo.git or https://.../repo.git#<sha> (not registry .tgz tarballs).
   if (
     /^https?:\/\//i.test(trimmed) &&
@@ -338,10 +350,15 @@ function findGitDepInNpmLock(lock: Record<string, unknown>): string | null {
     )) {
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as Record<string, unknown>;
-      if (isGitResolvedSpec(rec['resolved'])) {
+      const isLocalLink = rec['link'] === true;
+      if (
+        isGitResolvedSpec(rec['resolved'], {
+          allowBareShorthand: !isLocalLink,
+        })
+      ) {
         return `package "${pkgKey || '(root)'}" resolves via git (${String(rec['resolved'])})`;
       }
-      if (isGitResolvedSpec(rec['version'])) {
+      if (isGitResolvedSpec(rec['version'], { allowBareShorthand: true })) {
         return `package "${pkgKey || '(root)'}" uses git version spec (${String(rec['version'])})`;
       }
     }
@@ -353,10 +370,10 @@ function findGitDepInNpmLock(lock: Record<string, unknown>): string | null {
     )) {
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as Record<string, unknown>;
-      if (isGitResolvedSpec(rec['resolved'])) {
+      if (isGitResolvedSpec(rec['resolved'], { allowBareShorthand: true })) {
         return `dependency "${name}" resolves via git (${String(rec['resolved'])})`;
       }
-      if (isGitResolvedSpec(rec['version'])) {
+      if (isGitResolvedSpec(rec['version'], { allowBareShorthand: true })) {
         return `dependency "${name}" uses git version spec (${String(rec['version'])})`;
       }
       const nested = scanLegacyDeps(rec['dependencies']);
@@ -482,7 +499,7 @@ export function checkOnlineInstallSafety(
     if (
       /\btype\s*:\s*['"]?git['"]?\b/i.test(line) ||
       /(?:^|[\s{,])commit\s*:\s*['"]?[0-9a-f]{7,}\b/i.test(line) ||
-      /(?:^|[\s'"({,=])(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|(?:github|gitlab|bitbucket):[^\s'":,})\]]+)/i.test(
+      /(?:^|[\s'"({,=])(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|(?:github|gitlab|bitbucket|gist|sourcehut):[^\s'":,})\]]+)/i.test(
         line,
       ) ||
       (/https?:\/\/[^\s'"]+\.git(?:[#?'"\s,}]|$)/i.test(line) &&

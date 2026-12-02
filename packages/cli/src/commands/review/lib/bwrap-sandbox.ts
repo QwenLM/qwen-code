@@ -162,24 +162,66 @@ const SENSITIVE_HOME_ENTRIES = [
 ] as const;
 
 /**
- * Operator environment variables pointing at credential-bearing tool home
- * directories outside `$HOME` dot-dirs (R2-2). We never mount or promote into
- * these roots (protecting sibling files like `$CARGO_HOME/credentials.toml`),
- * while still allowing their leaf `.../bin` subdirectories when on `PATH`.
+ * Operator environment variables pointing at credential-bearing tool/config
+ * directories outside `$HOME` dot-dirs (R2-2 & Verify R3 Finding 1). We never
+ * mount or promote into these roots (protecting sibling files such as
+ * `$CARGO_HOME/credentials.toml`, `$GNUPGHOME/private-keys-v1.d`, and
+ * `$AZURE_CONFIG_DIR/accessTokens.json`), while still allowing leaf `.../bin`
+ * subdirectories when on `PATH`.
+ *
+ * Intentionally excludes toolchain installation homes (`JAVA_HOME`, `M2_HOME`,
+ * `GRADLE_HOME`, `GOROOT`, `ANDROID_HOME`, `NVM_DIR`, `NODE_HOME`) whose
+ * sibling `lib/` directories must stay readable for builds.
  */
-const CREDENTIAL_HOME_DIR_ENV_VARS = [
+const CREDENTIAL_HOME_DIR_ENV_VARS: ReadonlySet<string> = new Set([
   'CARGO_HOME',
   'RUSTUP_HOME',
   'GRADLE_USER_HOME',
   'NUGET_PACKAGES',
   'DOCKER_CONFIG',
-] as const;
+  'DOCKER_CERT_PATH',
+  'GNUPGHOME',
+  'CLOUDSDK_CONFIG',
+  'GH_CONFIG_DIR',
+  'AZURE_CONFIG_DIR',
+  'HELM_CONFIG_HOME',
+  'POETRY_CONFIG_DIR',
+]);
 
-/** Operator environment variables naming credential files whose parent dir must not be promoted into. */
-const CREDENTIAL_FILE_ENV_VARS = [
+const CREDENTIAL_HOME_DIR_KEY_RE =
+  /_(?:CONFIG_DIR|CONFIG_HOME|CREDENTIALS_DIR|SECRETS_DIR)$/i;
+
+/**
+ * Operator environment variables naming credential/config files whose parent
+ * directory must not be mounted or promoted into (R2-2 & Verify R3 Finding 1).
+ */
+const CREDENTIAL_FILE_ENV_VARS: ReadonlySet<string> = new Set([
   'KUBECONFIG',
   'NPM_CONFIG_USERCONFIG',
-] as const;
+  'NPM_CONFIG_GLOBALCONFIG',
+  'NETRC',
+  'PYPIRC',
+  'AWS_SHARED_CREDENTIALS_FILE',
+  'AWS_CONFIG_FILE',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'PIP_CONFIG_FILE',
+]);
+
+const CREDENTIAL_FILE_KEY_RE =
+  /_(?:CONFIG_FILE|CREDENTIALS_FILE|CREDENTIALS|CONFIG_GLOBAL|USERCONFIG|TOKEN_FILE|SECRET_FILE|KEY_FILE|AUTH_FILE)$/i;
+
+function isCredentialHomeDirEnvKey(key: string): boolean {
+  return (
+    CREDENTIAL_HOME_DIR_ENV_VARS.has(key) ||
+    CREDENTIAL_HOME_DIR_KEY_RE.test(key)
+  );
+}
+
+function isCredentialFileEnvKey(key: string): boolean {
+  return CREDENTIAL_FILE_ENV_VARS.has(key) || CREDENTIAL_FILE_KEY_RE.test(key);
+}
 
 const MAX_SYMLINKS_PER_BIN_DIR = 256;
 
@@ -494,9 +536,9 @@ export function resolveBwrapToolchainMounts(
       extraSensitiveDirs.push(safeRealpath(val) ?? resolve(val));
     }
   }
-  const credentialHomeDirs: string[] = [];
-  const credentialFileDirs: string[] = [];
-  const addTrackedDir = (target: string[], rawPath: string): void => {
+  const credentialHomeDirSet = new Set<string>();
+  const credentialFileDirSet = new Set<string>();
+  const addTrackedDir = (target: Set<string>, rawPath: string): void => {
     const resolved = safeRealpath(rawPath) ?? resolve(rawPath);
     if (
       resolved &&
@@ -504,24 +546,27 @@ export function resolveBwrapToolchainMounts(
       !FORBIDDEN_EXACT_DIRS.has(resolved) &&
       !isWithinSystemRoot(resolved)
     ) {
-      target.push(resolved);
+      target.add(resolved);
     }
   };
-  for (const key of CREDENTIAL_HOME_DIR_ENV_VARS) {
-    const val = safeEnv[key]?.trim();
-    if (val && isAbsolute(val)) addTrackedDir(credentialHomeDirs, val);
-  }
-  for (const key of CREDENTIAL_FILE_ENV_VARS) {
-    const rawVal = safeEnv[key]?.trim();
-    if (!rawVal) continue;
-    const parts = key === 'KUBECONFIG' ? rawVal.split(delimiter) : [rawVal];
-    for (const part of parts) {
-      const trimmed = part.trim();
-      if (!trimmed || !isAbsolute(trimmed)) continue;
-      const real = safeRealpath(trimmed) ?? resolve(trimmed);
-      addTrackedDir(credentialFileDirs, dirname(real));
+  for (const [key, rawVal] of Object.entries(safeEnv)) {
+    const val = rawVal?.trim();
+    if (!val) continue;
+    if (isCredentialHomeDirEnvKey(key)) {
+      if (isAbsolute(val)) addTrackedDir(credentialHomeDirSet, val);
+    } else if (isCredentialFileEnvKey(key)) {
+      const parts = key === 'KUBECONFIG' ? val.split(delimiter) : [val];
+      for (const part of parts) {
+        const trimmed = part.trim();
+        if (!trimmed || !isAbsolute(trimmed)) continue;
+        const real = safeRealpath(trimmed) ?? resolve(trimmed);
+        addTrackedDir(credentialFileDirSet, dirname(real));
+        addTrackedDir(credentialFileDirSet, dirname(trimmed));
+      }
     }
   }
+  const credentialHomeDirs = [...credentialHomeDirSet];
+  const credentialFileDirs = [...credentialFileDirSet];
   const noPromoteRoots = [...credentialHomeDirs, ...credentialFileDirs];
   const isNoPromoteRoot = (candidate: string): boolean => {
     const norm = resolve(candidate);

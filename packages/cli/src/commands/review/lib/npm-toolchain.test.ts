@@ -861,6 +861,67 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      evil:\n        specifier: github:evil/repo\n        version: github:evil/repo\n",
     );
     expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('git-resolved');
+
+    // 6. npm bare GitHub shorthand (`owner/repo`, `owner/repo#sha`), `npm:` git
+    // aliases, `gist:`/`sourcehut:` fail closed, while local workspace `link: true`
+    // entries (`resolved: "packages/normal-ws"`) and normal `npm:` semver aliases pass.
+    rmSync(join(root, 'pnpm-lock.yaml'), { force: true });
+    for (const [label, pkgEntry] of [
+      ['bare shorthand version', { version: 'evil-owner/evil-repo' }],
+      [
+        'bare shorthand version with ref',
+        { version: 'evil-owner/evil-repo#deadbeef' },
+      ],
+      [
+        'bare shorthand resolved (non-link)',
+        { resolved: 'evil-owner/evil-repo' },
+      ],
+      [
+        'npm alias wrapping shorthand',
+        { version: 'npm:real@evil-owner/evil-repo' },
+      ],
+      [
+        'npm scoped alias wrapping git+',
+        { version: 'npm:@scope/pkg@git+https://example.com/a.git#abc' },
+      ],
+      ['gist protocol', { version: 'gist:1234567890abcdef' }],
+      ['sourcehut protocol', { resolved: 'sourcehut:evil/repo' }],
+    ] as const) {
+      writeFileSync(
+        join(root, 'package-lock.json'),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': { name: 'shorthand-root', version: '1.0.0' },
+            'node_modules/evil': pkgEntry,
+          },
+        }),
+      );
+      const reason = checkOnlineInstallSafety(root, 'npm');
+      expect(reason, `expected refusal for ${label}`).toBeTruthy();
+      expect(reason).toContain('git');
+    }
+
+    // Positive control: workspace `link: true` (`packages/normal-ws`) + semver `npm:` alias MUST pass.
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'safe-root', version: '1.0.0' },
+          'packages/normal-ws': { name: '@ws/normal', version: '1.0.0' },
+          'node_modules/@ws/normal': {
+            resolved: 'packages/normal-ws',
+            link: true,
+          },
+          'node_modules/aliased': {
+            version: 'npm:@scope/real@1.2.3',
+            resolved: 'https://registry.npmjs.org/@scope/real/-/real-1.2.3.tgz',
+          },
+        },
+      }),
+    );
+    expect(checkOnlineInstallSafety(root, 'npm')).toBeNull();
   });
 
   it('strips transitive file: -> file: local dependency manifests discovered through lockfile local packages', () => {
