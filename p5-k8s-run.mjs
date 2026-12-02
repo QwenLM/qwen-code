@@ -223,7 +223,7 @@ function observeDemand() {
       child.stdin.write("SELECT session_id,harness_claim_requested_at FROM ma_session"
         + " WHERE harness_claim_requested_at IS NOT NULL AND tenant_id='" + tenant + "';\n");
     }
-  }, 25);
+  }, 8);
   return async () => {clearInterval(timer); child.stdin.end(); await stop(child);};
 }
 async function loadText(group, width, spacing) {
