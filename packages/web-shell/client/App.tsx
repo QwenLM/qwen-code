@@ -16672,10 +16672,6 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
-  const enableLoadingPhrases =
-    workspaceSettings.find(
-      (setting) => setting.key === 'ui.accessibility.enableLoadingPhrases',
-    )?.values.effective !== false;
   // Only the automatic recap is gated; the manual /recap path is not.
   const showSessionRecap =
     workspaceSettings.find(
