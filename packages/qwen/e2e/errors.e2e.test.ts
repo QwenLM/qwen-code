@@ -24,7 +24,7 @@ const repeat = (step: Step): Step[] => Array.from({ length: 10 }, () => step);
 describe('errors exit non-zero and go to stderr', () => {
   pending(
     '[H-EXIT-1] the gateway reports an error inside the stream',
-    [/exit code: expected \+0 not to be \+0/, /upstream boom/],
+    [/stderr: expected '' to match/, /upstream boom/],
     async () => {
       const r = await runQwen({
         args: ['-p', 'say hi'],

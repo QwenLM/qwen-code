@@ -464,6 +464,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
   ),
+  workspace_generation_options: NO_MANAGED_EQUIVALENT(
+    'no Managed stateless generation route',
+  ),
   session_btw: {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',

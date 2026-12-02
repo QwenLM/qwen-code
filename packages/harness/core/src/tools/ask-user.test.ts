@@ -6,8 +6,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AskUserTool } from './ask-user.js';
+import { AskUserTool, describeAskUserSelection } from './ask-user.js';
 import type { Question } from './ask-user-types.js';
+import { NOTES_ONLY_ANSWER } from './ask-user-types.js';
 import { ToolErrorType } from './tool-error.js';
 import { ASK_USER_TOOL_NAME } from './tool-names.js';
 import { makeFakeConfig } from '../test-utils/config.js';
@@ -80,6 +81,59 @@ describe('synchronous question mode gate', () => {
     const result = await invocation.executeWithContext!(ctx);
     expect(result.error?.message).toContain('only available in Plan mode');
     expect(result.error?.type).toBe(ToolErrorType.POLICY_VIOLATION);
+  });
+});
+
+describe('describeAskUserSelection', () => {
+  const question: Question = {
+    question: 'Which approach?',
+    header: 'Approach',
+    options: [
+      { label: 'Option A (Recommended)', description: 'first' },
+      { label: 'Option B', description: 'second' },
+      { label: 'Option C', description: 'third' },
+    ],
+  };
+
+  it('records the picked option position and recommended flag', () => {
+    expect(
+      describeAskUserSelection({
+        questions: [question],
+        answers: { 'Which approach?': 'Option A (Recommended)' },
+      }),
+    ).toEqual({ selectedOption: '1', selectedIsRecommended: true });
+  });
+
+  it('marks a non-recommended pick', () => {
+    expect(
+      describeAskUserSelection({
+        questions: [question],
+        answers: { 'Which approach?': 'Option B' },
+      }),
+    ).toEqual({ selectedOption: '2', selectedIsRecommended: false });
+  });
+
+  it('reports a free-text answer as "other" without recording its text', () => {
+    expect(
+      describeAskUserSelection({
+        questions: [question],
+        answers: { 'Which approach?': 'something the user typed' },
+      }),
+    ).toEqual({ selectedOption: 'other', selectedIsRecommended: false });
+  });
+
+  it('reports a notes-only submission', () => {
+    expect(
+      describeAskUserSelection({
+        questions: [question],
+        answers: { 'Which approach?': NOTES_ONLY_ANSWER },
+      }),
+    ).toEqual({ selectedOption: 'notes_only', selectedIsRecommended: false });
+  });
+
+  it('returns empty when there is no answer to read', () => {
+    expect(describeAskUserSelection({ questions: [question] })).toEqual({});
+    expect(describeAskUserSelection(undefined)).toEqual({});
   });
 });
 
@@ -587,6 +641,7 @@ describe('AskUserTool', () => {
             ignoredAnnotationField: true,
           },
         },
+        metadata: { source: 'test', ignoredMetadataField: true },
       } as unknown as Parameters<AskUserTool['validateToolParams']>[0];
 
       const result = tool.validateToolParams(params);
@@ -606,6 +661,7 @@ describe('AskUserTool', () => {
       expect(params.annotations).toEqual({
         'Pick one?': { preview: 'preview A', notes: 'note' },
       });
+      expect(params.metadata).toEqual({ source: 'test' });
     });
   });
 

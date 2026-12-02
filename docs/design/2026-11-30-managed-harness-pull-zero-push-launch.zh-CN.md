@@ -99,6 +99,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 - `qwen.managed-agent.harness-pull.claim-deadline`，默认 120 秒，为暂定值，在纯 Pull 模式下生效。
 - 当一个尚未提交的 Turn 以 `harness_placement_released` 失败时，`HarnessCoordinator` 从 Turn 被接受的时间（`TurnRecord.createdAt`）与该 Session 当前 demand 的记录时间（`harness_claim_requested_at`）中较晚的一个开始计算等待。纯 Pull 模式下，gate 在它抛出的等待拒绝中带上该 demand 的已存在时长（按数据库时间），协调器用自己的时钟倒推，因此不新增查询。其他地方抛出的 `harness_placement_released`（例如在 release 之后入队的请求）不带时长，仍按普通 pool wait 处理，下一次尝试会进入 gate。排在之前工作后面的 Turn，或其 Session 后来才失去 holder 的 Turn，从记录 demand 时才开始等待；之前失败的 Turn 留下的 demand 也不会缩短新 Turn 的等待。超过截止时间，就以 `hosted_harness_capacity_unavailable` 和消息 "No Hosted Harness claimed the Session in time." 让该 Turn 失败。截止前，这次失败仍是不计预算的 pool wait，其重试延迟被限制在距截止的剩余时间以内，这样 Turn 会在接近截止时失败，而不是最多晚一分钟。
+- **Runtime 准备与认领截止时间。** 准入前的 Runtime 准备（`prepareRuntime`）保留独立的就绪超时窗口（`preparationTimeout`，超时报 `runtime_preparation_timeout`），并继续在 `attach` 之前执行，确保已取消或准备失败的 Turn 不占用认领槽位。纯 Pull 模式下，尚未提交的 Turn 在等待 warm 完成（或处于可重试 warm 退避）期间，每轮先复查 Turn 所有权（dispatch lease、属主与取消状态），再查询 `unclaimedDemandAgeMillis`——仅当 `harness_claim_requested_at` 已记录且当前没有活跃 pull holder 时返回其数据库时长。若存在未认领 demand 且按同一锚点 `max(TurnRecord.createdAt, demandSince) + claimDeadline` 计算的截止时间已到，Turn 立即以 `hosted_harness_capacity_unavailable` 失败且不取消共享 warm future，不再被 `preparationTimeout` 拖住。若尚未记录 demand、已有活跃 pull holder，或 `preparationTimeout` 到期时未认领 demand 仍在自己的窗口内，则仍报 `runtime_preparation_timeout`——绝不把 Runtime 准备超时当作没有 Harness 认领的证据。
 - 等待 churn 上限仍作为外层上限。
 - 其他调用方保持现有处理。wake recovery、决定、消息 / 子结果 / channel relay 和 automation 扫描器把该错误码当作没有终态的等待，因为它们的工作是持久的，有认领后就会继续。生命周期操作把它当作可自行消除的等待（§6）。Side query 以现有的中断结束（§7）。
 - Turn 失败时 demand 保留。之后认领该 Session 的 poller 会加载它，发现没有工作，并在空闲 suspension 时释放。
@@ -155,7 +156,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 - **读取。** 经 `observe` 路由的读取，即 `inspectRecovery`、`cachedRecoveryAttachment`、`discardManagedRecovery` 和 `observeStream`，已经会经活跃 pull holder 的 channel 得到回答，没有 holder 时按“不存在”回答。`inspectUnattachedRecovery` 只对 `ACTIVE` placement 回答。它们都不需要成员，P5 不改动其中任何一个。
 - **Runtime skill 读取。** `runtimeSkillCandidates`、`runtimeSkillSnapshot` 和 `runtimeSkillArchive` 要求原 Runtime 属主，没有活跃 holder 时返回 409 `managed_extension_owner_unavailable`，这与它们对 pull-held Session 的现有行为一致。P5 保持不变。
-- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。
+- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。[通过对象链接的 Pull package preparation](2026-12-01-managed-harness-pull-package-preparation.zh-CN.md) 取代了这一计划：任何有能力的 poller 都可接收的单个条目完成整个任务，字节通过对象存储签名链接传输。
 
 ## 10. Poll 停顿或排空后的恢复
 
@@ -256,29 +257,30 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ## 14. 失败与竞态语义
 
-| 窗口                                                    | 要求的结果                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 没有 poller 到达某个 Java 实例                          | 该实例保持 unready，其他实例继续服务                                                       |
-| 某个 poller 的合约与实例的不同                          | 它收不到认领；Java 对每个 boot 只记录一次不一致日志                                        |
-| 某个 Turn 没有可用 poller                               | Turn 等待；到截止时间以 `hosted_harness_capacity_unavailable` 失败；demand 保留            |
-| 截止前有 poller 空出槽位                                | 它认领；等待中的调用方经其 claim wait 或下一次尝试，通过 channel 到达它                    |
-| 生命周期操作的 claim 在读取候选与认领之间过期           | 认领以 `workspace_lifecycle_claim_fenced` 被拒绝并跳过                                     |
-| 生命周期认领的预留在生命周期 load 之前过期              | 其他 poller 以新 epoch 认领；迟到的 load 在获取 writer 时被 fence                          |
-| 没有活跃 holder 时 close                                | 不联系任何 Harness；由活跃 writer 检查决定                                                 |
-| side query 执行期间其 holder 释放了 Session             | query 通过其 claim 写入结果；status 探测在入队时失败并记录日志                             |
-| 没有 poller 认领 side query 所属的 Session              | query 以 `side_query_dispatch_interrupted` 结束                                            |
-| client-files 注册在其 binding 前进之后被拒绝            | binding 回退；下一次注册以新的 nonce 复用该 generation，被拒绝那次的 token 仍然无效        |
-| 没有 poller 认领 client-files 注册所属的 Session        | 注册以 503 `client_files_relay_unavailable` 失败，并恢复之前的 binding                     |
-| 有人读取了 `ma_harness_request` 中存储的请求体          | 其中不含任何 token：writer、store、claim 和 client-files token 都只在投递时恢复            |
-| 一个不是 pull-held、属主也不是成员的 `ACTIVE` placement | 其 Session 记录 demand；writer lease 允许后由 poller 认领                                  |
-| 所有 Harness 进程同时重启                               | lease 失效，demand 保留，新的 poller 认领；每个运行中的 Turn 经 lease 失效路径恰好结束一次 |
-| 排空中的 Harness 自己的加载拒绝了它的认领               | 它上报这次拒绝；Java 立即让该预留过期，接替者以新 epoch 认领                               |
-| 拒绝的上报在 writer 获取或另一次认领之后到达            | 它指向已消费或更旧的认领，不改变任何状态                                                   |
-| 认领的加载抛异常或超时，或上报丢失                      | 不放弃任何认领；预留在 30 秒后过期                                                         |
-| 调用方在认领预留过期或被放弃后尝试入队请求              | 入队在 Session 行锁下以 `harness_placement_released` 拒绝，不会写入请求项                  |
-| channel 请求在认领者自己的认领加载进行中到达            | poll 客户端先等该 Session 的本地认领加载结束，再把请求发往本地监听器                       |
-| 已送达的请求在等待认领加载时，认领者停止                | 既不执行也不回复：调用方看到结果未知，接替者让该 Turn 恰好结束一次                         |
-| 等待认领的 Turn 被取消                                  | 其 drive 在下一轮结束；下一次 drive 在准入前取消它                                         |
+| 窗口                                                    | 要求的结果                                                                                                                                                                               |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 没有 poller 到达某个 Java 实例                          | 该实例保持 unready，其他实例继续服务                                                                                                                                                     |
+| 某个 poller 的合约与实例的不同                          | 它收不到认领；Java 对每个 boot 只记录一次不一致日志                                                                                                                                      |
+| 某个 Turn 没有可用 poller                               | Turn 等待；到截止时间以 `hosted_harness_capacity_unavailable` 失败；demand 保留                                                                                                          |
+| 截止前有 poller 空出槽位                                | 它认领；等待中的调用方经其 claim wait 或下一次尝试，通过 channel 到达它                                                                                                                  |
+| 生命周期操作的 claim 在读取候选与认领之间过期           | 认领以 `workspace_lifecycle_claim_fenced` 被拒绝并跳过                                                                                                                                   |
+| 生命周期认领的预留在生命周期 load 之前过期              | 其他 poller 以新 epoch 认领；迟到的 load 在获取 writer 时被 fence                                                                                                                        |
+| 没有活跃 holder 时 close                                | 不联系任何 Harness；由活跃 writer 检查决定                                                                                                                                               |
+| side query 执行期间其 holder 释放了 Session             | query 通过其 claim 写入结果；status 探测在入队时失败并记录日志                                                                                                                           |
+| 没有 poller 认领 side query 所属的 Session              | query 以 `side_query_dispatch_interrupted` 结束                                                                                                                                          |
+| client-files 注册在其 binding 前进之后被拒绝            | binding 回退；下一次注册以新的 nonce 复用该 generation，被拒绝那次的 token 仍然无效                                                                                                      |
+| 没有 poller 认领 client-files 注册所属的 Session        | 注册以 503 `client_files_relay_unavailable` 失败，并恢复之前的 binding                                                                                                                   |
+| 有人读取了 `ma_harness_request` 中存储的请求体          | 其中不含任何 token：writer、store、claim 和 client-files token 都只在投递时恢复                                                                                                          |
+| 一个不是 pull-held、属主也不是成员的 `ACTIVE` placement | 其 Session 记录 demand；writer lease 允许后由 poller 认领                                                                                                                                |
+| 所有 Harness 进程同时重启                               | lease 失效，demand 保留，新的 poller 认领；每个运行中的 Turn 经 lease 失效路径恰好结束一次                                                                                               |
+| 排空中的 Harness 自己的加载拒绝了它的认领               | 它上报这次拒绝；Java 立即让该预留过期，接替者以新 epoch 认领                                                                                                                             |
+| 拒绝的上报在 writer 获取或另一次认领之后到达            | 它指向已消费或更旧的认领，不改变任何状态                                                                                                                                                 |
+| 认领的加载抛异常或超时，或上报丢失                      | 不放弃任何认领；预留在 30 秒后过期                                                                                                                                                       |
+| 调用方在认领预留过期或被放弃后尝试入队请求              | 入队在 Session 行锁下以 `harness_placement_released` 拒绝，不会写入请求项                                                                                                                |
+| channel 请求在认领者自己的认领加载进行中到达            | poll 客户端先等该 Session 的本地认领加载结束，再把请求发往本地监听器                                                                                                                     |
+| 已送达的请求在等待认领加载时，认领者停止                | 既不执行也不回复：调用方看到结果未知，接替者让该 Turn 恰好结束一次                                                                                                                       |
+| 等待认领的 Turn 被取消                                  | 其 drive 在下一轮结束；下一次 drive 在准入前取消它                                                                                                                                       |
+| Runtime 准备卡住且纯 Pull 模式下存在未认领 demand       | 复查 Turn 所有权与活跃 holder；若仍无人认领且到认领截止时间，报 `hosted_harness_capacity_unavailable`；若尚无 demand、已有活跃 holder 或仍在认领窗口内，报 `runtime_preparation_timeout` |
 
 ## 15. 受影响的文件
 
@@ -288,22 +290,22 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - `server/.../config/HarnessConfiguration.java`：纯 Pull 校验，把模式传给连接器，以及仅在存在 actuator 时注册的 `harnessContract` 健康检查项。
 - `server/src/main/resources/application.yml` 和模块根目录的 `configuration-descriptions.json`：`qwen.managed-agent.harness-pull.claim-deadline`。
 - `server/pom.xml`：`micrometer-core`，optional。
-- `adapters/.../harness/HarnessPoolConnector.java`：模式、来自 poller 和 holder 的合约、gate、生命周期 selection、close 路由、side-query target、client-files 的 selection 与能力判断、`supportsSideQueries`，以及 readiness 检查项。
+- `adapters/.../harness/HarnessPoolConnector.java`：模式、来自 poller 和 holder 的合约、gate、生命周期 selection、close 路由、side-query target、client-files 的 selection 与能力判断、`supportsSideQueries`、readiness 检查项，以及 `unclaimedDemandAgeMillis`（P5.6）。
 - `contracts/.../harness/HarnessConnector.java` 和 `adapters/.../harness/QwenHostedHarnessConnector.java`：`prepareSideQuery(tenant, session)`，以及 leaf 对 client files 的 Session profile 检查。
 - `adapters/.../harness/SdkHarnessBoundary.java`：转发 `supportsSideQueries` 和 `prepareSideQuery`。
 - `adapters/.../harness/HarnessRequestChannel.java`：按路径剥离请求体。
 - `contracts/.../harness/HolderRequestCredentials.java`：新增的三个字段。
 - `contracts/.../security/WriterCredentialPolicy.java`：两个按用途区分的 HMAC。
 - `control-plane/.../session/HarnessWorkPoll.java`：投递时恢复新增字段，向 `first-placement/1` poller 提供生命周期候选，跳过的错误码，以及放弃被拒绝的认领（P5.4）。
-- `control-plane/.../session/HarnessCoordinator.java`：认领截止时间，以及在一次 drive 内等待认领（P5.4）。
+- `control-plane/.../session/HarnessCoordinator.java`：认领截止时间、在一次 drive 内等待认领（P5.4），以及在准入前 Runtime 准备期间检查未认领 demand（P5.6）。
 - `server/.../api/HarnessWorkController.java`：`claims:abandon` 路由（P5.4）。
 - `control-plane/.../session/SessionLifecycleCoordinator.java`：只在 close 确有应答时设置标记。
 - `control-plane/.../session/ManagedSideQueryService.java`：在执行器任务中、带 Session 准备 target。
 - `control-plane/.../session/ClientFilesRelayService.java`：注册 nonce 与派生的注册 token，以及在执行器上派发注册。
 - `persistence/.../ManagedSideQueryStore.java`：派生的 claim token。
-- `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与 `claimForLifecycle`，gauge 查询，以及放弃认领（P5.4）。
+- `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与 `claimForLifecycle`，gauge 查询、放弃认领（P5.4），以及 `unclaimedDemandAgeMillis`（P5.6）。
 - `persistence/.../JdbcHarnessRequestStore.java`：预留过期或被放弃后拒绝入队（P5.4）。
-- `contracts/.../harness/HarnessConnector.java` 和 `SdkHarnessBoundary.java`：`pullOnly()`，work poll 读取它来提供生命周期候选。
+- `contracts/.../harness/HarnessConnector.java` 和 `SdkHarnessBoundary.java`：`pullOnly()`（work poll 读取它来提供生命周期候选）以及 `unclaimedDemandAgeMillis`（P5.6）。
 - `server/.../config/HarnessClaimDemandGauges.java`：gauge binder，由 `HarnessConfiguration` 注册，与 `harnessContract` contributor 放在一起。
 
 ### 部署
@@ -335,6 +337,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - side-query target 经 channel 路由 submit、status 和 cancel；gauge 的取值。
   - 生产边界报告支持 side query；在已释放 Session 上的注册会等待其认领；没有可达成员时，client-files 能力跟随 Session 的 profile。
   - P5.4：等待认领的 Turn 在一次 drive 内等到认领或截止时间，Turn 状态改变时结束，且只有它这样等待。放弃只匹配那份确切的有效预留，保留 demand 时间戳，让该 epoch 的请求过期，并且在 writer 获取或接替者认领之后不改变任何状态。`JdbcHarnessRequestStore.enqueue` 在预留过期或被放弃后拒绝入队，同时继续放行有效预留和已消费认领。poll 客户端只在加载被 409 `hosted_harness_quiescing` 拒绝时上报，并在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，不阻塞其他 Session。
+  - P5.6（`prepareRuntime` 与 `claimDeadline` 屏障矩阵）：（1）尚未记录 demand 且 warm 阻塞时，超时报 `runtime_preparation_timeout`；（2）demand 晚些记录且仍在自身窗口内时，不误报 `hosted_harness_capacity_unavailable`；（3）已有活跃 pull holder（包括 warm 期间新认领）且 warm 阻塞时，超时报 `runtime_preparation_timeout`；（4）未认领 demand 在 warm 阻塞或可重试退避期间到达 `claimDeadline` 时，立即报 `hosted_harness_capacity_unavailable` 且不修改共享 warm future，同时复查时取消或丢失 Turn 所有权仍优先；（5）前一个 Turn 留下的旧 demand 不缩短新 Turn 的等待。`HarnessPlacementStore.unclaimedDemandAgeMillis` 仅在存在未预留、无活跃 holder 的 demand 时返回时长（H2 与 MySQL 8.4），`HarnessPoolConnector` 与 `SdkHarnessBoundary` 仅在纯 Pull 模式下暴露它。
 - **MySQL 8.4。**
   - 生命周期认领与生命周期协调器自己的 selection 及另一个 poller 竞争：只有一个 placement epoch 获取 writer。
   - 操作的 claim 过期后认领被拒绝。
@@ -354,9 +357,10 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - 已离开 holder 留下的、过期的干净挂起，且有待处理的唤醒。唤醒恢复经 gate 记录 demand，另一个 poller 以下一个 epoch 认领该 Session，旧 writer 的授权被拒绝。
   - 零成员下的 P5.0 停顿组和排空组。下一个 Turn 必须恰好以一个终态事件完成，旧 writer 的提交必须以 403 被拒绝。
   - holder 在同一 Session 的请求等待其认领加载时停止。该请求既不执行也不回复，调用方看到的是结果未知，该 Turn 在接替者上恰好以一个终态事件结束（§14）。
+  - 启动后立即读取 Session 选项并创建带初始模型选择的 Session。在任何 Session 创建之前，两个 Java 实例都已按协商出的 poller 合约回答 `session-options/query`，新建的绑定 Workspace 且指定 `modelId` 的 Session 在所选模型上完成首个 Turn。
+  - 对已释放的绑定 Session 执行 close（覆盖丢失生命周期认领回复，以相同 epoch 和截止时间再次提供 placement-only 认领）并随后 archive；以及对已释放的绑定 Session 执行 delete 时操作 claim 过期（旧 claim 以 `workspace_lifecycle_claim_fenced` 被拦截，接替者在续租后的新操作 claim 下以新 epoch 完成 delete，迟到重放的旧生命周期加载被拒绝）。
+  - side query 执行期间其 holder 释放 Session（通过空闲挂起）。reconcile status 探测在入队时失败但不中断进行中的 query，holder 仍通过其 claim 写入完成结果且 Session 保持释放状态。
   - 每个用例中，Java 到 Harness 的直接 Session 调用为零，Harness 私有事件流为零。
-
-  门槛未覆盖上面四项真实进程验证，在 #18514 中跟踪：archive、生命周期操作期间丢失认领回复或操作 claim 过期、side query 期间 holder 释放 Session，以及启动后立即读取 Session 选项。
 
 - **负载门槛。** 在上线拓扑上按 §11 的指标运行，覆盖稳态和突发负载、新的和已持有的 Session、已满和排空中的 Harness、poll 停顿，以及一段没有空槽的时间。报告 p50 和 p95、错误、超时、gauge、MySQL 查询速率和行锁等待，并据此调整认领截止时间和 30 秒预留。
 - **回滚演练。** 在存在 pull-held Session 和有效预留时以 `Recreate` 重建部署。每个进行中的 Turn 恰好一个终态事件结束，没有 Session 同时有两个有效 writer。

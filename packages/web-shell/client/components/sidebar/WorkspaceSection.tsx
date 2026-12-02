@@ -64,6 +64,7 @@ import {
   collectScheduledTaskSession,
   type ScheduledTaskSessionSection,
 } from './scheduled-task-session-groups';
+import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
@@ -1018,7 +1019,14 @@ export function WorkspaceSection({
     // The grouped branch has no trust gate of its own; untrusted secondary
     // workspaces keep the flat branch's read-only "trust to open" rows.
     if (channelGroupingEnabled || readOnly) return null;
+    const { colorSections, remainingSessions } = partitionSessionsByColor(
+      searchedSessions,
+      organizationEnabled,
+    );
     const assigned = new Set<string>();
+    colorSections.forEach((section) => {
+      section.sessions.forEach((session) => assigned.add(session.sessionId));
+    });
     const sections = organizationEnabled
       ? groups.map((group) => {
           // Group sections derive from the search-filtered list, not the
@@ -1026,7 +1034,7 @@ export function WorkspaceSection({
           // section, but dropping them here rendered a group whose members are
           // all pinned as `· 0`, indistinguishable from lost memberships
           // (#10391).
-          const items = searchedSessions.filter(
+          const items = remainingSessions.filter(
             (session) => session.groupId === group.id,
           );
           items.forEach((session) => assigned.add(session.sessionId));
@@ -1034,14 +1042,21 @@ export function WorkspaceSection({
         })
       : [];
     const scheduledSections = new Map<string, ScheduledTaskSessionSection>();
-    for (const session of searchedSessions) {
+    for (const session of remainingSessions) {
       if (assigned.has(session.sessionId)) continue;
       if (collectScheduledTaskSession(scheduledSections, session)) {
         assigned.add(session.sessionId);
       }
     }
-    if (sections.length === 0 && scheduledSections.size === 0) return null;
+    if (
+      colorSections.length === 0 &&
+      sections.length === 0 &&
+      scheduledSections.size === 0
+    ) {
+      return null;
+    }
     return {
+      colorSections,
       sections,
       scheduledSections: [...scheduledSections.values()],
       // Pinned sessions without a group stay Pinned-section-only; they never
@@ -1094,6 +1109,18 @@ export function WorkspaceSection({
         }))
       : null;
 
+  const groupedColorEntries =
+    rendersSessionBody && groupedSessions && !channelGroupingEnabled
+      ? groupedSessions.colorSections.map(({ id, color, sessions }) => ({
+          id,
+          color,
+          sessions,
+          tree: buildSessionTreeRows(sessions),
+          groupLimited:
+            limitSessions && !searchActive && !revealsEditingSession(sessions),
+        }))
+      : null;
+
   const groupedSectionEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
       ? groupedSessions.sections.map(({ group, sessions }) => ({
@@ -1129,6 +1156,13 @@ export function WorkspaceSection({
       raw = collected;
     } else if (groupedSessions && groupedSectionEntries) {
       const collected: DaemonSessionSummary[] = [];
+      for (const { id, tree, groupLimited } of groupedColorEntries ?? []) {
+        if (collapsedGroupIds.has(id)) continue;
+        const limit =
+          groupVisibleCounts.get(id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        const rows = groupLimited ? tree.rows.slice(0, limit) : tree.rows;
+        for (const row of rows) collected.push(row.session);
+      }
       for (const { group, tree, groupLimited } of groupedSectionEntries) {
         if (collapsedGroupIds.has(group.id)) continue;
         const key = `group:${group.id}`;
@@ -1375,9 +1409,12 @@ export function WorkspaceSection({
               // when the grouped view has nothing to render either.
               !(
                 groupedSessions &&
-                (groupedSessions.sections.some(
+                (groupedSessions.colorSections.some(
                   (section) => section.sessions.length > 0,
                 ) ||
+                  groupedSessions.sections.some(
+                    (section) => section.sessions.length > 0,
+                  ) ||
                   groupedSessions.scheduledSections.some(
                     (section) => section.sessions.length > 0,
                   ))
@@ -1431,6 +1468,36 @@ export function WorkspaceSection({
               </>
             ) : groupedSessions && groupedSectionEntries ? (
               <>
+                {(groupedColorEntries ?? []).map(
+                  ({ id, color, tree, groupLimited }) => (
+                    <SessionGroupSection
+                      id={id}
+                      key={`${id}:${sourceType ?? ''}`}
+                      label={t(`sidebar.groupColor.${color}`)}
+                      count={tree.rows.length}
+                      limitSessions={groupLimited}
+                      visibleCount={
+                        groupVisibleCounts.get(id) ??
+                        SIDEBAR_SESSION_PREVIEW_LIMIT
+                      }
+                      onVisibleCountChange={(next) =>
+                        setGroupVisibleCount(id, next)
+                      }
+                      color={color}
+                      expanded={!collapsedGroupIds.has(id)}
+                      onToggle={() => {
+                        setCollapsedGroupIds((current) => {
+                          const next = new Set(current);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          return next;
+                        });
+                      }}
+                    >
+                      {tree.nodes}
+                    </SessionGroupSection>
+                  ),
+                )}
                 {groupedSectionEntries.map(({ group, tree, groupLimited }) => {
                   const groupKey = `group:${group.id}`;
                   return (

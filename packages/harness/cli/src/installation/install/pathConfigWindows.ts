@@ -21,7 +21,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { normalize } from 'node:path';
+import { win32 } from 'node:path';
 import { isInBundledMode, runLogger } from '@qwen-code/core';
 import { notifyWindowsPathChange } from './windowsPathNotification.js';
 
@@ -32,6 +32,15 @@ export type { RegistryPathEntry } from './windowsRegistryPath.js';
 const TAG = '[PathConfigWindows]';
 
 export const MAX_USER_PATH_LENGTH = 2047;
+
+function pathComparisonKey(directory: string): string {
+  const normalized = win32.normalize(directory).toLowerCase();
+  // A trailing separator is optional for directories, but C:\ must stay
+  // distinct from drive-relative C:. Keep drive and UNC roots intact.
+  return normalized.length > win32.parse(normalized).root.length
+    ? normalized.replace(/\\+$/, '')
+    : normalized;
+}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -82,10 +91,10 @@ export async function configurePATHWindows(
     }
 
     // 4. Check if already present (case-insensitive, normalized)
-    const normalizedInstallDir = normalize(installDir).toLowerCase();
+    const normalizedInstallDir = pathComparisonKey(installDir);
     const pathEntries = registryResult.value
       .split(';')
-      .map((p) => normalize(p.trim()).toLowerCase())
+      .map((p) => pathComparisonKey(p.trim()))
       .filter((p) => p.length > 0);
 
     if (pathEntries.includes(normalizedInstallDir)) {

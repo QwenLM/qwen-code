@@ -115,7 +115,6 @@ public class HarnessCoordinator {
     private final Duration batchInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    private final boolean sessionCreateWarm;
     @Value("${qwen.managed-agent.event-ingest.enabled:false}")
     private boolean eventIngestEnabled;
     private Duration claimDeadline = Duration.ofSeconds(120);
@@ -147,7 +146,6 @@ public class HarnessCoordinator {
         this.runtimeWarmer = runtimeWarmer;
         this.executor = executor;
         this.clock = clock;
-        this.sessionCreateWarm = properties.getRuntimeBroker().isSessionCreateWarm();
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch()
                 .getLeaseRenewInterval();
@@ -222,37 +220,9 @@ public class HarnessCoordinator {
                 turnId, false));
     }
 
-    public void warmSession(String tenantId, String sessionId) {
-        if (!sessionCreateWarm || !runtimeWarmer.isEnabled()
-                || !harness.isWorkspaceFilesAvailable() || !worktreeReady(tenantId, sessionId)) {
-            return;
-        }
-        executor.execute(() -> {
-            try {
-                if (!worktreeReady(tenantId, sessionId)) {
-                    return;
-                }
-                runtimeWarmer.warm(sessionId).whenComplete(
-                        (ignored, error) -> {
-                            if (error != null) {
-                                sessionWarmFailed(tenantId, sessionId, error);
-                            }
-                        });
-            } catch (RuntimeException error) {
-                sessionWarmFailed(tenantId, sessionId, error);
-            }
-        });
-    }
-
     private boolean worktreeReady(String tenantId, String sessionId) {
         var worktree = store.findSessionWorktree(tenantId, sessionId);
         return worktree == null || "ready".equals(worktree.state());
-    }
-
-    private static void sessionWarmFailed(String tenantId, String sessionId,
-            Throwable error) {
-        LOG.warn("Managed Runtime create warm failed tenant={} session={}",
-                tenantId, sessionId, error);
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
@@ -526,8 +496,12 @@ public class HarnessCoordinator {
     // A Turn's claim wait starts at the later of its acceptance and the
     // Session's current demand.
     private long claimWaitLeft(TurnRecord turn, HarnessClaimWait wait) {
+        return claimWaitLeft(turn, wait.demandAgeMillis());
+    }
+
+    private long claimWaitLeft(TurnRecord turn, long demandAgeMillis) {
         long now = clock.millis();
-        return Math.max(turn.createdAt(), now - wait.demandAgeMillis())
+        return Math.max(turn.createdAt(), now - demandAgeMillis)
                 + claimDeadline.toMillis() - now;
     }
 
@@ -1235,6 +1209,14 @@ public class HarnessCoordinator {
                 if (ready) {
                     return true;
                 }
+                Long demandAge = warming != null && warming.isDone() ? null
+                        : harness.unclaimedDemandAgeMillis(
+                                session.tenantId(), session.sessionId());
+                long claimLeft = demandAge == null ? Long.MAX_VALUE
+                        : claimWaitLeft(current, demandAge);
+                if (claimLeft <= 0) {
+                    throw new HarnessClaimWait(demandAge);
+                }
                 long remaining = preparationTimeout.toNanos()
                         - (System.nanoTime() - started);
                 if (remaining <= 0) {
@@ -1242,18 +1224,21 @@ public class HarnessCoordinator {
                             "runtime_preparation_timeout",
                             "Managed Runtime preparation timed out.", false);
                 }
+                long waitNanos = Math.min(remaining, TimeUnit.SECONDS.toNanos(1));
+                if (claimLeft < 1_000) {
+                    waitNanos = Math.min(waitNanos,
+                            TimeUnit.MILLISECONDS.toNanos(claimLeft));
+                }
                 if (warming == null) {
                     long delay = retryAt - System.nanoTime();
                     if (delay > 0) {
-                        TimeUnit.NANOSECONDS.sleep(Math.min(remaining,
-                                Math.min(delay, TimeUnit.SECONDS.toNanos(1))));
+                        TimeUnit.NANOSECONDS.sleep(Math.min(waitNanos, delay));
                         continue;
                     }
                     warming = warmRuntime(session, turn);
                 }
                 try {
-                    warming.get(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
-                            TimeUnit.NANOSECONDS);
+                    warming.get(waitNanos, TimeUnit.NANOSECONDS);
                     ready = true;
                 } catch (TimeoutException pending) {
                     // Recheck cancellation and the dispatch lease while waiting.

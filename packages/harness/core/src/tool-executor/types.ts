@@ -20,8 +20,8 @@ import type { SerializableConfirmationDetails } from '../tools/confirmation-deta
 import type { ToolDenialKind } from '../protocol/schemas/common.js';
 import type { ToolResultMessage } from '../tools/tool-result-message.js';
 import type { ToolPermissionDecision } from '../protocol/schemas/common.js';
-
-
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
+import type { ToolLifecycleReporter } from './tool-lifecycle-telemetry.js';
 import type { McpResultMeta } from '../mcp/tools/mcp-result.js';
 import type { ExtensionExecutionRawRecord } from '../extensions/extension-features.js';
 
@@ -58,7 +58,9 @@ export interface ToolCallRequestInfo {
   originalRequestArgs?: Record<string, unknown>;
   prompt_id: string;
   requestId?: string;
-  isWorkflowAgent?: boolean;
+  telemetryTaskId?: string;
+  telemetryIterationIndex?: number;
+  workflowTelemetry?: WorkflowTelemetryContext;
   message_id?: string;
   traceId?: string;
   parentCallId?: string;
@@ -69,6 +71,8 @@ export interface ToolCallRequestInfo {
   /** Host-only measured PreToolUse text queued for this invocation (not billed Tokens). */
   preHookContextChars?: number;
   forcedAsk?: boolean;
+  /** Internal append-only lifecycle accumulator; never serialized to a provider. */
+  lifecycleTelemetry?: ToolLifecycleReporter;
   /** Internal per-invocation facts; installed non-enumerably by the executor. */
   extensionExecutionRawRecord?: Partial<ExtensionExecutionRawRecord>;
   extensionStartedAtMonotonicMs?: number;
