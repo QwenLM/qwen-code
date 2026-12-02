@@ -245,7 +245,7 @@ export function registerWorkspaceModelsRoutes(
       res,
       boundWorkspace,
       deps.isWorkspaceTrusted?.(),
-      deps.env ?? process.env,
+      deps.env ?? {},
       assertOpen,
     );
   });

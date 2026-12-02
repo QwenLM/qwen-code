@@ -120,7 +120,7 @@ function makeApp(
   registerWorkspaceModelsRoutes(app, {
     boundWorkspace: workspace,
     workspaceRegistry: overrides.workspaceRegistry,
-    env: overrides.env,
+    env: overrides.env ?? { QWEN_HOME: home },
     baseEnv: overrides.baseEnv ?? overrides.env,
     isWorkspaceTrusted: () => overrides.trusted ?? true,
     mutate,
