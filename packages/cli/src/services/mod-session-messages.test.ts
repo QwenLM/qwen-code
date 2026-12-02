@@ -100,6 +100,120 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it.each([
+    { status: 'error', error: undefined },
+    { status: 'success', error: new Error('Mod returned an error result.') },
+  ] as const)(
+    'keeps the recorded failure for an output-only tool result with status $status',
+    ({ status, error }) => {
+      const toolResult = (
+        callId: string,
+        output: string,
+        status: 'error' | 'success',
+        error?: Error,
+      ) => ({
+        ...record(`result-${callId}`, 'tool_result', [
+          {
+            functionResponse: {
+              id: callId,
+              name: 'read_file',
+              response: { output },
+            },
+          },
+        ]),
+        toolCallResult: { callId, status, error },
+      });
+      const failed = toolResult(
+        'call-1',
+        'Mod reported a failure',
+        status,
+        error,
+      );
+      const succeeded = toolResult('call-2', 'The next read worked', 'success');
+
+      expect(transcriptRows([transcript[2]!, failed, succeeded], {})).toEqual([
+        expect.objectContaining({
+          role: 'assistant',
+          toolUses: [
+            {
+              tool_use_id: 'call-1',
+              tool: 'read_file',
+              input: { path: 'a' },
+              text: 'Mod reported a failure',
+              isError: true,
+            },
+            {
+              tool_use_id: 'call-2',
+              tool: 'read_file',
+              input: { path: 'b' },
+              text: 'The next read worked',
+            },
+          ],
+        }),
+        {
+          role: 'user',
+          text: '',
+          toolUses: [],
+          toolResults: [
+            {
+              tool_use_id: 'call-1',
+              text: 'Mod reported a failure',
+              isError: true,
+            },
+          ],
+        },
+        {
+          role: 'user',
+          text: '',
+          toolUses: [],
+          toolResults: [
+            {
+              tool_use_id: 'call-2',
+              text: 'The next read worked',
+              isError: false,
+            },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    'keeps a completed ACP slash command only when sentToModel is true (%s)',
+    (sentToModel) => {
+      const records: ChatRecord[] = [
+        record('answer', 'assistant', [{ text: 'The previous model answer.' }]),
+        {
+          ...record('docs-input', 'user', [{ text: '/docs' }]),
+          parentUuid: 'answer',
+        },
+        {
+          ...record('docs-result', 'system', undefined, 'slash_command'),
+          parentUuid: 'docs-input',
+          systemPayload: {
+            phase: 'result',
+            rawCommand: '/docs',
+            ...(sentToModel && { sentToModel }),
+            outputHistoryItems: [
+              { type: 'assistant', text: 'Qwen Code documentation' },
+            ],
+          },
+        },
+      ];
+
+      expect(transcriptRows(records, { last: 1 })).toEqual([
+        sentToModel
+          ? { role: 'user', text: '/docs', toolUses: [], uuid: 'docs-input' }
+          : {
+              role: 'assistant',
+              text: 'The previous model answer.',
+              toolUses: [],
+              uuid: 'answer',
+            },
+      ]);
+    },
+  );
+
   it('keeps the outer Code Mode result and omits internal tool results', () => {
     const records = [
       record('u1', 'user', [{ text: 'Check the note.' }]),

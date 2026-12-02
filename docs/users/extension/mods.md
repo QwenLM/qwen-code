@@ -670,6 +670,8 @@ export function register(on) {
   `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool names
   are the model-facing names recorded in the transcript. A deferred tool can
   appear as `tool_call` in the transcript while its hook sees the resolved name.
+  `input` contains the recorded arguments. For `structured_output`, the record
+  contains a redacted placeholder.
 - `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
   row with that `uuid`, oldest first. A read naming either adds `uuid` to each
   row. With neither, the newest 4096 rows.
@@ -681,8 +683,9 @@ export function register(on) {
   known UUID. An initial read of a long session may leave older rows that
   cannot be reached using the returned UUIDs.
 - The rows come from the main text conversation, including what came before a
-  compaction. Live Voice messages are excluded, as are internal Code Mode tool
-  results. A `session.end` hook on `/clear` or `/resume` can read the outgoing
+  compaction. Live Voice messages, internal Code Mode tool results, and
+  completed ACP-local commands such as `/docs` are excluded.
+  A `session.end` hook on `/clear` or `/resume` can read the outgoing
   transcript. With chat recording off or before the first record, an unanchored
   read returns `[]`.
 - A tool's result joins its call once the transcript records it, which is

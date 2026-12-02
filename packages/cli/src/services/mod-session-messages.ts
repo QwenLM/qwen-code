@@ -6,6 +6,10 @@
 
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import {
+  isApiHistoryCompressionCandidate,
+  isCompletedLocalSlashCommandInput,
+} from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import {
   REFERENCED_FILES_HEADER,
@@ -79,12 +83,15 @@ function userTextOf(parts: Part[]): string {
 }
 
 // What the model read of a tool's answer: its output, or its error.
-function answer(response: Record<string, unknown> | undefined) {
+function answer(
+  response: Record<string, unknown> | undefined,
+  failed: boolean,
+) {
   const error = response?.['error'];
   const read = error ?? response?.['output'] ?? response ?? '';
   return {
     text: typeof read === 'string' ? read : JSON.stringify(read),
-    isError: error !== undefined,
+    isError: failed || error !== undefined,
   };
 }
 
@@ -100,14 +107,24 @@ export function transcriptRows(
 ): ModSessionMessage[] | { deny: string } {
   const rows: ModSessionMessage[] = [];
   const uses = new Map<string, ModToolUse>();
+  let previous: ChatRecord | undefined;
   for (const record of records) {
+    if (record.type === 'system') {
+      if (record.subtype === 'slash_command') {
+        if (isCompletedLocalSlashCommandInput(previous, record)) rows.pop();
+        if (previous?.type === 'user') previous = undefined;
+      } else if (isApiHistoryCompressionCandidate(record)) {
+        previous = undefined;
+      }
+      continue;
+    }
     if (
-      !['user', 'assistant', 'tool_result'].includes(record.type) ||
       !record.message ||
       record.subtype === 'realtime_message' ||
       isInternalCodeModeToolResult(record)
     )
       continue;
+    previous = record;
     const parts = record.message.parts ?? [];
     const row: ModSessionMessage = {
       role: record.type === 'assistant' ? 'assistant' : 'user',
@@ -128,7 +145,11 @@ export function transcriptRows(
       }
       const response = part.functionResponse;
       if (response) {
-        const { text, isError } = answer(response.response);
+        const result = record.toolCallResult;
+        const failed =
+          (result?.status === 'error' || Boolean(result?.error)) &&
+          (result?.callId === undefined || result.callId === response.id);
+        const { text, isError } = answer(response.response, failed);
         const id = response.id ?? '';
         (row.toolResults ??= []).push({ tool_use_id: id, text, isError });
         const use = uses.get(id);

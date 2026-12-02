@@ -41,12 +41,12 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 
 ## Qwen 的设计决定
 
-- **行来自会话记录。** Qwen Code 为用户 prompt、assistant 消息和工具结果记下 ID（`uuid`）和父记录，恢复会话和分支时读回当前链。读取包括主文本对话中的 `user`、`assistant` 和 `tool_result` 记录。工具结果返回为带 `toolResults` 的 `user` 行。读取会跳过 Code Mode 内部调用的结果、思考内容、系统记录（压缩、标题、快照）和界面提示行。
+- **行来自会话记录。** Qwen Code 为用户 prompt、assistant 消息和工具结果记下 ID（`uuid`）和父记录，恢复会话和分支时读回当前链。读取包括主文本对话中的 `user`、`assistant` 和 `tool_result` 记录。工具结果返回为带 `toolResults` 的 `user` 行。读取会跳过 Code Mode 内部调用的结果、思考内容、系统记录（压缩、标题、快照）、已完成的 ACP 本地命令（如 `/docs`）和界面提示行。
 - **压缩前的行仍可读取。** 压缩会添加一条摘要记录，文件里之前的记录都保留。读取范围包含主文本对话中压缩前的行。实时语音消息不包含在内。由 `/clear` 或 `/resume` 触发的 `session.end` hook 可以读取正在结束的会话记录。
-- **工具调用采用记录中的名称。** `tool_use_id` 是记录中的调用 ID，`tool` 是模型看到的工具名，`input` 是模型给出的参数。延迟加载工具在记录里可能显示为 `tool_call`，hook 收到解析后的工具名。结果的 `text` 是模型读到的输出或错误。
+- **工具调用采用记录中的名称和参数。** `tool_use_id` 是记录中的调用 ID，`tool` 是模型看到的工具名，`input` 是记录中的参数。`structured_output` 的参数在录制时写为脱敏占位值。延迟加载工具在记录里可能显示为 `tool_call`，hook 收到解析后的工具名。结果的 `text` 是模型读到的输出或错误。
 - **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。
 - **`as: "api"` 被拒绝，`agentId` 回答 `{ deny }`。** 带 `as` 的调用在没有 hook 回答时抛出 `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.`，所以 hook 仍然可以回答它。`agentId` 回答 `{ deny: "Qwen Code reads no conversation of agent <id>." }`。
-- **身份只说明方式，不说明是谁。** `kind` 跟随会话的认证方式：OpenAI 兼容、Anthropic 或 Gemini 的 key 为 `api-key`，Vertex AI 为 `vertex`，Qwen 自己的登录为 `qwen-oauth` 和 `qwen-subscription`，没有选择认证方式时为 `none`。`isVerified` 为 `false`，没有其他字段。`kind` 透露的不比 `security.auth.selectedType` 多，而后者 `$.settings.read` 已经返回。账号字段会把用户本人的信息交给沙箱里的插件，而 Qwen Code 目前没有任何地方向 Mod 提供这些信息，检查过的 Mod 也不需要。
+- **身份只说明方式，不说明是谁。** `kind` 跟随会话的认证方式：OpenAI 兼容、Anthropic 或 Gemini 的 key 为 `api-key`，Vertex AI 为 `vertex`，Qwen 自己的登录为 `qwen-oauth` 和 `qwen-subscription`，没有选择认证方式时为 `none`。`isVerified` 为 `false`，没有其他字段。实际生效的认证方式可以来自 `--auth-type` 或环境变量，可能与 `$.settings.read()` 里的 `security.auth.selectedType` 不同。账号字段会把用户本人的信息交给沙箱里的插件，而 Qwen Code 目前没有任何地方向 Mod 提供这些信息，检查过的 Mod 也不需要。
 - **用户行省略展开的文件正文。** 用户行保留输入的 `@file` 引用，省略 Qwen 为模型请求展开的文件正文。助手回复和普通工具结果仍然可读，也包括它们引用的文件内容。
 - **空会话没有有效游标。** 关闭聊天记录或尚无记录时，不带游标的读取返回 `[]`，带 `after` 的读取返回 `{ deny }`。
 
