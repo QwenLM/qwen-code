@@ -244,16 +244,23 @@ nothing written, nothing logged, rotation slot spent.
 ## Validation
 
 - `packages/cli`: `session-pr-refresh`, `pr-watch-gh-hosts`, `session-pr-url`,
-  `workspace-github-prs` suites. Cases pin: the fallback for each structural
-  class; the transient negative arm; rotation across two repositories and its
-  prune on workspace removal; the issues-only fallback; a single issues call
-  when the listing already named the repository; a non-allowed host
-  contributing no selector; a port-bearing selector serving the listing only;
-  both diagnostics and the warn-once re-arm.
+  `workspace-github-prs` suites, plus the adjacent `pr-watch-observation`,
+  `session-pr-backfill`, `aone-mrs`, `pr-watch-deps`, `process-env-guard` and
+  `run-qwen-serve` suites. Cases pin: the fallback for each structural class;
+  the transient negative arm; rotation across two repositories, its advance
+  and its prune on workspace removal; the issues-only fallback; a single
+  issues call when the listing already named the repository; a non-allowed
+  host contributing no selector, both alone and beside an allowed one; a
+  port-bearing selector serving the listing only, its slot skipped and counted
+  on the issue leg, and its merged bindings never converged; convergence
+  scoped to the repository the issue leg addressed; the files route refusing
+  an unconfigured host-qualified slug while still serving a github.com one;
+  all three diagnostics, their warn-once and their re-arm.
 - `packages/core`: `github-prs`, `github-pr-issues`, `session-pr-service`
   suites. Cases pin the explicit-repository argv, the no-checkout path, the
-  argv shape gate, and the shared structural classification.
-- `tsc --noEmit` in both packages, eslint and prettier on every changed file.
+  argv shape gate, `ghRepoArgHost`, and the shared structural classification.
+- `tsc --build` in both packages (CI's own command, tests included), eslint and
+  prettier on every changed file.
 
 ## Acceptance criteria
 

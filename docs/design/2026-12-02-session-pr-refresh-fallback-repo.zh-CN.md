@@ -204,13 +204,20 @@ workspace 沿用既有收敛规则，不变。
 ## 验证
 
 - `packages/cli`：`session-pr-refresh`、`pr-watch-gh-hosts`、`session-pr-url`、
-  `workspace-github-prs` 套件。用例钉住：各结构性失败类的回退；瞬时失败负向
-  臂；跨两个仓库的轮转及其在 workspace 移除时的清理；只有 issues 的回退；
-  listing 已命名仓库时 issues 只调一次；不被允许的主机不贡献 selector；带端口
-  selector 只服务 listing；两条诊断与 warn-once 的重新武装。
+  `workspace-github-prs` 套件，以及相邻的 `pr-watch-observation`、
+  `session-pr-backfill`、`aone-mrs`、`pr-watch-deps`、`process-env-guard` 与
+  `run-qwen-serve` 套件。用例钉住：各结构性失败类的回退；瞬时失败负向臂；跨两
+  个仓库的轮转、推进及其在 workspace 移除时的清理；只有 issues 的回退；
+  listing 已命名仓库时 issues 只调一次；不被允许的主机不贡献 selector（单独存
+  在与与允许主机并存两种）；带端口 selector 只服务 listing、其槽位在 issue 腿
+  被跳过并计数、其已合并绑定永不被收敛；收敛锚定在 issue 腿指向的仓库上；文件
+  路由拒绝未配置的带主机 slug 而仍服务 github.com 的；三条诊断及其 warn-once
+  与重新武装。
 - `packages/core`：`github-prs`、`github-pr-issues`、`session-pr-service` 套
-  件。用例钉住显式仓库的 argv、无检出路径、argv 形状闸，以及共享的结构性分类。
-- 两个包的 `tsc --noEmit`，以及每个改动文件的 eslint 与 prettier。
+  件。用例钉住显式仓库的 argv、无检出路径、argv 形状闸、`ghRepoArgHost`，以及
+  共享的结构性分类。
+- 两个包的 `tsc --build`（CI 实际执行的命令，含测试），以及每个改动文件的
+  eslint 与 prettier。
 
 ## 验收标准
 
