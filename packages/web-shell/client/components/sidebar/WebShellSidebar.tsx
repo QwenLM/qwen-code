@@ -5886,25 +5886,19 @@ export function WebShellSidebar({
             requireIdle: true,
           });
           invalidateDeleted?.([...result.removed, ...result.notFound]);
-          const errorById = new Map(
-            result.errors.map((entry) => [entry.sessionId, entry.error]),
-          );
           if (result.errors.length > 0) {
             onError(
               new Error(result.errors[0]!.error),
               t('sidebar.deleteFailed'),
             );
           }
-          const removedSet = new Set(result.removed);
           const completedIds = new Set([...result.removed, ...result.notFound]);
           const deletedIds: string[] = [];
           for (const entry of batch) {
             const id = entry.session.sessionId;
             if (!completedIds.has(id)) continue;
             deletedIds.push(id);
-            if (removedSet.has(id) || !errorById.has(id)) {
-              succeededIdentities.add(entry.identity);
-            }
+            succeededIdentities.add(entry.identity);
           }
           if (deletedIds.length > 0) {
             onSessionsDeleted?.(deletedIds, {

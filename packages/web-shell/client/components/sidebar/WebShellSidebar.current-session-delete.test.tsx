@@ -788,7 +788,8 @@ describe('sidebar session selection', () => {
   it('requires confirmation and idle guard before bulk deleting sessions', async () => {
     const onSessionsDeleted = vi.fn();
     const invalidate = vi.fn();
-    generatedUiOwner = deletionOwner(() => invalidate);
+    const captureSessionDeletion = vi.fn(() => invalidate);
+    generatedUiOwner = { captureSessionDeletion };
     await enterSelection();
     expect(action('Delete').disabled).toBe(true);
     act(() => click(selection('First session')));
@@ -799,6 +800,12 @@ describe('sidebar session selection', () => {
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain('Delete 2 sessions?');
+    expect(dialog!.textContent).toContain(
+      '2 selected sessions and their conversation history will be permanently deleted. This cannot be undone.',
+    );
+    expect(dialog!.textContent).not.toContain(
+      'Includes the current conversation',
+    );
     expect(deleteSelections).not.toHaveBeenCalled();
 
     // Escape dispatched inside the dialog closes only the dialog and keeps selection mode.
@@ -827,6 +834,9 @@ describe('sidebar session selection', () => {
     expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(
       ['first', 'second'],
       { requireIdle: true },
+    );
+    expect(captureSessionDeletion).toHaveBeenCalledExactlyOnceWith(
+      '/tmp/project',
     );
     expect(invalidate).toHaveBeenCalledWith(['first', 'second']);
     expect(onSessionsDeleted).toHaveBeenCalledWith(['first', 'second'], {
@@ -969,6 +979,8 @@ describe('sidebar session selection', () => {
   it('routes bulk deletes across workspaces and chunks batches at 100 sessions', async () => {
     const { deleteSessionsData: secondaryDelete, props } =
       secondaryDeletion(false);
+    const captureSessionDeletion = vi.fn(() => vi.fn());
+    generatedUiOwner = { captureSessionDeletion };
     connection.capabilities!.features.push(
       'session_archive',
       'session_archive_idle_guard',
@@ -1008,6 +1020,11 @@ describe('sidebar session selection', () => {
     expect(secondaryDelete).toHaveBeenCalledExactlyOnceWith(['same'], {
       requireIdle: true,
     });
+    expect(captureSessionDeletion.mock.calls.map(([cwd]) => cwd)).toEqual([
+      '/tmp/project',
+      '/tmp/project',
+      '/tmp/other',
+    ]);
   });
 
   it('selects and deselects only currently visible sessions per workspace', async () => {
@@ -1254,6 +1271,78 @@ describe('sidebar session selection', () => {
     });
     // Removed row is cleared from selection so no ghost "1 selected" remains.
     expect(container.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it('clears selection when a notFound id also carries a maintenance error (F5)', async () => {
+    const onSessionsDeleted = vi.fn();
+    const onError = vi.fn();
+    deleteSelections.mockResolvedValueOnce({
+      removed: [],
+      notFound: ['first'],
+      errors: [
+        {
+          sessionId: 'first',
+          error: 'Scheduled task lifecycle update failed.',
+        },
+      ],
+    });
+    await enterSelection();
+    renderSidebar({ onSessionsDeleted, onError });
+    await flushSidebar();
+
+    act(() => click(selection('First session')));
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(onError).toHaveBeenCalled();
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['first'], {
+      attachedSessionId: undefined,
+    });
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+    expect(container.textContent).not.toContain('1 session selected');
+  });
+
+  it('re-reads latest loaded catalog on confirm even after the row unmounts on workspace collapse (D7/M10)', async () => {
+    const onError = vi.fn();
+    await enterSelection();
+    renderSidebar({ onError });
+    await flushSidebar();
+
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    // Collapse the primary workspace so SelectableSessionRow unmounts and
+    // stops syncing state changes into selectedSessionsRef.
+    const wsHeader = Array.from(container.querySelectorAll('button')).find(
+      (btn) =>
+        btn.getAttribute('aria-expanded') === 'true' &&
+        btn.textContent?.includes('project'),
+    );
+    expect(wsHeader).toBeDefined();
+    act(() => click(wsHeader!));
+    await flushSidebar();
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+
+    // Open confirmation while both rows are unmounted, then mark First session
+    // active in the loaded catalog before confirming.
+    act(() => click(action('Delete')));
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'first'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar({ onError });
+    await flushSidebar();
+
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(['second'], {
+      requireIdle: true,
+    });
+    expect(onError).toHaveBeenCalled();
+    expect(container.textContent).toContain('1 session selected');
   });
 
   it('handles notFound, request rejection, cross-batch partial failure, and refused attached session', async () => {

@@ -3903,4 +3903,75 @@ describe('WorkspaceSection selectionToggle', () => {
     );
     expect(groupDuringDrag).toBe(groupBefore);
   });
+
+  it('includes non-pinned color-grouped sessions and respects color-section collapse on Select all (S1/M14)', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: [
+            {
+              sessionId: 'blue-plain',
+              displayName: 'Blue plain',
+              color: 'blue',
+            },
+            {
+              sessionId: 'blue-pinned',
+              displayName: 'Blue pinned',
+              color: 'blue',
+              isPinned: true,
+              pinnedAt: '2026-01-02T00:00:00.000Z',
+            },
+            {
+              sessionId: 'plain-ungrouped',
+              displayName: 'Plain ungrouped',
+            },
+          ],
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      excludePinned: true,
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+
+    const selectBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Select all sessions in repo"]',
+      )!;
+    act(() => selectBtn().click());
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['blue-plain', 'plain-ungrouped']);
+
+    // Collapse the Blue color section -> only ungrouped remains in Select all.
+    const blueHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="Blue"] button[aria-expanded="true"]',
+    );
+    expect(blueHeader).not.toBeNull();
+    act(() => blueHeader!.click());
+    await flush();
+    act(() => selectBtn().click());
+    expect(
+      onToggleAll.mock.calls[1]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['plain-ungrouped']);
+  });
 });
