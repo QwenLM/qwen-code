@@ -1,4 +1,4 @@
-# Partitioning the ACP Session tests
+# Partitioning expensive test suites
 
 [English](2026-12-02-session-test-partitioning.md) | [简体中文](2026-12-02-session-test-partitioning.zh-CN.md)
 
@@ -17,9 +17,8 @@ Vitest 3 implementation walks its registered mocks in restoreAllMocks. This
 makes the size of the isolated file relevant beyond readability. No local
 profiling was performed, so the share attributable to mock cleanup is unknown.
 
-This change partitions that suite. Existing duplicate-test removal remains in
-the same PR. Other large suites and integration-test waits are outside this
-implementation; they are not declared optimized.
+This change partitions that suite, the Web Shell App suite, and the autofix workflow suite. Existing duplicate-test removal remains in
+the same PR. The interactive driver also checks an already-rendered screen immediately, then polls unmet predicates every 50 ms within the original timeout. Other integration waits remain unchanged, especially negative-observation windows.
 
 ## Implementation
 
@@ -48,11 +47,12 @@ file-level isolation and scheduling provide the execution boundary.
 
 Static comparison found the same 1,299 test registration statements before and
 after the move, with identical parameter tables, test bodies, and describe
-ancestry; CI will confirm the expanded case count. All 21 hook bodies match.
+ancestry; local paired runs passed the same 1,669 expanded cases. All 21 hook
+bodies match.
 The 70,119-line file becomes 18 test files, the largest at 8,087 lines. These
 are structural measurements, not a proportional runtime improvement.
 
-Local tests, builds, typechecks, and lint are intentionally not run, as requested.
+Actual focused tests and paired timing runs are authorized for this follow-up.
 Use static parsing to compare the complete multiset of test registrations,
 parameter tables, assertion bodies, and describe ancestry before and after the
 move, normalizing only the three explicit setter calls back to assignments. Check the
@@ -71,3 +71,72 @@ report contention and repeat-run variation. The historical coverage-enabled
 main run must not be presented as a direct before/after comparison with this
 PR's coverage-disabled run. No speedup percentage is claimed until comparable
 results exist. Extra module loading across files is the principal tradeoff.
+
+## Additional measured hotspots
+
+The same historical main run reported 869.15 seconds for the Web Shell App
+suite (1,778 cases) and 326.87 seconds for the autofix workflow suite (357
+cases). The App tests now occupy 13 files with one isolated fixture; the
+autofix tests occupy seven files with shared source/runner helpers. Both moves
+preserve assertions and describe ancestry. One autofix feedback replay now runs
+in its own temporary directory: its extracted workflow includes growth checks
+that otherwise repeatedly diff the developer checkout, although this case
+only asserts feedback freshness. Growth behavior retains its dedicated fixtures. The autofix verification
+group remains intact because its host-capability guards inspect their own
+source file. Windows exclusions continue matching the split workflow names.
+
+The rendered-screen waiter previously slept three seconds before every
+check. It now flushes and checks the screen immediately, sleeping up to 50 ms
+only after an unmet predicate. A real PTY regression verifies an existing
+screen without advancing fake time, a later output update, and timeout
+reporting. Quiet-period waits and negative-observation windows are retained.
+
+The user subsequently authorized actual testing. A manual hosted CI baseline
+uses the pre-partition commit 7f1281802dfe5dd08aa40a2ed9974c88d200f726. The
+original PR run stopped at an unused-import lint error before collecting any
+tests; that import is removed here and that run is excluded from timing
+comparisons. Local paired measurements use two workers, disabled coverage,
+zero retries, identical installed dependencies, and the same production
+source/artifacts for both versions. Their absolute timings are not compared
+with historical CI. Final observations are recorded in the PR report.
+
+## Local measurements
+
+The App selection passed all 1,805 cases in both versions (1,778 App cases
+plus the same 27 cases in two additionally matched files): 372.451 seconds before
+and 102.875 seconds after (269.576 seconds, or 72.4%, less wall time). These
+are single macOS measurements on Node 22.23.4 / Vitest 3.2.7, with two workers,
+coverage disabled and zero retries. Existing dependencies and build artifacts
+were reused; this is not fresh-build validation. Background host load was not
+controlled, and the figures do not establish the whole CI speedup.
+
+A real-PTY probe measured five already-rendered screen waits at about 3,001 ms
+each before and 0.06 ms after. A later output emitted after 100 ms was observed
+at 3,002 ms before and 153 ms after. This measures the helper, not a complete
+interactive integration suite. Real worker cancellation tests retain their
+11-second non-settlement observation window.
+
+The Session pair passed all 1,669 cases in both versions: 467.336 seconds
+before and 60.942 seconds after, saving 406.394 seconds (87.0%). An initial
+failed local attempt used an incompatible hoisted parser dependency; both
+old and split cases failed identically. Reusing the already-installed pinned
+parser version resolved that environment issue before the complete pair.
+
+The hosted manual baseline completed both Linux test steps successfully:
+shard 1 took 2,241 seconds (37m21s), and shard 2 took 2,506 seconds
+(41m46s). Coverage was disabled. The longest step is the comparison baseline;
+queueing, setup, artifact transfer, and other platforms are excluded.
+
+The autofix split still has a concentrated real-Git cost: its verification
+group contains 73 registered cases and took 391.94 seconds in the local
+candidate run. Some cases replay many distinct histories internally. Those
+scenarios are retained; file size and declared case count alone do not measure
+their cost. The paired autofix benchmark uses a 180-second per-case timeout
+for both versions, because the old feedback replay exceeds the default
+90-second limit against the local developer history. Repository and CI timeout
+settings are unchanged.
+
+The full autofix pair passed all 357 cases in both versions: 705.189 seconds
+before and 473.170 seconds after, saving 232.019 seconds (32.9%). This includes
+both partitioning and isolating the feedback replay from the developer Git
+checkout. Both runs use the same 180-second per-case benchmark timeout.
