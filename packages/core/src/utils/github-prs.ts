@@ -944,9 +944,11 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
  * resolved in the repository containing `cwd` (the session's git cwd). A bound
  * PR may belong to a different repository than the session's checkout, so
  * callers pass its `owner/repo` as `repo` to resolve the number there instead
- * of silently reading a same-numbered local PR. Returns a discriminated union
- * mirroring the sibling PR helpers so route layers can map each failure mode to
- * a distinct wire code.
+ * of silently reading a same-numbered local PR. An explicit `repo` needs no
+ * checkout either, exactly as in the sibling list and issues wrappers, so a
+ * workspace that is not a git repository can still read a named repository's
+ * files. Returns a discriminated union mirroring the sibling PR helpers so
+ * route layers can map each failure mode to a distinct wire code.
  */
 export async function fetchGitHubPullRequestFiles(
   cwd: string,
@@ -954,20 +956,21 @@ export async function fetchGitHubPullRequestFiles(
   env?: Readonly<Record<string, string | undefined>>,
   repo?: string,
 ): Promise<FetchGitHubPullRequestFilesResult> {
-  const gitRoot = findGitRoot(cwd);
-  if (!gitRoot) return { kind: 'not_a_repo' };
-  if (!Number.isInteger(number) || number <= 0) {
-    return {
-      kind: 'failed',
-      message: 'invalid pull request number',
-      gitRoot,
-    };
-  }
   if (repo !== undefined && !isSafeGhRepoArg(repo)) {
     return {
       kind: 'failed',
       message: 'invalid pull request repository',
       reason: 'invalid_repo',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
+  if (!gitRoot) return { kind: 'not_a_repo' };
+  if (!Number.isInteger(number) || number <= 0) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request number',
       gitRoot,
     };
   }

@@ -41,7 +41,12 @@ import {
   type SessionArchiveCoordinator,
 } from './session-archive.js';
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
-import { pullRequestKey, samePullRequest } from './session-pr-url.js';
+import { isAllowedPrSelectorHost } from './pr-watch-gh-hosts.js';
+import {
+  pullRequestKey,
+  pullRequestRepoSelector,
+  samePullRequest,
+} from './session-pr-url.js';
 import {
   claimPrWatchOwnershipSync,
   prWatchFileKey,
@@ -205,11 +210,20 @@ export interface SessionPrRefreshResult {
   fallbackRepoConsumed?: number;
   /**
    * GitHub only: the workspace resolves no repository and no binding URL
-   * names one, so nothing can refresh its bindings. The timer logs this once
-   * per workspace; without it the failure is silent and the badges merely
-   * look stale.
+   * names one gh may serve, so nothing can refresh its bindings. The timer
+   * logs this once per workspace; without it the failure is silent and the
+   * badges merely look stale.
    */
   repoUnresolved?: boolean;
+  /**
+   * GitHub only: a query addressed to a binding-derived repository was made
+   * and did not succeed — the repository is renamed, deleted, unreachable, or
+   * the credential lost access. Distinct from `repoUnresolved` (nothing to
+   * address) and from a transient failure of the workspace's own repository:
+   * the timer logs it once per workspace so a doomed selector is not
+   * indistinguishable from a rate limit.
+   */
+  fallbackRepoFailed?: boolean;
   /**
    * PR keys the slim listing returned this sweep. The timer carries them into
    * the next tick's observation so a closed PR the listing covered leaves the
@@ -387,31 +401,65 @@ function isStructuralRepoFailure(
 }
 
 /**
- * The distinct repositories the bindings needing refresh name, sorted so the
- * rotating window is deterministic across sweeps. A workspace that is not a
- * checkout resolves no repository of its own, and its bindings' URLs are then
- * the only source for an explicit `gh --repo`.
+ * The distinct repositories the bindings needing refresh name, as `gh --repo`
+ * selectors, sorted so the rotating window is deterministic across sweeps. A
+ * workspace that is not a checkout resolves no repository of its own, and its
+ * bindings' URLs are then the only source for an explicit selector.
+ *
+ * Every host passes `isAllowedPrSelectorHost` before it can reach gh. A binding
+ * URL is stored text, and gh sends the credential it holds for whatever host a
+ * selector names — an env-supplied `GH_ENTERPRISE_TOKEN` travels to ANY host —
+ * so a URL naming a host gh does not serve contributes no selector at all. The
+ * gate is the resolve route's, not the watch's optional seam: it applies whether
+ * or not any PR-watch event is subscribed.
  */
-function bindingRepoWindow(
+async function bindingRepoWindow(
   targets: ReadonlyArray<{
     urls: Map<number, string[]>;
     issueEntries: Array<{ number: number; url: string; merged: boolean }>;
   }>,
-): string[] {
-  const repos = new Set<string>();
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  assertGenerationOpen: () => void,
+): Promise<string[]> {
+  const selectors = new Set<string>();
   for (const target of targets) {
     for (const urls of target.urls.values()) {
       for (const url of urls) {
-        const key = pullRequestKey(url);
-        if (key) repos.add(key.repo);
+        const selector = pullRequestRepoSelector(url);
+        if (selector) selectors.add(selector);
       }
     }
     for (const entry of target.issueEntries) {
-      const key = pullRequestKey(entry.url);
-      if (key) repos.add(key.repo);
+      const selector = pullRequestRepoSelector(entry.url);
+      if (selector) selectors.add(selector);
     }
   }
-  return [...repos].sort();
+  const allowed: string[] = [];
+  const verdicts = new Map<string, boolean>();
+  for (const selector of [...selectors].sort()) {
+    const host = selector.slice(0, selector.indexOf('/'));
+    let verdict = verdicts.get(host);
+    if (verdict === undefined) {
+      verdict = await isAllowedPrSelectorHost(host, cwd, env);
+      verdicts.set(host, verdict);
+    }
+    if (verdict) allowed.push(selector);
+  }
+  assertGenerationOpen();
+  return allowed;
+}
+
+/**
+ * `gh api` takes no `--repo` and its `--hostname` rejects a port, so the
+ * closing-issue leg can only address a portless host. A port-bearing Enterprise
+ * selector still serves the listing leg (which refreshes `state`); its issue
+ * snapshot is left as it was rather than converged to a false empty one.
+ */
+function portlessSelector(selector: string | undefined): string | undefined {
+  if (selector === undefined) return undefined;
+  const host = selector.slice(0, selector.indexOf('/'));
+  return host.includes(':') ? undefined : selector;
 }
 
 /**
@@ -544,6 +592,7 @@ export async function refreshWorkspaceSessionPrStates(
   let listedKeys: Set<string> | undefined;
   let fallbackRepo: string | undefined;
   let repoUnresolved = false;
+  let fallbackRepoFailed = false;
   if (aoneRepo) {
     // A number whose every stored URL misses the detailUrl shape of THIS
     // repo — a foreign manual binding, a legacy fabricated entry awaiting
@@ -609,11 +658,20 @@ export async function refreshWorkspaceSessionPrStates(
     // stay frozen at its bind-time state forever. The bindings' own URLs name
     // the repository to query instead — one per sweep, on a rotating window so
     // a workspace bound to several repositories reaches them all.
-    const repoWindow = bindingRepoWindow(pendingNumbers);
-    const pickFallbackRepo = (): string | undefined =>
-      repoWindow.length === 0
+    // Built on first need only: a workspace that resolves its own repository
+    // never consults the host gate, so the healthy path pays nothing for this.
+    let repoWindow: string[] | undefined;
+    const pickFallbackRepo = async (): Promise<string | undefined> => {
+      repoWindow ??= await bindingRepoWindow(
+        pendingNumbers,
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv,
+        assertGenerationOpen,
+      );
+      return repoWindow.length === 0
         ? undefined
         : repoWindow[(options.repoSweepStart ?? 0) % repoWindow.length];
+    };
     if (pendingNumbers.some((target) => target.numbers.length > 0)) {
       let result = await fetchPullRequests(
         runtime.workspaceCwd,
@@ -621,7 +679,7 @@ export async function refreshWorkspaceSessionPrStates(
         { state: 'all', limit: 500, slim: true },
       );
       if (isStructuralRepoFailure(result)) {
-        const repo = pickFallbackRepo();
+        const repo = await pickFallbackRepo();
         if (repo === undefined) repoUnresolved = true;
         else {
           fallbackRepo = repo;
@@ -631,6 +689,10 @@ export async function refreshWorkspaceSessionPrStates(
             runtime.env.effectiveEnv,
             { state: 'all', limit: 500, slim: true, repo },
           );
+          // A named repository that itself cannot be resolved (renamed,
+          // deleted, access revoked) is otherwise indistinguishable from a
+          // rate limit: nothing written, nothing logged, slot spent.
+          if (result.kind !== 'ok') fallbackRepoFailed = true;
         }
       }
       if (result.kind === 'ok') {
@@ -691,17 +753,36 @@ export async function refreshWorkspaceSessionPrStates(
     ];
     if (issueNumbers.length > 0) {
       assertGenerationOpen();
-      let issuesResult = await fetchGitHubPullRequestIssues(
-        runtime.workspaceCwd,
-        runtime.env.effectiveEnv,
-        issueNumbers,
-      );
-      if (isStructuralRepoFailure(issuesResult)) {
-        // The list leg may already have picked this sweep's repository. The
-        // merged-only case (nothing pending) never ran it, so pick here.
-        const repo = fallbackRepo ?? pickFallbackRepo();
-        if (repo === undefined) repoUnresolved = true;
-        else {
+      // The list leg may already have named this sweep's repository: pass it
+      // into the FIRST call, so a workspace that resolves nothing does not pay
+      // a second doomed placeholder spawn every tick. A port-bearing selector
+      // cannot serve this leg at all (`gh api --hostname` rejects a port).
+      const knownRepo = portlessSelector(fallbackRepo);
+      // Call shape stays three-argument when no repository is named, so a
+      // healthy workspace's call is indistinguishable from the pre-fallback one.
+      let issuesResult =
+        knownRepo === undefined
+          ? await fetchGitHubPullRequestIssues(
+              runtime.workspaceCwd,
+              runtime.env.effectiveEnv,
+              issueNumbers,
+            )
+          : await fetchGitHubPullRequestIssues(
+              runtime.workspaceCwd,
+              runtime.env.effectiveEnv,
+              issueNumbers,
+              knownRepo,
+            );
+      if (knownRepo !== undefined) {
+        if (issuesResult.kind !== 'ok') fallbackRepoFailed = true;
+      } else if (isStructuralRepoFailure(issuesResult)) {
+        // The merged-only case (nothing pending) never ran the list leg.
+        const repo = portlessSelector(await pickFallbackRepo());
+        if (repo === undefined) {
+          // A window of port-bearing selectors is not "unresolvable": the
+          // listing leg still serves it. Only an empty window is.
+          if (repoWindow?.length === 0) repoUnresolved = true;
+        } else {
           fallbackRepo = repo;
           assertGenerationOpen();
           issuesResult = await fetchGitHubPullRequestIssues(
@@ -710,6 +791,7 @@ export async function refreshWorkspaceSessionPrStates(
             issueNumbers,
             repo,
           );
+          if (issuesResult.kind !== 'ok') fallbackRepoFailed = true;
         }
       }
       if (issuesResult.kind === 'ok') {
@@ -813,6 +895,7 @@ export async function refreshWorkspaceSessionPrStates(
     aoneConsumed,
     ...(fallbackRepo !== undefined ? { fallbackRepoConsumed: 1 } : {}),
     ...(repoUnresolved ? { repoUnresolved: true } : {}),
+    ...(fallbackRepoFailed ? { fallbackRepoFailed: true } : {}),
     ...(listedKeys !== undefined ? { listedKeys } : {}),
   };
 }
@@ -888,6 +971,9 @@ export function startSessionPrRefreshTimer(deps: {
   // sweep that resolves one, so a workspace that regains a remote warns again
   // if it later loses it — and a permanent condition logs once, not every tick.
   const repoUnresolvedWarned = new Set<string>();
+  // Same once-per-workspace discipline for a derived repository that was
+  // addressed and could not be queried, re-armed by a sweep that succeeds.
+  const fallbackRepoFailedWarned = new Set<string>();
   // Rotating GitHub view-window offset per workspace for the PR-state watch
   // observation, and a tick counter that rotates the workspace order so a
   // persistent deadline overrun starves no workspace (master design §1).
@@ -1048,8 +1134,10 @@ export function startSessionPrRefreshTimer(deps: {
           } else {
             listedKeysByWorkspace.delete(runtime.workspaceCwd);
           }
-          // Only the Aone path reports a consumed window — the GitHub path
-          // never reads the offset, so don't write one for it.
+          // Both rotated windows report what they consumed — Aone view slots
+          // and the GitHub fallback repository — so advance that workspace's
+          // own offset by it. A path that reports nothing leaves its offset
+          // unmoved, and the next tick retries the same window.
           if (result.aoneConsumed !== undefined) {
             aoneSweepOffsets.set(
               runtime.workspaceCwd,
@@ -1067,11 +1155,21 @@ export function startSessionPrRefreshTimer(deps: {
             if (!repoUnresolvedWarned.has(runtime.workspaceCwd)) {
               repoUnresolvedWarned.add(runtime.workspaceCwd);
               process.stderr.write(
-                `[serve] PR state refresh: ${runtime.workspaceCwd} resolves no GitHub repository and no bound PR URL names one; bound PR states stay at their last snapshot.\n`,
+                `[serve] PR state refresh: ${runtime.workspaceCwd} resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.\n`,
               );
             }
           } else {
             repoUnresolvedWarned.delete(runtime.workspaceCwd);
+          }
+          if (result.fallbackRepoFailed) {
+            if (!fallbackRepoFailedWarned.has(runtime.workspaceCwd)) {
+              fallbackRepoFailedWarned.add(runtime.workspaceCwd);
+              process.stderr.write(
+                `[serve] PR state refresh: the repository derived from ${runtime.workspaceCwd}'s bindings could not be queried; bound PR states stay at their last snapshot.\n`,
+              );
+            }
+          } else {
+            fallbackRepoFailedWarned.delete(runtime.workspaceCwd);
           }
         } catch (error) {
           // A draining daemon rejects every workspace the same way.
@@ -1092,6 +1190,9 @@ export function startSessionPrRefreshTimer(deps: {
       }
       for (const cwd of [...repoUnresolvedWarned]) {
         if (!liveCwds.has(cwd)) repoUnresolvedWarned.delete(cwd);
+      }
+      for (const cwd of [...fallbackRepoFailedWarned]) {
+        if (!liveCwds.has(cwd)) fallbackRepoFailedWarned.delete(cwd);
       }
     } finally {
       running = false;

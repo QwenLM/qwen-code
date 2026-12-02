@@ -1045,6 +1045,43 @@ describe('fetchGitHubPullRequestFiles', () => {
     expect(result).toEqual({ kind: 'not_a_repo' });
   });
 
+  it('reads a named repository outside any git repository, as its siblings do', async () => {
+    // The changed-files pane of a workspace that is not a checkout must not
+    // stay empty while the list and issues wrappers with the same repo answer.
+    mockGhSuccess(
+      {
+        files: [{ path: 'a.ts', additions: 3, deletions: 1 }],
+        additions: 3,
+        deletions: 1,
+        headRefOid: 'deadbee',
+      },
+      [
+        'pr',
+        'view',
+        '7',
+        '--json',
+        'files,additions,deletions,headRefOid,changedFiles',
+        '--repo',
+        'o/r',
+      ],
+    );
+
+    const result = await fetchGitHubPullRequestFiles(
+      tmp.dir,
+      7,
+      undefined,
+      'o/r',
+    );
+
+    expect(result).toMatchObject({ kind: 'ok' });
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
+  });
+
   it('rejects a non-positive or non-integer number before spawning', async () => {
     const repo = tmp.repo();
     for (const bad of [0, -1, 1.5, Number.NaN]) {

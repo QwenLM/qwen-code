@@ -1,0 +1,221 @@
+# Session PR Refresh: a Repository Derived from the Bindings
+
+[English](2026-12-02-session-pr-refresh-fallback-repo.md) | [简体中文](2026-12-02-session-pr-refresh-fallback-repo.zh-CN.md)
+
+Date: 2026-12-02
+Status: Implemented
+
+## Problem
+
+The daemon's PR-state sweep (`refreshWorkspaceSessionPrStates` in
+`packages/cli/src/serve/server/session-pr-refresh.ts`) resolves the repository
+it queries from the workspace's own checkout: `fetchGitHubPullRequests` and
+`fetchGitHubPullRequestIssues` run `gh` at `findGitRoot(workspaceCwd)`.
+
+A workspace that is not a checkout — an operations or documentation directory
+that holds plans and notes rather than source — resolves no usable GitHub
+remote. `gh` answers `no git remotes found`, the sweep's result is a failure,
+and it writes nothing. Every binding in that workspace stays frozen at the
+state it had when it was bound: a merged PR keeps rendering `open` forever.
+The failure is silent — no log line, no wire error — so the badge merely looks
+stale and nothing names the cause.
+
+The nearest ancestor repository makes this easier to miss than a plain
+non-git directory: a home directory that happens to be a git repository with
+no remotes satisfies `findGitRoot`, so the sweep spawns `gh` and only then
+fails, once per workspace per tick.
+
+## Current state
+
+- The sweep runs every `QWEN_SESSION_PR_REFRESH_MINUTES` (default 5) over
+  trusted workspaces, reads each session's PR sidecar, and rewrites `state`
+  and the closing-issue snapshot.
+- Its GitHub leg issues one slim `gh pr list --state all --limit 500`
+  (`number,url,headRefName,state`) plus one aliased `gh api graphql` lookup for
+  closing issues, both addressed to the repository the workspace resolves.
+- `updateSessionPrStates` applies a fetched state only to a binding whose
+  canonical URL matches, and `isForeign` keeps bindings of another repository
+  out of the closing-issue lookup.
+- `fetchGitHubPullRequestFiles` already accepts an explicit `repo`
+  (`[HOST/]OWNER/REPO`) for a bound PR of another repository, gated by an argv
+  shape check. The list and issues wrappers had no such parameter.
+- The PR watch (`pr-watch-deps.ts`) already refuses URL-derived hosts outside
+  an allowed set, and the PR resolve route (`workspace-github-prs.ts`) gates a
+  URL-supplied host through `github.com`, `GH_HOST`, gh's configured hosts and
+  the workspace's own remote.
+
+## Goals
+
+1. A workspace that resolves no repository refreshes its bindings instead of
+   freezing them.
+2. The repository addressed on that path is one `gh` may legitimately serve —
+   never an arbitrary host named by stored text.
+3. A healthy workspace is unchanged: same argv, same call count, same result
+   shape.
+4. Every failure that leaves a badge stale is either reported once or is a
+   transient failure that the next tick retries.
+
+## Non-goals
+
+- Bindings of another repository in a workspace that **does** resolve one stay
+  out of scope, under the existing `isForeign` rule. This design fixes the
+  workspace that resolves nothing, not the checkout bound elsewhere.
+- The Aone path, the PR watch's observation and delivery, and every HTTP route
+  keep their behaviour. No new result kind is added to the fetch unions, so no
+  route's exhaustive switch moves.
+- The closing-issue snapshot of a port-bearing Enterprise host (below).
+
+## Design
+
+### Repository selector derived from the bindings
+
+`pullRequestRepoSelector(url)` (`session-pr-url.ts`) returns
+`host/owner/repo` for a PR-shaped URL, with a non-default port **kept**. It is
+deliberately not the identity key: `pullRequestKey` drops the port because
+identity comparisons (`canonicalSessionPrUrl`, `samePullRequest`, the watch
+file key) must treat `host:8443/o/r` and `host/o/r` as one repository. The
+selector only ever addresses a query; every comparison keeps using
+`pullRequestKey`.
+
+`bindingRepoWindow` collects the distinct selectors of the bindings that need
+refresh (pending states and merged bindings without an issue snapshot), sorts
+them, and keeps only those whose host passes the trust gate.
+
+### Host trust gate
+
+`isAllowedPrSelectorHost(host, cwd, env)` (`pr-watch-gh-hosts.ts`) allows
+`github.com`, the `GH_HOST` override, a host gh's own configuration lists
+(`readGhConfiguredHosts(..., { keepPort: true })`), or the workspace's own
+remote host; everything else is refused, fail-closed. It is the resolve
+route's gate, moved to a shared server-side module so the route and the sweep
+cannot drift.
+
+This gate is mandatory, not an optimisation: `gh` sends the credential it
+holds for whatever host a selector names, and an env-supplied
+`GH_ENTERPRISE_TOKEN` travels to **any** host. A binding URL is stored text —
+a wrong or hostile bind is enough — so without the gate every sweep would
+present that credential to the host the URL names, from stored state, with no
+live request in flight. The gate does not depend on the optional `prWatch`
+seam: it applies whether or not any watch event is subscribed.
+
+### Structural versus transient failure
+
+Only a structural repository-resolution failure triggers the fallback:
+`not_a_repo`, `repo_unresolved`, or a `failed` message matching the existing
+`GH_REPO_UNRESOLVED_PATTERN` (exported as `isGhRepoUnresolvedMessage` so the
+list and issues legs classify identically). A timeout, an HTTP 5xx, or a
+`GH_HOST` mismatch keeps the last snapshot and retries the workspace's own
+repository on the next tick — a transient failure must never redirect the
+query.
+
+### One repository per sweep, on a rotating window
+
+The sweep addresses one selector per sweep, chosen by
+`repoSweepStart % window.length`. It reports `fallbackRepoConsumed: 1` and the
+timer advances that workspace's own offset, exactly as the Aone view window
+does; the offset is pruned when the workspace leaves the registry. A fixed
+prefix would starve every repository but the first.
+
+### The two legs
+
+- **Listing**: on a structural failure, retry once with
+  `gh pr list --repo <selector>`. With an explicit repository the wrapper runs
+  in `cwd` even when no git root exists, so a workspace outside any repository
+  is served too.
+- **Closing issues**: `gh api` takes no `--repo`, and its `{owner}`/`{repo}`
+  placeholders only resolve from a checkout's remotes, so an explicit
+  repository travels as literal `-f owner=… -f name=…` variables plus
+  `--hostname` for an Enterprise host. `-f` rather than `-F`: a numeric
+  repository name must stay a GraphQL `String!`. When the listing leg already
+  named a repository, that selector is passed into the **first** issues call,
+  so a workspace that resolves nothing does not pay a second doomed
+  placeholder spawn every tick.
+
+`gh api --hostname` rejects a port. A port-bearing selector therefore serves
+the listing leg only; the issues leg is left unaddressed rather than converged
+to a false empty snapshot. Such a window is not reported as unresolvable,
+because the listing still serves it.
+
+### Diagnostics
+
+Two conditions are reported once per workspace and re-armed by a sweep that
+resolves them:
+
+- `repoUnresolved` — the workspace resolves no repository and no binding URL
+  names one gh may serve:
+  `[serve] PR state refresh: <cwd> resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.`
+- `fallbackRepoFailed` — a query addressed to a derived repository did not
+  succeed (renamed, deleted, unreachable, access revoked):
+  `[serve] PR state refresh: the repository derived from <cwd>'s bindings could not be queried; bound PR states stay at their last snapshot.`
+
+Without the second, a doomed selector is indistinguishable from a rate limit:
+nothing written, nothing logged, rotation slot spent.
+
+## Design decisions and rationale
+
+- **Derive from the bindings, not from a new setting.** The bindings already
+  name the repository, and the workspace that needs this has no checkout to
+  consult. An operator-supplied setting would be one more thing to configure
+  for a directory whose whole purpose is not to be a checkout.
+- **Reuse the resolve route's host gate.** Two consumers of URL-derived hosts
+  with two different trust rules is how one of them ends up leaking a
+  credential. The watch's `allowedHosts` was not reused because it is an
+  optional seam that exists only when watch events are subscribed.
+- **Keep the port out of the identity key.** Changing `pullRequestKey` would
+  split one repository in two across re-binds, the sidecar write gate and the
+  watch file key. A separate selector spelling confines the port to the query.
+- **One repository per sweep.** A multi-repo fan-out would collide in the
+  sweep's number-keyed fetch map and multiply platform cost; rotation reaches
+  every repository at the cost of one extra call per tick.
+
+## Constraints
+
+- `isSafeGhRepoArg` stays host-agnostic: it is the argv-shape gate (no leading
+  `-`, no URL, no whitespace, a dotted or port-bearing host prefix), not the
+  trust gate. Both gates apply.
+- The fallback must not change the call shape of a healthy workspace: the
+  issues wrapper is called with three arguments when no repository is named.
+- `updateSessionPrStates`' canonical-URL guard is untouched, so another
+  repository's same-numbered PR can never supply a state.
+
+## Risks and stated boundaries
+
+- A workspace bound to several repositories refreshes one per tick, so a
+  binding may wait ⌈n⌉ ticks for its repository's turn. The window is sorted
+  and the offset advances only when a fallback ran, so no repository starves.
+- A port-bearing Enterprise host refreshes `state` but not its closing-issue
+  snapshot. Merged bindings there converge to an empty snapshot through the
+  pre-existing structural path, as they did before this change.
+- The host gate reads gh's configuration from the workspace's effective
+  environment. An unreadable or absent `hosts.yml` yields an empty configured
+  set, never an empty allowed set: `github.com` and `GH_HOST` still apply.
+
+## Validation
+
+- `packages/cli`: `session-pr-refresh`, `pr-watch-gh-hosts`, `session-pr-url`,
+  `workspace-github-prs` suites. Cases pin: the fallback for each structural
+  class; the transient negative arm; rotation across two repositories and its
+  prune on workspace removal; the issues-only fallback; a single issues call
+  when the listing already named the repository; a non-allowed host
+  contributing no selector; a port-bearing selector serving the listing only;
+  both diagnostics and the warn-once re-arm.
+- `packages/core`: `github-prs`, `github-pr-issues`, `session-pr-service`
+  suites. Cases pin the explicit-repository argv, the no-checkout path, the
+  argv shape gate, and the shared structural classification.
+- `tsc --noEmit` in both packages, eslint and prettier on every changed file.
+
+## Acceptance criteria
+
+1. A non-checkout workspace's merged bindings become `merged` on the next
+   sweep, and a second sweep writes nothing.
+2. A binding on a host gh does not serve produces no `--repo` call and reports
+   `repoUnresolved`.
+3. A healthy workspace's calls are byte-identical to the pre-change ones.
+4. Each diagnostic appears once per workspace and re-arms after a sweep that
+   resolves the condition.
+
+## Open questions
+
+- Whether the closing-issue leg should serve a port-bearing Enterprise host
+  through a mechanism other than `--hostname` is follow-up scope; today it
+  declines, and the boundary is stated above.

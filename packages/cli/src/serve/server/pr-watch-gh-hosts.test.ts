@@ -15,7 +15,11 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ghConfigDir, readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
+import {
+  ghConfigDir,
+  isAllowedPrSelectorHost,
+  readGhConfiguredHosts,
+} from './pr-watch-gh-hosts.js';
 
 let root: string;
 let logs: string[];
@@ -288,4 +292,70 @@ describe('readGhConfiguredHosts', () => {
       expect(logs.some((l) => l.includes('cannot read gh hosts'))).toBe(true);
     },
   );
+});
+
+describe('isAllowedPrSelectorHost', () => {
+  /** A cwd that is not a git repository, so only the explicit sources apply. */
+  function notARepo(): string {
+    const dir = path.join(root, 'not-a-repo');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function repoWithRemote(remote: string): string {
+    const dir = path.join(root, 'checkout');
+    mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: dir });
+    return dir;
+  }
+
+  it('allows github.com with no configuration at all', async () => {
+    expect(await isAllowedPrSelectorHost('github.com', notARepo(), {})).toBe(
+      true,
+    );
+  });
+
+  it('refuses a host no source names, fail-closed', async () => {
+    // gh would send an env-supplied GH_ENTERPRISE_TOKEN to this host.
+    expect(
+      await isAllowedPrSelectorHost('gitea.internal', notARepo(), {
+        GH_ENTERPRISE_TOKEN: 'sekret',
+      }),
+    ).toBe(false);
+  });
+
+  it('allows the GH_HOST override, port included', async () => {
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example:8443', notARepo(), {
+        GH_HOST: 'ghe.corp.example:8443',
+      }),
+    ).toBe(true);
+    // A different port is a different endpoint, not the same host.
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example:9443', notARepo(), {
+        GH_HOST: 'ghe.corp.example:8443',
+      }),
+    ).toBe(false);
+  });
+
+  it('allows a host gh configuration lists, and refuses one it does not', async () => {
+    const env = configWith('ghe.corp.example:\n    oauth_token: x\n');
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), env),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('other.example', notARepo(), env),
+    ).toBe(false);
+  });
+
+  it('allows the workspace remote host even when gh lists nothing', async () => {
+    const cwd = repoWithRemote('git@ghe.corp.example:o/r.git');
+    expect(await isAllowedPrSelectorHost('ghe.corp.example', cwd, {})).toBe(
+      true,
+    );
+    expect(await isAllowedPrSelectorHost('gitea.internal', cwd, {})).toBe(
+      false,
+    );
+  });
 });

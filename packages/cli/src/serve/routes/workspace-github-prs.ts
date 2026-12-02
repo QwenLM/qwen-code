@@ -13,15 +13,13 @@ import {
   fetchGitHubPullRequestFiles,
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
-  fetchRemoteWebUrl,
   getDefaultBranch,
-  ghEnv,
   pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
-import { readGhConfiguredHosts } from '../server/pr-watch-gh-hosts.js';
+import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { normalizeWatchHost } from '../server/pr-watch-observation.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -69,46 +67,6 @@ function parseResolvePrReference(
     }
   }
   return undefined;
-}
-
-function normalizeConfiguredHost(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  try {
-    const withScheme = /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-    return normalizeWatchHost(new URL(withScheme).host);
-  } catch {
-    return undefined;
-  }
-}
-
-async function isAllowedResolvePrHost(
-  host: string,
-  cwd: string,
-  env: Readonly<Record<string, string | undefined>> | undefined,
-): Promise<boolean> {
-  if (host === 'github.com') return true;
-  const source = ghEnv(env);
-  const ghHost =
-    typeof source['GH_HOST'] === 'string'
-      ? normalizeConfiguredHost(source['GH_HOST'])
-      : undefined;
-  if (ghHost && ghHost === host) return true;
-  if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
-    return true;
-  }
-  try {
-    const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
-    if (remoteWebUrl) {
-      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).host);
-      if (remoteHost === host) return true;
-    }
-  } catch {
-    // Unparseable or missing remote falls through to fail-closed refusal.
-  }
-  return false;
 }
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
@@ -340,7 +298,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     if (cwd === undefined) return;
 
     if (validatedRef.kind === 'url') {
-      const hostAllowed = await isAllowedResolvePrHost(
+      const hostAllowed = await isAllowedPrSelectorHost(
         validatedRef.host,
         cwd,
         runtime.env.effectiveEnv,
