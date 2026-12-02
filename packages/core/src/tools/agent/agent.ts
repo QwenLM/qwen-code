@@ -3333,13 +3333,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           // global budget is what parked it, "no agents ahead" is misleading
           // because a running agent already holds a slot, so show its
           // occupancy (claimed/global) rather than only the queue length.
-          const modelFull = perModelCap !== undefined && claimed >= perModelCap;
           const globalClaimed = fgRegistry.getGlobalClaimedSlotCount();
           const globalCap = fgRegistry.getGlobalCap();
+          const globalFull = globalClaimed >= globalCap;
+          const modelFull =
+            !globalFull && perModelCap !== undefined && claimed >= perModelCap;
           debugLogger.debug(
             `[AgentTool] Foreground launch queued behind ` +
               `${modelFull ? 'per-model cap' : 'the global agent cap'} ` +
-              `on ${subagentModelId} (cap=${perModelCap ?? globalCap}, ` +
+              `on ${subagentModelId} (cap=${modelFull ? perModelCap : globalCap}, ` +
               `claimed=${modelFull ? claimed : globalClaimed}, ${aheadText}).`,
           );
           this.updateDisplay(

@@ -1991,7 +1991,7 @@
         "maxParallelAgents": {
           "type": "integer",
           "minimum": 1,
-          "description": "Global maximum number of top-level sub-agents that can run concurrently, whatever model they use. Background and foreground launches share this one budget: additional agents wait in a queue until a slot is available, so a fan-out never exceeds what the machine can actually serve at once. It is the setting to lower on a machine with a local LLM that cannot process parallel requests (for example a single GPU slot), where extra agents only contend and make the whole task slower. Use maxParallelAgentsByModel to cap a specific model below this global limit."
+          "description": "Global maximum number of top-level sub-agents that can run concurrently, whatever model they use. Every top-level launch that goes through the Agent tool's reservation shares this one budget, excluding the documented exceptions (nested sub-agents, teammate fan-out, interactive forks, external-executor subagents, and workflow-dispatched agents, which do not reserve): additional agents wait in a queue until a slot is available, so a fan-out never exceeds the configured number. It is the setting to lower on a machine with a local LLM that cannot process parallel requests (for example a single GPU slot), where extra agents only contend and make the whole task slower. Note the exceptions above are not bounded by this setting, so contention can still come from them. Use maxParallelAgentsByModel to cap a specific model below this global limit."
         },
         "maxParallelAgentsByModel": {
           "type": "object",
