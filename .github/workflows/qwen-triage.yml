@@ -6431,6 +6431,7 @@ jobs:
             /package.json
             scripts/verify-pr-assets.mjs
             scripts/verify-pr-check.mjs
+            scripts/verify-pr-sanitize-report.mjs
             scripts/lib/
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -6662,13 +6663,19 @@ jobs:
           # An OVERSIZED report falls back to emit_block wholesale (cut
           # markdown dangles fences/folds), as does any sanitizer failure.
           emit_report() {
-            local file="$1" max="$2" manifest="${3:-}" placed_out="${4:-}"
+            local file="$1" max="$2" manifest="${3:-}" placed_out="${4:-}" status_out="${5:-}"
             if [ -n "$placed_out" ]; then
               : > "$placed_out"
             fi
-            [ -n "$file" ] && [ -f "$file" ] || return 0
+            if [ -n "$status_out" ]; then
+              printf 'empty\n' > "$status_out"
+            fi
+            [ -n "$file" ] && [ -f "$file" ] && [ -s "$file" ] || return 0
             if [ "$(wc -c < "$file")" -gt "$max" ]; then
               echo "::warning::emit_report fell back to escaped embedding (report exceeds size cap) for $file" >&2
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
@@ -6678,190 +6685,12 @@ jobs:
               placed_tmp="$(mktemp)"
             fi
             # Node is present on every runner that runs this job (emit_block
-            # already shells out to it for the UTF-8-safe cut). The script
-            # rides inside a single-quoted shell string, so it uses double
-            # quotes throughout and carries no single quotes of its own.
+            # already shells out to it for the UTF-8-safe cut). The sanitizer
+            # lives in scripts/verify-pr-sanitize-report.mjs (checked out from
+            # the trusted base ref) to keep qwen-triage.yml under the size gate.
             local node_status=0
-            node -e '
-              const fs = require("node:fs");
-              const text = fs.readFileSync(process.argv[1], "utf8").replace(/[\u0000\u0001]/g, "");
-              const manifestPath = process.argv[2] || "";
-              const placedPath = process.argv[3] || "";
-              const hosted = [];
-              if (manifestPath && fs.existsSync(manifestPath)) {
-                for (const row of fs.readFileSync(manifestPath, "utf8").split("\n")) {
-                  if (!row) continue;
-                  const tab = row.indexOf("\t");
-                  if (tab === -1) continue;
-                  const name = row.slice(0, tab);
-                  const url = row.slice(tab + 1);
-                  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                  hosted.push({
-                    name,
-                    alt: name.replace(/\.png$/i, ""),
-                    url,
-                    refRe: new RegExp("(?<![A-Za-z0-9._-])" + esc + "(?![A-Za-z0-9._-])"),
-                    relImgRe: new RegExp("(!\\[[^\\]\\n]*\\]\\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|\\/\\/)(?:[^()\\s]*\\/)?" + esc + "(\\))", "g"),
-                  });
-                }
-              }
-              const placed = new Set();
-              const pending = [];
-              let linePlaced = [];
-              function flushPending(out, keepTrailingBlank) {
-                if (pending.length === 0) return;
-                if (out.length > 0 && out[out.length - 1] !== "") out.push("");
-                for (const img of pending) {
-                  out.push("![" + img.alt + "](" + img.url + ")");
-                  out.push("");
-                }
-                pending.length = 0;
-                if (!keepTrailingBlank && out[out.length - 1] === "") out.pop();
-              }
-              function escProse(s) {
-                // Allowlisted tags are stashed behind a \u0001 sentinel (stripped
-                // from input) BEFORE the < pass and restored from it, so a literal
-                // &lt;details> the author typed stays escaped text instead of being
-                // promoted back to a live tag by the un-escape step.
-                return s
-                  .replace(/<(\/?)(details|summary)>/g, "\u0001$1$2>")
-                  .replace(/</g, "&lt;")
-                  .replace(/\u0001(\/?)(details|summary)>/g, "<$1$2>")
-                  .replace(/&lt;!--/g, "&lt;!\\-\\-")
-                  .replace(/@/g, "@&#8203;");
-              }
-              function escCode(s) {
-                return s.replace(/<!--/g, "&lt;!\\-\\-");
-              }
-              let depth = 0;
-              function balance(s) {
-                return s.replace(/<\/?details>/g, function (t) {
-                  if (t === "<details>") { depth += 1; return t; }
-                  if (depth > 0) { depth -= 1; return t; }
-                  return "";
-                });
-              }
-              function proseLine(line) {
-                let out = "";
-                let buf = "";
-                let i = 0;
-                const flush = function () {
-                  if (!buf) return;
-                  const depthBeforeSeg = depth;
-                  let seg = balance(escProse(buf));
-                  if (hosted.length > 0 && depthBeforeSeg === 0 && depth === 0 && !inHtml) {
-                    for (const img of hosted) {
-                      const next = seg.replace(img.relImgRe, function (_m, pre, post) {
-                        return pre + img.url + post;
-                      });
-                      if (next !== seg) {
-                        seg = next;
-                        if (!placed.has(img.name) && !linePlaced.includes(img.name)) {
-                          linePlaced.push(img.name);
-                        }
-                      }
-                    }
-                  }
-                  out += seg;
-                  buf = "";
-                };
-                while (i < line.length) {
-                  if (line[i] !== "`") { buf += line[i]; i += 1; continue; }
-                  // A backslash-escaped backtick does not OPEN a code span (the
-                  // CommonMark escape rule consumes it first) but still CLOSES one
-                  // — an asymmetry a line-scoped scanner cannot model. Fail closed
-                  // like an unmatched run so the whole line is prose-escaped.
-                  let bs = 0, b = i - 1;
-                  while (b >= 0 && line[b] === "\\") { bs += 1; b -= 1; }
-                  if (bs % 2 === 1) { unmatched = true; buf += line[i]; i += 1; continue; }
-                  let j = i;
-                  while (j < line.length && line[j] === "`") j += 1;
-                  const run = j - i;
-                  let k = j, cs = -1, ce = -1;
-                  while (k < line.length) {
-                    if (line[k] === "`") {
-                      let m = k;
-                      while (m < line.length && line[m] === "`") m += 1;
-                      if (m - k === run) { cs = k; ce = m; break; }
-                      k = m;
-                    } else k += 1;
-                  }
-                  if (cs === -1) { unmatched = true; buf += line.slice(i, j); i = j; }
-                  else { flush(); out += escCode(line.slice(i, ce)); i = ce; }
-                }
-                flush();
-                return out;
-              }
-              const lines = text.split("\n");
-              const out = [];
-              let inFence = false, fc = "", fl = 0, fi = 0, inHtml = false;
-              let spanUnknown = false, unmatched = false;
-              for (const line of lines) {
-                if (!inFence) {
-                  const blank = /^\s*$/.test(line);
-                  if (inHtml && blank) inHtml = false;
-                  if (blank) {
-                    spanUnknown = false;
-                    if (pending.length > 0) { flushPending(out, true); continue; }
-                  }
-                  const m = inHtml ? null : line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-                  if (m && !(m[1][0] === "`" && m[2].indexOf("`") !== -1)) {
-                    flushPending(out, true);
-                    inFence = true; fc = m[1][0]; fl = m[1].length; fi = line.match(/^ */)[0].length;
-                    out.push(escCode(line));
-                    continue;
-                  }
-                  if (pending.length > 0 && (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) || /^ {0,3}(?:-[ \t]*){3,}$/.test(line) || /^\s*<\/?(details|summary)\b/.test(line))) {
-                    flushPending(out, true);
-                  }
-                  const wasHtml = inHtml;
-                  const depthBefore = depth;
-                  let rendered;
-                  if (inHtml || spanUnknown) {
-                    rendered = balance(escProse(line));
-                  } else {
-                    unmatched = false;
-                    linePlaced = [];
-                    rendered = proseLine(line);
-                    if (unmatched) {
-                      spanUnknown = true;
-                      rendered = balance(escProse(line));
-                    } else {
-                      for (const n of linePlaced) placed.add(n);
-                    }
-                  }
-                  if (/^\s*<\/?(details|summary)\b/.test(rendered)) inHtml = true;
-                  out.push(rendered);
-                  if (!blank && hosted.length > 0 && !wasHtml && !inHtml && depthBefore === 0 && depth === 0) {
-                    const refText = rendered.replace(/(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)[^\s)\]`"\u0027\u003c\u003e]+/g, "");
-                    for (const img of hosted) {
-                      if (!placed.has(img.name) && img.refRe.test(refText)) {
-                        placed.add(img.name);
-                        pending.push(img);
-                      }
-                    }
-                  }
-                } else {
-                  if (/\S/.test(line) && line.match(/^ */)[0].length < fi) process.exit(3);
-                  const cm = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-                  if (cm && cm[1][0] === fc && cm[1].length >= fl) inFence = false;
-                  out.push(escCode(line));
-                }
-              }
-              if (inFence) process.exit(3);
-              flushPending(out, false);
-              let result = out.join("\n");
-              if (depth > 0) {
-                if (result && !result.endsWith("\n")) result += "\n";
-                result += "</details>\n".repeat(depth);
-              } else if (result && !result.endsWith("\n")) {
-                result += "\n";
-              }
-              if (placedPath) {
-                fs.writeFileSync(placedPath, [...placed].join("\n") + (placed.size ? "\n" : ""));
-              }
-              process.stdout.write(result);
-            ' "$file" "$manifest" "$placed_tmp" > "$san_file" || node_status=$?
+            node "${VERIFY_REPORT_SANITIZER:-scripts/verify-pr-sanitize-report.mjs}" \
+              "$file" "$manifest" "$placed_tmp" > "$san_file" || node_status=$?
             if [ "$node_status" -ne 0 ]; then
               if [ "$node_status" -eq 3 ]; then
                 echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
@@ -6869,6 +6698,9 @@ jobs:
                 echo "::warning::emit_report fell back to escaped embedding (sanitize failed) for $file" >&2
               fi
               rm -f "$san_file" "$placed_tmp"
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, escaped fallback)' "$file" "$max"
               return 0
             fi
@@ -6879,11 +6711,17 @@ jobs:
             if [ "$(wc -c < "$san_file")" -gt "$max" ]; then
               echo "::warning::emit_report fell back to escaped embedding (sanitized output exceeds size cap) for $file" >&2
               rm -f "$san_file" "$placed_tmp"
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
             if [ -n "$placed_tmp" ]; then
               mv "$placed_tmp" "$placed_out"
+            fi
+            if [ -n "$status_out" ]; then
+              printf 'rendered\n' > "$status_out"
             fi
             cat "$san_file"
             rm -f "$san_file"
@@ -6891,9 +6729,10 @@ jobs:
           }
 
           # Host the agent's evidence images in the external assets repo and
-          # record their trusted URLs so emit_report can inline referenced
-          # screenshots right beside the claims (matching local `--publish`)
-          # and emit_remaining_evidence can append any unreferenced ones below.
+          # record their trusted URLs + round-relative paths so emit_report can
+          # inline referenced screenshots beside the claims (matching local
+          # `--publish`) without cross-linking colliding basenames, and
+          # emit_remaining_evidence can append any unreferenced ones below.
           # Image bytes come from a run that executed PR code: inert but
           # untrusted, so filenames pass a strict allowlist, count/size are
           # capped (8 files, <2 MB each; the find predicates enforce both), and
@@ -6905,7 +6744,8 @@ jobs:
           EVIDENCE_MANIFEST=''
           EVIDENCE_SKIPPED=0
           collect_and_host_evidence() {
-            local round="${1:-}" imgs=() f base safe seen=' ' hosted=0 total=0 skipped=0
+            local round="${1:-}" imgs=() staged_names=() staged_rels=() f base safe rel seen=' ' hosted=0 total=0 skipped=0
+            local all_seen=' ' ambiguous=' ' all_f all_safe
             local prefix="pr-assets/verify/pr${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}"
             local stage_dir="${RUNNER_TEMP:-/tmp}/verify-assets-stage"
             local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/verify-pr-assets.mjs}"
@@ -6919,6 +6759,17 @@ jobs:
             # before the missing-report notice and the final upsert.
             total="$(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | wc -l | tr -d ' ' || true)"
             [ -n "$total" ] && [ "$total" -gt 0 ] || return 0
+            # Record every basename collision across the round (including files
+            # skipped for size/cap/magic) so bare-name matching never silently
+            # repoints one nested capture at another.
+            while IFS= read -r all_f; do
+              all_safe="$(printf '%s' "$(basename "$all_f")" | tr -cd 'a-zA-Z0-9._-' | head -c 80)"
+              [ -n "$all_safe" ] || continue
+              case "$all_seen" in
+                *" $all_safe "*) ambiguous="${ambiguous}${all_safe} " ;;
+                *) all_seen="${all_seen}${all_safe} " ;;
+              esac
+            done < <(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | sort || true)
             # Byte-exact size cap: find's -2M unit rounds file sizes UP to
             # whole MiB first, silently turning a documented 2 MB cap into a
             # 1 MiB one; the c (bytes) unit does not round.
@@ -6931,6 +6782,7 @@ jobs:
             fi
             rm -rf "$stage_dir"
             mkdir -p "$stage_dir"
+            local round_prefix="${round%/}/"
             for f in "${imgs[@]}"; do
               base="$(basename "$f")"
               safe="$(printf '%s' "$base" | tr -cd 'a-zA-Z0-9._-' | head -c 80)"
@@ -6948,6 +6800,10 @@ jobs:
               # Check the PNG signature as well as the untrusted extension.
               [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = '89504e470d0a1a0a' ] || continue
               cp "$f" "$stage_dir/$safe" || continue
+              rel="${f#"$round_prefix"}"
+              rel="${rel#./}"
+              staged_names+=("$safe")
+              staged_rels+=("$rel")
               seen="${seen}${safe} "
               hosted=$((hosted + 1))
             done
@@ -6981,10 +6837,14 @@ jobs:
             fi
             rm -f "$upload_error"
             EVIDENCE_MANIFEST="$(mktemp)"
-            for f in "$stage_dir"/*.png; do
-              [ -f "$f" ] || continue
-              safe="$(basename "$f")"
-              printf '%s\t%s/%s\n' "$safe" "$raw_base" "$safe" >> "$EVIDENCE_MANIFEST"
+            local idx=0 is_ambig
+            while [ "$idx" -lt "${#staged_names[@]}" ]; do
+              safe="${staged_names[$idx]}"
+              rel="${staged_rels[$idx]}"
+              is_ambig=0
+              case "$ambiguous" in *" $safe "*) is_ambig=1 ;; esac
+              printf '%s\t%s/%s\t%s\t%s\n' "$safe" "$raw_base" "$safe" "$rel" "$is_ambig" >> "$EVIDENCE_MANIFEST"
+              idx=$((idx + 1))
             done
             EVIDENCE_SKIPPED="$skipped"
           }
@@ -6995,8 +6855,8 @@ jobs:
               return 0
             fi
             [ -n "$manifest" ] && [ -f "$manifest" ] || return 0
-            local rem_imgs='' safe url
-            while IFS=$'\t' read -r safe url; do
+            local rem_imgs='' safe url _rel _ambig
+            while IFS=$'\t' read -r safe url _rel _ambig; do
               [ -n "$safe" ] && [ -n "$url" ] || continue
               if [ -n "$placed_file" ] && [ -f "$placed_file" ] && grep -Fxq -- "$safe" "$placed_file"; then
                 continue
@@ -7078,6 +6938,9 @@ jobs:
             esac
           }
           ROUND_REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          if [ -n "$ROUND_REPORT" ] && ! grep -q '[^[:space:]]' "$ROUND_REPORT" 2>/dev/null; then
+            ROUND_REPORT=''
+          fi
           ROUND_VERDICT=''
           ROUND_VERDICT_UNTRUSTED=''
           if [ -n "$ROUND_REPORT" ]; then
@@ -7118,8 +6981,20 @@ jobs:
             printf '%s\n' "$SUBSTANTIVE_MARKER" >> "$BODY_FILE"
           fi
           # Same sanitizer, no evidence hosting, no promotion: docs/design/2026-11-30-verify-publish-report-recovery.md §5.
+          # Combines the branch's CI-side Chinese status ($1 summary, $2 body)
+          # with the recovered-report trust caveat into a single <details> fold
+          # (never two stacked Chinese folds), then renders report.md unfolded.
           emit_recovered_report() {
             [ -n "$ROUND_REPORT" ] || return 0
+            local zh_summary="${1:-中文 — 本轮在作业结束前已生成报告}" zh_lead="${2:-}"
+            local rec_out rec_status_file rec_rendered=false
+            rec_out="$(mktemp)"
+            rec_status_file="$(mktemp)"
+            emit_report "$ROUND_REPORT" 45000 '' '' "$rec_status_file" > "$rec_out"
+            if [ "$(cat "$rec_status_file" 2>/dev/null || true)" = 'rendered' ]; then
+              rec_rendered=true
+            fi
+            rm -f "$rec_status_file"
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
@@ -7135,8 +7010,31 @@ jobs:
               printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "$ROUND_VERDICT_UNTRUSTED"
             fi
             printf '. It is embedded below and in the run artifact; the job-level result is a separate fact from the verification result.\n\n'
-            printf '%s\n\n' '---'
-            emit_report "$ROUND_REPORT" 45000
+            printf '<details>\n<summary>%s</summary>\n\n' "$zh_summary"
+            if [ -n "$zh_lead" ]; then
+              printf '%s\n\n' "$zh_lead"
+            fi
+            printf '验证轮次在作业结束前已生成报告'
+            if [ -n "$ROUND_VERDICT" ]; then
+              printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
+              printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
+              printf '。agent 给出了判定，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
+              printf '。agent 报称 `merge-ready`，但本轮未上传 `assertions.json`，因此该主张未被采信'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 未记录可用的计数，因此该主张未被采信'
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "$ROUND_VERDICT_UNTRUSTED"
+            fi
+            printf '。报告内嵌于下方，并保存在运行产物中；作业层面的结果与验证结果是两件独立的事实。\n\n'
+            printf '</details>\n\n'
+            if [ "$rec_rendered" = true ]; then
+              printf '%s\n\n' '---'
+            fi
+            cat "$rec_out"
+            rm -f "$rec_out"
           }
 
           # The gate verdict travels via job outputs: it survives a later
@@ -7152,7 +7050,9 @@ jobs:
                   printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
                   printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                   printf 'The job was cancelled, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                  emit_recovered_report
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业被取消' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''作业被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。'
                 else
                   printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled before the report** - [workflow run](%s)\n\n' "$RUN_URL"
                   printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
@@ -7166,7 +7066,9 @@ jobs:
                 printf '**Sandboxed verification: ⚠️ incomplete — cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification job was cancelled, but the round had already uploaded a report.\n\n'
-                  emit_recovered_report
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 已取消（但本轮已产出报告）' \
+                    '验证作业被取消，但本轮此前已上传报告。'
                 else
                   printf 'The verification job was cancelled before producing a report.\n\n'
                   printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消</summary>\n\n'
@@ -7187,18 +7089,23 @@ jobs:
                 fi
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 printf 'The verification job did not complete, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                if [ -z "$ROUND_REPORT" ]; then
+                if [ -n "$ROUND_REPORT" ]; then
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。'
+                else
                   printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败</summary>\n\n'
                   printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                   printf '验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
                   printf '</details>\n\n'
                 fi
-                emit_recovered_report
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](%s)\n\n' "$RUN_URL"
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification job did not complete (checkout, runner, setup error, or a runner-side failure on the agent step), but the round uploaded a report. See the workflow run for why the job failed.\n\n'
-                  emit_recovered_report
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 基础设施故障（但本轮已产出报告）' \
+                    '验证作业未完成（检出、runner、初始化错误，或 agent 步在 runner 侧判失败），但本轮已上传报告。作业失败的原因详见工作流运行日志。'
                 else
                   printf 'The verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n\n'
                   printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
@@ -7247,7 +7154,9 @@ jobs:
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence. The result artifact could not be fully retrieved for publishing, but the round left a report on disk. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                  emit_recovered_report
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；产物未完整取回（但磁盘上仍有报告）' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''验证已执行，其确定性抖动门观测到轮间分歧。结果产物未能完整取回用于发布，但本轮在磁盘上留下了报告。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。'
                 else
                   printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence, but the result artifact (report and per-round matrix) could not be retrieved for publishing. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
                   printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；结果产物不可用</summary>\n\n'
@@ -7260,7 +7169,9 @@ jobs:
           # Partial extraction can leave a report on disk: docs/design/2026-11-30-verify-publish-report-recovery.md §6.
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification ran, but its result artifact could not be fully retrieved for publishing. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                  emit_recovered_report
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）' \
+                    '验证已执行，但结果产物未能完整取回用于发布。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。'
                 else
                   printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
                   printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
@@ -7467,16 +7378,16 @@ jobs:
               # assertion is advisory, and the checker has already refused
               # failures none of which the ledger attributes to the PR.
               case "$AGENT_VERDICT" in
-                merge-ready) QUAL='✅ passed'; HEADLINE='merge-ready (agent verdict)' ;;
+                merge-ready) QUAL='✅ passed'; QUAL_ZH='✅ 通过'; HEADLINE='merge-ready (agent verdict)'; HEADLINE_ZH='可合入（agent 判定）' ;;
                 findings)
                   if [ "$A_FAIL" = '0' ]; then
-                    QUAL='✅ passed with findings'; HEADLINE='non-blocking findings, every scripted assertion passed (agent verdict)'
+                    QUAL='✅ passed with findings'; QUAL_ZH='✅ 通过（有发现）'; HEADLINE='non-blocking findings, every scripted assertion passed (agent verdict)'; HEADLINE_ZH='非阻塞发现，脚本断言全部通过（agent 判定）'
                   else
-                    QUAL='❌ not passed'; HEADLINE='findings reported (agent verdict)'
+                    QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='findings reported (agent verdict)'; HEADLINE_ZH='报告了发现（agent 判定）'
                   fi
                   ;;
-                blocked) QUAL='❌ not passed'; HEADLINE='blocked (agent verdict)' ;;
-                inconclusive) QUAL='⚠️ inconclusive'; HEADLINE='the agent could not reach a conclusion' ;;
+                blocked) QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='blocked (agent verdict)'; HEADLINE_ZH='阻塞（agent 判定）' ;;
+                inconclusive) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='the agent could not reach a conclusion'; HEADLINE_ZH='agent 未能得出结论' ;;
               esac
             else
               case "${VERDICT:-}" in
@@ -7548,14 +7459,17 @@ jobs:
             esac
             # The merge-ready-with-failures case has its own paragraph below.
             CHECK_NOTE=''
+            CHECK_NOTE_ZH=''
             if [ "$TRUST_AGENT_VERDICT" != true ] &&
                ! { [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "${A_FAIL:-0}" != '0' ]; }; then
               case "$ARTIFACT_CHECK" in
                 refused)
                   CHECK_NOTE='its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
+                  CHECK_NOTE_ZH='其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
                   ;;
                 error)
                   CHECK_NOTE='the consistency check (`verify-pr-check.mjs`) could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why'
+                  CHECK_NOTE_ZH='一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志'
                   ;;
               esac
             fi
@@ -7563,12 +7477,37 @@ jobs:
               MISSING_REPORT_NOTE='No report.md was found in the run artifacts, so the report section is omitted — see the workflow run output.'
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
+            # Render report.md ahead of assembling the header so we know
+            # whether it actually rendered unfolded or degraded to emit_block.
+            REPORT_OUT=''
+            REPORT_RENDERED=false
+            EVIDENCE_PLACED=''
+            if [ -n "$REPORT" ]; then
+              REPORT_OUT="$(mktemp)"
+              EVIDENCE_PLACED="$(mktemp)"
+              REPORT_STATUS_FILE="$(mktemp)"
+              emit_report "$REPORT" 45000 "$EVIDENCE_MANIFEST" "$EVIDENCE_PLACED" "$REPORT_STATUS_FILE" > "$REPORT_OUT"
+              if [ "$(cat "$REPORT_STATUS_FILE" 2>/dev/null || true)" = 'rendered' ]; then
+                REPORT_RENDERED=true
+              fi
+              rm -f "$REPORT_STATUS_FILE"
+            fi
+            # Omit the outer Chinese <details> fold ONLY when report.md
+            # rendered unfolded AND the publisher trusted the agent verdict
+            # without flakiness-gate demotion — then report.md's own collapsed
+            # 中文摘要 agrees with the CI verdict and avoids duplicate folds.
+            # On any CI-side override/distrust/flaky demotion, degraded
+            # fallback, or missing report, keep the CI-authored Chinese fold
+            # so a Chinese reader sees the authoritative verdict and caveats.
+            SHOW_OUTER_ZH=true
+            if [ "$REPORT_RENDERED" = true ] && [ "$TRUST_AGENT_VERDICT" = true ] && [ "${FLAKE_VERDICT:-}" != 'flaky' ]; then
+              SHOW_OUTER_ZH=false
+            fi
             {
           # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
               printf '\n'
               # Trusted CI header above the unfolded report.md (English
-              # default). Reportless notices keep a folded outer Chinese
-              # summary below; when report.md is embedded, its own collapsed
+              # default). When SHOW_OUTER_ZH=false, report.md's own collapsed
               # 中文摘要 serves as the single Chinese summary.
               printf '**Sandboxed verification: %s — %s** - [workflow run](%s)\n\n' "$QUAL" "$HEADLINE" "$RUN_URL"
               if [ "${VERDICT:-}" = 'pass' ]; then
@@ -7606,13 +7545,7 @@ jobs:
                   printf 'The flakiness gate log could not be staged into the result artifact — the per-round matrix is in the gate step output of the workflow run log.\n\n'
                 fi
               fi
-              # Omit the outer Chinese <details> fold when report.md is embedded
-              # unfolded below: report.md already opens with its own collapsed
-              # 中文摘要, so keeping both creates back-to-back Chinese folds and
-              # diverges from local `/verify-pr --publish`. Reportless notices
-              # still keep the outer Chinese fold so they stay bilingual.
-              EVIDENCE_PLACED=''
-              if [ -z "$REPORT" ]; then
+              if [ "$SHOW_OUTER_ZH" = true ]; then
                 printf '<details>\n<summary>中文 — 判定：%s · %s</summary>\n\n' "$QUAL_ZH" "${HEADLINE_ZH:-$HEADLINE}"
                 if [ "${VERDICT:-}" = 'pass' ]; then
                   printf '%s\n\n' "$SCOPE_ZH"
@@ -7624,24 +7557,35 @@ jobs:
                 fi
                 if [ -n "$GATES_LINE_ZH" ]; then
                   printf '%s\n\n' "$GATES_LINE_ZH"
+                  if [ "$TRUST_AGENT_VERDICT" = true ] && [ "${G_FAIL:-0}" != '0' ]; then
+                    printf '门禁合计不影响判定：PR 导致的门禁红灯应记入上面的断言账本——采信判定前请先看那个数。\n\n'
+                  fi
                 fi
                 if [ -n "$FLAKE_LINE_ZH" ]; then
                   printf '%s\n\n' "$FLAKE_LINE_ZH"
                 fi
+                if [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "$TRUST_AGENT_VERDICT" != true ] && [ "${A_FAIL:-0}" != '0' ]; then
+                  printf 'agent 报告了 `merge-ready`，但 `assertions.json` 记录了 %s 个失败，因此该判定未被采信：预期中的 A/B 对照红灯应计为通过，所以记录在案的失败与 `merge-ready` 相矛盾。\n\n' "$A_FAIL"
+                fi
+                if [ -n "$CHECK_NOTE_ZH" ]; then
+                  printf 'agent 报告了 `%s`，但%s。\n\n' "$AGENT_VERDICT" "$CHECK_NOTE_ZH"
+                fi
                 if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                  printf '确定性抖动门将本 PR 改动的测试文件原样重跑了多轮，得到了不一致的结果。一个在代码不变时也会失败的测试会以间歇性红灯落在无关的 PR 上，因此无论 agent 判定如何，本次运行按不通过报告——各轮结果矩阵见下方抖动门日志。\n\n'
+                  printf '确定性抖动门将本 PR 改动的测试文件原样重跑了多轮，得到了不一致的结果%s。一个在代码不变时也会失败的测试会以间歇性红灯落在无关的 PR 上，因此无论 agent 判定如何，本次运行按不通过报告——各轮结果矩阵见下方抖动门日志。\n\n' "${AGENT_VERDICT:+（agent 判定：\`${AGENT_VERDICT}\`）}"
                   if [ ! -f "$FLAKE_LOG" ]; then
                     printf '抖动门日志未能暂存进结果产物——各轮结果矩阵请查看工作流运行日志中 gate step 的输出。\n\n'
                   fi
                 fi
                 printf '</details>\n\n'
-                if [ -n "${MISSING_REPORT_NOTE:-}" ]; then
-                  printf '%s\n\n' "$MISSING_REPORT_NOTE"
+              fi
+              if [ -n "${MISSING_REPORT_NOTE:-}" ]; then
+                printf '%s\n\n' "$MISSING_REPORT_NOTE"
+              elif [ -n "$REPORT_OUT" ]; then
+                if [ "$REPORT_RENDERED" = true ]; then
+                  printf '%s\n\n' '---'
                 fi
-              else
-                EVIDENCE_PLACED="$(mktemp)"
-                printf '%s\n\n' '---'
-                emit_report "$REPORT" 45000 "$EVIDENCE_MANIFEST" "$EVIDENCE_PLACED"
+                cat "$REPORT_OUT"
+                rm -f "$REPORT_OUT"
               fi
               # Cap 10000: the per-block caps must leave headroom under
               # GitHub's 65,536-char comment limit once the 45000 report

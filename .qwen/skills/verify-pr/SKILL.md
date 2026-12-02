@@ -3118,12 +3118,16 @@ workflow globs). It must contain:
   do not reconstruct the pipeline by hand.
 
   The publish job hosts what you produce in the external assets repo, inlines
-  each image right after its first body reference in `report.md`, and appends
-  any unreferenced ones below the report, capped at **8 images, 2 MB each**;
-  anything beyond stays in the run artifacts. Name each file as a kebab-case
-  caption that binds image to claim (`01-bundle-ab-base-vs-head.png`,
-  `02-repaint-after-sigcont.png`) — the filename becomes the published
-  caption — and reference it from report.md prose by that name. Before/after
+  each image right after its first body reference in `report.md` (either a
+  filename mention in English body prose outside `<details>`/code blocks such
+  as `` `01-ab.png` `` or `01-ab.png.`, or an explicit relative embed like
+  `![](evidence/01-ab.png)`), and appends any unreferenced ones — including
+  images cited only inside the `中文摘要` fold or code blocks — below the
+  report, capped at **8 images, 2 MB each**; anything beyond stays in the run
+  artifacts. Name each file as a kebab-case caption that binds image to claim
+  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
+  filename becomes the published caption — and reference it from report.md
+  prose by that name. Before/after
   pairs beat single "after" shots; a screenshot that does not name what to
   look at proves nothing.
 
@@ -3192,11 +3196,13 @@ the report what the count holds.
    verdict**: verdict, A/B 结论, findings, 未覆盖范围. Collapsed, so it costs a
    reader who does not want it exactly one line; placed here rather than at
    the end so a Chinese reader sees it right under the verdict without
-   scrolling the entire English report (the CI publisher renders `report.md`
-   unfolded without an outer Chinese fold, so this is the single Chinese
-   summary in both CI and local `--publish` comments). Cite the tables below
-   by name instead of restating their numbers in prose: a number written
-   twice is a number that can disagree with itself.
+   scrolling the entire English report (when `report.md` renders unfolded and
+   the CI publisher agrees with the agent verdict, the publisher omits its
+   outer Chinese fold so this is the single Chinese summary in both CI and
+   local `--publish` comments; CI-side overrides, distrusted verdicts, and
+   degraded fallbacks still keep a CI-authored Chinese fold above). Cite the
+   tables below by name instead of restating their numbers in prose: a number
+   written twice is a number that can disagree with itself.
 3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
    on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
