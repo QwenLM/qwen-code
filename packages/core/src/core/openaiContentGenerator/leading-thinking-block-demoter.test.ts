@@ -214,4 +214,20 @@ describe('LeadingThinkingBlockDemoter', () => {
     expect(demoter.discard()).toBe(content.length);
     expect(demoter.parse(' more', false)).toEqual([textPart(' more')]);
   });
+
+  it('treats a non-tag less-than sign as block body', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(demoter.parse('<thinking>a < b', false)).toEqual([]);
+    expect(demoter.parse('</thinking>Answer', true)).toEqual([
+      thoughtPart('a < b'),
+      textPart('Answer'),
+    ]);
+  });
+
+  it('returns no parts when flushed empty', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(demoter.flush()).toEqual({ parts: [], unclosed: false });
+  });
 });
