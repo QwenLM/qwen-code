@@ -18,8 +18,10 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -140,6 +142,17 @@ public class HarnessConfiguration {
         @Bean
         HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
             return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
+        }
+    }
+
+    /** Claim demand gauges for scaling a pull deployment. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
+    static class ClaimDemandGauges {
+        @Bean
+        MeterBinder harnessClaimDemandGauges(HarnessPlacementStore placements) {
+            return new HarnessClaimDemandGauges(placements);
         }
     }
 

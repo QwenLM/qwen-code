@@ -17,6 +17,7 @@ import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
 const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
+const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -41,6 +42,7 @@ const REPLY_HEADERS = [
 ];
 
 interface WorkClaim {
+  readonly tenantId: string;
   readonly sessionId: string;
   readonly placementEpoch: number;
   /** Null for a Session never created: its create arrives as a request. */
@@ -100,7 +102,8 @@ export function resolveHostedHarnessWorkUrl(raw: string): URL {
 function isClaim(value: unknown): value is WorkClaim {
   const claim = value as Partial<WorkClaim> | null;
   return (
-    typeof claim?.sessionId === 'string' &&
+    typeof claim?.tenantId === 'string' &&
+    typeof claim.sessionId === 'string' &&
     Number.isSafeInteger(claim.placementEpoch) &&
     (claim.load === null ||
       (typeof claim.load === 'object' && !Array.isArray(claim.load)))
@@ -164,11 +167,14 @@ export function startHostedHarnessWorkPoll(options: {
   // A reply that carries claims lists each live reservation of this process,
   // and one is re-offered until its load acquires the writer or it lapses. A
   // claim is therefore new only when the last such reply did not carry it; a
-  // load that failed is left to lapse rather than retried. An empty reply may
-  // be a deadline that passed while a reservation was being committed, so it
-  // proves nothing about the reservations still live.
+  // load that failed is never retried, and lapses unless it is abandoned. An
+  // empty reply may be a deadline that passed while a reservation was being
+  // committed, so it proves nothing about the reservations still live.
   let offered = new Set<string>();
-  const loading = new Set<string>();
+  const loading = new Map<
+    string,
+    { readonly sessionId: string; readonly local: Promise<boolean> }
+  >();
   // Sessions this process loaded from a claim or received a request for, so
   // the control plane reaches them only through this poll.
   const held = new Set<string>();
@@ -192,46 +198,98 @@ export function startHostedHarnessWorkPoll(options: {
     failure = next;
   };
 
-  const load = async (
-    claim: WorkClaim,
-    payload: Record<string, unknown>,
-    key: string,
-  ): Promise<void> => {
-    loading.add(key);
+  // A lost report leaves the reservation to lapse on its own.
+  const abandon = async (claim: WorkClaim): Promise<void> => {
     try {
-      const response = await fetch(
-        `${options.selfUrl()}/session/${encodeURIComponent(claim.sessionId)}/load`,
-        {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-            [HOSTED_HARNESS_PROTOCOL_HEADER]: String(
-              HOSTED_HARNESS_PROTOCOL_VERSION,
-            ),
-            [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
-          },
-          body: JSON.stringify(payload),
+      const response = await fetch(new URL(ABANDON_PATH, options.workUrl), {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
         },
-      );
-      const body = (await response.json().catch(() => ({}))) as {
-        code?: unknown;
-      };
-      if (response.ok) held.add(claim.sessionId);
-      else
+        body: JSON.stringify({
+          tenantId: claim.tenantId,
+          sessionId: claim.sessionId,
+          placementEpoch: claim.placementEpoch,
+          instanceId: contract.instanceId,
+          bootId: contract.bootId,
+        }),
+        signal: stopping.signal,
+      });
+      await response.arrayBuffer().catch(() => undefined);
+      if (response.status !== 204)
         writeStderrLineSafe(
-          `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${response.status} ${String(body.code ?? '')}`,
+          `qwen serve: abandoning claimed Session ${claim.sessionId} was not accepted: ${response.status}`,
         );
     } catch (cause) {
       writeStderrLineSafe(
-        `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${reason(cause)}`,
+        `qwen serve: abandoning claimed Session ${claim.sessionId} failed: ${reason(cause)}`,
       );
-    } finally {
-      loading.delete(key);
     }
   };
 
+  const load = (
+    claim: WorkClaim,
+    payload: Record<string, unknown>,
+    key: string,
+  ): void => {
+    const local = (async (): Promise<boolean> => {
+      try {
+        const response = await fetch(
+          `${options.selfUrl()}/session/${encodeURIComponent(claim.sessionId)}/load`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              [HOSTED_HARNESS_PROTOCOL_HEADER]: String(
+                HOSTED_HARNESS_PROTOCOL_VERSION,
+              ),
+              [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
+            },
+            body: JSON.stringify(payload),
+          },
+        );
+        const body = (await response.json().catch(() => ({}))) as {
+          code?: unknown;
+        };
+        if (response.ok) {
+          held.add(claim.sessionId);
+          return false;
+        }
+        writeStderrLineSafe(
+          `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${response.status} ${String(body.code ?? '')}`,
+        );
+        // A draining Harness refuses before it acquires a writer, so the
+        // claim can go to another poller now rather than when it lapses.
+        return (
+          response.status === 409 && body.code === 'hosted_harness_quiescing'
+        );
+      } catch (cause) {
+        writeStderrLineSafe(
+          `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${reason(cause)}`,
+        );
+        return false;
+      }
+    })();
+    loading.set(key, { sessionId: claim.sessionId, local });
+    void local
+      .then((quiescing) => (quiescing ? abandon(claim) : undefined))
+      .finally(() => {
+        loading.delete(key);
+      });
+  };
+
   const execute = async (request: WorkRequest): Promise<void> => {
+    // A caller woken by the reservation can deliver a channel request while
+    // this process's own claim load is still opening the Session; wait for
+    // that local open so the request hits the resident Session rather than
+    // 409 hosted_session_already_attached.
+    const pending = [...loading.values()]
+      .filter((entry) => entry.sessionId === request.sessionId)
+      .map((entry) => entry.local);
+    if (pending.length > 0) await Promise.all(pending);
+    if (stopping.signal.aborted) return;
     const headers = new Headers();
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers.set(name, value);
@@ -391,10 +449,6 @@ export function startHostedHarnessWorkPoll(options: {
       lastPoll = Date.now();
       stalled = false;
       retryMs = pauseMs;
-      for (const request of outcome.requests) {
-        held.add(request.sessionId);
-        void execute(request);
-      }
       const keys = new Set<string>();
       let fresh = 0;
       for (const claim of outcome.claims) {
@@ -403,7 +457,11 @@ export function startHostedHarnessWorkPoll(options: {
         if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        void load(claim, claim.load, key);
+        load(claim, claim.load, key);
+      }
+      for (const request of outcome.requests) {
+        held.add(request.sessionId);
+        void execute(request);
       }
       if (outcome.claims.length === 0) continue;
       awaitingCreate = outcome.claims.some((claim) => claim.load === null);

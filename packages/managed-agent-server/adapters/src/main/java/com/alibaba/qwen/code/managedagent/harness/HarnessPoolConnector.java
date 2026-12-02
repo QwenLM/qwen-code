@@ -81,6 +81,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile boolean holderChannelClaims;
     private volatile boolean firstPlacement;
     private volatile boolean pullOnly;
+    private volatile QwenHostedHarnessConnector sessionProfiles;
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private volatile Runnable demandListener = () -> {};
 
@@ -348,8 +349,9 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (mayAcquire && (placement == null || member == null || !member.reachable
                 || quiescingOwner || !"ACTIVE".equals(placement.state()))) {
             // Before any member is chosen, so demand is recorded even when no push member accepts.
-            // Pull-only mode has no member to fall back to, so every such Session waits for a claim.
-            if (operation == null && workPull() && (pullOnly || (placement == null ? placesNew()
+            // Pull-only mode has no member to fall back to, so every such Session waits for a claim, for a
+            // lifecycle operation too: a poller claims it under the operation's claim.
+            if (workPull() && (pullOnly || operation == null && (placement == null ? placesNew()
                     : pullHeld || !"ACTIVE".equals(placement.state())))) {
                 long demandAge = placements.recordDemand(tenant, session);
                 long waitStarted = System.nanoTime();
@@ -530,10 +532,6 @@ public class HarnessPoolConnector implements HarnessConnector {
         }
     }
 
-    private static boolean isChannel(Member member) {
-        return CHANNEL_URI.equals(member.endpoint.baseUri());
-    }
-
     /**
      * Turns on the push-side claim gate (qwen.managed-agent.harness-pull.enabled). With holder-channel claims
      * (event ingest enabled), pollers need not be members, so the gate no longer waits for the pool to advertise
@@ -562,11 +560,23 @@ public class HarnessPoolConnector implements HarnessConnector {
      */
     public void enablePullOnly() {
         pullOnly = true;
+        // With no member to ask, a leaf that never contacts a Harness reads each Session's client-files profile.
+        sessionProfiles = connectors.apply(new HarnessDiscovery.Endpoint("session-profiles", CHANNEL_URI, false));
     }
 
     @Override
     public boolean awaitsContract() {
         return pullOnly && contract == null;
+    }
+
+    @Override
+    public boolean pullOnly() {
+        return pullOnly;
+    }
+
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        return !closed && pullOnly ? placements.unclaimedDemandAgeMillis(tenant, session) : null;
     }
 
     /**
@@ -762,7 +772,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsSideQueries() {
-        return feature(HarnessFeature.SIDE_QUERY) && !accepting.isEmpty();
+        return feature(HarnessFeature.SIDE_QUERY) && (pullOnly || !accepting.isEmpty());
     }
 
     @Override
@@ -771,13 +781,43 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public synchronized SideQueryTarget prepareSideQuery() {
+    public SideQueryTarget prepareSideQuery(String tenant, String session) {
+        if (closed || !supportsSideQueries()) {
+            throw new ManagedAgentException(503, "harness_unavailable", "No side-query Harness is available.");
+        }
+        return pullOnly ? holderSideQuery(tenant, session) : memberSideQuery(tenant, session);
+    }
+
+    /** The Session's holder runs the query, and each of its exchanges queues on the Session in the holder's channel. */
+    private SideQueryTarget holderSideQuery(String tenant, String session) {
+        Selected holder = select(tenant, session, true);
+        var target = holder.member().connector.prepareSideQuery(tenant, session);
+        return new SideQueryTarget() {
+            @Override public String instanceId() { return target.instanceId(); }
+            @Override public String bootId() { return target.bootId(); }
+            @Override public Map<String, Object> submit(Map<String, Object> body) {
+                return call(holder, leaf -> target.submit(body));
+            }
+            @Override public Map<String, Object> status(String id, Map<String, Object> claim) {
+                return call(holder, leaf -> target.status(id, claim));
+            }
+            @Override public void cancel(String id, Map<String, Object> claim) {
+                call(holder, leaf -> {
+                    target.cancel(id, claim);
+                    return null;
+                });
+            }
+            @Override public void close() { target.close(); }
+        };
+    }
+
+    private synchronized SideQueryTarget memberSideQuery(String tenant, String session) {
         if (closed || !supportsSideQueries()) {
             throw new ManagedAgentException(503, "harness_unavailable", "No side-query Harness is available.");
         }
         var candidates = accepting;
         var member = candidates.get(Math.floorMod(next.getAndIncrement(), candidates.size()));
-        var selected = member.connector.prepareSideQuery();
+        var selected = member.connector.prepareSideQuery(tenant, session);
         member.sideQueries.incrementAndGet();
         return new SideQueryTarget() {
             private boolean released;
@@ -865,6 +905,9 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (!feature(HarnessFeature.CLIENT_FILES)) {
             return false;
         }
+        if (pullOnly) {
+            return sessionProfiles.clientFilesProfile(session);
+        }
         // All pool members share the same deployment/session dispatch policy;
         // ask any ready member so the capability matches the register refusal.
         for (Member member : accepting) {
@@ -877,9 +920,9 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> clientFilesOperation(String tenantId, String sessionId, Map<String, Object> body) {
-        Selected selected = select(tenantId, sessionId, false);
-        // A registration's token cannot be restored at delivery, so it stays off the holder channel.
-        if (selected == null || isChannel(selected.member())) {
+        // Without a live holder no client is registered, so only a registration has the Session claimed.
+        Selected selected = select(tenantId, sessionId, pullOnly && "register".equals(body.get("action")));
+        if (selected == null) {
             throw new ManagedAgentException(503, "client_files_relay_unavailable",
                     "No Hosted Harness accepts the Session.");
         }
@@ -1021,6 +1064,9 @@ public class HarnessPoolConnector implements HarnessConnector {
         });
         channels.clear();
         accepting = List.of();
+        if (sessionProfiles != null) {
+            sessionProfiles.close();
+        }
     }
 
     @Override
@@ -1181,6 +1227,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public String closeSession(OperationRecord operation) {
+        if (pullOnly) {
+            // A close opens nothing, so it reaches only a live holder; without one no Harness answers.
+            Selected holder = select(operation.tenantId(), operation.sessionId(), false);
+            return holder == null ? null
+                    : call(holder, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
+        }
         return lifecycleCall(operation, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
     }
 

@@ -800,11 +800,81 @@ class HarnessCoordinatorTest {
                 System.currentTimeMillis() + 1_000);
     }
 
+    // P5.4: on the dispatcher's virtual thread, a Turn not yet submitted
+    // waits for its claim in one drive, pass after pass, until the deadline.
+    @Test
+    void pullOnlyClaimWaitStaysInOneDriveUntilItsDeadline()
+            throws InterruptedException {
+        TurnRecord claimed = acceptedTurn(System.currentTimeMillis() - 130_000,
+                false, 1, "RUNNING");
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(60_000))
+                .thenThrow(new HarnessClaimWait(130_000));
+        AgentStateStore store = dispatchOnVirtualThread(harness, claimed, claimed);
+        verify(harness, times(2)).createOrLoad("tenant", "session", false);
+        verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("hosted_harness_capacity_unavailable"),
+                eq("No Hosted Harness claimed the Session in time."));
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    @Test
+    void pullOnlyClaimWaitEndsItsDriveWhenTheTurnChangesState()
+            throws InterruptedException {
+        long accepted = System.currentTimeMillis();
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(0));
+        AgentStateStore store = dispatchOnVirtualThread(harness,
+                acceptedTurn(accepted, false, 1, "RUNNING"),
+                acceptedTurn(accepted, false, 1, "CANCELLING"));
+        verify(harness).createOrLoad("tenant", "session", false);
+        verify(store).releaseTurnLease(eq("tenant"), eq("session"),
+                eq("turn"), anyString());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    private static AgentStateStore dispatchOnVirtualThread(
+            HarnessConnector harness, TurnRecord claimed, TurnRecord reread)
+            throws InterruptedException {
+        AgentStateStore store = mock(AgentStateStore.class);
+        when(store.markTurnFailureRecovery(anyString(), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(true);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.findTurn("tenant", "session", "turn"))
+                .thenReturn(Optional.of(reread));
+        when(store.requireSession("tenant", "session"))
+                .thenReturn(unboundSessionRecord());
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
+                new HarnessEventProjector(), mock(RuntimeWarmer.class),
+                directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        try {
+            Thread.ofVirtual().start(() -> coordinator.dispatch("tenant",
+                    "session", "turn")).join();
+        } finally {
+            coordinator.close();
+        }
+        return store;
+    }
+
     private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
             int retryCount) {
+        return acceptedTurn(createdAt, submitted, retryCount, "RUNNING");
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount, String status) {
         return new TurnRecord("tenant", "session", "turn", "prompt",
                 List.of(Map.of("type", "text", "text", "recover")),
-                "sha256:" + "a".repeat(64), "RUNNING", submitted, null, 0L,
+                "sha256:" + "a".repeat(64), status, submitted, null, 0L,
                 "previous-owner", Long.MAX_VALUE, retryCount, 1, 0, null, null,
                 null, createdAt, createdAt, null, 1);
     }

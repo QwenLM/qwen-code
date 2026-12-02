@@ -55,6 +55,7 @@ import type {
   DaemonCreateAgentRequest,
   DaemonArchiveSessionsResult,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
@@ -164,6 +165,7 @@ import type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestResolution,
   DaemonWorkspaceMcpStatus,
   DaemonWorkspaceDirectories,
   DaemonWorkspaceDirectoriesMutation,
@@ -3292,14 +3294,30 @@ export class DaemonClient {
     }
   }
 
+  /** Explicit generation options require the workspace_generation_options feature. */
   async *generateWorkspaceContent(
     prompt: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: DaemonWorkspaceGenerationOptions,
   ): AsyncGenerator<DaemonWorkspaceGenerationEvent> {
+    const { workspaceId, modelPolicy, reasoningEffort, signal } = opts ?? {};
+    signal?.throwIfAborted();
+    if (
+      workspaceId !== undefined ||
+      modelPolicy !== undefined ||
+      reasoningEffort !== undefined
+    ) {
+      await this.requireCapability('workspace_generation_options');
+      signal?.throwIfAborted();
+    }
     yield* this.generateContentEvents(
       '/workspace/generate',
       'POST /workspace/generate',
-      { prompt },
+      {
+        prompt,
+        ...(workspaceId !== undefined && { workspaceId }),
+        ...(modelPolicy !== undefined && { modelPolicy }),
+        ...(reasoningEffort !== undefined && { reasoningEffort }),
+      },
       opts,
       parseSessionGenerationEvent,
       true,
@@ -9727,6 +9745,24 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       '/github/prs',
       'GET /workspaces/:workspace/github/prs',
+      { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubResolvePullRequest(
+    ref: string,
+    cwd?: string,
+    sessionId?: string,
+  ): Promise<DaemonGitHubPullRequestResolution> {
+    const params = new URLSearchParams();
+    params.set('ref', ref);
+    if (cwd != null) params.set('cwd', cwd);
+    if (sessionId != null) params.set('sessionId', sessionId);
+    const suffix = `/github/prs/resolve?${params.toString()}`;
+    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestResolution>(
+      this.workspaceSelector,
+      suffix,
+      'GET /workspaces/:workspace/github/prs/resolve',
       { mode: 'rest' },
     );
   }

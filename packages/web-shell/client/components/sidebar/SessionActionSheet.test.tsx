@@ -258,7 +258,10 @@ describe('SessionActionSheet', () => {
     expect(
       portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    // Focus restoration is queued by the close effect and its timer.
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
     trigger.remove();
   });
 

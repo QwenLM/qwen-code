@@ -396,6 +396,11 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
@@ -426,6 +431,7 @@ interface ChatEditorProps {
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
+  onCollapseComposer?: () => void;
 }
 
 const CHAT_EDITOR_THEME = {
@@ -503,6 +509,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -548,7 +555,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -2190,6 +2199,7 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
       workspaceFeaturesEnabled = true,
@@ -2217,6 +2227,7 @@ export const ChatEditor = memo(
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
+      onCollapseComposer,
     } = props;
 
     const {
@@ -3997,7 +4008,11 @@ export const ChatEditor = memo(
           onOpenChange={(open) => {
             if (open) core.closeSlashMenu();
           }}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={
@@ -4276,7 +4291,9 @@ export const ChatEditor = memo(
                       </span>
                     </span>
                     {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -4300,7 +4317,9 @@ export const ChatEditor = memo(
                     data-disabled={workflowControl.disabled ? '' : undefined}
                   >
                     {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     ) : (
                       <span className={styles.toolBtnModeIcon}>
                         <GitBranchIcon />
@@ -5131,7 +5150,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5240,7 +5259,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5483,23 +5502,49 @@ export const ChatEditor = memo(
                     <HistoryIcon />
                   </button>
                   <div className={styles.mobileEditingTail}>
-                    <button
-                      type="button"
-                      className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
-                        mobileFocused ? '' : styles.mobileKeyboardPlaceholder
-                      }`}
-                      disabled={!mobileFocused}
-                      aria-hidden={!mobileFocused}
-                      aria-label={t('composerMobile.hideKeyboard')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        clearSlashPanelPointerState();
-                        core.closeSlashMenu();
-                        core.mobileComposer?.textareaRef.current?.blur();
-                      }}
-                    >
-                      <KeyboardIcon />
-                    </button>
+                    {!mobileFocused && onCollapseComposer ? (
+                      <button
+                        key="mobile-collapse-composer"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                        aria-label={t('composerMobile.collapseComposer')}
+                        title={t('composerMobile.collapseComposer')}
+                        data-web-shell-mobile-collapse-composer
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          if (searchMode) closeSearch(true, false);
+                          setModeDropdownOpen(false);
+                          setModelDropdownOpen(false);
+                          setActiveContextMenu(null);
+                          setExpandedEditor(false);
+                          onCollapseComposer();
+                        }}
+                      >
+                        <PanelBottomCloseIcon />
+                      </button>
+                    ) : (
+                      <button
+                        key="mobile-hide-keyboard"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
+                          mobileFocused ? '' : styles.mobileKeyboardPlaceholder
+                        }`}
+                        disabled={!mobileFocused}
+                        aria-hidden={!mobileFocused}
+                        aria-label={t('composerMobile.hideKeyboard')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.mobileComposer?.textareaRef.current?.blur();
+                        }}
+                      >
+                        <KeyboardIcon />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
@@ -5712,7 +5757,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5735,7 +5782,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}

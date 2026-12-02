@@ -34,6 +34,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
+| `acp.agent-id` | — | 字符串 | `qwen-code` | ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。 |
 | `action-parking.enabled` | — | 布尔 | `false` | 允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。 |
 | `agent-revision` | `QWEN_MANAGED_AGENT_REVISION` | 字符串 | `1` | 内置 `qwen-code` agent 的修订号标签，会固定在使用它的每个 Session 上；请求中指定 `qwen-code` 的其他修订号会被拒绝。长度必须为 1 到 128 个字符（否则启动时拒绝）。 |
 | `child-relay.scan-delay` | — | 时长 | `2s` | 子结果中继两次运行之间的间隔；每次运行推进尚未完成创建或尚未将结果回传父 Session 的子 agent 与 workflow 运行。仅在 `qwen.managed-agent.runtime-broker.enabled` 为 true 时生效。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
@@ -241,7 +242,7 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `cache-directory` | `QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY` | 字符串 | *（空）* | Runtime worker 缓存扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，local-process、SSH 和 external-workspace 扩展执行均须配置。 |
 | `cgroup-root` | `QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT` | 字符串 | *（空）* | 可写且已委派的 cgroup v2 子树的绝对路径，Linux Runtime worker 会把扩展进程限制在其下。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，Linux 上的 local-process 和 SSH worker 必须设置（缺失时 Runtime 启动失败）；`developer-process-group` 模式下必须为空。 |
 | `enabled` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED` | 布尔 | `false` | Workspace Runtime 是否以托管扩展执行配置运行，使所选扩展包能在 Runtime worker 中运行其进程（如 Hook 和 MCP 服务器）。需要开启 `qwen.managed-agent.extensions.enabled`（否则启动时拒绝）并设置 `qwen.managed-agent.managed-extensions.cache-directory`。Linux 上的 local-process 和 SSH worker 还需设置 `qwen.managed-agent.managed-extensions.cgroup-root`。使用 `external-workspace` provisioner 时，正因开启此项，除完整 `developer-process-group` 配置以外的任何模式都会被拒绝；关闭后只提供文件能力的外部 Workspace 仍被准入，而单独开启 `qwen.managed-agent.extensions.enabled` 仍可管理扩展包。 |
-| `mode` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE` | 字符串 | `linux-cgroup` | 扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。不识别其他取值：仅在 worker 上提供扩展内容、不执行任何进程的 content-only 模式尚未接线，由 #17424 跟踪，因此任何未识别的取值都失败关闭。 |
+| `mode` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE` | 字符串 | `linux-cgroup` | 扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。外部 Workspace 启用托管扩展执行时，预检要求使用 `developer-process-group`，其他取值（包括 `content-only`）均无法通过预检。仅提供扩展内容而不在 worker 上执行进程的功能由 #17424 跟踪。 |
 
 ## `qwen.managed-agent.memory`
 

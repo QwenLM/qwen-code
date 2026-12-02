@@ -155,7 +155,7 @@ class ManagedAgentApiContractTest {
     private static final String KNOWN_GAPS = "openapi/contract-known-gaps.txt";
     private static final List<String> GAP_CATEGORIES = List.of("route",
             "record", "request", "response");
-    private static final List<String> API_PREFIXES = List.of("/v1/agent",
+    private static final List<String> API_PREFIXES = List.of("/acp", "/v1/agent",
             "/api/agent/web-shell/v1");
     private static final String WEB_SHELL = "/api/agent/web-shell/v1";
     private static final String TENANT = TenantContextFilter.HEADER;
@@ -545,7 +545,7 @@ class ManagedAgentApiContractTest {
     void tenantFilteredRoutesDeclareAndReturnTheActorScopeRefusal() throws Exception {
         Map<String, String> drift = new TreeMap<>();
         for (Operation operation : CONTRACT.operations()) {
-            if (!operation.path().equals("/v1/agents")
+            if (!operation.path().equals("/acp") && !operation.path().equals("/v1/agents")
                     && !operation.path().startsWith("/v1/agents/")
                     && !operation.path().startsWith(WEB_SHELL + "/")) {
                 continue;
@@ -1955,6 +1955,13 @@ class ManagedAgentApiContractTest {
         exchange(drift, "respondWebShellClientFiles", 404,
                 post(WEB_SHELL + "/client-files/responses").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + sideSession + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}");
+        exchange(drift, "postAcpMessage", 200,
+                post("/acp").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"id\":1,\"params\":{\"protocolVersion\":1}}");
+        exchange(drift, "streamAcpMessages", 404, get("/acp").header(TENANT, tenant)
+                .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
+                .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(
