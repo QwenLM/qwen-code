@@ -13,18 +13,19 @@ import {
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import {
+  hasSerializedSdkContentBlock,
   isInternalCodeModeToolResult,
   isUserPromptSubmitContextPartText,
 } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import {
   MOD_MAX_BYTES,
   MOD_MAX_DEPTH,
+  MOD_MAX_MESSAGE_ROWS,
   type ModMessagesRange,
   type ModSessionMessage,
   type ModToolUse,
 } from '@qwen-code/qwen-code-core/mods/types.js';
 
-const MAX_ROWS = 4096;
 const MAX_STRING = 8192;
 // Room for the envelope the rows travel in to the Mod.
 const MAX_REPLY_BYTES = MOD_MAX_BYTES - 4096;
@@ -79,10 +80,19 @@ function userText(record: ChatRecord, parts: Part[]): string {
     typeof display === 'string' &&
     (record.subtype === 'mid_turn_user_message' ||
       (payload &&
-        'displayTextIsSubmitted' in payload &&
-        payload.displayTextIsSubmitted))
+        'displayTextSource' in payload &&
+        payload.displayTextSource === 'submitted-text'))
   )
     return display;
+  if (typeof display === 'string') {
+    if (hasSerializedSdkContentBlock(display)) return '';
+    if (
+      payload &&
+      'displayTextIsSubmitted' in payload &&
+      payload.displayTextIsSubmitted
+    )
+      return display;
+  }
   const textParts = parts.flatMap((part) =>
     typeof part.text === 'string' && !part.thought ? [part.text] : [],
   );
@@ -100,7 +110,8 @@ function userText(record: ChatRecord, parts: Part[]): string {
   }
   // An old multipart prompt can mix user text with unmarked hook or file
   // contents. Its row still anchors pagination when its text is ambiguous.
-  return textParts.length === 1 ? textParts[0] : '';
+  const onlyText = textParts.length === 1 ? textParts[0] : '';
+  return hasSerializedSdkContentBlock(onlyText) ? '' : onlyText;
 }
 
 // What the model read of a tool's answer: its output, or its error.
@@ -134,6 +145,7 @@ export function transcriptRows(
       !['user', 'assistant', 'tool_result'].includes(record.type) ||
       !record.message ||
       record.subtype === 'realtime_message' ||
+      record.subtype === 'goal_runtime' ||
       isInternalCodeModeToolResult(record)
     )
       continue;
@@ -183,8 +195,8 @@ export function transcriptRows(
   if (range.after !== undefined) {
     const at = rows.findIndex((row) => row.uuid === range.after);
     if (at < 0) return { deny: `No row ${range.after} to read on from.` };
-    picked = rows.slice(at + 1, at + 1 + MAX_ROWS);
-  } else picked = rows.slice(-(range.last ?? MAX_ROWS));
+    picked = rows.slice(at + 1, at + 1 + MOD_MAX_MESSAGE_ROWS);
+  } else picked = rows.slice(-(range.last ?? MOD_MAX_MESSAGE_ROWS));
   const ranged = range.last !== undefined || range.after !== undefined;
   const fitted: ModSessionMessage[] = [];
   let bytes = 2;

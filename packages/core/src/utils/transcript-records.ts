@@ -202,6 +202,34 @@ export function wrapUserPromptSubmitContext(context: string): string {
   return `${USER_PROMPT_SUBMIT_CONTEXT_OPEN}\n${context}\n${USER_PROMPT_SUBMIT_CONTEXT_CLOSE}`;
 }
 
+// Older stream-json writers joined text and JSON.stringify(nonTextBlock)
+// with newlines. Only a whole serialized block is ambiguous with input.
+export function hasSerializedSdkContentBlock(text: string): boolean {
+  if (!text.includes('"type":"')) return false;
+  return text.split('\n').some((line) => {
+    if (!line.startsWith('{') || !line.endsWith('}')) return false;
+    try {
+      const block: unknown = JSON.parse(line);
+      if (!isObjectRecord(block)) return false;
+      switch (block['type']) {
+        case 'image':
+        case 'document':
+          return isObjectRecord(block['source']);
+        case 'thinking':
+          return typeof block['thinking'] === 'string';
+        case 'tool_use':
+          return typeof block['name'] === 'string' && 'input' in block;
+        case 'tool_result':
+          return typeof block['tool_use_id'] === 'string';
+        default:
+          return false;
+      }
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function isUserPromptSubmitContextPartText(text: string): boolean {
   const trimmed = text.trim();
   const prefix = `${USER_PROMPT_SUBMIT_CONTEXT_OPEN}\n`;

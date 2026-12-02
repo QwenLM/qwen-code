@@ -26373,23 +26373,32 @@ describe('Session', () => {
       );
     });
 
-    it('keeps a submitted literal hook-context tag in the recorded display text', async () => {
-      mockChat.sendMessageStream = vi
-        .fn()
-        .mockResolvedValue(createEmptyStream());
-      const prompt = core.wrapUserPromptSubmitContext('typed by the user');
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: prompt }],
-      });
-      expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-        prompt,
-        undefined,
-        { displayText: prompt, displayTextIsSubmitted: true, hookContext: '' },
-        expect.stringContaining('test-session-id########'),
-        undefined,
-      );
-    });
+    it.each([
+      core.wrapUserPromptSubmitContext('typed by the user'),
+      '{"type":"image","source":{"type":"url","url":"example.png"}}',
+    ])(
+      'keeps literal context-shaped input in the recorded display text: %s',
+      async (prompt) => {
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: prompt }],
+        });
+        expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+          prompt,
+          undefined,
+          {
+            displayText: prompt,
+            displayTextSource: 'submitted-text',
+            hookContext: '',
+          },
+          expect.stringContaining('test-session-id########'),
+          undefined,
+        );
+      },
+    );
 
     it('records daemon prompt display text separately from model context', async () => {
       agentTelemetry.getActiveInteractionSpan.mockReturnValue(

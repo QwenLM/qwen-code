@@ -9,6 +9,7 @@ import {
   MOD_TIMEOUT_MS,
   MOD_MAX_BYTES,
   MOD_MAX_DEPTH,
+  MOD_MAX_MESSAGE_ROWS,
   MOD_MODEL_EFFORTS,
   type ModSettingsSource,
 } from './types.js';
@@ -513,6 +514,10 @@ export function validateInput(
     throw new Error('Mod event is too large.');
 }
 
+export function rangedMessages(input?: ModInput): boolean {
+  return input?.['last'] !== undefined || input?.['after'] !== undefined;
+}
+
 function validMessagesArgs(value: ModInput): boolean {
   const last = value['last'];
   const after = value['after'];
@@ -523,7 +528,7 @@ function validMessagesArgs(value: ModInput): boolean {
     (last === undefined ||
       (Number.isSafeInteger(last) &&
         Number(last) >= 1 &&
-        Number(last) <= 4096)) &&
+        Number(last) <= MOD_MAX_MESSAGE_ROWS)) &&
     (after === undefined ||
       (text(after) && last === undefined && value['as'] === undefined))
   );
@@ -818,12 +823,13 @@ function validTurnUsage(value: unknown): boolean {
   );
 }
 
-function validSessionMessage(row: unknown): boolean {
+function validSessionMessage(row: unknown, ranged: boolean): boolean {
   return (
     record(row) &&
     (row['role'] === 'user' || row['role'] === 'assistant') &&
     text(row['text']) &&
-    (row['uuid'] === undefined || text(row['uuid'])) &&
+    ((text(row['uuid']) && row['uuid'] !== '') ||
+      (!ranged && row['uuid'] === undefined)) &&
     Array.isArray(row['toolUses']) &&
     row['toolUses'].every(
       (use) =>
@@ -869,7 +875,11 @@ const API_VALUES: Partial<
   'session.messages': (value, input) =>
     deniedRead(value) ||
     (Array.isArray(value) &&
-      value.every(input?.['as'] === 'api' ? record : validSessionMessage)),
+      (input?.['as'] === 'api'
+        ? value.every(record)
+        : value.every((row) =>
+            validSessionMessage(row, rangedMessages(input)),
+          ))),
   'session.model': text,
   'session.root': text,
   'session.surface': (value) => value === null || SURFACES.includes(value),

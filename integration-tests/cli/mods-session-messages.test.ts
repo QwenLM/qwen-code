@@ -192,4 +192,61 @@ describe('a Mod reading the session in headless runs', () => {
     });
     expect(read.identity).toEqual({ kind: 'api-key', isVerified: false });
   });
+
+  it('keeps SDK attachment data out of mixed and attachment-only message rows', async () => {
+    const image = {
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: 'YQ==' },
+    };
+    const messages = [
+      [{ type: 'text', text: 'Describe the alpha notes.' }, image],
+      [image],
+    ].map((content) => ({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+    }));
+    const child = run(
+      process.execPath,
+      [
+        bundle,
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--auth-type',
+        'openai',
+        '--model',
+        'fixture',
+        '--openai-base-url',
+        server.baseUrl,
+        '--openai-api-key',
+        'fixture',
+      ],
+      { cwd: workspace, env, timeout: 120_000 },
+    );
+    child.child.stdin!.end(
+      messages.map((message) => JSON.stringify(message)).join('\n') + '\n',
+    );
+    const { stdout } = await child;
+    const output = stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    const read = output
+      .filter((message) => message.subtype === 'ui_log')
+      .at(-1);
+    expect(output.at(-1)).toMatchObject({ type: 'result', is_error: false });
+    expect(
+      JSON.parse(read.data.text).rows.filter(
+        (row: Message) => row['role'] === 'user',
+      ),
+    ).toEqual([
+      { role: 'user', text: 'Describe the alpha notes.', toolUses: [] },
+      { role: 'user', text: '', toolUses: [] },
+    ]);
+    expect(JSON.stringify(server.requests.at(-1)?.body['messages'])).toContain(
+      'YQ==',
+    );
+  });
 });

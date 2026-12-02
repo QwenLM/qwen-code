@@ -213,6 +213,7 @@ import { prependToFirstTextPart } from '../utils/partUtils.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import { subagentNameContext } from '../utils/subagentNameContext.js';
+import { hasSerializedSdkContentBlock } from '../utils/transcript-records.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
 import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
@@ -431,6 +432,8 @@ export interface SendMessageOptions {
   skipUserPromptSubmit?: true;
   /** User-submitted text captured before prompt expansion. */
   submittedPrompt?: string;
+  /** User text for the transcript when submittedPrompt also carries SDK blocks. */
+  transcriptUserText?: string;
   /**
    * What a UserQuery's memory recall searches for, in place of the request,
    * whose expansion can carry attached file contents and host notices.
@@ -4554,15 +4557,22 @@ export class LlmClient {
         options.submittedPrompt.trim().length > 0
           ? options.submittedPrompt
           : undefined;
+      const transcriptUserText =
+        messageType === SendMessageType.UserQuery
+          ? options?.transcriptUserText
+          : undefined;
+      const displayText = transcriptUserText ?? submittedPrompt;
       if (
-        submittedPrompt !== undefined &&
-        (submittedPrompt !== preHookUserPromptText ||
-          isUserPromptSubmitContextPartText(submittedPrompt) ||
+        displayText !== undefined &&
+        (transcriptUserText !== undefined ||
+          displayText !== preHookUserPromptText ||
+          isUserPromptSubmitContextPartText(displayText) ||
+          hasSerializedSdkContentBlock(displayText) ||
           (Array.isArray(request) && request.length > 1))
       ) {
         userPromptRecordPayload = {
-          displayText: submittedPrompt,
-          displayTextIsSubmitted: true,
+          displayText,
+          displayTextSource: 'submitted-text',
           hookContext: '',
         };
       }
@@ -4713,10 +4723,7 @@ export class LlmClient {
             userPromptRecordPayload = {
               ...userPromptRecordPayload,
               displayText:
-                submittedPrompt ??
-                verdict?.prompt ??
-                preHookUserPromptText ??
-                '',
+                displayText ?? verdict?.prompt ?? preHookUserPromptText ?? '',
               hookContext: additionalContext,
             };
           }
@@ -6045,6 +6052,7 @@ export class LlmClient {
                 ...options,
                 type: SendMessageType.Steer,
                 submittedPrompt: undefined,
+                transcriptUserText: undefined,
                 steerInput,
               },
               steerTurnBudget,
@@ -6196,6 +6204,7 @@ export class LlmClient {
                   ...options,
                   type: SendMessageType.Hook,
                   submittedPrompt: undefined,
+                  transcriptUserText: undefined,
                   steerInput: pendingSteer,
                 },
                 hookTurnBudget,
@@ -6476,6 +6485,7 @@ export class LlmClient {
                   ? SendMessageType.Steer
                   : SendMessageType.Hook,
                 submittedPrompt: undefined,
+                transcriptUserText: undefined,
                 steerInput: pendingSteer,
               },
               continueTurnBudget,

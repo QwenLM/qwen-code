@@ -14048,7 +14048,7 @@ Other open files:
         expect(goalContext).toBeUndefined();
         expect(payload).toEqual({
           displayText: 'raw @file prompt',
-          displayTextIsSubmitted: true,
+          displayTextSource: 'submitted-text',
           hookContext: '&lt;hook-only context&gt;',
         });
         expect(promptId).toBe('prompt-hook-display-text');
@@ -14064,24 +14064,64 @@ Other open files:
         );
       });
 
-      it('records a submitted literal hook-context tag even when no hook runs', async () => {
-        const recordUserMessage = vi.fn();
-        vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
-          recordUserMessage,
-          recordAttributionSnapshot: vi.fn(),
-        } as unknown as ReturnType<Config['getChatRecordingService']>);
-        const prompt =
-          createUserPromptSubmitContextPart('typed by the user').text;
-        await run([{ text: prompt }], 'prompt-literal-hook-tag', {
-          type: SendMessageType.UserQuery,
-          submittedPrompt: prompt,
-        });
-        expect(recordUserMessage.mock.calls[0]![2]).toEqual({
-          displayText: prompt,
-          displayTextIsSubmitted: true,
-          hookContext: '',
-        });
-      });
+      it.each([
+        createUserPromptSubmitContextPart('typed by the user').text,
+        '{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}',
+      ])(
+        'preserves literal user text that resembles host content',
+        async (prompt) => {
+          const recordUserMessage = vi.fn();
+          vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
+            recordUserMessage,
+            recordAttributionSnapshot: vi.fn(),
+          } as unknown as ReturnType<Config['getChatRecordingService']>);
+          await run([{ text: prompt }], 'prompt-literal-text', {
+            type: SendMessageType.UserQuery,
+            submittedPrompt: prompt,
+          });
+          expect(recordUserMessage.mock.calls[0]![2]).toEqual({
+            displayText: prompt,
+            displayTextSource: 'submitted-text',
+            hookContext: '',
+          });
+        },
+      );
+
+      it.each(['Describe the sample.', ''])(
+        'records the SDK text %j independently of attachments and hook context',
+        async (text) => {
+          const bus = promptSubmitBus(extraHookContext());
+          const recordUserMessage = vi.fn();
+          vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
+            recordUserMessage,
+            recordAttributionSnapshot: vi.fn(),
+          } as unknown as ReturnType<Config['getChatRecordingService']>);
+          const serialized = [text, '{"type":"image"}']
+            .filter(Boolean)
+            .join('\n');
+          await run([{ text: serialized }], 'prompt-sdk-text', {
+            type: SendMessageType.UserQuery,
+            submittedPrompt: serialized,
+            transcriptUserText: text,
+          });
+          expect(bus.request.mock.calls[0][0].input.submitted_prompt).toBe(
+            serialized,
+          );
+          expect(recordUserMessage).toHaveBeenCalledWith(
+            [
+              { text: serialized },
+              createUserPromptSubmitContextPart('extra hook context'),
+            ],
+            undefined,
+            {
+              displayText: text,
+              displayTextSource: 'submitted-text',
+              hookContext: 'extra hook context',
+            },
+            'prompt-sdk-text',
+          );
+        },
+      );
 
       it('passes a non-empty submitted prompt for UserQuery hooks', async () => {
         const mockMessageBus = promptSubmitBus({ output: undefined });
@@ -14164,7 +14204,7 @@ Other open files:
             undefined,
             {
               displayText: '/deploy prod',
-              displayTextIsSubmitted: true,
+              displayTextSource: 'submitted-text',
               hookContext: 'extra hook context',
             },
             'prompt-admitted',
@@ -14411,7 +14451,7 @@ Other open files:
         });
         expect(recordUserMessage.mock.calls[0]![2]).toEqual({
           displayText: 'Run the linter',
-          displayTextIsSubmitted: true,
+          displayTextSource: 'submitted-text',
           hookContext: expect.any(String),
           mod: 'lint',
         });

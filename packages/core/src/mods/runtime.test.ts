@@ -3301,8 +3301,8 @@ describe('ModRuntime with the real QuickJS worker', () => {
     it("reads the main conversation through the other plugins' hooks", async () => {
       const ranges: unknown[] = [];
       const rows = [
-        { role: 'user', text: 'one', toolUses: [] },
-        { role: 'assistant', text: 'two', toolUses: [] },
+        { role: 'user', text: 'one', toolUses: [], uuid: 'r1' },
+        { role: 'assistant', text: 'two', toolUses: [], uuid: 'r2' },
       ];
       const runtime = await create(
         [
@@ -3338,6 +3338,64 @@ describe('ModRuntime with the real QuickJS worker', () => {
       ]);
       // The hook's cut reached the host; agentId and as never did.
       expect(ranges).toEqual([{ last: 1 }, { after: 'gone' }]);
+    });
+
+    it('preserves cursors across a widened read and recovers if a hook strips them', async () => {
+      const rows: ModSessionMessage[] = [
+        { role: 'user', text: 'one', toolUses: [], uuid: 'r1' },
+        { role: 'assistant', text: 'two', toolUses: [], uuid: 'r2' },
+      ];
+      const messages = vi.fn<ModHostReads['messages']>(
+        async ({ last, after }) => {
+          if (after !== undefined) return rows.slice(1);
+          if (last !== undefined) return rows.slice(-last);
+          return rows.map(({ uuid: _uuid, ...row }) => row);
+        },
+      );
+      const runtime = await create(
+        [
+          command(`return [
+          await $.session.messages({ after:'r1' }),
+          await $.session.messages({ last:1 }),
+          await $.session.messages()
+        ];`),
+          `export function register(on) {
+          on('session.messages', async ($, e, next) => {
+            if (e.last) return next({});
+            const result = await next(e);
+            if (e.after) return {value: result.value.map(({uuid, ...row}) => row)};
+            return result;
+          });
+        }`,
+          `export function register(on) {
+            on('session.messages', ($, e, next) => {
+              $.ui.log('forwarded:' + JSON.stringify(e));
+              return next(e);
+            });
+          }`,
+        ],
+        { ...reads, messages },
+      );
+      expect(await go(runtime)).toEqual([
+        [rows[1]],
+        rows,
+        rows.map(({ uuid: _uuid, ...row }) => row),
+      ]);
+      expect(messages.mock.calls).toEqual([
+        [{ after: 'r1' }],
+        [{ last: 4096 }],
+        [{}],
+      ]);
+      expect(
+        logs
+          .map(({ text }) => text)
+          .filter((text) => text.startsWith('forwarded:')),
+      ).toEqual(['forwarded:{"after":"r1"}', 'forwarded:{}', 'forwarded:{}']);
+      expect(
+        logs.filter((entry) =>
+          entry.text.includes('session.messages hook skipped'),
+        ),
+      ).toHaveLength(1);
     });
 
     it('carries a read as large as the host fits through a hook to the Mod', async () => {

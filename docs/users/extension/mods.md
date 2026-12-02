@@ -662,11 +662,13 @@ export function register(on) {
 }
 ```
 
-- A row is `{role, text, toolUses}`. User text is the submitted prompt;
-  file expansions and prompt-hook context stay out of the row. Assistant text
-  includes visible text blocks. Old records that mix prompt and injected text
-  without a reliable way to separate them return an empty text field and keep
-  their place in the conversation. `toolUses` lists an assistant message's tool calls as
+- A row is `{role, text, toolUses}`. User rows carry the submitted text.
+  An SDK message containing only an attachment has empty text. File expansions,
+  prompt-hook context and automatic Goal continuation prompts stay out of this
+  view. Assistant text includes visible text blocks. An older row that mixes
+  user text with injected context or a serialized SDK block keeps its UUID and
+  returns empty text when the original input is ambiguous.
+  `toolUses` lists an assistant message's tool calls as
   `{tool_use_id, tool, input}`, adding `text` (what the model read) and
   `isError: true` once the transcript holds the result. A tool result reads as a
   `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool ids

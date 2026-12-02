@@ -59,6 +59,12 @@ const transcript = [
     },
   ]),
   record('a2', 'assistant', [{ text: 'Done.' }]),
+  record(
+    'g1',
+    'user',
+    [{ text: 'internal Goal continuation' }],
+    'goal_runtime',
+  ),
   record('r1', 'user', [{ text: 'live audio' }], 'realtime_message'),
 ];
 
@@ -253,6 +259,45 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('keeps old SDK rows without disclosing serialized attachments', () => {
+    const image = '{"type":"image","source":{"type":"base64","data":"Zm9v"}}';
+    const text = `Describe it\n${image}`;
+    const user = record('mixed', 'user', [{ text }]);
+    const rows = transcriptRows(
+      [
+        user,
+        record('image', 'user', [{ text: image }]),
+        {
+          ...user,
+          uuid: 'old-display',
+          systemPayload: {
+            displayText: text,
+            displayTextIsSubmitted: true,
+            hookContext: '',
+          },
+        },
+        {
+          ...user,
+          uuid: 'literal',
+          systemPayload: {
+            displayText: text,
+            displayTextSource: 'submitted-text',
+            hookContext: '',
+          },
+        },
+      ],
+      { last: 4 },
+    );
+    expect(rows).toEqual(
+      [
+        ['mixed', ''],
+        ['image', ''],
+        ['old-display', ''],
+        ['literal', text],
+      ].map(([uuid, text]) => ({ uuid, role: 'user', text, toolUses: [] })),
+    );
+  });
+
   it('omits the inner tool result when Code Mode only returns its summary', () => {
     const result = (uuid: string, output: string, subtype?: string) =>
       record(
@@ -291,6 +336,9 @@ describe('transcriptRows', () => {
       expect.objectContaining({ uuid: 'a2' }),
     ]);
     expect(transcriptRows(transcript, { after: 'a2' })).toEqual([]);
+    expect(transcriptRows(transcript, { after: 'g1' })).toEqual({
+      deny: 'No row g1 to read on from.',
+    });
     expect(transcriptRows(transcript, { after: 's1' })).toEqual({
       deny: 'No row s1 to read on from.',
     });

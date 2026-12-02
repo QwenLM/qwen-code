@@ -786,6 +786,24 @@ describe('Mod API event shapes', () => {
     expect(() => validateResult('session.messages', response, {})).toThrow();
   });
 
+  it.each([{ last: 1 }, { after: 'before' }])(
+    'requires a cursor on each row returned for %j',
+    (range) => {
+      const row = { role: 'user', text: '', toolUses: [] };
+      const check = (value: unknown) =>
+        validateResult('session.messages', { value }, range);
+      expect(() => check([{ ...row, uuid: 'a' }, row])).toThrow(
+        'Unsupported session.messages result fields.',
+      );
+      expect(() => check([{ ...row, uuid: '' }])).toThrow(
+        'Unsupported session.messages result fields.',
+      );
+      expect(() => check([{ ...row, uuid: 'a' }])).not.toThrow();
+      expect(() => check([])).not.toThrow();
+      expect(() => check({ deny: 'unknown cursor' })).not.toThrow();
+    },
+  );
+
   it.each([
     ['clock.sleep', { ms: 0 }, true],
     ['clock.sleep', { ms: -1 }, false],

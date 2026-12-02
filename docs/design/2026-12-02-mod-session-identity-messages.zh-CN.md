@@ -47,7 +47,7 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 - **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。 输入的嵌套层级过深时保留外层结构，在截断处添加标记。
 - **`as: "api"` 被拒绝，`agentId` 回答 `{ deny }`。** 带 `as` 的调用在没有 hook 回答时抛出 `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.`，所以 hook 仍然可以回答它。`agentId` 回答 `{ deny: "Qwen Code reads no conversation of agent <id>." }`。
 - **身份只说明方式，不说明是谁。** `kind` 跟随会话的认证方式：OpenAI 兼容、Anthropic 或 Gemini 的 key 为 `api-key`，Vertex AI 为 `vertex`，Qwen 自己的登录为 `qwen-oauth` 和 `qwen-subscription`，没有选择认证方式时为 `none`。`isVerified` 为 `false`，没有其他字段。`kind` 透露的不比 `security.auth.selectedType` 多，而后者 `$.settings.read` 已经返回。账号字段会把用户本人的信息交给沙箱里的插件，而 Qwen Code 目前没有任何地方向 Mod 提供这些信息，检查过的 Mod 也不需要。
-- **可见的会话内容。** 用户行返回提交的提示词。提示词钩子注入的上下文、文件展开内容和 Code Mode 的内部工具结果均排除在行数据之外。主会话工具的结果仍可能包含工具产生的敏感文本。 老记录中无法区分用户文本与注入内容时，保留消息行和 UUID，文本返回空字符串。
+- **可见的会话内容。** 用户行返回提交的文本。仅含附件的 SDK 消息返回空文本。消息视图排除提示词钩子注入的上下文、文件展开内容、Goal 自动续跑提示词和 Code Mode 的内部工具结果。主会话工具的结果仍可能包含工具产生的敏感文本。旧记录中无法区分用户文本与注入内容或序列化的 SDK 内容块时，保留消息行和 UUID，文本返回空字符串。
 - **会话归属。** 执行 `/clear` 或 `/resume` 时，`session.end` 钩子读取即将结束的会话记录。会话为空时，默认读取和 `last` 返回 `[]`，使用未知 `after` 游标则返回 `{ deny }`。
 
 ## 宿主接口

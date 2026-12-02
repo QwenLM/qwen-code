@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
+  hasSerializedSdkContentBlock,
   isInternalCodeModeToolResult,
   isTranscriptConversationRecord,
   prepareTranscriptRecords,
@@ -15,6 +16,28 @@ import {
   wrapUserPromptSubmitContext,
   type TranscriptRecordPreparationError,
 } from './transcript-records.js';
+
+describe('hasSerializedSdkContentBlock', () => {
+  it.each([
+    { source: { type: 'base64', data: 'YQ==' }, type: 'image' },
+    { type: 'document', source: { type: 'text', data: 'file body' } },
+    { type: 'thinking', thinking: 'private note' },
+    { type: 'tool_use', name: 'read_file', input: {} },
+    { type: 'tool_result', tool_use_id: 't1', content: 'result' },
+  ])('recognizes a serialized $type block on its own line', (block) => {
+    const text = `hello\n${JSON.stringify(block)}\nworld`;
+    expect(hasSerializedSdkContentBlock(text)).toBe(true);
+  });
+
+  it.each([
+    '{"type":"image","width":10}',
+    '{"type":"text","text":"hello"}',
+    'example: {"type":"image","source":{"type":"url"}}',
+    '{"type":"image",bad}',
+  ])('keeps ordinary user text %j', (text) => {
+    expect(hasSerializedSdkContentBlock(text)).toBe(false);
+  });
+});
 
 function record(
   uuid: string,

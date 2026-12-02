@@ -1299,6 +1299,15 @@ export async function runNonInteractive(
                 .map((block) => (block.type === 'text' ? block.text : ''))
                 .join(' ')
             : input;
+      // The SDK can serialize attachments into the submitted prompt. Its text
+      // blocks still identify exactly what belongs in the transcript, even ''.
+      const sdkTranscriptText = options.fromTool
+        ? ''
+        : (options.promptParts?.text ??
+          (Array.isArray(userMessageContent) &&
+          userMessageContent.some((block) => block.type !== 'text')
+            ? submittedPrompt
+            : undefined));
       // Per-turn model override captured from an inline `/model <id> <prompt>`
       // slash command; seeds the loop-scoped `modelOverride` below so the
       // submitted prompt runs on the chosen model without a session switch.
@@ -3217,8 +3226,12 @@ export async function runNonInteractive(
             promptContext?.length && { promptContext }),
           ...(isFirstTurn &&
             sendType === SendMessageType.UserQuery &&
-            !options.continueInterrupted &&
-            submittedPrompt.trim().length > 0 && { submittedPrompt }),
+            !options.continueInterrupted && {
+              ...(submittedPrompt.trim().length > 0 && { submittedPrompt }),
+              ...(sdkTranscriptText !== undefined && {
+                transcriptUserText: rewrittenText ?? sdkTranscriptText,
+              }),
+            }),
           ...(isFirstTurn && promptAdmission && { promptAdmission }),
           ...(isFirstTurn &&
             options.notificationDisplayText && {

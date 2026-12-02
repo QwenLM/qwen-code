@@ -87,6 +87,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
+import { hasSerializedSdkContentBlock } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
@@ -7532,9 +7533,10 @@ export class Session implements SessionContext {
                 .map((block) => structuredClone(block));
               const storedReferences =
                 storedTextAttachmentReferences(modelPromptBlocks);
-              const literalHookContext = isUserPromptSubmitContextPartText(
-                promptDisplayText ?? promptText,
-              );
+              const displayText = promptDisplayText ?? promptText;
+              const literalContext =
+                isUserPromptSubmitContextPartText(displayText) ||
+                hasSerializedSdkContentBlock(displayText);
               recordUserTurn(this.config, {
                 kind: 'user',
                 message: storedReferences.length
@@ -7542,16 +7544,16 @@ export class Session implements SessionContext {
                   : promptText,
                 goalPermit: goalTurn?.permit,
                 payload:
-                  literalHookContext ||
+                  literalContext ||
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
                   attachmentReferences ||
                   storedReferences.length > 0 ||
                   resourceLinks.length > 0
                     ? {
-                        displayText: promptDisplayText ?? promptText,
-                        ...(literalHookContext && {
-                          displayTextIsSubmitted: true,
+                        displayText,
+                        ...(literalContext && {
+                          displayTextSource: 'submitted-text',
                         }),
                         hookContext: '',
                         ...(inputAnnotations ? { inputAnnotations } : {}),

@@ -9733,6 +9733,7 @@ describe('runNonInteractive', () => {
       expect(request).toEqual([{ text: `FIX IT\n${image}` }]);
       expect(options).toMatchObject({
         submittedPrompt: `FIX IT\n${image}`,
+        transcriptUserText: 'FIX IT',
         humanInput: { text: 'FIX IT' },
       });
       expect(startTurn.mock.calls[0][0]).toBe('FIX IT');
@@ -9807,6 +9808,11 @@ describe('runNonInteractive', () => {
 
       expect(submitPrompt).not.toHaveBeenCalled();
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+      expect(
+        mockLlmClient.sendMessageStream.mock.calls.map(
+          (call) => call[3].transcriptUserText,
+        ),
+      ).toEqual(['', '', '']);
     });
 
     it('raises no prompt.submit for a slash command or a notification', async () => {

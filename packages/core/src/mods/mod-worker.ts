@@ -17,6 +17,7 @@ import { claudeMessageRows, modToolInputView } from './tool-dialect.js';
 import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
 import {
   MOD_MAX_BYTES,
+  MOD_MAX_MESSAGE_ROWS,
   MOD_TIMEOUT_MS,
   MOD_END_TIMEOUT_MS,
   type ModCommand,
@@ -53,6 +54,7 @@ import {
   isModMethod,
   modelCompleteCall,
   promptSubmitCall,
+  rangedMessages,
   record,
   settingsReadSource,
   validateInput,
@@ -957,11 +959,26 @@ async function hostCall(
                 deny: `Qwen Code reads no conversation of agent ${String(e['agentId'])}.`,
               },
             };
+          let last = e['last'];
+          if (!rangedMessages(e)) {
+            // An unranged read selects the same rows as last: 4096. Keep
+            // their cursors if any hook widened a ranged request to {}.
+            for (
+              let scope = owner;
+              scope && scope !== call;
+              scope = scope.parent
+            ) {
+              if (rangedMessages(scope.input)) {
+                last = MOD_MAX_MESSAGE_ROWS;
+                break;
+              }
+            }
+          }
           return {
             value: await hostRead(
               {
                 method,
-                ...(e['last'] !== undefined && { last: Number(e['last']) }),
+                ...(last !== undefined && { last: Number(last) }),
                 ...(e['after'] !== undefined && { after: String(e['after']) }),
               },
               owner,
