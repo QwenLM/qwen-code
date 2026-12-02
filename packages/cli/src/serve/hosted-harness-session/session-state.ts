@@ -271,6 +271,7 @@ export interface HostedHarnessSessionOptions {
   maxSessions?: number;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
+  insecureSessionStoreOrigin?: string;
 }
 
 export interface HostedSessionOpenings {
