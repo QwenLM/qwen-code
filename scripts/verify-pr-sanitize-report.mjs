@@ -160,6 +160,43 @@ function parseLinkTarget(s, openIdx) {
   return { dest, titlePart, closeIdx: p };
 }
 
+function parseFenceOpen(line) {
+  const top = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+  if (top && !(top[2][0] === '`' && top[3].includes('`'))) {
+    return { bq: 0, fi: top[1].length, fc: top[2][0], fl: top[2].length };
+  }
+  let rest = line;
+  let bq = 0;
+  let listIndent = 0;
+  let sawContainer = false;
+  while (true) {
+    const bqm = rest.match(/^ {0,3}>[ \t]?/);
+    if (bqm) {
+      bq += 1;
+      sawContainer = true;
+      rest = rest.slice(bqm[0].length);
+      continue;
+    }
+    const lm = rest.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
+    if (lm) {
+      sawContainer = true;
+      listIndent += lm[0].length;
+      rest = rest.slice(lm[0].length);
+      continue;
+    }
+    break;
+  }
+  if (!sawContainer) return null;
+  const cm = rest.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+  if (!cm || (cm[2][0] === '`' && cm[3].includes('`'))) return null;
+  return {
+    bq,
+    fi: listIndent + cm[1].length,
+    fc: cm[2][0],
+    fl: cm[2].length,
+  };
+}
+
 // Single O(n) stack pass mapping every unescaped `[` to its matching `]` so
 // nested/hostile `![` runs never scan quadratically.
 function indexBracketPairs(s) {
@@ -319,7 +356,8 @@ function flushPending(out, pending, keepTrailingBlank) {
   if (!keepTrailingBlank && out[out.length - 1] === '') out.pop();
 }
 
-// Pure stateless escaper for prose (allowlists bare <details>/<summary> tags).
+// Pure stateless escaper for prose (allowlists bare, unescaped
+// <details>/<summary> tags; backslash-escaped `\</details>` stays escaped).
 function escProse(s) {
   // Allowlisted tags are stashed behind a \u0001 sentinel (stripped from
   // input) BEFORE the < pass and restored from it, so a literal &lt;details>
@@ -327,7 +365,9 @@ function escProse(s) {
   // live tag by the un-escape step.
   return (
     s
-      .replace(/<(\/?)(details|summary)>/g, '\u0001$1$2>')
+      .replace(/<(\/?)(details|summary)>/g, (m, slash, tag, offset, str) =>
+        isEscapedAt(str, offset) ? m : `\u0001${slash}${tag}>`,
+      )
       .replace(/</g, '&lt;')
       // eslint-disable-next-line no-control-regex
       .replace(/\u0001(\/?)(details|summary)>/g, '<$1$2>')
@@ -336,9 +376,10 @@ function escProse(s) {
   );
 }
 
-// Pure stateless escaper for attribute/caption text (no HTML tag allowlist so
-// image alt/title and ref-definition text can never move fold depth or forge
-// a live <summary>中文摘要</summary>).
+// Pure stateless escaper with NO HTML tag allowlist: used for image alt/title,
+// link destinations/titles, reference definitions, and indented paragraph
+// continuation lines so inert/attribute text can never move fold depth or
+// forge a live <summary>中文摘要</summary>.
 function escAttr(s) {
   return s
     .replace(/</g, '&lt;')
@@ -396,13 +437,15 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
 
   const renderProseText = (raw) => applyFoldState(escProse(raw));
 
-  // Parse CommonMark inline image constructs on the RAW prose buffer BEFORE
-  // escProse runs, so `@` in filenames (e.g. `shot@2x.png`), `<angle>`
-  // destinations, entities (`&amp;`), fragments (`#frag`), and soft-line-break
-  // labels are never mangled by the prose neutralizer, while every non-URL
-  // text run is still escaped (and attribute/caption runs stay stateless).
+  // Parse CommonMark inline image and link constructs on the RAW prose buffer
+  // BEFORE escProse runs:
+  // - Hosted image embeds rewrite cleanly without `@` mangling, handling
+  //   `<angle>`, entities, fragments, titles, and soft-line-break labels.
+  // - Non-hosted image captions/targets and inline link destinations/titles
+  //   pass through stateless escAttr so `[t](https://e.com "</details>")`
+  //   cannot mutate fold depth or forge `hasZhSummary`.
   const sanitizeAndRewriteProse = (rawBuf, allowImgRewrite) => {
-    if (!allowImgRewrite || hosted.length === 0) {
+    if (!rawBuf.includes('[')) {
       return renderProseText(rawBuf);
     }
     const pairs = indexBracketPairs(rawBuf);
@@ -413,46 +456,69 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     let idx = 0;
     let plainStart = 0;
     while (idx < rawBuf.length) {
-      const hit = rawBuf.indexOf('![', idx);
-      if (hit === -1) break;
-      if (isEscapedAt(rawBuf, hit)) {
-        idx = hit + 2;
+      const openBr = rawBuf.indexOf('[', idx);
+      if (openBr === -1) break;
+      if (isEscapedAt(rawBuf, openBr)) {
+        idx = openBr + 1;
         continue;
       }
-      const cb = pairs.get(hit + 1);
+      const isImg =
+        openBr > 0 &&
+        rawBuf[openBr - 1] === '!' &&
+        !isEscapedAt(rawBuf, openBr - 1);
+      const startPos = isImg ? openBr - 1 : openBr;
+      const cb = pairs.get(openBr);
       if (cb === undefined) {
-        idx = hit + 2;
+        idx = openBr + 1;
         continue;
       }
-      const altRaw = rawBuf.slice(hit + 2, cb);
+      const innerRaw = rawBuf.slice(openBr + 1, cb);
       if (rawBuf[cb + 1] === '(') {
         const parsed = parseLinkTarget(rawBuf, cb + 1);
-        const match = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
-        if (match) {
-          if (hit > plainStart) {
-            res += renderProseText(rawBuf.slice(plainStart, hit));
+        if (parsed) {
+          const match =
+            isImg && allowImgRewrite && hosted.length > 0
+              ? matchHostedTarget(hosted, parsed.dest)
+              : null;
+          if (startPos > plainStart) {
+            res += renderProseText(rawBuf.slice(plainStart, startPos));
           }
-          const safeAlt = escAttr(altRaw);
-          const safeFrag = match.frag ? escAttr(match.frag) : '';
-          const safeTitle = parsed.titlePart ? escAttr(parsed.titlePart) : '';
-          res += `![${safeAlt}](${match.img.url}${safeFrag}${safeTitle})`;
-          if (!linePlaced.includes(match.img.name)) {
-            linePlaced.push(match.img.name);
+          if (match) {
+            const safeAlt = escAttr(innerRaw);
+            const safeFrag = match.frag ? escAttr(match.frag) : '';
+            const safeTitle = parsed.titlePart ? escAttr(parsed.titlePart) : '';
+            res += `![${safeAlt}](${match.img.url}${safeFrag}${safeTitle})`;
+            if (!linePlaced.includes(match.img.name)) {
+              linePlaced.push(match.img.name);
+            }
+          } else if (isImg) {
+            const safeAlt = escAttr(innerRaw);
+            const safeTarget = escAttr(rawBuf.slice(cb + 2, parsed.closeIdx));
+            res += `![${safeAlt}](${safeTarget})`;
+          } else {
+            const safeLabel = sanitizeAndRewriteProse(
+              innerRaw,
+              allowImgRewrite,
+            );
+            const safeTarget = escAttr(rawBuf.slice(cb + 2, parsed.closeIdx));
+            res += `[${safeLabel}](${safeTarget})`;
           }
           idx = parsed.closeIdx + 1;
           plainStart = idx;
           continue;
         }
-      } else if (rawBuf[cb + 1] === '[') {
-        const rb = pairs.get(cb + 1);
-        if (rb !== undefined) {
-          const lbl = normalizeLabel(rawBuf.slice(cb + 2, rb) || altRaw);
-          if (lbl) lineImgLabels.push(lbl);
+      } else if (isImg && allowImgRewrite && hosted.length > 0) {
+        if (rawBuf[cb + 1] === '[') {
+          const rb = pairs.get(cb + 1);
+          if (rb !== undefined) {
+            const lbl = normalizeLabel(rawBuf.slice(cb + 2, rb) || innerRaw);
+            if (lbl) lineImgLabels.push(lbl);
+          }
+        } else if (innerRaw.trim()) {
+          lineImgLabels.push(normalizeLabel(innerRaw));
         }
-      } else if (altRaw.trim()) {
-        lineImgLabels.push(normalizeLabel(altRaw));
       }
-      idx = hit + 2;
+      idx = openBr + 1;
     }
     if (plainStart < rawBuf.length) {
       res += renderProseText(rawBuf.slice(plainStart));
@@ -522,8 +588,8 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   const isPlainContinuation = (s) => {
     if (/^\s*$/.test(s)) return false;
     if (/^(?: {4}|\t)/.test(s)) return false;
-    if (/^ {0,3}(`{3,}|~{3,})/.test(s)) return false;
-    if (/^\s*<\/?(details|summary)\b/.test(s)) return false;
+    if (parseFenceOpen(s)) return false;
+    if (/^\s*<\/?(?:details|summary)>/.test(s)) return false;
     if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(s)) return false;
     if (/^ {0,3}(?:-[ \t]*){3,}$/.test(s)) return false;
     if (/^ {0,3}\[[^\]\n]+\]:[ \t]*\S/.test(s)) return false;
@@ -533,11 +599,15 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   // Pass 1: sanitize every line and rewrite explicit relative image embeds
   // (inline, soft-line-break, and reference-style, including inside <details>
   // folds once a blank line ends the HTML block) before prose-mention
-  // auto-inlining runs. Indented code lines stay escaped without mutating
-  // fold depth, and HTML-block opener lines do not rewrite images.
+  // auto-inlining runs. Every 4-space/tab-indented line runs stateless escAttr
+  // (so indented code, paragraph continuations, and loose-list continuations
+  // can never emit live <details>/<summary> tags or mutate fold depth),
+  // container-prefixed fences are tracked fail-closed, and HTML-block opener
+  // lines (exact allowlisted tags only) do not rewrite images.
   const lines = text.split('\n');
   const pass1 = [];
   let inFence = false;
+  let fenceBq = 0;
   let fc = '';
   let fl = 0;
   let fi = 0;
@@ -550,13 +620,13 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       if (inHtml && blank) inHtml = false;
       if (blank) spanUnknown = false;
       const indented = /^(?: {4}|\t)/.test(line);
-      const m =
-        inHtml || indented ? null : line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+      const fenceOpen = inHtml || indented ? null : parseFenceOpen(line);
+      if (fenceOpen) {
         inFence = true;
-        fc = m[1][0];
-        fl = m[1].length;
-        fi = line.match(/^ */)[0].length;
+        fenceBq = fenceOpen.bq;
+        fc = fenceOpen.fc;
+        fl = fenceOpen.fl;
+        fi = fenceOpen.fi;
         pass1.push({
           text: escCode(line),
           isBlank: false,
@@ -566,22 +636,19 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
         continue;
       }
       const wasHtml = inHtml;
+      // Only exact allowlisted bare tags open an HTML block here (`<details open>`
+      // is escaped by escProse and must NOT arm `inHtml` over a following fence).
       const startsHtmlBlock =
-        !indented && /^\s*<\/?(details|summary)\b/.test(line);
+        !indented && /^\s*<\/?(?:details|summary)>/.test(line);
       const depthBefore = summarySeen.length;
       const savedSummarySeen = [...summarySeen];
       const savedHasZh = hasZhSummary;
-      // Match reference-style link definitions on the RAW line before escProse
-      // can alter `@`, `<...>`, or entities in the destination.
+      // Match reference-style link definitions on the RAW line even with no
+      // manifest so `[ref]: https://e.com "</details>"` stays stateless.
       let isRefDef = false;
       let rendered;
       const rawRefMatch =
-        !blank &&
-        hosted.length > 0 &&
-        !wasHtml &&
-        !startsHtmlBlock &&
-        !indented &&
-        !spanUnknown
+        !blank && !wasHtml && !startsHtmlBlock && !indented && !spanUnknown
           ? line.match(
               /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]+>|[^\s]+)([ \t]+.*)?$/,
             )
@@ -589,9 +656,10 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       if (rawRefMatch) {
         isRefDef = true;
         const label = normalizeLabel(rawRefMatch[2]);
-        const match = !seenRefLabels.has(label)
-          ? matchHostedTarget(hosted, rawRefMatch[3])
-          : null;
+        const match =
+          hosted.length > 0 && !seenRefLabels.has(label)
+            ? matchHostedTarget(hosted, rawRefMatch[3])
+            : null;
         if (!seenRefLabels.has(label)) {
           seenRefLabels.add(label);
         }
@@ -605,10 +673,11 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           rendered = escAttr(line);
         }
       } else if (indented) {
-        // 4-space/tab indented code: escape HTML/mentions/comments without
-        // mutating fold depth or hasZhSummary (prevents a quoted `</details>`
-        // from dropping the real closer and swallowing the footer).
-        rendered = escProse(line);
+        // Every 4-space/tab-indented line (indented code, paragraph
+        // continuation, or loose-list continuation) uses stateless escAttr:
+        // escapes `<img src=x>`, `<details>`, `</details>`, `<summary>`, `<!--`,
+        // and `@` without mutating fold depth or hasZhSummary.
+        rendered = escAttr(line);
       } else if (inHtml || startsHtmlBlock || spanUnknown) {
         rendered = renderProseText(line);
         if (spanUnknown && !inHtml && !startsHtmlBlock && hosted.length > 0) {
@@ -670,15 +739,15 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       }
       if (
         startsHtmlBlock ||
-        (!indented && /^\s*<\/?(details|summary)\b/.test(rendered))
+        (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered))
       ) {
         inHtml = true;
       }
-      const isBlockStart =
+      const isHeadingOrHr =
         /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-        /^ {0,3}(?:-[ \t]*){3,}$/.test(line) ||
-        startsHtmlBlock ||
-        summarySeen.length > depthBefore;
+        /^ {0,3}(?:-[ \t]*){3,}$/.test(line);
+      const isBlockStart =
+        isHeadingOrHr || startsHtmlBlock || summarySeen.length > depthBefore;
       pass1.push({
         text: rendered,
         isBlank: blank,
@@ -695,11 +764,27 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           summarySeen.length === 0,
       });
     } else {
-      if (/\S/.test(line) && line.match(/^ */)[0].length < fi) {
+      // Inside a fenced code block (top-level or container-prefixed): require
+      // the enclosing blockquote prefix and indentation to hold until closing,
+      // failing closed if the container exits before the fence closes.
+      let inner = line;
+      if (fenceBq > 0) {
+        for (let b = 0; b < fenceBq; b += 1) {
+          const bqm = inner.match(/^ {0,3}>[ \t]?/);
+          if (!bqm) return { ok: false, reason: 'open-fence' };
+          inner = inner.slice(bqm[0].length);
+        }
+      }
+      const leadSpaces = inner.match(/^ */)[0].length;
+      if (/\S/.test(inner) && leadSpaces < fi) {
         return { ok: false, reason: 'open-fence' };
       }
-      const cm = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (cm && cm[1][0] === fc && cm[1].length >= fl) inFence = false;
+      const afterFi = inner.slice(Math.min(fi, leadSpaces));
+      const cm = afterFi.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[1][0] === fc && cm[1].length >= fl) {
+        inFence = false;
+        fenceBq = 0;
+      }
       pass1.push({
         text: escCode(line),
         isBlank: false,

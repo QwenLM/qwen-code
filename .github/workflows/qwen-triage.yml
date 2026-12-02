@@ -6804,12 +6804,13 @@ jobs:
                 *" $all_safe "*) ambiguous="${ambiguous}${all_safe} " ;;
                 *) all_seen="${all_seen}${all_safe} " ;;
               esac
-            done < <(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | sort || true)
+            done < <(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | LC_ALL=C sort || true)
             # Byte-exact size cap: find's -2M unit rounds file sizes UP to
             # whole MiB first, silently turning a documented 2 MB cap into a
-            # 1 MiB one; the c (bytes) unit does not round.
+            # 1 MiB one; the c (bytes) unit does not round. LC_ALL=C keeps
+            # staging order locale-independent across macOS and Linux runners.
             while IFS= read -r f; do imgs+=("$f"); done < <(
-              find "$round" -type f -path '*/evidence/*.png' -size -2097153c 2>/dev/null | sort | head -8
+              find "$round" -type f -path '*/evidence/*.png' -size -2097153c 2>/dev/null | LC_ALL=C sort | head -8
             )
             if [ "${#imgs[@]}" -eq 0 ]; then
               EVIDENCE_SECTION="_${total} evidence image(s) were produced but none passed the hosting caps (8 images, ≤2 MB each); see the run artifacts._"$'\n\n'
@@ -6827,6 +6828,9 @@ jobs:
                 *) continue ;;
               esac
               [ -n "${safe%.png}" ] || continue
+              rel="${f#"$round_prefix"}"
+              rel="${rel#./}"
+              case "$rel" in *$'\t'*|*$'\n'*) continue ;; esac
               # Two images can sanitize to the same name (nested evidence/
               # dirs, or names that differ only in stripped characters); the
               # second copy would silently overwrite the first and render
@@ -6835,8 +6839,6 @@ jobs:
               # Check the PNG signature as well as the untrusted extension.
               [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = '89504e470d0a1a0a' ] || continue
               cp "$f" "$stage_dir/$safe" || continue
-              rel="${f#"$round_prefix"}"
-              rel="${rel#./}"
               staged_names+=("$safe")
               staged_rels+=("$rel")
               seen="${seen}${safe} "

@@ -5014,6 +5014,85 @@ describe('qwen-triage verify hardening', () => {
         indCloserOut.indexOf('FOOTER-LINE'),
       );
 
+      // R4-1 Critical: all five CommonMark inert-tag entrances must keep live
+      // <details>/<\/details> counts balanced and never drop the real closer:
+      // (1) paragraph-continuation indented `<details>` escaped via escAttr,
+      // (2) link title `</details>`, (3) backslash-escaped `\</details>`,
+      // (4) `<details open>` followed by a code fence, (5) container-prefixed
+      // fences (`> ``` ` and `- ``` `), plus (6) ref-def title `</details>`.
+      for (const [name, md, expectLive] of [
+        [
+          'r4-indented-cont.md',
+          'Evidence for the fix:\n    <details>\n\nFOOTER-LINE\n',
+          0,
+        ],
+        [
+          'r4-loose-list-indented.md',
+          '- list item\n\n    <details>\n\nFOOTER-LINE\n',
+          0,
+        ],
+        [
+          'r4-link-title.md',
+          '<details>\n<summary>Fold</summary>\n\n[t](https://e.com "</details>")\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r4-bs-escape.md',
+          '<details>\n<summary>Fold</summary>\n\n\\</details>\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r4-details-open-fence.md',
+          '<details>\n<summary>Fold</summary>\n\n<details open>\n```html\n</details>\n```\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r4-bq-fence.md',
+          '<details>\n<summary>Fold</summary>\n\n> ```html\n> </details>\n> ```\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r4-list-fence.md',
+          '<details>\n<summary>Fold</summary>\n\n- ```html\n  </details>\n  ```\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r4-ref-title.md',
+          '<details>\n<summary>Fold</summary>\n\n[ref]: https://e.com "</details>"\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+      ]) {
+        const f = join(dir, name);
+        writeFileSync(f, md);
+        const r4Out = emit(f, 45000);
+        const r4Live = r4Out.replace(
+          /^ {0,3}(?:(?:>|[-+*])[ \t]+)?(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[ \t]*$/gm,
+          '',
+        );
+        const r4Opens = (r4Live.match(/^ {0,3}<details>/gm) || []).length;
+        const r4Closes = (r4Live.match(/^ {0,3}<\/details>/gm) || []).length;
+        expect(r4Opens, name).toBe(expectLive);
+        expect(r4Closes, name).toBe(expectLive);
+        if (expectLive > 0) {
+          expect(r4Live.indexOf('\n</details>\n'), name).toBeGreaterThan(-1);
+          expect(r4Live.indexOf('\n</details>\n'), name).toBeLessThan(
+            r4Live.indexOf('FOOTER-LINE'),
+          );
+        }
+      }
+      // Dropping the blockquote prefix before closing a blockquote-prefixed
+      // fence fails closed to the escaped-pre fallback.
+      const bqDrop = join(dir, 'r4-bq-drop.md');
+      writeFileSync(
+        bqDrop,
+        '<details>\n<summary>Fold</summary>\n\n> ```html\n</details>\n> ```\n\n</details>\n',
+      );
+      const bqDropOut = emit(bqDrop, 45000);
+      expect(bqDropOut).toContain(
+        'Verification report (report.md, escaped fallback)',
+      );
+      expect(bqDropOut).toContain('<pre><code>');
+
       // Pre-escaped entities (review Medium): escProse restores the allowlist
       // by round-tripping through &lt;, so before the fix it could not tell a
       // &lt; it just produced from one the author typed — a literal
@@ -6089,10 +6168,11 @@ describe('qwen-triage verify hardening round 2', () => {
       png('a&b.png');
       png('03-r35.png');
       // Stripped-character collision at root evidence/ (8 files total -> 7
-      // staged, 1 skipped): dup1.png sorts after dup@1.png, both sanitize to
-      // dup1.png, marking dup1.png ambiguous so bare matching stays off.
+      // staged, 1 skipped): under `LC_ALL=C sort`, `dup@1.png` (0x40) sorts
+      // before `dup[1.png` (0x5B); both sanitize to `dup1.png`, so `dup@1.png`
+      // is staged as `dup1.png` and marked ambiguous (`allowBare=false`).
       png('dup@1.png');
-      png('dup1.png');
+      png('dup[1.png');
       writeFileSync(
         join(dir, 'gh'),
         [
@@ -6122,6 +6202,7 @@ describe('qwen-triage verify hardening round 2', () => {
           encoding: 'utf8',
           env: {
             ...process.env,
+            LC_ALL: 'C',
             PATH: `${dir}:${process.env.PATH}`,
             GH_STUB_OUT: out,
             GH_TOKEN: 'test',
@@ -6288,6 +6369,16 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(edgesGallery).toContain(`![01-fold](${base}/01-fold.png)`);
       expect(edgesGallery).toContain(`![02-escaped](${base}/02-escaped.png)`);
       expect(edgesGallery).not.toContain('dup1.png');
+
+      // Completeness (M1): bare-only ambiguous name stays relative and falls to
+      // gallery (kills `allowBare = true`).
+      const bareOnly = runBody(
+        'PR 7999 — **Verdict: findings**\n\nOnly bare: ![bare](dup1.png)\n',
+      );
+      expect(bareOnly).toContain('![bare](dup1.png)');
+      expect(bareOnly.slice(bareOnly.indexOf('### Evidence images'))).toContain(
+        `![dup1](${base}/dup1.png)`,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -11044,11 +11135,12 @@ describe('qwen-triage verify publish fidelity', () => {
             expect(noZhClose).toBeLessThan(noZhSep);
           }
 
-          // R3-3: a compact one-line `<details><summary>中文摘要</summary>…</details>`
-          // IS a live Chinese summary, so agreeing clean-gate omits CI fold.
+          // R3-3 + completeness: a compact one-line `<details><summary>中文摘要</summary>…</details>`
+          // IS a live Chinese summary (omits CI fold) AND pops its depth cleanly
+          // so a following fold ends balanced with zero stray closers appended.
           writeFileSync(
             reportPath,
-            '<details><summary>中文摘要</summary>结论正常</details>\n\n## real report\n',
+            '<details><summary>中文摘要</summary>结论正常</details>\n\n<details>\n<summary>Extra</summary>\n\nmore\n\n</details>\n\n## real report\n',
           );
           const oneLineZh = render(dir, {
             NAME: 'fold-pass-oneline-zh',
@@ -11058,6 +11150,9 @@ describe('qwen-triage verify publish fidelity', () => {
           expect(oneLineZh).toContain(
             '\n---\n\n<details><summary>中文摘要</summary>',
           );
+          const oneLineRep = oneLineZh.slice(oneLineZh.indexOf('\n---\n') + 5);
+          expect((oneLineRep.match(/<details>/g) || []).length).toBe(2);
+          expect((oneLineRep.match(/<\/details>/g) || []).length).toBe(2);
 
           writeFileSync(reportPath, reportWithZh);
 
