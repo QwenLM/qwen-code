@@ -309,12 +309,25 @@ public final class JdbcExternalWorkspaceOwnership {
         if (!owner.empty() && !owner.matches(binding, session)) {
             throw busy();
         }
-        requireSoleMember(connection, owner, binding, session);
+        requireSoleMember(connection, owner, binding, session.getRuntimeSessionId());
         return owner.matches(binding, session) && member;
     }
 
-    private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
+    public static void assertOriginalAcknowledgement(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        boolean isMember = member(connection, binding, session, owner.registration().ownerKey(), false);
+        if (!hasHolder(connection, owner, binding)) {
+            throw unavailable();
+        }
+        if (isMember && !owner.matches(binding, session)) {
+            throw busy();
+        }
+        // Earlier turns can acknowledge results on the same worker after the holder has moved to a later turn.
+        requireSoleMember(connection, owner, binding, owner.sessionId());
+    }
+
+    private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
+            String runtimeSessionId) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
@@ -324,8 +337,7 @@ public final class JdbcExternalWorkspaceOwnership {
                             || binding.getGeneration() != row.getLong("runtime_generation")
                             || !HarnessOwnership.sharesRuntimeSessions(
                                             binding.getRequest())
-                                    && !session.getRuntimeSessionId().equals(
-                                            row.getString("runtime_session_id"))) {
+                                    && !Objects.equals(runtimeSessionId, row.getString("runtime_session_id"))) {
                         throw busy();
                     }
                 }
@@ -335,8 +347,21 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void claim(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        held(connection, owner, binding, session, true);
-        if (owner.empty()) {
+        boolean transfer = !owner.empty()
+                && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                && binding.getBindingId().equals(owner.bindingId())
+                && Long.valueOf(binding.getGeneration()).equals(owner.generation())
+                && !owner.matches(binding, session)
+                && !hasMembers(connection, owner);
+        if (transfer) {
+            if (!hasHolder(connection, owner, binding)) {
+                throw unavailable();
+            }
+            member(connection, binding, session, owner.registration().ownerKey(), true);
+        } else {
+            held(connection, owner, binding, session, true);
+        }
+        if (owner.empty() || transfer) {
             try (var statement = connection.prepareStatement("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?,"
                     + " runtime_generation = ?, runtime_session_id = ? WHERE physical_id = ?")) {
                 JdbcRepositorySupport.setIdentity(statement, 1, holderKey(binding, session));
