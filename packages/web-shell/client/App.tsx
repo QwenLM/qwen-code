@@ -5206,6 +5206,8 @@ export function App({
       onActiveCustomPageChange?.(null);
     }
   }, [activeCustomPageId, onActiveCustomPageChange]);
+  const clearCustomPageRef = useRef(clearCustomPage);
+  clearCustomPageRef.current = clearCustomPage;
   const [pendingSessionContext, setPendingSessionContextState] = useState<
     DaemonProductSessionContext | undefined
   >(undefined);
@@ -12556,8 +12558,12 @@ export function App({
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
     if (navigationAppliedRef.current === navigation.revision && allowed) return;
+    const isRouteTransition =
+      navigationAppliedRef.current !== null &&
+      navigationAppliedRef.current !== navigation.revision;
     navigationAppliedRef.current = navigation.revision;
     navigationSettledRef.current = false;
+    if (isRouteTransition) clearCustomPageRef.current();
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
@@ -20424,6 +20430,7 @@ export function App({
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
     ) => {
+      clearCustomPage();
       splitClassificationGenerationRef.current += 1;
       // Explicit navigation cancels any pending shrink-fold split restore.
       if (mainView === 'split' || splitFoldedByShrinkRef.current) {
@@ -20472,6 +20479,7 @@ export function App({
     },
     [
       closeMobileDrawer,
+      clearCustomPage,
       closePanel,
       loadSidebarSession,
       mainView,
@@ -21631,6 +21639,7 @@ export function App({
   const openCockpit = useCallback((): boolean => {
     if (!sessionWorkflowEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
+    clearCustomPage();
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
     closeTasksPanel();
@@ -21638,6 +21647,7 @@ export function App({
     return true;
   }, [
     approvalOverlayActive,
+    clearCustomPage,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
     sessionWorkflowEnabled,
@@ -21732,6 +21742,7 @@ export function App({
       cockpitViewRequested() &&
       !approvalOverlayActive
     ) {
+      clearCustomPageRef.current();
       setMainView('cockpit');
     }
   }, [
@@ -21747,6 +21758,7 @@ export function App({
         return;
       if (cockpitViewRequested()) {
         if (sessionWorkflowEnabled && !approvalOverlayActive) {
+          clearCustomPageRef.current();
           setMainView('cockpit');
         } else {
           setMainView('chat');

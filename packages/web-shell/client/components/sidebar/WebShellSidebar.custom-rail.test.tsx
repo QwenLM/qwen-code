@@ -158,7 +158,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     act(() => {
       searchBtn.click();
     });
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(
+      document.querySelector('input[aria-label="Search sessions"]'),
+    ).not.toBeNull();
 
     const bell = popover.querySelector<HTMLButtonElement>(
       'button[aria-label="View activity"]',
