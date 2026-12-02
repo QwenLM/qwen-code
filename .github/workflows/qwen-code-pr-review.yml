@@ -382,28 +382,23 @@ jobs:
         startsWith(github.event.review.body, '@qwen-code /review')))
     # Runner routing for the write-permission gate. This job loads CI_BOT_PAT
     # but runs no agent, checks out nothing, and processes no untrusted PR
-    # content — it only reads event metadata and calls one read API — so it is
-    # safe on the persistent ECS pool whenever the trigger cannot carry fork
-    # code into it:
-    # - PR-payload events (pull_request_target / pull_request_review /
-    #   pull_request_review_comment) keep the canonical same-repo guard: a fork
-    #   head stays on hosted (ephemeral), an in-repo head uses ECS.
-    # - issue_comment (/review, /resolve) and workflow_dispatch carry no
-    #   github.event.pull_request payload at all, so the same-repo guard alone
-    #   fell through to ubuntu-latest for EVERY command — the gate then sat in
-    #   the hosted queue for hours (PR #15286: 3h10m for a 4-second job) while
-    #   the ECS pool was idle. Route them to ECS like qwen-autofix.yml's
-    #   route/review-scan, which apply the same "no PR payload → no fork code →
-    #   persistent pool" rule to their API-only steps (review-scan there loads
-    #   CI_DEV_BOT_PAT; route only the read-only github.token).
-    # The job IS the write-permission check, so it cannot route on its own
-    # output; downstream jobs already route on the repository guard alone.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # content — it only reads event metadata and calls read APIs with GH_HOST +
+    # private GH_CONFIG_DIR pinning — so it is safe on the persistent ECS pool:
+    # - pull_request_target routes same-repo heads and API-verified
+    #   write-access fork heads (needs.precheck-pr.outputs.verified_write_permission
+    #   == 'true') to ECS; unverified fork heads stay on hosted.
+    # - Command/review triggers (issue_comment, pull_request_review,
+    #   pull_request_review_comment, workflow_dispatch) route to ECS like
+    #   qwen-autofix.yml's route/review-scan so `/review` comments never sit in
+    #   the hosted queue; this job itself then computes verified_write_permission
+    #   for the PR author via the collaborators permission API.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''pull_request_review'' || github.event_name == ''pull_request_review_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
     outputs:
       should_review: '${{ steps.principal_permission.outputs.should_review }}'
+      verified_write_permission: '${{ steps.principal_permission.outputs.verified_write_permission }}'
     steps:
       - name: 'Check principal write permission'
         id: 'principal_permission'
@@ -412,7 +407,7 @@ jobs:
           # permission requires write/maintain/admin access, which the
           # GITHUB_TOKEN with contents:read does not have. Safe here — this job
           # runs no agent, checks out nothing, and processes no untrusted PR
-          # content; it only reads event metadata and calls one read API.
+          # content; it only reads event metadata and calls read APIs.
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           EVENT_NAME: '${{ github.event_name }}'
           PR_ACTION: '${{ github.event.action }}'
@@ -420,6 +415,8 @@ jobs:
           REVIEW_USER: '${{ github.event.review.user.login }}'
           SENDER: '${{ github.event.sender.login }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
+          PRECHECK_VERIFIED_WRITE: '${{ needs.precheck-pr.outputs.verified_write_permission }}'
+          PR_AUTHOR: '${{ github.event.pull_request.user.login || github.event.issue.user.login }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config. This
@@ -450,6 +447,11 @@ jobs:
               else
                 echo "Automatic PR review allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
                 echo "should_review=true" >> "$GITHUB_OUTPUT"
+                if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
+                  echo "verified_write_permission=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
+                fi
                 exit 0
               fi
               ;;
@@ -469,6 +471,7 @@ jobs:
           if [ -z "$principal" ]; then
             echo "No principal resolved for ${EVENT_NAME}; denying." >> "$GITHUB_STEP_SUMMARY"
             echo "should_review=false" >> "$GITHUB_OUTPUT"
+            echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Fail closed: any API error or non-write permission denies the run.
@@ -497,11 +500,14 @@ jobs:
             echo "::error::Permission API call failed for ${principal}: ${api_error}"
             echo "Failed to check permission for ${principal} (API error: ${api_error}); denying." >> "$GITHUB_STEP_SUMMARY"
             echo "should_review=false" >> "$GITHUB_OUTPUT"
+            echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
             exit 0
           done
           rm -f "$api_error_file"
+          principal_can_write=false
           case "$permission" in
             admin|maintain|write)
+              principal_can_write=true
               echo "should_review=true" >> "$GITHUB_OUTPUT"
               ;;
             *)
@@ -509,6 +515,32 @@ jobs:
               echo "should_review=false" >> "$GITHUB_OUTPUT"
               ;;
           esac
+          # Resolve PR author's API-verified write permission separately from
+          # should_review so review_requested / comment triggers by a maintainer
+          # on an external fork never promote the fork author's trust level.
+          verified_write_permission=false
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
+              verified_write_permission=true
+            fi
+          elif [ "$principal_can_write" = "true" ] && [ -n "${PR_AUTHOR:-}" ]; then
+            case "$EVENT_NAME" in
+              issue_comment|pull_request_review|pull_request_review_comment)
+                if [ "$PR_AUTHOR" = "$principal" ]; then
+                  verified_write_permission=true
+                else
+                  author_perm="$(
+                    gh api "repos/${GITHUB_REPOSITORY}/collaborators/${PR_AUTHOR}/permission" \
+                      --jq '.permission' 2>/dev/null || true
+                  )"
+                  case "$author_perm" in
+                    admin|maintain|write) verified_write_permission=true ;;
+                  esac
+                fi
+                ;;
+            esac
+          fi
+          echo "verified_write_permission=$verified_write_permission" >> "$GITHUB_OUTPUT"
 
   review-pr:
     needs:
@@ -1245,6 +1277,7 @@ jobs:
         env:
           SANDBOX_COMMAND: '/usr/bin/docker'
           HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
           PR_NUMBER: '${{ steps.context.outputs.pr_number }}'
           GH_TOKEN: '${{ github.token }}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
@@ -1289,12 +1322,18 @@ jobs:
             esac
             force_hardware_cause=''
           fi
-          # Fail closed for fork heads on the persistent pool (comment/
-          # dispatch shapes the runs-on routing cannot see): without container
-          # readiness on the shared pool, abort before the yolo agent starts so
-          # neither CI credentials nor the shared host are exposed to PR-driven
-          # shell probes.
-          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ]; then
+          # Fail closed for untrusted fork heads on the persistent pool
+          # (non-write fork authors, workflow_dispatch without author context,
+          # or unreadable heads): without container readiness on the shared
+          # pool, abort before the yolo agent starts so neither CI credentials
+          # nor the shared host are exposed to PR-driven shell probes.
+          # API-verified write-access fork authors (VERIFIED_WRITE_PERMISSION=
+          # true, sourced from collaborators/{author}/permission ∈
+          # {admin,maintain,write} via precheck-pr or authorize) hold the same
+          # repo write authority as in-repo branch authors and are admitted
+          # symmetrically; routing and permission-mapping tests pin this
+          # single-source trust signal so neither expression nor lookup drifts.
+          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then
             echo "::error::fork PR review refused: container sandbox unavailable (container_ready='$container_ready', policy='$policy') on this shared pool. tiered refuses PR install/build/test (and the prebuild) without hardware isolation; the residual is the agent's own shell probes running host-side here. Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true for the hosted lane."
             {
               echo "### Review sandbox"

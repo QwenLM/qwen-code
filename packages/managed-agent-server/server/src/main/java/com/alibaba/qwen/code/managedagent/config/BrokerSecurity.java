@@ -21,8 +21,8 @@ import java.util.regex.Pattern;
 
 /**
  * Resolves the broker authentication mode and refuses unsafe listen-address
- * combinations at startup. The public surface (/v1/agents/** and the
- * WebShell adapter) requires SIGNED mode on any non-loopback address; the
+ * combinations at startup. The public surface, including /acp, requires
+ * SIGNED mode on any non-loopback address; the
  * internal surface (/internal/**) requires a configured writer binding key
  * before it may leave the loopback interface.
  */

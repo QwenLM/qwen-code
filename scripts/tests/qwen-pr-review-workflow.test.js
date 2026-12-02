@@ -5,7 +5,7 @@
  */
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
-import { bracketOf } from './workflow-helpers.js';
+import { bracketOf, isAlive, processState } from './workflow-helpers.js';
 
 const workflow = readFileSync(
   '.github/workflows/qwen-code-pr-review.yml',
@@ -117,6 +117,17 @@ function neutralizedRealPins() {
 // (R11-7's rationale).
 const realPkillPath = realUtilityPath('pkill');
 const realPgrepPath = realUtilityPath('pgrep');
+
+function checkAndReapPidFile(pidFile) {
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  if (!isAlive(pid)) return false;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Best-effort cleanup of survivor in mutant arm.
+  }
+  return true;
+}
 
 describe('qwen pr review runner routing', () => {
   it('requires a classified head and gives the review job a read-only token', () => {
@@ -437,28 +448,35 @@ describe('qwen pr review runner routing', () => {
     expect(download.with.name).not.toContain('github.run_attempt');
   });
 
-  it('routes the command gate to ECS for payload-less events, keeps the fork guard', () => {
+  it('routes the command gate, review triggers, and write-access fork PRs to ECS, keeps the untrusted fork guard', () => {
     // authorize is the write-permission gate for /review and /resolve. It
-    // loads CI_BOT_PAT but checks out nothing and runs no agent, so the
-    // persistent pool is safe whenever the trigger carries no fork code.
-    // issue_comment and workflow_dispatch have no github.event.pull_request
-    // payload: the old same-repo-only guard fell through to ubuntu-latest for
-    // every command, parking the gate in the hosted queue for hours (#15286).
-    // This removes the GATE wait only: the saving lands where the downstream
-    // job is already pool-routed (/review, /triage, /tmux, /verify); /resolve
-    // end-to-end latency is unchanged because resolve-pr stays on ubuntu-latest.
-    // Pin the exact expression so neither the new ECS disjuncts nor the fork
-    // guard / hosted fallback can be dropped silently.
-    const runsOn = String(parse(workflow).jobs['authorize']['runs-on']);
+    // loads CI_BOT_PAT but checks out nothing and runs no agent. Same-repo
+    // PRs, API-verified write-access fork PRs (precheck-pr
+    // verified_write_permission), and comment/review/dispatch command triggers
+    // route to ECS; unverified pull_request_target fork PRs stay on
+    // ubuntu-latest.
+    const parsed = parse(workflow);
+    const runsOn = String(parsed.jobs['authorize']['runs-on']);
 
     expect(runsOn).toBe(
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
     );
-    // The command events must reach the persistent pool...
+    expect(runsOn).not.toContain('author_association');
+    // verified_write_permission is computed inside Check principal write
+    // permission so comment/review triggers resolve the PR author separately
+    // from should_review while pull_request_target forwards precheck-pr.
+    expect(parsed.jobs['authorize'].outputs.verified_write_permission).toBe(
+      '${{ steps.principal_permission.outputs.verified_write_permission }}',
+    );
+    // The command/review events must reach the persistent pool...
     expect(runsOn).toContain("github.event_name == 'issue_comment'");
+    expect(runsOn).toContain("github.event_name == 'pull_request_review'");
+    expect(runsOn).toContain(
+      "github.event_name == 'pull_request_review_comment'",
+    );
     expect(runsOn).toContain("github.event_name == 'workflow_dispatch'");
-    // ...while PR-payload events keep the same-repo fork guard, and the
-    // hosted fallback + ECS kill switch stay for forks / disabled routing.
+    // ...while PR-payload events keep the same-repo / API-verified guard, and
+    // the hosted fallback + ECS kill switch stay for untrusted forks / disabled routing.
     expect(runsOn).toContain(
       'github.event.pull_request.head.repo.full_name == github.repository',
     );
@@ -519,6 +537,177 @@ describe('qwen pr review runner routing', () => {
     expect(live).not.toMatch(
       /(^|[\s;&|(`])(?:[^\s;&|()`'"]*\/)?(source|bash|sh|node|python[0-9.]*|npx|npm|pnpm|yarn)(\s|$)/m,
     );
+  });
+
+  it('computes verified_write_permission separately from should_review across pull_request_target, comment, and review events (replayed)', () => {
+    const authorizeStep = parse(workflow).jobs['authorize'].steps.find(
+      (s) => s.id === 'principal_permission',
+    );
+    const runAuth = ({
+      eventName,
+      prAction = '',
+      commentUser = '',
+      reviewUser = '',
+      sender = '',
+      prAuthor = '',
+      precheckVerifiedWrite = '',
+      permissionsByUser = {},
+    }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'qwen-review-auth-'));
+      try {
+        const binDir = join(dir, 'bin');
+        const runnerTemp = join(dir, 'temp');
+        const outputFile = join(dir, 'github-output');
+        const summaryFile = join(dir, 'github-summary');
+        const callLog = join(dir, 'calls.log');
+        mkdirSync(binDir);
+        mkdirSync(runnerTemp);
+        writeFileSync(outputFile, '');
+        writeFileSync(summaryFile, '');
+        writeFileSync(callLog, '');
+
+        const cases = Object.entries(permissionsByUser)
+          .map(
+            ([u, p]) =>
+              `  repos/QwenLM/qwen-code/collaborators/${u}/permission) printf '%s\\n' ${JSON.stringify(p)}; exit 0 ;;`,
+          )
+          .join('\n');
+        writeFileSync(
+          join(binDir, 'gh'),
+          `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}
+case "$2" in
+${cases}
+  *) printf 'HTTP 404: Not Found\\n' >&2; exit 1 ;;
+esac
+`,
+        );
+        chmodSync(join(binDir, 'gh'), 0o755);
+
+        const res = spawnSync(
+          '/bin/bash',
+          ['--noprofile', '--norc', '-c', authorizeStep.run],
+          {
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${binDir}:${process.env.PATH ?? ''}`,
+              RUNNER_TEMP: runnerTemp,
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              GITHUB_OUTPUT: outputFile,
+              GITHUB_STEP_SUMMARY: summaryFile,
+              GH_TOKEN: 'stub-token',
+              EVENT_NAME: eventName,
+              PR_ACTION: prAction,
+              COMMENT_USER: commentUser,
+              REVIEW_USER: reviewUser,
+              SENDER: sender,
+              PR_NUMBER: '42',
+              PRECHECK_VERIFIED_WRITE: precheckVerifiedWrite,
+              PR_AUTHOR: prAuthor,
+            },
+          },
+        );
+        const outputs = Object.fromEntries(
+          readFileSync(outputFile, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map((l) => l.split('=', 2)),
+        );
+        const calls = readFileSync(callLog, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean);
+        return { status: res.status, outputs, calls };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // 1. Maintainer requests review on an external fork PR: should_review=true,
+    //    verified_write_permission stays false (never promoted from requester).
+    const reqExternal = runAuth({
+      eventName: 'pull_request_target',
+      prAction: 'review_requested',
+      sender: 'maintainer',
+      prAuthor: 'outsider',
+      precheckVerifiedWrite: 'false',
+      permissionsByUser: { maintainer: 'write', outsider: 'none' },
+    });
+    expect(reqExternal.status).toBe(0);
+    expect(reqExternal.outputs).toEqual({
+      should_review: 'true',
+      verified_write_permission: 'false',
+    });
+
+    // 2. Maintainer comments /review on their own fork PR (review / review_comment / issue_comment):
+    //    reuses the principal lookup (1 API call) and emits verified_write_permission=true.
+    for (const [eventName, extra] of [
+      ['issue_comment', { commentUser: 'maintainer' }],
+      ['pull_request_review', { reviewUser: 'maintainer' }],
+      ['pull_request_review_comment', { commentUser: 'maintainer' }],
+    ]) {
+      const ownFork = runAuth({
+        eventName,
+        prAuthor: 'maintainer',
+        permissionsByUser: { maintainer: 'admin' },
+        ...extra,
+      });
+      expect(ownFork.status, eventName).toBe(0);
+      expect(ownFork.outputs, eventName).toEqual({
+        should_review: 'true',
+        verified_write_permission: 'true',
+      });
+      expect(ownFork.calls, eventName).toHaveLength(1);
+    }
+
+    // 3. Maintainer comments /review on an external or read-only collaborator's fork PR:
+    //    should_review=true, verified_write_permission=false (fail-closed).
+    for (const [author, perm] of [
+      ['outsider', 'none'],
+      ['reader', 'read'],
+    ]) {
+      const extFork = runAuth({
+        eventName: 'pull_request_review_comment',
+        commentUser: 'maintainer',
+        prAuthor: author,
+        permissionsByUser: { maintainer: 'write', [author]: perm },
+      });
+      expect(extFork.status, author).toBe(0);
+      expect(extFork.outputs, author).toEqual({
+        should_review: 'true',
+        verified_write_permission: 'false',
+      });
+      expect(extFork.calls, author).toHaveLength(2);
+    }
+
+    // 4. Maintainer comments /review on another maintainer's fork PR:
+    //    both should_review and verified_write_permission are true.
+    const peerFork = runAuth({
+      eventName: 'pull_request_review',
+      reviewUser: 'maintainerA',
+      prAuthor: 'maintainerB',
+      permissionsByUser: { maintainerA: 'write', maintainerB: 'maintain' },
+    });
+    expect(peerFork.status).toBe(0);
+    expect(peerFork.outputs).toEqual({
+      should_review: 'true',
+      verified_write_permission: 'true',
+    });
+    expect(peerFork.calls).toHaveLength(2);
+
+    // 5. workflow_dispatch carries no PR author context: verified_write_permission=false.
+    const dispatch = runAuth({
+      eventName: 'workflow_dispatch',
+      sender: 'maintainer',
+      permissionsByUser: { maintainer: 'admin' },
+    });
+    expect(dispatch.status).toBe(0);
+    expect(dispatch.outputs).toEqual({
+      should_review: 'true',
+      verified_write_permission: 'false',
+    });
   });
 });
 
@@ -3758,6 +3947,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     imageOk = true,
     resolvedImage = 'ghcr.io/qwenlm/qwen-code@sha256:1111111111111111111111111111111111111111111111111111111111111111',
     headRepo = 'QwenLM/qwen-code',
+    verifiedWritePermission = '',
     ghHeadRepo = '',
     ghOk = true,
     prNumber = '42',
@@ -3816,6 +4006,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
             PATH: `${binDir}:${process.env.PATH ?? ''}`,
             SANDBOX_COMMAND: dockerBin,
             HEAD_REPO: headRepo,
+            VERIFIED_WRITE_PERMISSION: verifiedWritePermission,
             PR_NUMBER: prNumber,
             GH_TOKEN: 'dummy-token',
             RUNNER_ENVIRONMENT: runnerEnvironment,
@@ -3939,6 +4130,9 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     expect(preflight.env.HEAD_REPO).toBe(
       '${{ github.event.pull_request.head.repo.full_name }}',
     );
+    expect(preflight.env.VERIFIED_WRITE_PERMISSION).toBe(
+      '${{ needs.authorize.outputs.verified_write_permission }}',
+    );
     expect(preflight.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
     // Payload-less triggers resolve the head repo through the read-only job
     // token, never CI_BOT_PAT: this step must not need the write credential.
@@ -3947,7 +4141,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       'gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"',
     );
     const refusalStart = preflight.run.indexOf(
-      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ]; then`,
+      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then`,
     );
     expect(refusalStart).toBeGreaterThan(-1);
     const refusal = preflight.run.slice(
@@ -4171,6 +4365,32 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     expect(r.outputs.policy).toBe('tiered');
     expect(r.outputs.container_ready).toBeUndefined();
     expect(r.outputs.force_hardware).toBe('1');
+  });
+
+  it('treats API-verified write-access fork heads like same-repo heads on self-hosted, while refusing false/empty verifiedWritePermission (replayed)', () => {
+    const trusted = runSandboxPreflight({
+      dockerOk: true,
+      imageOk: false,
+      headRepo: 'maintainer/qwen-code',
+      verifiedWritePermission: 'true',
+      runnerEnvironment: 'self-hosted',
+    });
+    expect(trusted.status).toBe(0);
+    expect(trusted.outputs.policy).toBe('tiered');
+    expect(trusted.outputs.force_hardware).toBe('1');
+
+    for (const verifiedWritePermission of ['false', '']) {
+      const untrusted = runSandboxPreflight({
+        dockerOk: true,
+        imageOk: false,
+        headRepo: 'external-contributor/qwen-code',
+        verifiedWritePermission,
+        runnerEnvironment: 'self-hosted',
+      });
+      expect(untrusted.status).toBe(1);
+      expect(untrusted.outputs).toEqual({});
+      expect(untrusted.stdout).toContain('::error::fork PR review refused');
+    }
   });
 });
 
@@ -10421,23 +10641,6 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         encoding: 'utf8',
       });
 
-      const checkAndReapPidFile = (pidFile) => {
-        const text = readFileSync(pidFile, 'utf8').trim();
-        if (!text) return false;
-        const pid = Number(text);
-        try {
-          process.kill(pid, 0);
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            // Best-effort cleanup of survivor in mutant arm.
-          }
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
       const qwenStillAlive = checkAndReapPidFile(qwenPidFile);
       const grandchildStillAlive = checkAndReapPidFile(grandchildPidFile);
 
@@ -10567,16 +10770,88 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(fgMutant.grandchildStillAlive).toBe(true);
   });
 
+  it('counts a member its parent has not reaped yet as stopped, not a survivor (R1-1)', async () => {
+    // Pins the zombie branch of isAlive. On a loaded runner the reap KILLs the
+    // inner group and the attempt group holding that member's parent a moment
+    // later, so the assert can run while the member is still in the process
+    // table — `kill(pid, 0)` says yes, `ps stat` says Z. That is a terminated
+    // task; reading it as the TERM-immune survivor reds a correct reap.
+    const dir = mkdtempSync(join(tmpdir(), 'review-reap-'));
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const cp = require('node:child_process');
+         const c = cp.spawn('bash', ['-c', 'trap "" TERM; exec /bin/sleep 60'], { detached: true, stdio: 'ignore' });
+         c.unref();
+         process.stdout.write(String(c.pid) + '\\n');
+         const until = Date.now() + 4000;
+         while (Date.now() < until) {}`,
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    let memberPid = 0;
+    try {
+      memberPid = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no pid')), 5_000);
+        parent.stdout.once('data', (data) => {
+          clearTimeout(timer);
+          resolve(Number(String(data).trim()));
+        });
+      });
+      expect(processState(process.pid, dir)).toMatch(/^[RS]$/);
+      expect(memberPid).toBeGreaterThan(0);
+      // Let the member install its TERM trap, then KILL its group exactly like
+      // the watcher's escalation does.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      process.kill(-memberPid, 'SIGKILL');
+      // The blocked parent cannot reap it, so the pid stays visible to kill(2)
+      // while the process is already gone.
+      let state = '';
+      const deadline = Date.now() + 3_000;
+      for (;;) {
+        try {
+          process.kill(memberPid, 0);
+        } catch {
+          break;
+        }
+        state = processState(memberPid);
+        if (state === 'Z' || state === 'X' || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(['Z', 'X'], `state=${state} pid=${memberPid}`).toContain(state);
+      expect(isAlive(memberPid), `state=${state} pid=${memberPid}`).toBe(false);
+      expect(processState(memberPid, dir)).toBe('Z');
+      const pidFile = join(dir, 'member.pid');
+      writeFileSync(pidFile, String(memberPid));
+      expect(checkAndReapPidFile(pidFile)).toBe(false);
+    } finally {
+      for (const pid of [parent.pid, memberPid]) {
+        if (pid > 0) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reaps a TERM-immune inner timeout process group up to 4 hops below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
     if (!realPkillPath || !realPgrepPath) return;
-    const isAlive = (pid) => {
-      if (!pid || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
+    const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+    // SIGKILL delivery and kernel teardown are asynchronous, and wait "$outer_pid"
+    // returns immediately because outer_pid already died on SIGTERM 200ms earlier.
+    // Poll briefly for exit; an unkilled `sleep 25` stays alive well past 2s.
+    const stillAliveAfterKill = (pid, timeoutMs = 2_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (isAlive(pid)) {
+        if (Date.now() >= deadline) return true;
+        Atomics.wait(waitBuf, 0, 0, 20);
       }
+      return false;
     };
 
     const runCedeCase = ({ truncateTo3HopsMutant = false } = {}) => {
@@ -10727,6 +11002,7 @@ child.on("exit", (c) => process.exit(c ?? 1));
           'outer_pid=$!',
           // Wait until hop-4 TERM-immune qwen and grandchild have written PIDs.
           'for _ in $(seq 1 60); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
+          '[ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] || { echo "timed out waiting for hop-4 PIDs" >&2; exit 1; }',
           'supersede_watcher',
           'wait "$outer_pid" 2>/dev/null || true',
         ].join('\n');
@@ -10751,8 +11027,12 @@ child.on("exit", (c) => process.exit(c ?? 1));
         expect(innerPid).toBeGreaterThan(0);
         expect(grandchildPid).toBeGreaterThan(0);
         return {
-          innerAlive: isAlive(innerPid),
-          grandchildAlive: isAlive(grandchildPid),
+          innerAlive: truncateTo3HopsMutant
+            ? isAlive(innerPid)
+            : stillAliveAfterKill(innerPid),
+          grandchildAlive: truncateTo3HopsMutant
+            ? isAlive(grandchildPid)
+            : stillAliveAfterKill(grandchildPid),
           decoyAlive: isAlive(decoyPid),
           // The reaper logs what its walk collected; carry it into the
           // assertion so a missed hop names its own depth in the failure.
@@ -10783,7 +11063,7 @@ child.on("exit", (c) => process.exit(c ?? 1));
     expect(mutant.innerAlive).toBe(true);
     expect(mutant.grandchildAlive).toBe(true);
     expect(mutant.decoyAlive).toBe(true);
-  });
+  }, 20_000);
 
   it('skips bwrap and inner timeout completely on github-hosted runners', () => {
     const res = runTmpIsolationScenario({ runnerEnvironment: 'github-hosted' });
