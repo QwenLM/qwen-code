@@ -19,6 +19,7 @@
 import {
   closeSync,
   constants as fsConstants,
+  fstatSync,
   lstatSync,
   openSync,
   readdirSync,
@@ -53,9 +54,13 @@ function classifyStatType(st) {
 function hashRegularFileNoFollow(filePath) {
   const flags =
     fsConstants.O_RDONLY |
-    (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+    (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0) |
+    (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
   const fd = openSync(filePath, flags);
   try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(`refusing to hash non-regular file: ${filePath}`);
+    }
     const hash = createHash('sha256');
     const buf = Buffer.allocUnsafe(65536);
     for (;;) {

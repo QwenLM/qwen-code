@@ -14804,6 +14804,18 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `Checked all comments other than ${A}.`,
       `The thread ${A} has not been reviewed yet.`,
       `未复核 ${A}`,
+      `Regarding ${A}.`,
+      `Noted ${A}: no action taken.`,
+      `We punted on ${A}.`,
+      `Left ${A} for later.`,
+      `Timeout while checking ${A}.`,
+      `No time to inspect ${A}.`,
+      `Checked ${A}: failed to verify.`,
+      `${A}: unable to verify.`,
+      `${A}: could not check.`,
+      `${A}: timed out.`,
+      `See ${A} (untested).`,
+      `| ${A} | noted |`,
       `| Item | Status |\n| --- | --- |\n| ${A} | ⚠️ not verified |`,
       `| Item | Status |\n| --- | --- |\n| ${A} | not verified (timeout) |`,
       `| ${A} | ❌ skipped — out of scope |`,
@@ -14812,9 +14824,23 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ]) {
       expect(reportMentionsReviewFinding(badRef, A, 1, 1), badRef).toBe(false);
     }
+    // Repository names containing affirmative words (`test-fix-ok`) inside a
+    // bare URL must not supply a false affirmative cue.
+    const urlWithAffirmativeRepo =
+      'https://github.com/org/test-fix-ok/pull/1#issuecomment-111111111';
+    expect(
+      reportMentionsReviewFinding(
+        `Regarding ${urlWithAffirmativeRepo}.`,
+        urlWithAffirmativeRepo,
+        1,
+        1,
+      ),
+    ).toBe(false);
     for (const contrastBad of [
       `Verified ${B} finding 2 but not ${A} finding 1`,
       `Verified ${B} finding 2, not ${A} finding 1`,
+      `Verified ${B} finding 2; ${A} finding 1 needs follow-up.`,
+      `Verified ${B}; regarding ${A}.`,
       `We verified ${B}, except ${A}.`,
       `Verified ${B} (excluding ${A}).`,
     ]) {

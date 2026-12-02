@@ -508,7 +508,7 @@ const NEGATED_CITATION_ACTIVE_RE = new RegExp(
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
-  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:has|have|had)\s+not\s+(?:yet\s+)?been\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:is|was|were|are|remains?|will\s+not\s+be|cannot\s+be|could\s+not\s+be)\s+(?:not\s+(?:yet\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:has|have|had)\s+not\s+(?:yet\s+)?been\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:is|was|were|are|remains?|will\s+not\s+be|cannot\s+be|could\s+not\s+be)\s+(?:not\s+(?:yet\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|(?:unable|not\s+able|failed|fails|failing)\s+to\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:could|did|do|does|would|can)\s+not\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:couldn['\u2019]t|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|won['\u2019]t|can['\u2019]t|cannot)\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
   'i',
 );
 const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
@@ -6414,11 +6414,50 @@ function scopedCitationBlockForLine(
   return block.join('\n');
 }
 
+const EVASIVE_CITATION_NEGATION_RE =
+  /\b(?:timed?\s*out|timeout|blocked\s+by|needs?\s+follow-?up|punt(?:ed|ing)?\s+on|held\s+off\s+on|left\b[^.;\n]{0,40}\bfor\s+later|no\s+time\s+to|ran\s+out\s+of\s+time|in\s+passing|untested|unverified|unchecked|unreviewed|unmeasured|out\s+of\s+scope)\b|超时|来不及|留待后续|暂缓|未实测|未测/i;
+
+// R1-4 fail-closed affirmative cue: a citation clause (or its enclosing parent
+// bullet/heading/table block) must carry explicit verification, measurement, or
+// resolution evidence rather than merely mentioning a URL in passing.
+const AFFIRMATIVE_CITATION_CUE_RE = new RegExp(
+  [
+    String.raw`\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
+    String.raw`(?:已验证|验证|已核验|核验|已核实|核实|已确认|确认|已修复|修复|已解决|解决|已复核|复核|已实测|实测|已测试|测试|已覆盖|覆盖|已关闭|已处理|未复现|不再复现|没有再?复现|通过|正常|无缺陷|无回归|击杀|实证)`,
+  ].join('|'),
+  'i',
+);
+
 function isNegatedCitationClause(clause) {
   return (
     NEGATED_CITATION_ACTIVE_RE.test(clause) ||
-    NEGATED_CITATION_PASSIVE_RE.test(clause)
+    NEGATED_CITATION_PASSIVE_RE.test(clause) ||
+    EVASIVE_CITATION_NEGATION_RE.test(clause)
   );
+}
+
+function parentBulletTextForLine(lines, idx) {
+  const curMatch = LIST_ITEM_RE.exec(lines[idx]);
+  if (!curMatch) return '';
+  let curIndent = lineIndentWidth(curMatch[1]);
+  const parents = [];
+  for (let j = idx - 1; j >= 0; j--) {
+    const raw = lines[j];
+    if (raw.trim() === '') continue;
+    const m = LIST_ITEM_RE.exec(raw);
+    if (m) {
+      const prevIndent = lineIndentWidth(m[1]);
+      if (prevIndent < curIndent) {
+        curIndent = prevIndent;
+        parents.push(raw.slice(m[0].length).trim());
+      }
+      continue;
+    }
+    const intro = raw.trim();
+    if (/[:：]\s*$/.test(intro)) parents.push(intro);
+    break;
+  }
+  return parents.join('\n');
 }
 
 function isNegatedCitationTableRow(line) {
@@ -6531,13 +6570,16 @@ export function reportMentionsReviewFinding(
         tokens,
         knownReviewIds,
       );
-      if (
-        !textMentionsReviewTokens(stripNegatedCitationClauses(clause), tokens)
-      ) {
+      const positiveClause = stripNegatedCitationClauses(clause);
+      if (!textMentionsReviewTokens(positiveClause, tokens)) {
         continue;
       }
       // Also check follow-up sentences in the same non-table paragraph that
-      // negate `it`/`this`/`that` without introducing another review anchor.
+      // negate `it`/`this`/`that` without introducing another review anchor,
+      // and require an explicit affirmative verification/resolution cue in the
+      // surviving clause/block or enclosing parent bullet (defaulting to
+      // uncited for in-passing/evasive mentions like `Regarding <url>.`).
+      let positiveContext = positiveClause;
       if (!tableMask[i]) {
         const block = scopedCitationBlockForLine(
           filteredLines,
@@ -6546,8 +6588,17 @@ export function reportMentionsReviewFinding(
           tableMask,
           knownReviewIds,
         );
-        if (stripNegatedCitationClauses(block) === '') continue;
+        const strippedBlock = stripNegatedCitationClauses(block);
+        if (strippedBlock === '') continue;
+        positiveContext = `${strippedBlock}\n${parentBulletTextForLine(filteredLines, i)}`;
       }
+      // Strip URLs before checking affirmative cues so repository names like
+      // `test-repo` or `fix-auth` inside a bare URL cannot supply a false cue.
+      const positiveTextWithoutUrls = positiveContext.replace(
+        /https?:\/\/[^\s)>\]」》】]+/gi,
+        ' ',
+      );
+      if (!AFFIRMATIVE_CITATION_CUE_RE.test(positiveTextWithoutUrls)) continue;
       return true;
     }
     return false;
