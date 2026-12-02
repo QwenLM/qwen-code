@@ -128,6 +128,13 @@ public class JdbcManagedWorkspaceRegistry
                 || externalExtensionsAllowed(binding);
     }
 
+    public boolean externalWarmAllowed(ContextBinding binding) {
+        if (properties != null && properties.isExternalWorkspaceExecutionConfigured()) {
+            return externalExtensionsAllowed(binding);
+        }
+        return externalFilesAllowed(binding);
+    }
+
     private boolean externalBindingCurrent(ContextBinding binding, String profile) {
         if (binding == null || properties == null || externalRegistrations == null
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(binding.getContextConfigRef())) {

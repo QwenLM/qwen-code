@@ -575,7 +575,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             || !workspace.equals(scope.getWorkspaceId())
                             || !Long.toString(workspaceGeneration).equals(scope.getWorkspaceGeneration())
                             || !"workspace".equals(scope.getIsolationClass())
-                            || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                            || !(WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                                    || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                            .equals(scope.getCapabilityDigest()))
                             || scope.getLifecycleAuthority() != null) {
                         return failed(conflict("workspace_unavailable",
                                 "External Workspace admission is unavailable."));
