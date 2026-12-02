@@ -165,17 +165,18 @@ describe('serve-ab pre-checkout workspace wipe', () => {
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(60);
   });
 
-  it('skips install-time prepare before each explicit build', () => {
+  it('skips install-time prepare and builds each revision once before driving it', () => {
     for (const name of [
       'Build + drive the PR head',
       'Build + drive the PR base',
     ]) {
       const step = steps.find((stepItem) => stepItem.name === name);
       expect(step?.env?.QWEN_SKIP_PREPARE).toBe('1');
-      const buildAt = step?.run.indexOf('npm run build') ?? -1;
-      const driveAt = step?.run.indexOf('serve-ab-drive.mjs') ?? -1;
-      expect(buildAt).toBeGreaterThanOrEqual(0);
-      expect(driveAt).toBeGreaterThan(buildAt);
+      const builds = [...step.run.matchAll(/\bnpm run build(?=\s|$)/g)];
+      expect(builds).toHaveLength(1);
+      expect(step.run.indexOf('serve-ab-drive.mjs')).toBeGreaterThan(
+        builds[0].index,
+      );
     }
   });
 
