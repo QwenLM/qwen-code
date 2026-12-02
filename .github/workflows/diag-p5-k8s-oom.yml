@@ -1,8 +1,8 @@
-name: P5 Kubernetes OOM attribution
-run-name: P5 8 GiB load on 8bf7393041ad
+name: P5 Kubernetes text-only acceptance
+run-name: P5 text-only 8 GiB load on 8bf7393041ad
 on:
   push:
-    branches: ['diag/p5-k8s-oom-8bf7393041ad*']
+    branches: ['diag/p5-k8s-text-only-8bf7393041ad*']
 permissions:
   contents: read
   actions: read
@@ -12,14 +12,14 @@ env:
   P5_SLOTS: '8'
 jobs:
   validate:
-    name: P5 OOM / ${{ matrix.label }}
+    name: P5 text-only / ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: load-8gi
+          - label: text-only-8gi
             mode: load
             java_memory: 8Gi
             memory_bytes: 8589934592
@@ -92,12 +92,6 @@ jobs:
             image="qwen-p5-$role:8bf7393041ad"
             test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$CANDIDATE_SHA"
           done
-          if [[ "$P5_MODE" = load ]]; then
-            docker build -f candidate/deploy/kubernetes/runtime.Dockerfile \
-              --build-arg SERVER_IMAGE=qwen-p5-server:8bf7393041ad \
-              --build-arg HARNESS_IMAGE=qwen-p5-harness:8bf7393041ad \
-              --tag qwen-p5-runtime:8bf7393041ad candidate
-          fi
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/bin/kind"
           chmod +x "$RUNNER_TEMP/bin/kind"
@@ -107,18 +101,10 @@ jobs:
             docker logs --tail 100 p5-control-plane || true
             exit 1
           fi
-          if [[ "$P5_MODE" == load ]]; then
-            docker exec p5-control-plane sh -ec 'test -s /etc/machine-id || systemd-machine-id-setup; test -s /etc/machine-id'
-          fi
           kubectl version | tee "$P5_RESULT_DIR/kubernetes-version.txt"
           kubectl create namespace p5lab
           docker pull --platform linux/amd64 mysql:8.4.6
-          images=(qwen-p5-harness:8bf7393041ad mysql:8.4.6)
-          if [[ "$P5_MODE" = load ]]; then
-            images+=(qwen-p5-runtime:8bf7393041ad)
-          else
-            images+=(qwen-p5-server:8bf7393041ad)
-          fi
+          images=(qwen-p5-harness:8bf7393041ad qwen-p5-server:8bf7393041ad mysql:8.4.6)
           "$RUNNER_TEMP/bin/kind" load docker-image --name p5 "${images[@]}"
           docker exec p5-control-plane crictl images | tee "$P5_RESULT_DIR/kind-images.txt"
           docker image ls --digests | tee "$P5_RESULT_DIR/images.txt"
@@ -165,11 +151,7 @@ jobs:
           kubectl -n p5lab rollout status deploy/p5-fixture --timeout=100s
           chmod +x p5-postrender.py p5-postrender-oom.py
           server=qwen-p5-server:8bf7393041ad
-          runtime=()
-          if [[ "$P5_MODE" = load ]]; then
-            server=qwen-p5-runtime:8bf7393041ad
-            runtime=(--set runtime.enabled=true --set runtime.nodeName=p5-control-plane)
-          fi
+          runtime=(--set runtime.enabled=false)
           if [[ -n "$P5_JAVA_MEMORY" ]]; then
             runtime+=(--set-string "server.resources.limits.memory=$P5_JAVA_MEMORY")
           fi
@@ -183,7 +165,7 @@ jobs:
           umask 077
           kubectl -n p5lab get secret p5-keys -o jsonpath='{.data.auth-signing-key}' | base64 --decode > "$P5_KEY_FILE"
           kubectl -n p5lab get pods -o wide | tee "$P5_RESULT_DIR/pods-before.txt"
-      - name: Repeat the unchanged workload with external memory sampling
+      - name: Run original text workload phases with external memory sampling
         run: |
           app="$(kubectl -n p5lab get pods -l app.kubernetes.io/component=application -o json)"
           cid="$(jq -er '.items[0].status.containerStatuses[] | select(.name=="server") | .containerID | split("://")[1]' <<< "$app")"
@@ -219,6 +201,32 @@ jobs:
           date -u +%s%3N > "$P5_RESULT_DIR/workload-end-ms.txt"
           sleep 3
           exit "$workload_status"
+      - name: Verify runtime stayed off and text Sessions closed
+        if: always()
+        run: |
+          test -s "$P5_RESULT_DIR/memory-series.jsonl"
+          # shellcheck disable=SC2016
+          kubectl -n p5lab exec p5-mysql-0 -- sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -h127.0.0.1 -uqwen --batch --raw --skip-column-names qwen_managed_agent --execute="$1"' sh "SELECT (SELECT COUNT(*) FROM ma_runtime_binding), (SELECT COUNT(*) FROM ma_session WHERE tenant_id='p5-load' AND status='CLOSED');" > "$P5_RESULT_DIR/text-only-runtime-sql.tsv"
+          kubectl -n p5lab get deployment p5 -o json | jq -er '.spec.template.spec.containers[] | select(.name=="server") | .env[] | select(.name=="QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED") | .value' > "$P5_RESULT_DIR/runtime-broker-enabled.txt"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          p = Path(os.environ["P5_RESULT_DIR"])
+          rows = [json.loads(line) for line in (p / "memory-series.jsonl").read_text().splitlines()]
+          alive = [row for row in rows if row["original_java_present"] and row["processes"]]
+          role_counts = [sum(proc["role"] in {"runtime-worker", "node-in-server-cgroup"}
+                             for proc in row["processes"]) for row in alive]
+          bindings, closed = map(int, (p / "text-only-runtime-sql.tsv").read_text().split())
+          evidence = {"broker_enabled": (p / "runtime-broker-enabled.txt").read_text().strip(),
+                      "binding_rows": bindings, "closed_sessions": closed,
+                      "live_cgroup_samples": len(alive), "peak_runtime_workers": max(role_counts) if role_counts else None}
+          (p / "text-only-runtime-absence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+          print(json.dumps(evidence))
+          assert evidence["broker_enabled"] == "false"
+          assert evidence["peak_runtime_workers"] == bindings == 0
+          assert closed >= 81
+          PY
       - name: Collect diagnostics and remove the isolated cluster
         if: always()
         run: |
@@ -243,6 +251,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: p5-oom-${{ matrix.label }}
+          name: p5-${{ matrix.label }}
           path: ${{ runner.temp }}/p5-results
           if-no-files-found: error

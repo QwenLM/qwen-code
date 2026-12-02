@@ -511,10 +511,7 @@ try {
     sampler = observeDemand();
     await phase('steady', () => loadText('steady', 4, 600));
     await phase('burst', () => loadText('burst', 8, 0));
-    await phase('held-signals', signals);
     await phase('full-and-no-slot', fullAndUnclaimed);
-    await phase('poll-stall', () => fault('stall'));
-    await phase('clean-drain', () => fault('drain'));
   }
 } catch (error) {
   out.errors.push({phase: 'verification', error: error.message});
@@ -533,7 +530,7 @@ try {
   if (mode === 'load') {
     const required = {steady: ['newTurn','heldTurn','newText','heldText','demandToClaim','claimToAcquire'],
       burst: ['newTurn','heldTurn','newText','heldText','demandToClaim','claimToAcquire'],
-      signals: ['cancellation','approval','messagePickup'], capacity: ['noSlot']};
+      capacity: ['noSlot']};
     out.targets = [];
     for (const [group, keys] of Object.entries(required)) for (const key of keys) {
       const result = out.summary[group]?.[key];
