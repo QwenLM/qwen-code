@@ -43,8 +43,14 @@ export const isTestFile = (file) =>
   /(^|\/)(__tests__|__snapshots__)\//.test(file);
 
 // Root-level files and the shared build scripts every workspace build reads.
+const NON_BUILD_ROOT_DOCS = new Set([
+  'CONTRIBUTING.md',
+  'HOSTED_SHELL_UNICODE_E2E.md',
+  'SECURITY.md',
+]);
+
 export const isGlobalInput = (file) =>
-  !file.includes('/') ||
+  (!file.includes('/') && !NON_BUILD_ROOT_DOCS.has(file)) ||
   file.startsWith('patches/') ||
   (file.startsWith('scripts/') && !file.startsWith('scripts/tests/'));
 
@@ -152,7 +158,15 @@ function builtPaths(dirs = []) {
     .filter((path) => path && !/(^|\/)node_modules\/$/.test(path));
 }
 
-const run = (command) => execSync(command, { cwd: root, stdio: 'inherit' });
+const run = (command, env = process.env) => {
+  const start = performance.now();
+  try {
+    execSync(command, { cwd: root, stdio: 'inherit', env });
+  } finally {
+    const seconds = ((performance.now() - start) / 1000).toFixed(1);
+    console.log(`Build timing: ${seconds}s (${command})`);
+  }
+};
 
 /** One key for the whole tree, from the per-workspace hashes. */
 export function combinedKey(hashes) {
@@ -251,10 +265,9 @@ export async function main(argv) {
     // selecting the root runs scripts/build.js, every workspace again.
     const filters = dirs.map((dir) => `--filter "{./${dir}}"`).join(' ');
     // The heap `npm run build` gives the same pnpm run.
-    execSync(`corepack pnpm -r ${filters} run build`, {
-      cwd: root,
-      stdio: 'inherit',
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=6144' },
+    run(`corepack pnpm -r ${filters} run build`, {
+      ...process.env,
+      NODE_OPTIONS: '--max-old-space-size=6144',
     });
   }
   run('node --import tsx/esm scripts/generate-settings-schema.ts');
