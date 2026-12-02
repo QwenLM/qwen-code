@@ -691,8 +691,9 @@ export function register(on) {
   compaction. Live Voice messages, internal Code Mode tool results, and
   completed ACP-local commands such as `/docs` are excluded.
   A `session.end` hook on `/clear` or `/resume` can read the outgoing
-  transcript. With chat recording off or before the first record, an unanchored
-  read returns `[]`.
+  transcript. Older ACP transcripts can still contain `/clear` when only the
+  next session recorded its result. With chat recording off or before the first
+  record, an unanchored read returns `[]`.
 - A tool's result joins its call once the transcript records it, which is
   after `tool.call` hooks return: a `tool.call` hook reads its own call
   unanswered.

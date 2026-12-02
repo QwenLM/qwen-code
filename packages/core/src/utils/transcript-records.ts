@@ -129,6 +129,7 @@ const KNOWN_RECORD_SUBTYPES = new Set([
   'memory_catalog_snapshot',
   'permission_context_snapshot',
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'attribution_snapshot',

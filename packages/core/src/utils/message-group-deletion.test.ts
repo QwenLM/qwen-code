@@ -419,6 +419,38 @@ describe('message group deletion', () => {
     });
   });
 
+  it('deletes clear metadata with its multipart user input', () => {
+    const input = record('clear', null, 'user', {
+      promptId: 'api-clear',
+      message: {
+        role: 'user',
+        parts: [
+          { text: 'Stored text attachment reference' },
+          { text: '/clear' },
+        ],
+      },
+    });
+    const records = [
+      input,
+      record('clear-result', 'clear', 'system', {
+        subtype: 'session_clear',
+        promptId: 'api-clear',
+      }),
+    ];
+    expect(getTranscriptMessageGroups(records)).toEqual([
+      { id: 'clear', recordIds: ['clear', 'clear-result'] },
+    ]);
+    expect(buildApiHistoryFromConversation({ messages: records })).toEqual(
+      buildApiHistoryFromConversation({ messages: [input] }),
+    );
+    const { records: kept } = deleteTranscriptMessageGroups(
+      records,
+      ['clear'],
+      anchor,
+    );
+    expect(kept.map((item) => item.uuid)).toEqual(['anchor']);
+  });
+
   it('joins turn admission metadata to its persisted user group', () => {
     const records = [
       record('attempt', null, 'system', {

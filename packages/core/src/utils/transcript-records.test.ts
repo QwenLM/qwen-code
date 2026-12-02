@@ -466,6 +466,7 @@ describe('validateTranscriptRecord', () => {
     memory_catalog_snapshot: true,
     permission_context_snapshot: true,
     slash_command: true,
+    session_clear: true,
     ui_telemetry: true,
     at_command: true,
     attribution_snapshot: true,

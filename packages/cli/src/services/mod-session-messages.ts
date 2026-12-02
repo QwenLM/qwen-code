@@ -79,6 +79,33 @@ function userTextOf(parts: Part[]): string {
   return textOf([...parts.slice(0, start), ...parts.slice(end + 1)]);
 }
 
+function isLocalCommandInput(
+  input: ChatRecord | undefined,
+  result: ChatRecord,
+): boolean {
+  if (input?.type !== 'user' || input.subtype !== undefined) return false;
+  if (result.subtype === 'session_clear')
+    return result.promptId !== undefined && result.promptId === input.promptId;
+
+  const message = input.message;
+  const parts = message?.parts ?? [];
+  // ACP stores uploaded text-file references before the raw command.
+  if (
+    message &&
+    parts.length > 1 &&
+    parts
+      .slice(0, -1)
+      .every(
+        ({ text }) =>
+          text?.startsWith('File: attachment:///') &&
+          text.includes('\nFull text is stored at '),
+      )
+  ) {
+    input = { ...input, message: { ...message, parts: parts.slice(-1) } };
+  }
+  return isCompletedLocalSlashCommandInput(input, result);
+}
+
 // Extract the error or output text from the recorded tool response.
 function answer(
   response: Record<string, unknown> | undefined,
@@ -107,8 +134,11 @@ export function transcriptRows(
   let previous: ChatRecord | undefined;
   for (const record of records) {
     if (record.type === 'system') {
-      if (record.subtype === 'slash_command') {
-        if (isCompletedLocalSlashCommandInput(previous, record)) rows.pop();
+      if (
+        record.subtype === 'slash_command' ||
+        record.subtype === 'session_clear'
+      ) {
+        if (isLocalCommandInput(previous, record)) rows.pop();
         if (previous?.type === 'user') previous = undefined;
       }
       continue;

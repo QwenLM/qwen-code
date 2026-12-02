@@ -42,7 +42,7 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 ## Qwen 的设计决定
 
 - **行来自会话记录。** Qwen Code 为用户 prompt、assistant 消息和工具结果记下 ID（`uuid`）和父记录，恢复会话和分支时读回当前链。读取包括主文本对话中的 `user`、`assistant` 和 `tool_result` 记录。工具结果返回为带 `toolResults` 的 `user` 行。读取会跳过 Code Mode 内部调用的结果、思考内容、系统记录（压缩、标题、快照）、已完成的 ACP 本地命令（如 `/docs`）和界面提示行。
-- **压缩前的行仍可读取。** 压缩会添加一条摘要记录，文件里之前的记录都保留。读取范围包含主文本对话中压缩前的行。实时语音消息不包含在内。由 `/clear` 或 `/resume` 触发的 `session.end` hook 可以读取正在结束的会话记录。
+- **压缩前的行仍可读取。** 压缩会添加一条摘要记录，文件里之前的记录都保留。读取范围包含主文本对话中压缩前的行。实时语音消息不包含在内。由 `/clear` 或 `/resume` 触发的 `session.end` hook 可以读取正在结束的会话记录。旧版 ACP 只把清空结果写入新会话，读取这类历史记录时仍可能看到 `/clear`。
 - **工具调用采用记录中的名称和参数。** `tool_use_id` 是记录中的调用 ID，`tool` 是模型看到的工具名，`input` 是记录中的参数。`structured_output` 的参数在录制时写为脱敏占位值。延迟加载工具在记录里可能显示为 `tool_call`，hook 收到解析后的工具名。结果的 `text` 取自记录中的工具响应。如果同时有错误和输出，优先取错误文本。这段结果文本可能与模型收到的内容不同。会话也可能在记录 `structured_output` 的结果后直接结束。
 - **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。
 - **`as: "api"` 被拒绝，`agentId` 回答 `{ deny }`。** 带 `as` 的调用在没有 hook 回答时抛出 `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.`，所以 hook 仍然可以回答它。`agentId` 回答 `{ deny: "Qwen Code reads no conversation of agent <id>." }`。

@@ -215,6 +215,21 @@ describe('transcriptRows', () => {
     },
   );
 
+  it('preserves a clear input without a matching local result', () => {
+    const input = {
+      ...record('clear-input', 'user', [{ text: '/clear' }]),
+      promptId: 'clear-prompt',
+    };
+    const unrelatedResult = {
+      ...record('clear-result', 'system', undefined, 'session_clear'),
+      promptId: 'other-prompt',
+    };
+
+    expect(transcriptRows([input, unrelatedResult], { last: 1 })).toEqual([
+      { role: 'user', text: '/clear', toolUses: [], uuid: 'clear-input' },
+    ]);
+  });
+
   it('omits an ACP /compress command that writes a compression record before its result', () => {
     const promptId = '00000000-0000-4000-8000-000000000001';
     const answerId = '00000000-0000-4000-8000-000000000002';

@@ -488,6 +488,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
     | 'slash_command'
+    | 'session_clear'
     | 'ui_telemetry'
     | 'at_command'
     | 'attribution_snapshot'
@@ -4818,6 +4819,19 @@ export class ChatRecordingService {
       this.appendRecord(record);
     } catch (error) {
       debugLogger.error('Error saving slash command record:', error);
+    }
+  }
+
+  /** Links a completed clear to its input in the outgoing session. */
+  recordSessionClear(promptId: string): void {
+    try {
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'session_clear',
+        promptId,
+      });
+    } catch (error) {
+      debugLogger.error('Error saving session clear record:', error);
     }
   }
 

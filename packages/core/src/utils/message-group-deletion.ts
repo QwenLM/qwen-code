@@ -182,6 +182,7 @@ export function parseMessageGroupTranscript(text: string): ChatRecord[] {
 
 const GROUP_SYSTEM_SUBTYPES = new Set([
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'omni_recall',
