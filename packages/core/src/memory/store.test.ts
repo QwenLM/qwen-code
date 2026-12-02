@@ -424,13 +424,19 @@ describe('auto-memory storage scaffold', () => {
     async () => {
       const runtimeDir = useRuntimeDir();
       const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
-      await seedTopic(legacyRoot(runtimeDir, projectRoot), 'old', 'Old fact.\n');
+      await seedTopic(
+        legacyRoot(runtimeDir, projectRoot),
+        'old',
+        'Old fact.\n',
+      );
       const projects = path.join(runtimeDir, 'projects');
       await fs.chmod(projects, 0o555);
       try {
         // The legacy directory is readable but the import cannot create the
         // current root; the read must resolve rather than reject.
-        await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
+        await expect(
+          readAutoMemoryIndex(projectRoot, owner),
+        ).resolves.toBeNull();
       } finally {
         await fs.chmod(projects, 0o755);
       }
