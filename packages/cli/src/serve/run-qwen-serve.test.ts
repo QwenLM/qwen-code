@@ -374,6 +374,67 @@ describe('createBoundChannelDeliveryHandler', () => {
     ).resolves.toEqual({ status: 'delivered' });
   });
 
+  it('correlates an authorized single-target scheduled delivery failure', async () => {
+    const scheduledInfo = {
+      sessionId: info.sessionId,
+      deliveryId: 'task-1:100',
+      source: 'scheduled' as const,
+      target: info.target,
+      text: info.text,
+      taskId: 'task-1',
+      firedAt: 100,
+    };
+    const deliverChannelMessage = vi
+      .fn()
+      .mockRejectedValue(
+        new ChannelDeliveryError(
+          'channel_delivery_timeout',
+          'Send to user-1 timed out.',
+        ),
+      );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledInfo.sessionId,
+      taskId: scheduledInfo.taskId,
+      targets: [scheduledInfo.target],
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const logFields = {
+      sessionId: scheduledInfo.sessionId,
+      deliveryId: scheduledInfo.deliveryId,
+      source: scheduledInfo.source,
+      channelName: scheduledInfo.target.channelName,
+    };
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_timeout',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      taskId: 'task-1',
+      firedAt: 100,
+      code: 'channel_delivery_timeout',
+      diagnostic: 'Send to <redacted> timed out.',
+    });
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('consumes one-shot scheduled authorization before skipping an empty final', async () => {
     const getManager = vi.fn(() => undefined);
     const authorizations = new ChannelDeliveryAuthorizationStore();

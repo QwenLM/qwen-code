@@ -1682,6 +1682,10 @@ settles, an authorized multi-destination run emits a
 and `channelName`, and the same `taskId` and `firedAt` across the events.
 If the final text is empty, each result is `skipped` and no worker is called.
 A failed send leaves the other attempts and the agent run result independent.
+Use `channelName` when present to associate a result with a Channel. Older
+daemons, single-destination deliveries, and run-level failures can omit it.
+When a batch fails authorization, the daemon warning omits the structured
+`taskId`, `firedAt`, and `channelName` fields.
 
 ### `GET /capabilities`
 

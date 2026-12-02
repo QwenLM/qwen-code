@@ -859,6 +859,7 @@ type DeliveryResultSource =
       source: 'scheduled';
       taskId: string;
       firedAt: number;
+      /** Identifies the Channel on per-destination batch results. */
       channelName?: string;
     };
 

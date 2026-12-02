@@ -378,6 +378,7 @@ export function createBoundChannelDeliveryHandler(
   },
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
+    const authorized = authorizations.consume(boundWorkspace, info);
     const failed = (
       deliveryId: string,
       code: ChannelDeliveryErrorCode,
@@ -411,7 +412,7 @@ export function createBoundChannelDeliveryHandler(
           deliveryId,
           source: info.source,
           ...(target ? { channelName: target.channelName } : {}),
-          ...(target && 'targets' in info
+          ...(authorized && info.source === 'scheduled'
             ? { taskId: info.taskId, firedAt: info.firedAt }
             : {}),
           code,
@@ -420,7 +421,7 @@ export function createBoundChannelDeliveryHandler(
       });
       return { status: 'failed', code, error };
     };
-    if (!authorizations.consume(boundWorkspace, info)) {
+    if (!authorized) {
       return failed(
         info.deliveryId,
         'channel_delivery_invalid',
