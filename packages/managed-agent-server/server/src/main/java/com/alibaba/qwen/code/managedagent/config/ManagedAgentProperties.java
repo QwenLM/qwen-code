@@ -463,14 +463,6 @@ public class ManagedAgentProperties
                     + " durable local-process or external-workspace Broker and cannot"
                     + " combine with child Workspaces");
         }
-        // Under Session isolation, which SSH-bound Sessions always use, a
-        // create warm would start one worker per unused Session and
-        // disqualify its never-initialized close receipt.
-        if (runtimeBroker.isSessionCreateWarm() && (!"workspace".equals(boundSessionIsolation)
-                || !runtimeBroker.getSsh().getNodes().isEmpty())) {
-            throw new IllegalStateException("Session-create warm requires Workspace-isolated"
-                    + " bound Sessions and no SSH nodes");
-        }
         if ((!runtimeBroker.getWorkspaceCreationRoot().isBlank() || runtimeBroker.isLocalDirectoryImportEnabled())
                 && (!harness.isWorkspaceFilesEnabled()
                         || !runtimeBroker.isDurableLocalProcess()
@@ -1019,7 +1011,6 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
-        private boolean sessionCreateWarm;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;

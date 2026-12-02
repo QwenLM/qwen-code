@@ -2,16 +2,19 @@ package com.alibaba.qwen.code.managedagent.artifact;
 
 import com.alibaba.qwen.code.managedagent.adapters.artifact.AliyunToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
+import com.aliyun.oss.HttpMethod;
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.AccessControlList;
 import com.aliyun.oss.model.BucketVersioningConfiguration;
 import com.aliyun.oss.model.CannedAccessControlList;
+import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import com.aliyun.oss.model.GetObjectRequest;
 import com.aliyun.oss.model.OSSObject;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.PutObjectRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -20,6 +23,11 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Date;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -72,6 +80,47 @@ class AliyunToolPublicationObjectStoreTest {
         verify(client, never()).putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class));
         verify(client, never()).putObject(anyString(), anyString(), any(File.class));
         verify(client, never()).putObject(anyString(), anyString(), any(File.class), any(ObjectMetadata.class));
+    }
+
+    @Test
+    void aSignedLinkNamesTheKeyMethodAndExpiryAndAWriteBindsItsContentType() throws Exception {
+        var objects = store();
+        var request = ArgumentCaptor.forClass(GeneratePresignedUrlRequest.class);
+        when(client.generatePresignedUrl(request.capture()))
+                .thenReturn(new URL("https://private-bucket.oss.example/extension-preparation/r/source?x-oss-signature=s"));
+        Instant expiresAt = Instant.parse("2026-12-01T00:11:00Z");
+
+        assertThat(objects.presign("extension-preparation/r/source", "GET", expiresAt))
+                .hasToString("https://private-bucket.oss.example/extension-preparation/r/source?x-oss-signature=s");
+        objects.presign("extension-preparation/r/package.tar.gz", "PUT", expiresAt);
+
+        assertThat(request.getAllValues()).satisfiesExactly(read -> {
+            assertThat(read.getBucketName()).isEqualTo("private-bucket");
+            assertThat(read.getKey()).isEqualTo("extension-preparation/r/source");
+            assertThat(read.getMethod()).isEqualTo(HttpMethod.GET);
+            assertThat(read.getExpiration()).isEqualTo(Date.from(expiresAt));
+            assertThat(read.getContentType()).isNull();
+        }, write -> {
+            assertThat(write.getKey()).isEqualTo("extension-preparation/r/package.tar.gz");
+            assertThat(write.getMethod()).isEqualTo(HttpMethod.PUT);
+            assertThat(write.getContentType()).isEqualTo("application/octet-stream");
+        });
+        assertThatThrownBy(() -> objects.presign("k", "DELETE", expiresAt))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aFileIsStreamedWithItsLengthAndNeverOverwrites(@TempDir Path directory) throws IOException {
+        var objects = store();
+        Path file = Files.write(directory.resolve("source"), new byte[] {1, 2, 3});
+        var request = ArgumentCaptor.forClass(PutObjectRequest.class);
+
+        objects.putIfAbsent("extension-preparation/r/source", file);
+
+        verify(client).putObject(request.capture());
+        assertThat(request.getValue().getKey()).isEqualTo("extension-preparation/r/source");
+        assertThat(request.getValue().getMetadata().getContentLength()).isEqualTo(3);
+        assertThat(request.getValue().getMetadata().getRawMetadata()).containsEntry("x-oss-forbid-overwrite", "true");
     }
 
     @Test

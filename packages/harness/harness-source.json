@@ -1,5 +1,5 @@
 {
-  "sourceRef": "fix/test-fixture-secret-patterns",
-  "sourceCommit": "3f53580f3ca220bcd3ea4dd0d49e737a85ee9556",
+  "sourceRef": "main",
+  "sourceCommit": "99c928cf15f8657b16f8773c4c284f7b1cd81518",
   "version": "1.0.0-rc.0"
 }
