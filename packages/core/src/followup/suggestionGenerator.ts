@@ -116,19 +116,26 @@ const SUGGESTION_SCHEMA: Record<string, unknown> = {
   required: ['suggestion'],
 };
 
-/** JSON schema for the multi-suggestion response (`count > 1`). */
-const SUGGESTIONS_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    suggestions: {
-      type: 'array',
-      items: { type: 'string' },
-      description:
-        'Up to {count} distinct follow-up questions the user is likely to type next, most likely first.',
+/**
+ * JSON schema for the multi-suggestion response (`count > 1`). The count is
+ * interpolated per call: a literal `{count}` in `description` would be sent to
+ * the model as-is. It deliberately does not set `maxItems` — a schema
+ * violation raises in `sideQuery`, turning over-long output into
+ * `filterReason: 'error'` instead of a truncation.
+ */
+function buildSuggestionsSchema(count: number): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      suggestions: {
+        type: 'array',
+        items: { type: 'string' },
+        description: `Up to ${count} distinct follow-up questions the user is likely to type next, most likely first.`,
+      },
     },
-  },
-  required: ['suggestions'],
-};
+    required: ['suggestions'],
+  };
+}
 
 /** Minimum assistant turns before generating suggestions */
 const MIN_ASSISTANT_TURNS = 2;
@@ -378,7 +385,7 @@ async function generateViaForkedQuery(
     config,
     userMessage: prompt,
     cacheSafeParams,
-    jsonSchema: count > 1 ? SUGGESTIONS_SCHEMA : SUGGESTION_SCHEMA,
+    jsonSchema: count > 1 ? buildSuggestionsSchema(count) : SUGGESTION_SCHEMA,
     model,
     preserveTools: model === cacheSafeParams.model,
     abortSignal,
@@ -394,8 +401,11 @@ async function generateViaForkedQuery(
       const parsed = JSON.parse(result.text) as Record<string, unknown>;
       return extractSuggestionStrings(parsed);
     } catch {
-      // Model returned plain text — use it directly
-      return [result.text];
+      // The single-suggestion prompt allows plain text. The multi prompt asks
+      // for JSON only, so a prose reply there is not a chip candidate — treat
+      // it as empty rather than turning model prose into a send-verbatim chip
+      // (the base-LLM path has no plain-text fallback for the same reason).
+      return count > 1 ? [] : [result.text];
     }
   }
 
@@ -430,7 +440,7 @@ async function generateViaBaseLlm(
   if (count > 1) {
     const result = await runSideQuery<Record<string, unknown>>(config, {
       ...options,
-      schema: SUGGESTIONS_SCHEMA,
+      schema: buildSuggestionsSchema(count),
     });
     return extractSuggestionStrings(result);
   }
@@ -442,7 +452,9 @@ async function generateViaBaseLlm(
       if (typeof parsed.suggestion === 'string') return [parsed.suggestion];
     }
   } catch {
-    // The single-suggestion prompt allows plain text.
+    // The single-suggestion prompt allows plain text. A prose reply to the
+    // multi prompt is not a chip, same as the forked path.
+    if (count > 1) return [];
   }
   return [text];
 }
@@ -471,12 +483,16 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
   const seen = new Set<string>();
   const accepted: string[] = [];
   for (const item of raw) {
-    const text = item.trim();
+    const text = stripSuggestionFormatting(item.trim());
     if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
     // eslint-disable-next-line no-control-regex
     if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) continue;
     const lower = text.toLowerCase();
     if (/nothing to suggest|no suggestion|stay silent/.test(lower)) continue;
+    // The multi prompt forbids markdown; `getFilterReason` still rejects any
+    // that survives the strip, so a chip never sends raw markup.
+    if (/\*\*|`/.test(text)) continue;
+    if (getMultiFilterReason(text)) continue;
     const key = text.normalize('NFC').replace(/\s+/g, ' ');
     if (seen.has(key)) continue;
     seen.add(key);
@@ -484,6 +500,44 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
     if (accepted.length >= count) break;
   }
   return accepted;
+}
+
+/**
+ * Chip options are sent verbatim, so they face the single-hint filter plus the
+ * multi prompt's look-alike constraints: an `X:` label prefix (an explanation or
+ * answer, not a prompt) and evaluative/AI-voice prose. Word-count bounds are
+ * skipped — a short CJK question is a fine chip.
+ */
+function getMultiFilterReason(text: string): string | null {
+  const reason = getFilterReason(text);
+  if (reason && reason !== 'too_few_words' && reason !== 'too_many_words') {
+    return reason;
+  }
+  if (/^[^\s:：]{1,20}[:：]\s/.test(text)) return 'prefixed_label';
+  return null;
+}
+
+/**
+ * Removes the shape-only formatting the multi prompt rules out (list numbers,
+ * quotes, emphasis, backticks) so the chip text is what the user would type.
+ * Only wrappers are removed — the words themselves are left untouched.
+ */
+function stripSuggestionFormatting(text: string): string {
+  let out = text.replace(/^\s*\d+[.)]\s+/, '').trim();
+  out = out.replace(/^(?:[-*•]\s+)/, '');
+  for (;;) {
+    const next = out
+      .replace(/^\*\*(.*)\*\*$/s, '$1')
+      .replace(/^__(.*)__$/s, '$1')
+      .replace(/^`(.*)`$/s, '$1')
+      .replace(/^"(.*)"$/s, '$1')
+      .replace(/^'(.*)'$/s, '$1')
+      .replace(/^“(.*)”$/s, '$1')
+      .replace(/^「(.*)」$/s, '$1')
+      .trim();
+    if (next === out) return out;
+    out = next;
+  }
 }
 
 /** Cap per option in multi mode — a chip, not a paragraph. */

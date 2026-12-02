@@ -397,6 +397,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           currentMode: 'default',
           showShortcutHints: false,
           disabled: false,
+          submitBlocked: false,
           followupState: { isVisible: false, suggestion: '' },
           slashMenu: null,
           atMenu: null,

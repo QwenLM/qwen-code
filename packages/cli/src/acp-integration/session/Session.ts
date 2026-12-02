@@ -14,6 +14,7 @@ import {
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
+import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   logLoopProtection,
@@ -7351,33 +7352,34 @@ export class Session implements SessionContext {
         // Only an explicit false opts out. Merged settings omit schema defaults.
         const enableCacheSharing =
           this.settings.merged.ui?.enableCacheSharing !== false;
-        const r = await generatePromptSuggestion(
-          this.config,
-          conversationHistory,
-          ac.signal,
-          { enableCacheSharing },
+        // Clamp before deciding which face to generate: the schema permits
+        // fractional / out-of-range values, and the generator clamps too, so
+        // an unclamped `> 1` check here would request chips the generator then
+        // reduces to a single hint — one wasted generation and no chips.
+        const suggestionCount = clampSuggestionCount(
+          this.settings.merged.ui?.followupSuggestionCount,
         );
-        if (ac.signal.aborted) return;
-        // The follow-up chip list is a second, independent hint: when the
-        // client opts in (`ui.followupSuggestionCount > 1`) it renders these as
-        // clickable prompts after the answer. It is best-effort — a failed or
-        // empty list simply leaves the ghost-text suggestion as the only hint.
-        const suggestionCount =
-          this.settings.merged.ui?.followupSuggestionCount;
-        const ranked =
-          typeof suggestionCount === 'number' && suggestionCount > 1
+        // Both faces are alternatives for the same answer, so a turn produces
+        // exactly one of them: chips replace ghost text when the client opted
+        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
+        // disagreeing and keeps the model cost at one call.
+        const r =
+          suggestionCount > 1
             ? await generatePromptSuggestion(
                 this.config,
                 conversationHistory,
                 ac.signal,
-                {
-                  count: suggestionCount,
-                  enableCacheSharing,
-                },
+                { count: suggestionCount, enableCacheSharing },
               )
-            : undefined;
+            : await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { enableCacheSharing },
+              );
         if (ac.signal.aborted) return;
-        const followupSuggestions = ranked?.suggestions ?? [];
+        const followupSuggestions =
+          suggestionCount > 1 ? (r.suggestions ?? []) : [];
         if (r.suggestion || followupSuggestions.length > 0) {
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
@@ -7392,7 +7394,8 @@ export class Session implements SessionContext {
           );
         } else if (r.filterReason) {
           // Mirror the CLI's suppression analytics path so server-side
-          // generations are observable in the same telemetry stream.
+          // generations are observable in the same telemetry stream — for
+          // both faces, since only one of them ran.
           logPromptSuggestion(
             this.config,
             new PromptSuggestionEvent({

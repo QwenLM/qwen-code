@@ -71223,7 +71223,6 @@ describe('Session', () => {
         enableFollowupSuggestions: true,
         followupSuggestionCount: 3,
       };
-      generateMock.mockResolvedValueOnce({ suggestion: 'run the tests' });
       generateMock.mockResolvedValueOnce({
         suggestion: null,
         suggestions: [
@@ -71251,7 +71250,7 @@ describe('Session', () => {
           {
             v: 1,
             sessionId: 'test-session-id',
-            suggestion: 'run the tests',
+            suggestion: '',
             suggestions: [
               'which policies are still unpaid',
               'group premiums by due date',
@@ -71262,8 +71261,10 @@ describe('Session', () => {
           },
         ),
       );
-      expect(generateMock).toHaveBeenNthCalledWith(
-        2,
+      // One generation per turn: the chip list replaces the ghost-text hint
+      // instead of running a second call that could disagree with it.
+      expect(generateMock).toHaveBeenCalledOnce();
+      expect(generateMock).toHaveBeenCalledWith(
         mockConfig,
         expect.any(Array),
         expect.any(AbortSignal),
@@ -71271,15 +71272,91 @@ describe('Session', () => {
       );
     });
 
-    it('emits a chips-only event when the ghost-text suggestion is filtered', async () => {
+    it('clamps a fractional followupSuggestionCount to a single generation', async () => {
+      // `ui.followupSuggestionCount` allows fractional values; 1.5 must clamp
+      // to the single-hint face rather than request chips the generator then
+      // reduces to a single option (a wasted generation with no chips).
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 1.5,
+      };
+      generateMock.mockResolvedValue({ suggestion: 'run the tests' });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+
+      await vi.waitFor(() => expect(generateMock).toHaveBeenCalledOnce());
+      expect(generateMock).toHaveBeenCalledWith(
+        mockConfig,
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.not.objectContaining({ count: expect.anything() }),
+      );
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({ suggestion: 'run the tests', suggestions: [] }),
+        ),
+      );
+      expect(generateMock).toHaveBeenCalledOnce();
+    });
+
+    it('emits a chips-only event when the chip generation is filtered', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 2,
+      };
+      generateMock.mockResolvedValueOnce({ suggestion: null });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+
+      await new Promise((r) => setTimeout(r, 10));
+      expect(
+        (
+          mockClient.extNotification as ReturnType<typeof vi.fn>
+        ).mock.calls.find(
+          ([method]) => method === 'qwen/notify/session/prompt-suggestion',
+        ),
+      ).toBeUndefined();
+      expect(logMock).not.toHaveBeenCalled();
+    });
+
+    it('logs the filterReason of a chips-only generation with no usable options', async () => {
       (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
         enableFollowupSuggestions: true,
         followupSuggestionCount: 2,
       };
       generateMock.mockResolvedValueOnce({
         suggestion: null,
-        filterReason: 'empty',
+        filterReason: 'filtered',
       });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+
+      // The chip face's own suppression must be observable: when it replaces
+      // ghost text, nothing else would record why no hint was pushed.
+      await vi.waitFor(() => {
+        expect(logMock).toHaveBeenCalledWith(
+          mockConfig,
+          expect.objectContaining({ outcome: 'suppressed', reason: 'filtered' }),
+        );
+      });
+      expect(generateMock).toHaveBeenCalledOnce();
+    });
+
+    it('emits a chips-only event when the chip generation returns options', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 2,
+      };
       generateMock.mockResolvedValueOnce({
         suggestion: null,
         suggestions: ['show unpaid policies'],

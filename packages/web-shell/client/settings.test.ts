@@ -257,6 +257,7 @@ describe('settings presentation aliases', () => {
       'setting:response-speed': 'ui.showResponseTokensPerSecond',
       'setting:loading-phrases': 'ui.accessibility.enableLoadingPhrases',
       'setting:followup-suggestions': 'ui.enableFollowupSuggestions',
+      'setting:followup-suggestion-count': 'ui.followupSuggestionCount',
       'setting:tool-call-details': 'ui.showToolCallDetails',
       'setting:shell-output-limit': 'ui.shellOutputMaxLines',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',

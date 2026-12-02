@@ -1167,8 +1167,6 @@ export interface DaemonTextTranscriptBlock extends DaemonTranscriptBlockBase {
   /** Original ACP resource links, with their URI and attachment metadata. */
   resourceLinks?: DaemonResourceLink[];
   streaming?: boolean;
-  /** Terminal reason of the primary answer that ended this prompt. */
-  assistantDoneReason?: string;
   collapsed?: boolean;
   /** Used by the reducer for per-subAgent block routing; renderers may use it for nesting. */
   parentToolCallId?: string;

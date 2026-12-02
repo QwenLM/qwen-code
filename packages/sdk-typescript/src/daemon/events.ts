@@ -3342,14 +3342,16 @@ function isFollowupSuggestionData(
   ) {
     return false;
   }
+  // A malformed chip list is treated as absent, not as a bad event: keeping a
+  // valid `suggestion` is what the comment above promises. Without a usable
+  // list the frame must still carry ghost text, which keeps a bare
+  // `{ suggestion: '' }` frame a protocol error.
   const list = value['suggestions'];
-  if (list === undefined) {
-    return value['suggestion'].length > 0;
-  }
-  if (!Array.isArray(list) || !list.every((item) => isNonEmptyString(item))) {
-    return false;
-  }
-  return value['suggestion'].length > 0 || list.length > 0;
+  const usableList =
+    Array.isArray(list) && list.every((item) => isNonEmptyString(item))
+      ? list
+      : [];
+  return value['suggestion'].length > 0 || usableList.length > 0;
 }
 
 // Independent copy of the canonical set in acp-bridge bridgeOptions.ts;

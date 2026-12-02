@@ -876,4 +876,96 @@ describe('generatePromptSuggestion with count > 1', () => {
     expect(result.suggestion).toBeNull();
     expect(result.suggestions).toBeUndefined();
   });
+
+  it('strips list numbers, quotes and emphasis from chip options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: ['**run the tests**', '1. run the tests', '"open the PR"'],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests', 'open the PR']);
+  });
+
+  it('does not offer markdown that survives the strip as a chip', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: ['use `npm test`', '1. run the tests'],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests']);
+  });
+
+  describe('with cache sharing enabled (production fork path)', () => {
+    function runWithCacheSharing(count: number) {
+      const config = {
+        getFastModel: vi.fn(() => undefined),
+        getModel: vi.fn(() => 'main-model'),
+        getSessionId: vi.fn(() => 'test-session'),
+      } as unknown as Config;
+      return generatePromptSuggestion(config, conversationHistory, {
+        aborted: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as AbortSignal, { enableCacheSharing: true, count });
+    }
+
+    beforeEach(() => {
+      // The fork is only used when the cache-safe slot belongs to this session
+      // and names the same model the generator will request.
+      mockGetCacheSafeParams.mockReturnValue(cacheSafeParams());
+    });
+
+    it('forks with the array schema and reads options from jsonResult', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: null,
+        jsonResult: { suggestions: ['run the tests', 'commit the fix'] },
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(2);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toEqual(['run the tests', 'commit the fix']);
+      const forked = mockRunForkedAgent.mock.calls[0][0] as {
+        jsonSchema: {
+          properties: { suggestions?: { description?: string } };
+        };
+      };
+      expect(forked.jsonSchema.properties.suggestions).toBeDefined();
+      expect(
+        forked.jsonSchema.properties.suggestions?.description,
+      ).toContain('2');
+      expect(
+        forked.jsonSchema.properties.suggestions?.description,
+      ).not.toContain('{count}');
+    });
+
+    it('treats a prose reply as empty rather than a chip in multi mode', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'Here are a few things you might ask next.',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(3);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toBeUndefined();
+      expect(result.filterReason).toBe('empty');
+    });
+
+    it('still accepts a prose reply for the single hint', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'run the tests',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(1);
+
+      expect(result.suggestion).toBe('run the tests');
+    });
+  });
 });

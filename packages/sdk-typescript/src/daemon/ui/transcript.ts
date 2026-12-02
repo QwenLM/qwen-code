@@ -420,20 +420,21 @@ function applyDaemonTranscriptEvent(
       );
       break;
     case 'assistant.done':
-      if (event.promptId && event.reason) {
+      if (
+        event.branchRecordId &&
+        event.promptId &&
+        event.reason === 'end_turn'
+      ) {
         const assistant = getWritableBlockById(
           next,
           findFinalVisibleAssistantForPrompt(next, event.promptId),
         );
         if (assistant?.kind === 'assistant') {
-          assistant.assistantDoneReason = event.reason;
-          if (event.branchRecordId && event.reason === 'end_turn') {
-            assistant.branchRecordId = event.branchRecordId;
-            assistant.sourceRecordIds = unionStrings(
-              assistant.sourceRecordIds,
-              event.sourceRecordIds,
-            );
-          }
+          assistant.branchRecordId = event.branchRecordId;
+          assistant.sourceRecordIds = unionStrings(
+            assistant.sourceRecordIds,
+            event.sourceRecordIds,
+          );
         }
       }
       finishAssistant(next, event);

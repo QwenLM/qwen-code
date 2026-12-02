@@ -5474,23 +5474,24 @@ export function useComposerCore(
 
   const selectFollowupChip = useCallback(
     (text: string, commitAccepted: () => void) => {
-      const view = viewRef.current;
       if (submitGuardsBlock()) return false;
-      const draftTextAtSubmit = view ? view.state.doc.toString() : mobileText;
-      const accepted = onSubmitRef.current(
-        text,
-        undefined,
-        undefined,
-        () => {
-          const currentDraft = viewRef.current?.state.doc.toString();
-          if (currentDraft !== undefined && currentDraft !== draftTextAtSubmit)
-            return;
-          commitAccepted();
-        },
-      );
+      // Only the touch/textarea backend needs the mobile mirror: it never has
+      // an EditorView, so reading `viewRef` alone would let a chip clicked
+      // after the user typed commit the stale suggestion. The CodeMirror path
+      // keeps its original view-only guard.
+      const readDraft = () =>
+        isTouchComposer
+          ? mobileTextRef.current
+          : viewRef.current?.state.doc.toString();
+      const draftAtSubmit = readDraft();
+      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+        const currentDraft = readDraft();
+        if (currentDraft !== undefined && currentDraft !== draftAtSubmit) return;
+        commitAccepted();
+      });
       return accepted !== false;
     },
-    [isTouchComposer, mobileText, submitGuardsBlock],
+    [isTouchComposer, submitGuardsBlock],
   );
 
   const retryLast = useCallback(() => {

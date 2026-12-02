@@ -1898,4 +1898,53 @@ describe('touch editing-row keys', () => {
     expect(el.scrollTop).toBe(600);
     styleSpy.mockRestore();
   });
+
+  it('skips the chip commit when the touch draft changed during admission', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        // The host admits asynchronously; the user types in the meantime.
+        typeText('typed while admitting');
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-draft', onSubmit });
+    const commitAccepted = vi.fn();
+
+    act(() => {
+      latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(commitAccepted).not.toHaveBeenCalled();
+  });
+
+  it('commits the chip on touch when the draft is untouched', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-clean', onSubmit });
+    const commitAccepted = vi.fn();
+
+    act(() => {
+      latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(commitAccepted).toHaveBeenCalledOnce();
+  });
 });

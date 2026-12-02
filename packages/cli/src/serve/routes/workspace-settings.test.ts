@@ -1763,6 +1763,21 @@ describe('Web Shell worktree default setting', () => {
     );
   });
 
+  it('serves the follow-up chip opt-in despite showInDialog: false', async () => {
+    expect(getAllowedKeys().has('ui.followupSuggestionCount')).toBe(true);
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'ui.followupSuggestionCount',
+        type: 'number',
+        default: 1,
+        values: { effective: 1 },
+      }),
+    );
+  });
+
   it('serves user/workspace overrides with workspace precedence', async () => {
     const { app } = makeApp({
       userSettings: { worktree: { defaultForNewSessions: true } },
