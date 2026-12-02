@@ -14783,7 +14783,8 @@ export function createSessionControlPlane(
           getChannelClosedReject(info),
         );
         const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            params?.['generatedUiOnly'] !== true
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,

@@ -30,7 +30,10 @@ import {
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
+import {
+  SessionNotFoundError,
+  type AcpSessionBridge,
+} from '../acp-session-bridge.js';
 import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
@@ -457,12 +460,12 @@ export async function withSessionWorkflowWriteLock<T>(
 }
 
 interface GeneratedUiRuntime {
-  bridge: {
-    invokeWorkspaceCommand<T>(
-      method: string,
-      params?: Record<string, unknown>,
-    ): Promise<T>;
-  };
+  bridge: Pick<
+    AcpSessionBridge,
+    | 'invokeWorkspaceCommand'
+    | 'sessionCount'
+    | 'getWorkspaceRuntimeLifecycleSnapshot'
+  >;
   workspaceCwd: string;
 }
 
@@ -503,12 +506,16 @@ async function reloadLiveGeneratedUi(
   const requiresRestart = restart.includes(true);
   const restartCheckCoversAllWorkspaces =
     !requiresRestart &&
-    listAllRuntimes?.().every((runtime) =>
-      runtimes.some(
-        (target) =>
-          target.bridge === runtime.bridge &&
-          target.workspaceCwd === runtime.workspaceCwd,
-      ),
+    listAllRuntimes?.().every(
+      (runtime) =>
+        runtimes.some(
+          (target) =>
+            target.bridge === runtime.bridge &&
+            target.workspaceCwd === runtime.workspaceCwd,
+        ) ||
+        (runtime.bridge.sessionCount === 0 &&
+          runtime.bridge.getWorkspaceRuntimeLifecycleSnapshot?.().activeWork !==
+            true),
     );
   return {
     requiresRestart,

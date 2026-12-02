@@ -144,7 +144,10 @@ function makeApp(
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
-      bridge: { invokeWorkspaceCommand: <T>() => Promise<T> };
+      bridge: {
+        sessionCount: number;
+        invokeWorkspaceCommand: <T>() => Promise<T>;
+      };
       workspaceCwd: string;
     }>;
   } = {},
@@ -234,7 +237,7 @@ function makeApp(
 function makeQualifiedApp(
   overrides: {
     ssh?: boolean;
-    sibling?: 'none' | 'local' | 'ssh';
+    sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
     trusted?: boolean;
     workspaceCwd?: string;
     invokeWorkspaceCommand?: (
@@ -252,7 +255,7 @@ function makeQualifiedApp(
     overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
   const publishWorkspaceEvent = vi.fn();
   const invalidateServeFeaturesCache = vi.fn();
-  const entryFor = (workspaceCwd: string, ssh: boolean) => ({
+  const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
     state: 'active',
     current: {
       runtime: {
@@ -264,6 +267,7 @@ function makeQualifiedApp(
             }
           : {},
         bridge: {
+          sessionCount,
           invokeWorkspaceCommand,
           publishWorkspaceEvent,
         },
@@ -279,7 +283,11 @@ function makeQualifiedApp(
   const secondary =
     overrides.sibling === 'none'
       ? undefined
-      : entryFor('/selected-workspace', overrides.sibling === 'ssh');
+      : entryFor(
+          '/selected-workspace',
+          overrides.sibling === 'ssh',
+          overrides.sibling === 'idle-local' ? 0 : 1,
+        );
   const registry = {
     getEntryByWorkspaceId: (selector: string) =>
       selector === 'primary'
@@ -349,9 +357,14 @@ describe('Mods settings', () => {
 });
 
 describe('POST /workspace/settings', () => {
-  it.each([false, true])(
-    'reports full Generated UI restart coverage only without a local sibling (%s)',
-    async (hasLocalSibling) => {
+  it.each([
+    { state: undefined, sessionCount: 0, activeWork: false, complete: true },
+    { state: 'idle', sessionCount: 0, activeWork: false, complete: true },
+    { state: 'starting', sessionCount: 0, activeWork: true, complete: false },
+    { state: 'active', sessionCount: 1, activeWork: true, complete: false },
+  ] as const)(
+    'reports Generated UI restart coverage with sibling state $state',
+    async ({ state, sessionCount, activeWork, complete }) => {
       const invokeWorkspaceCommand = vi.fn().mockResolvedValue({
         restartRequired: false,
       });
@@ -360,15 +373,24 @@ describe('POST /workspace/settings', () => {
         .mockResolvedValue({ restartRequired: true });
       const primary = {
         workspaceCwd: '/workspace',
-        bridge: { invokeWorkspaceCommand },
+        bridge: { sessionCount: 1, invokeWorkspaceCommand },
       };
       const sibling = {
         workspaceCwd: '/sibling',
-        bridge: { invokeWorkspaceCommand: siblingCommand },
+        bridge: {
+          sessionCount,
+          getWorkspaceRuntimeLifecycleSnapshot: () => ({
+            state: state ?? 'cold',
+            runtimeLive: state === 'active' || state === 'idle',
+            runtimeEpoch: 1,
+            activeWork,
+          }),
+          invokeWorkspaceCommand: siblingCommand,
+        },
       };
       const { app } = makeApp({
         generatedUiRuntimes: (userScope) =>
-          userScope && hasLocalSibling ? [primary, sibling] : [primary],
+          userScope && state !== undefined ? [primary, sibling] : [primary],
       });
 
       const res = await request(app).post('/workspace/settings').send({
@@ -379,10 +401,10 @@ describe('POST /workspace/settings', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.requiresRestart).toBe(false);
-      if (hasLocalSibling) {
-        expect(res.body).not.toHaveProperty('restartCheckCoversAllWorkspaces');
-      } else {
+      if (complete) {
         expect(res.body.restartCheckCoversAllWorkspaces).toBe(true);
+      } else {
+        expect(res.body).not.toHaveProperty('restartCheckCoversAllWorkspaces');
       }
       expect(invokeWorkspaceCommand).toHaveBeenCalledOnce();
       expect(siblingCommand).not.toHaveBeenCalled();
@@ -394,6 +416,7 @@ describe('POST /workspace/settings', () => {
     const runtime = (workspaceCwd: string, answer: unknown) => ({
       workspaceCwd,
       bridge: {
+        sessionCount: 1,
         invokeWorkspaceCommand: vi.fn(async () => {
           order.push(`reload ${workspaceCwd}`);
           if (answer instanceof Error) throw answer;
@@ -1375,9 +1398,10 @@ describe('POST /workspaces/:workspace/settings', () => {
   it.each([
     { sibling: 'none', complete: true },
     { sibling: 'ssh', complete: true },
+    { sibling: 'idle-local', complete: true },
     { sibling: 'local', complete: false },
   ] as const)(
-    'reports full Generated UI restart coverage only across non-SSH runtimes ($sibling)',
+    'reports full Generated UI restart coverage across local runtimes with live sessions ($sibling)',
     async ({ sibling, complete }) => {
       const { app, invokeWorkspaceCommand } = makeQualifiedApp({
         sibling,

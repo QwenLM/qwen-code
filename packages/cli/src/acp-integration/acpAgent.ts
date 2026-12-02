@@ -4124,6 +4124,7 @@ class QwenAgent implements Agent {
   private readonly registeredSessions = new Set<string>();
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
+  private generatedUiReloadRevision = 0;
   private readonly generatedUiReloads = new WeakMap<
     Session,
     { enabled: boolean; completion: Promise<boolean> }
@@ -8008,6 +8009,7 @@ class QwenAgent implements Agent {
   private async reloadGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
   }> {
+    this.generatedUiReloadRevision++;
     let restartRequired = false;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
@@ -18958,8 +18960,11 @@ class QwenAgent implements Agent {
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
         options.configProviderRevision !== this.modelProviderReloadRevision;
+      const generatedUiStartedEnabled =
+        config.getBundledGeneratedUiStatus?.().enabled === true;
       while (true) {
         const providerReloadRevision = this.modelProviderReloadRevision;
+        const generatedUiReloadRevision = this.generatedUiReloadRevision;
         const previousModelProviders = settings.merged.modelProviders;
         const previousProviderProtocol = settings.merged.providerProtocol;
         const settingsReloaded =
@@ -19005,8 +19010,27 @@ class QwenAgent implements Agent {
             await this.ensureAuthenticated(config, settings);
           }
         }
-        if (providerReloadRevision === this.modelProviderReloadRevision) break;
-        forceAuthenticationRefresh = true;
+        if (generatedUiStartedEnabled && settingsReloaded) {
+          const enabled = isGeneratedUiSettingEnabled(
+            settings.merged.experimental?.generatedUi,
+          );
+          if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
+            const { changed } = await config.applyGeneratedUiSetting(enabled);
+            if (changed) await config.getLlmClient().setTools();
+            options.signal?.throwIfAborted();
+          }
+        }
+        if (providerReloadRevision !== this.modelProviderReloadRevision) {
+          forceAuthenticationRefresh = true;
+          continue;
+        }
+        // A concurrent reload cannot update this session until it is published.
+        if (
+          !generatedUiStartedEnabled ||
+          generatedUiReloadRevision === this.generatedUiReloadRevision
+        ) {
+          break;
+        }
       }
       options.beforeSessionPublish?.();
       options.primeSession?.(session);

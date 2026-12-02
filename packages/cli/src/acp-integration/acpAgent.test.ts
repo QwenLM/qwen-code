@@ -9060,6 +9060,90 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it.each([false, true])(
+    'applies the latest Generated UI setting before publishing a session (re-enabled during refresh: %s)',
+    async (reenableDuringRefresh) => {
+      let enabled = true;
+      const innerConfig = Object.assign(
+        await setupSessionMocks('generated-ui-startup-overlap'),
+        {
+          applyGeneratedUiSetting: vi.fn(async (value: boolean) => {
+            const changed = enabled !== value;
+            enabled = value;
+            return { changed, restartRequired: false };
+          }),
+          getBundledGeneratedUiStatus: () => ({ version: 1 as const, enabled }),
+        },
+      );
+      const settings = makeSessionSettings({
+        mcpServers: {},
+        experimental: { generatedUi: true },
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      let releaseRegistration!: () => void;
+      let releaseToolRefresh = () => {};
+      vi.mocked(registerCreateSubSessionTool).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          releaseRegistration = resolve;
+        }),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      const newSession = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      try {
+        await vi.waitFor(() =>
+          expect(registerCreateSubSessionTool).toHaveBeenCalled(),
+        );
+        const setTools = innerConfig.getLlmClient().setTools;
+        setTools.mockClear();
+        if (reenableDuringRefresh) {
+          setTools.mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseToolRefresh = resolve;
+              }),
+          );
+        }
+        let diskSettings = makeSessionSettings({
+          mcpServers: {},
+          experimental: { generatedUi: false },
+        });
+        vi.mocked(loadSettings).mockImplementation(() => diskSettings);
+        vi.mocked(settings.reloadScopesFromDiskAtomically).mockImplementation(
+          () => {
+            settings.merged.experimental = diskSettings.merged.experimental;
+            return true;
+          },
+        );
+        const reload = () =>
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+            cwd: '/tmp',
+            generatedUiOnly: true,
+          });
+        await expect(reload()).resolves.toEqual({ restartRequired: false });
+        releaseRegistration();
+        if (reenableDuringRefresh) {
+          await vi.waitFor(() => expect(setTools).toHaveBeenCalledTimes(1));
+          diskSettings = makeSessionSettings({
+            mcpServers: {},
+            experimental: { generatedUi: true },
+          });
+          await expect(reload()).resolves.toEqual({ restartRequired: false });
+          releaseToolRefresh();
+        }
+        await expect(newSession).resolves.toMatchObject({
+          _meta: { generatedUi: { enabled: reenableDuringRefresh } },
+        });
+        expect(setTools).toHaveBeenCalledTimes(reenableDuringRefresh ? 2 : 1);
+      } finally {
+        releaseRegistration();
+        releaseToolRefresh();
+        await newSession.catch(() => {});
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('does not re-clear live plan state on a same-value Session Workflow write', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const innerConfig = await setupSessionMocks(sessionId);
