@@ -85,6 +85,14 @@ public interface HarnessConnector extends AutoCloseable {
     /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
     public default boolean pullOnly() { return false; }
 
+    /**
+     * In pull-only mode, database-time age of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when not pull-only, no demand is recorded, or a live pull holder holds the Session.
+     */
+    public default Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return null;
+    }
+
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
 

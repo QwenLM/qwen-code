@@ -81,6 +81,12 @@ public interface HarnessPlacementStore {
     public long recordDemand(String tenant, String session);
 
     /**
+     * Age in database milliseconds of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when no demand is recorded or a live pull holder holds the Session.
+     */
+    public Long unclaimedDemandAgeMillis(String tenant, String session);
+
+    /**
      * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
      * that poller alone; a pull-held claim is then reached only through the poller's own poll.
      */
