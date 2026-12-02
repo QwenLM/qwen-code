@@ -1182,6 +1182,105 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('accepts a refreshed turn index while a peer deletion reloads history', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_turn_navigation'],
+    });
+    const sessionId = 'session-navigation';
+    const deletion = createDeferred<DaemonEvent>();
+    const reload = createDeferred<void>();
+    const refreshedIndex =
+      createDeferred<Awaited<ReturnType<MockSession['getTurnIndexPage']>>>();
+    const initialIndex = {
+      v: 1 as const,
+      sessionId,
+      snapshot: 'before-deletion',
+      totalTurns: 1,
+      start: 0,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'record-1',
+          kind: 'prompt' as const,
+          label: 'Prompt',
+        },
+      ],
+    };
+    const getTurnIndexPage = vi
+      .fn<MockSession['getTurnIndexPage']>()
+      .mockResolvedValueOnce(initialIndex)
+      .mockReturnValue(refreshedIndex.promise);
+    sdkMocks.sessions.push(
+      createMockSession({
+        sessionId,
+        getTurnIndexPage,
+        async *events(options) {
+          yield await deletion.promise;
+          yield* createIdleEvents()(options);
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    let navigation: ReturnType<typeof useDaemonTurnNavigationStore> | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      navigation = useDaemonTurnNavigationStore();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await vi.waitFor(() =>
+      expect(navigation?.getSnapshot().mode).toBe('ready'),
+    );
+    const load = sdkMocks.MockDaemonSessionClient.load;
+    load.mockImplementationOnce(async (client) => {
+      await reload.promise;
+      const replacement = createMockSession({ sessionId });
+      replacement.client = client as MockClient;
+      return replacement;
+    });
+    try {
+      await act(async () => {
+        deletion.resolve({
+          v: 1,
+          type: 'session_messages_deleted',
+          originatorClientId: 'peer-client',
+          data: {
+            deletedGroupIds: ['record-1'],
+            deletedPromptIds: ['prompt-1'],
+          },
+        });
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(getTurnIndexPage).toHaveBeenCalledTimes(2);
+      expect(connection?.loadingTranscript).toBe(true);
+      expect(navigation?.getSnapshot().mode).toBe('loading');
+
+      await act(async () => {
+        refreshedIndex.resolve({
+          ...initialIndex,
+          snapshot: 'after-deletion',
+          totalTurns: 0,
+          turns: [],
+        });
+      });
+      expect(connection?.loadingTranscript).toBe(true);
+      expect(navigation?.getSnapshot()).toMatchObject({
+        mode: 'ready',
+        totalTurns: 0,
+      });
+    } finally {
+      await act(async () => {
+        reload.resolve();
+      });
+    }
+  });
+
   it('does not read turn metadata from a legacy daemon', async () => {
     const getTurnIndexPage = vi.fn();
     sdkMocks.sessions.push(

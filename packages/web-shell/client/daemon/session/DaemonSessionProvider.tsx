@@ -1872,7 +1872,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const activeSession = sessionRef.current;
     const connectedSession =
       connection.status === 'connected' &&
-      !connection.loadingTranscript &&
       !awaitingInitialHistory &&
       activeSession?.sessionId === connection.sessionId
         ? activeSession
@@ -1884,6 +1883,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     if (turnNavigationStore.getSnapshot().sessionId !== connection.sessionId) {
       turnNavigationStore.configure(navigationSession);
     }
+    // A same-session reload can finish after its turn-index refresh.
+    if (connection.loadingTranscript) return;
     // Let the replay commit paint before an auxiliary request competes with it.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
