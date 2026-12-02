@@ -185,10 +185,15 @@ export const findLastSafeSplitPoint = (
     closedBlocks.push({ start, end });
   });
   if (enclosingFence) {
-    // The end of the content is contained in a code block. Split right before.
-    return hasLengthCap && enclosingFence.startIndex === 0
-      ? searchEnd
-      : enclosingFence.startIndex;
+    // The end of the content is contained in a code block. Split right before
+    // it — unless the block starts at index 0, where there is nothing to split
+    // before. Returning 0 there is not progress (every streaming caller treats
+    // <= 0 as "cannot split"), so report "no safe split point" instead. A cap
+    // still wins, exactly as the capped form of this branch always did.
+    if (enclosingFence.startIndex === 0) {
+      return hasLengthCap ? searchEnd : content.length;
+    }
+    return enclosingFence.startIndex;
   }
 
   // Candidates move backwards, so each closed block is visited at most once
