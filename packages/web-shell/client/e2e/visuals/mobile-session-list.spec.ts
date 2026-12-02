@@ -20,13 +20,12 @@ import {
 const LONG_TITLE = LONG_SESSION_TITLE;
 const THEMES: readonly VisualTheme[] = ['dark', 'light'];
 const IS_BASE_CAPTURE = process.env.WEB_SHELL_VISUALS_ARM === 'before';
-const LEGACY_BASE_LAYOUT =
-  IS_BASE_CAPTURE && process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT !== '1';
+const BASE_LAYOUT = process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT;
+const LEGACY_BASE_LAYOUT = IS_BASE_CAPTURE && BASE_LAYOUT === '0';
 const LEGACY_BASE_MENU =
   IS_BASE_CAPTURE && process.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS !== '1';
 const UNKNOWN_BASE_LAYOUT =
-  IS_BASE_CAPTURE &&
-  process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT === 'unknown';
+  IS_BASE_CAPTURE && BASE_LAYOUT !== '0' && BASE_LAYOUT !== '1';
 test.skip(
   UNKNOWN_BASE_LAYOUT,
   'The historical base layout cannot be identified safely; keep the after-only preview.',

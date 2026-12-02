@@ -325,9 +325,18 @@ jobs:
         env:
           WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ runner.temp }}/web-shell-before'
           WEB_SHELL_VISUALS_ARM: 'before'
+          WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST: '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}'
           WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: '${{ steps.stage_visuals.outputs.baseTouchActions }}'
           WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT: '${{ steps.stage_visuals.outputs.baseCurrentLayout }}'
-        run: 'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts mobile-session-list.spec.ts exec-tool-code-view.spec.ts'
+        run: |-
+          before_specs="screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts"
+          if [ "${WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST:-0}" = '1' ]; then
+            before_specs="${before_specs} mobile-session-list.spec.ts"
+          else
+            echo '::warning::cannot safely identify a compatible base scenario; skipping only mobile-session-list before capture.'
+          fi
+          before_specs="${before_specs} exec-tool-code-view.spec.ts"
+          npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 ${before_specs}
 
       - name: 'Compose before/after and keep only changed views'
         env:

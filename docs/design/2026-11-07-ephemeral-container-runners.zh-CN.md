@@ -392,20 +392,17 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
 否则仍保留原始 before
 场景。联动 e2e 输入在任何注入之前校验：联合变化只有在每一项都是受支持场景/helper 的新增文件时才可接受。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
-这是经过 28 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
+这是经过 35 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
 capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
 独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。额外场景覆盖等价紧凑 CSS、未知布局的显式安全跳过、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
-两条 staging 复制路径遇到场景位置已是目录时，都输出告警，不会把临时文件
-静默移入该目录而缺少目标场景文件。
+目录等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；目录自身内容不被删除或覆盖，本轮新增文件与暂存文件均会清理。
 
-before 捕获分别读取 staging 上报的布局与菜单能力签名。具有当前布局但
-尚未接入触控 Action Sheet 的 base 保留 legacy menu，Pin 移入该菜单而不是 inline；只有明确识别到的历史 70% 加 inline Pin 布局才保留旧版宽度和 inline Pin 检查。无法识别或混合的布局上报 `unknown`，相应 before 场景显式跳过，而不是猜测旧布局并执行错误断言；after 捕获仍会运行。已接入
-触控的 base 使用当前的 85% 和 Action Sheet 检查。契约检查仍保留截图，Pin
-写入仍只在 after 侧执行。staging 的每次复制先写入同目录临时文件，完成后再重命名替换，
-因此中途复制失败不会截断可用的 base 场景，也不会留下只写了一半的新场景；
-真实 Git 用例已分别覆盖兼容回填与缺失场景注入时的这类失败。fetch、比较或复制失败会输出 warning，staging 继续
-按 best-effort 运行，不会丢弃已生成的 after 预览。
+before 捕获分别读取 staging 上报的布局与菜单能力签名。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
+
+before 命令仅在 `baseIncludeSessionList=1` 时选择移动会话场景：布局必须明确为 `0` 或 `1`，对应场景也必须是已暂存的普通文件。unknown 或缺少输出只排除这一个 before 场景，包括 base 已带旧 spec 的情况；其它 before 场景和全部 after 捕获继续。选择在 staging 完成后计算，兼容的新增场景能被选中，缺失或已回滚的场景则不会执行。这样即使 base 仍是旧 spec，也不依赖新 spec 内部的跳过守卫先运行。
+
+新增场景/helper 先复制到同级临时文件，再开始改名。任一必需复制、改名失败或目标形态异常时，该组只回滚本轮新增文件并清理临时文件，不删除既有 base 文件或目录内容；此后不尝试 compatible backport，避免形成新的不完整文件集合。仍可兼容的单场景回填独立保留原子的同级替换。目录目标给出一项告警，不重复尝试这次已知失败的替换。fetch、比较或复制失败均保留 warning，staging 按 best-effort 继续，已生成的 after 预览不被丢弃。
 
 staging helper 从 head 检出执行，而不是从旧 base 检出执行，因此历史
 base 无需包含该 helper。

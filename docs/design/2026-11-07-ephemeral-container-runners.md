@@ -524,30 +524,41 @@ base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 28 Linux staging cases using independently
+compatibility backport verified with 35 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
 conjunct in a mixed-width fixture, and verify complete spec/helper injection
-and temporary-file cleanup. Additional cases exercise compact current-width syntax, explicit unknown-layout skipping, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. Both staging copy paths reject a directory
-occupying the scenario path with a warning instead of silently moving the
-temporary file into it and leaving the intended scenario file absent.
+and temporary-file cleanup. Additional cases exercise compact current-width syntax, explicit unknown-layout skipping, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target stops its group with one warning and does not
+trigger a later backport.
 
 The before arm separately receives the base's layout and touch-menu
-signatures from staging. A base with the current layout but without the action
-sheet retains its legacy menu, with Pin moved there rather than rendered inline.
-Only a positively identified historical 70% layout with inline Pin retains the
-legacy width and inline-Pin checks. An unrecognized or mixed layout emits
-`unknown`, and that before scenario explicitly skips instead of asserting a
-guessed legacy layout; after captures still run. The identified current
-action-sheet integration retains the 85% and action-sheet checks. These
-contracts keep their screenshots, and Pin writes remain after-only. Each
-staging copy completes in a sibling temporary file before being renamed into
-place, so a mid-copy failure cannot truncate a usable base fixture or leave a
-partially injected scenario. The real Git cases cover that failure during both
-compatible backport and missing-scenario injection. Fetch, comparison and copy
-failures emit warnings, and staging continues best-effort rather than
-discarding the available after-preview.
+signatures from staging. A known current layout without inline Pin keeps its 85%
+and action-sheet checks; a confirmed historical 70% layout with inline Pin keeps
+its legacy width and inline-Pin checks. Comments and quoted strings are not
+treated as declarations. A current width with ambiguous Pin state, or an
+unrecognized layout, is reported as `unknown` instead of choosing legacy. A base
+with a recognized current layout but without the action sheet retains its legacy
+menu and current width.
+
+The before command includes the mobile scenario only when
+`baseIncludeSessionList=1`, which requires a recognized `0` or `1` layout and a
+regular staged scenario file. Unknown or missing output excludes only this one
+before scene, including when base already has the old spec; all other before
+scenarios continue, as do all after captures. The selector is computed after
+staging, so a compatible newly injected scenario can be selected, while a missing
+or rolled-back one cannot. This preserves older base fixtures without requiring
+the new spec's own skip guard to run first.
+
+New scenarios/helpers are copied into sibling temporary files before any are
+renamed. If a required copy or rename fails, or a target has an unsuitable shape,
+the group removes every file it newly injected and clears its temporary files,
+without deleting existing base files or directory contents. A later compatible
+backport is not attempted after that failed group, preventing a second partial
+assembly. A compatible single-scenario backport retains its independent atomic
+sibling-copy replacement. A directory target yields one warning and no retry of
+a known-bad replacement. Fetch, comparison and copy failures emit warnings, and
+staging continues best-effort without discarding the available after-preview.
 
 The staging helper executes from the head checkout rather than from the older
 base checkout, so a historical base does not need to contain that helper.

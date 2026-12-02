@@ -413,21 +413,34 @@ additional scenario accepted alongside that correction; any other coupled
 helper changes preserve the base files. A head deletion still preserves the
 historical fixture.
 
-The staging step publishes layout and touch-menu signatures separately. A base
-with the current layout but without the action sheet keeps its legacy menu and
-current width. A base lacking the current layout, including one predating the
-scenario, keeps its legacy width and inline-Pin expectations. Present touch
-integration retains the current 85% and action-sheet assertions. Each copy
-completes in a sibling temporary file before being renamed into place, so a
-mid-copy failure neither truncates a usable base fixture nor leaves a partial
-injected scenario. The real Git regressions cover this failure during both
-compatible backport and missing-scenario injection. The resulting Linux matrix
-contains 22 staging invocations. Those cases make every capture-recipe exclusion
-load-bearing, independently exercise the inline-Pin layout predicate, verify
-both the corrected spec and the injected density helper byte-for-byte, and
-assert temporary-file cleanup after failures. Both copy paths reject a
-directory occupying the scenario path with a warning instead of silently
-moving the temporary file into it and leaving the intended scenario file absent.
+The staging step publishes layout and touch-menu signatures separately. It
+recognizes the current 85% layout without inline Pin and the historical 70%
+layout with inline Pin. Comments and quoted strings are not treated as layout
+signatures; mixed-width or unrecognized layouts produce `unknown`, never a
+forced legacy decision. Only an explicitly identified historical layout keeps
+legacy width and inline-Pin expectations. Current, touch-integrated layouts
+retain the current 85% and action-sheet assertions.
+
+`baseIncludeSessionList` is computed after staging. Before capture includes the
+mobile scene only when the layout is recognized and that scene exists as a
+regular file. Unknown or missing output makes the selector exclude only that
+scene, including when base already carries the old spec, while other before
+scenarios and all after captures continue. A compatible newly injected scene is
+included; a missing or rolled-back scene is not.
+
+New scenarios/helpers are staged into sibling temporary files before any are
+moved. If any required copy or rename fails, files newly injected by that group
+are rolled back and their temporary files are removed without deleting existing
+base files, and the subsequent compatible backport is not attempted. A directory
+or other unsuitable scenario target stops that group with one warning rather
+than retrying a failed replacement. A compatible single-scenario backport keeps
+its own atomic sibling-copy replacement.
+
+The real Git regressions now cover 35 staging invocations, including these
+failure paths, mixed-width and comment-only layouts, the historical 0.7
+spelling, supported/unknown helper changes, and the base-before selection with a
+missing output. They verify exact injected scenario/helper contents, the full
+routing/profile matrix, and cleanup and rollback without mixed base fixtures.
 Fetch, comparison and copy failures emit warnings, and staging continues
 best-effort rather than discarding the available after-preview.
 

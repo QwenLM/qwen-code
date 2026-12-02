@@ -3,6 +3,18 @@ set -eo pipefail
 
 base_touch_actions=0
 base_current_layout='unknown'
+base_include_session_list=0
+sidebar_css='packages/web-shell/client/components/sidebar/WebShellSidebar.module.css'
+
+_css_rule_matches() {
+  local regex="$1"
+  local file="$2"
+  local awk_source
+  [ -f "${file}" ] || return 1
+  awk_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/stage-web-shell-layout.awk"
+  awk -f "${awk_source}" "${file}" | grep -E -- "${regex}" >/dev/null
+}
+
 current_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]85\)'
 legacy_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]70?\)'
 if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] && \
@@ -10,13 +22,13 @@ if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] 
   base_touch_actions=1
 fi
 # Unknown layouts must not silently select historical expectations.
-if [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css' ] && \
-  grep -Eq -- "${current_width_re}" 'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css' && \
+if _css_rule_matches "${current_width_re}" "${sidebar_css}" && \
   [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' ] && \
   ! grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' | grep -Fq -- "['pin']"; then
   base_current_layout=1
-elif [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css' ] && \
-  grep -Eq -- "${legacy_width_re}" 'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css' && \
+elif _css_rule_matches "${current_width_re}" "${sidebar_css}"; then
+  : # A known current width with ambiguous Pin remains unknown.
+elif _css_rule_matches "${legacy_width_re}" "${sidebar_css}" && \
   grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' | grep -Fq -- "['pin']"; then
   base_current_layout=0
 fi
@@ -67,21 +79,61 @@ else
   fi
 fi
 
-if [ "${compatible_e2e_delta}" -eq 1 ]; then
-  for scenario in \
-    'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
-    'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts' \
-    'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'; do
+stage_missing_scenarios() {
+  local scenario
+  local failed_scenario=''
+  local staging_failed=0
+  local -a scenarios=(
+    'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'
+    'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts'
+    'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'
+  )
+  local -a injected=()
+
+  for scenario in "${scenarios[@]}"; do
+    if { [ -L "${scenario}" ] && [ ! -f "${scenario}" ]; } || [ -d "${scenario}" ]; then
+      failed_scenario="${scenario}"
+      staging_failed=1
+      break
+    fi
     if [ -f "../${scenario}" ] && [ ! -f "${scenario}" ]; then
-      temporary="${scenario}.staging-tmp"
       if ! mkdir -p "$(dirname "${scenario}")" || \
-        ! cp "../${scenario}" "${temporary}" || \
-        ! mv -T -- "${temporary}" "${scenario}"; then
-        rm -f -- "${temporary}"
-        echo "::warning::could not stage ${scenario}; keeping the available base scenarios."
+        ! cp "../${scenario}" "${scenario}.staging-tmp"; then
+        failed_scenario="${scenario}"
+        staging_failed=1
+        break
       fi
     fi
   done
+
+  if [ "${staging_failed}" -eq 0 ]; then
+    for scenario in "${scenarios[@]}"; do
+      if [ -f "${scenario}.staging-tmp" ]; then
+        if mv -T -- "${scenario}.staging-tmp" "${scenario}"; then
+          injected+=("${scenario}")
+        else
+          failed_scenario="${scenario}"
+          staging_failed=1
+          break
+        fi
+      fi
+    done
+  fi
+
+  if [ "${staging_failed}" -ne 0 ]; then
+    for scenario in "${scenarios[@]}"; do
+      rm -f -- "${scenario}.staging-tmp"
+    done
+    for scenario in "${injected[@]}"; do
+      rm -f -- "${scenario}"
+    done
+    echo "::warning::could not stage ${failed_scenario}; restored base files without mixing e2e inputs."
+    return 1
+  fi
+}
+
+if [ "${compatible_e2e_delta}" -eq 1 ] && ! stage_missing_scenarios; then
+  compatible_e2e_delta=0
 fi
 
 # The base measured the current 85% layout and non-inline Pin, not
@@ -104,6 +156,7 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
     ':!.github/scripts/ci-runner-routing.test.mjs' \
     ':!.github/scripts/ci/classify-profile.mjs' \
     ':!.github/scripts/stage-web-shell-visuals.sh' \
+    ':!.github/scripts/stage-web-shell-layout.awk' \
     ':!docs/design/2026-11-07-ephemeral-container-runners.md' \
     ':!docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md' \
     ':!scripts/ci/ephemeral-runner/README.md' || repo_diff_status=$?
@@ -119,3 +172,10 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
     fi
   fi
 fi
+
+# Selection follows staging, including a compatible newly injected scenario.
+if { [ "${base_current_layout}" = '0' ] || [ "${base_current_layout}" = '1' ]; } && \
+  [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
+  base_include_session_list=1
+fi
+echo "baseIncludeSessionList=${base_include_session_list}" >> "${GITHUB_OUTPUT}"
