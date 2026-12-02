@@ -26,7 +26,9 @@
   "dependencies": {
     "@commander-js/extra-typings": "^14.0.0",
     "@qwen-code/cli": "file:../harness/cli",
-    "@qwen-code/resource": "file:../harness/resource"
+    "@qwen-code/core": "file:../harness/core",
+    "@qwen-code/resource": "file:../harness/resource",
+    "dotenv": "^17.1.0"
   },
   "devDependencies": {
     "typescript": "^5.3.3",
