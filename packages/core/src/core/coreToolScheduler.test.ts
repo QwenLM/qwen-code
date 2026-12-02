@@ -12972,29 +12972,48 @@ describe('CoreToolScheduler telemetry spans', () => {
   // A post-execution cancellation drops the model-visible output, but the
   // references to files the tool already spilled to disk must survive —
   // otherwise nothing points at them and they are orphaned (#8180 review).
-  const withPersistedFile = (): ToolResult => ({
-    ...textResult('done'),
-    persistedOutputFiles: ['/tmp/tool-results/span-call.txt'],
-  });
+  const persistedFiles = ['/tmp/tool-results/span-call.txt'];
+  describe.each([
+    {
+      name: 'producer files',
+      recovery: { persistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'fallback files',
+      recovery: { fallbackPersistedOutputFiles: persistedFiles },
+      expectedFiles: persistedFiles,
+    },
+    {
+      name: 'explicit empty files',
+      recovery: {
+        persistedOutputFiles: [],
+        fallbackPersistedOutputFiles: persistedFiles,
+      },
+      expectedFiles: [],
+    },
+  ])('$name', ({ recovery, expectedFiles }) => {
+    const toolResult: ToolResult = { ...textResult('done'), ...recovery };
 
-  it('keeps persisted output files on a post-completion cancellation', async () => {
-    const { call } = await runAbortedDuringExecution({}, withPersistedFile());
+    it('keeps persisted output files on a post-completion cancellation', async () => {
+      const { call } = await runAbortedDuringExecution({}, toolResult);
 
-    const completedCall = expectSettled(call, 'cancelled', 'cancelled');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
-  });
-
-  it('keeps persisted output files when cancellation lands during post-processing', async () => {
-    const { call } = await runAbortedDuringHook('PostToolUse', {
-      execute: vi.fn().mockResolvedValue(withPersistedFile()),
+      const completedCall = expectSettled(call, 'cancelled', 'cancelled');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
     });
 
-    const completedCall = expectSettled(call, 'cancelled', 'success');
-    expect(completedCall.response.persistedOutputFiles).toEqual([
-      '/tmp/tool-results/span-call.txt',
-    ]);
+    it('keeps persisted output files when cancellation lands during post-processing', async () => {
+      const { call } = await runAbortedDuringHook('PostToolUse', {
+        execute: vi.fn().mockResolvedValue(toolResult),
+      });
+
+      const completedCall = expectSettled(call, 'cancelled', 'success');
+      expect(completedCall.response.persistedOutputFiles).toEqual(
+        expectedFiles,
+      );
+    });
   });
 
   function mcpTestTool(callTool = vi.fn()) {

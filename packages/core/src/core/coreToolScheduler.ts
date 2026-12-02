@@ -6978,7 +6978,8 @@ export class CoreToolScheduler {
           cancelMessage,
           executionStatus,
           failureHookArtifacts,
-          toolResult.persistedOutputFiles,
+          toolResult.persistedOutputFiles ??
+            toolResult.fallbackPersistedOutputFiles,
           undefined,
           typeof toolResult.llmContent === 'string' &&
             toolResult.interruptedBeforeCompletion
@@ -7023,7 +7024,8 @@ export class CoreToolScheduler {
                 cancelledAfterCompletionMessage(signal),
                 executionStatus,
                 artifacts,
-                preserved?.persistedOutputFiles,
+                preserved?.persistedOutputFiles ??
+                  toolResult.fallbackPersistedOutputFiles,
                 preserved?.visionBridgeNotice,
               );
         observeProducerOutput(cancelledResponse, cancelledResponse !== result);
