@@ -38,6 +38,15 @@ const owner = () =>
     validateExtensionMutationClient: () => true,
   }) as unknown as ExtensionsController;
 
+// `Promise.withResolvers` needs ES2024 lib; this package targets ES2023.
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(async () => {
   selected = owner();
   originalSource = await fs.mkdtemp(
@@ -151,8 +160,8 @@ it('answers 503 when shutdown lands during the archive stat', async () => {
   expect(response.status).toBe(201);
   const { archiveUrl } = (await response.json()) as { archiveUrl: string };
   const actual = await vi.importActual<typeof fsPromises>('node:fs/promises');
-  const entered = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
+  const entered = deferred();
+  const gate = deferred();
   vi.mocked(fsPromises.stat).mockImplementationOnce(async (...args) => {
     entered.resolve();
     await gate.promise;
@@ -195,8 +204,8 @@ it('discards a preparation whose Workspace controller changed before completion'
 it('drains in-flight preparations before shutdown resolves', async () => {
   const events = new EventEmitter();
   const preparing = once(events, 'preparing');
-  const hold = Promise.withResolvers<void>();
-  const abortSeen = Promise.withResolvers<void>();
+  const hold = deferred();
+  const abortSeen = deferred();
   prepare.mockImplementationOnce(async (_source, options) => {
     directories.push(options.destination);
     events.emit('preparing');
