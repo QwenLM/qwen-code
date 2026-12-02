@@ -178,7 +178,9 @@ export class LeadingThinkingBlockDemoter {
       const opening = OPENING_THINKING_TAG_PATTERN.exec(this.pending);
       if (opening) {
         if (this.phase === 'leading') {
-          this.leadingWhitespace.push(...this.whitespaceRun);
+          for (const run of this.whitespaceRun) {
+            this.leadingWhitespace.push(run);
+          }
         } else {
           this.appendSeparator(this.whitespaceRun.join(''));
         }

@@ -70,9 +70,10 @@ the buffer instead:
    truncated after a balanced one is released verbatim without a leak.
 4. **released before a verdict** — the turn stopped being content-only (for
    example, `reasoning_content` arrived): the buffer is handed back verbatim.
-5. **capped prefix** — an unresolved opening prefix before the first block grows
-   past 128 bytes: the buffer is released verbatim, no leak is raised, and
-   demotion is abandoned for the turn.
+5. **capped prefix** — while the stream is still open, an unresolved opening
+   prefix before the first block grows past 128 bytes: the buffer is released
+   verbatim, no leak is raised, and demotion is abandoned for the turn. At a
+   final flush the same prefix is classified `unclosed` instead.
 
 On a streaming transport error or a completed-but-aborted end the buffer is
 discarded without delivery. Delivering it would show the raw block and mark the
