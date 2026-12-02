@@ -96,8 +96,8 @@ Settled on 2026-12-02. The rest of this document follows them.
    daemon rereads the store when it changes. Daemon routes and a Web Shell page
    can come later.
 3. **A grant may name the workspaces it reaches.** Without a list it reaches
-   every trusted registered workspace on B. The check is one comparison at
-   resolution.
+   every trusted registered workspace on B. B checks the resolved workspace
+   against the grant at resolution and again before dispatch.
 
 ## Design
 
@@ -106,9 +106,9 @@ Settled on 2026-12-02. The rest of this document follows them.
 A sends each remote launch to B over HTTP. B exposes two narrow routes for
 this, and A holds one HTTP stream per launch.
 
-- **Same semantics on both sides.** B still runs `launchForRemoteCaller`, so
-  nesting, caps, the delegated approval mode, worktrees and transcripts behave
-  as they do between two workspaces of one daemon.
+- **Target runtime.** B reuses `launchForRemoteCaller` for the child's
+  delegated approval mode, worktree and transcript. The launch route adds
+  the remote admission and lifetime rules below.
 - **No experimental flag, and no change to the Agent Host protocol.** Agent
   Host transport is mounted only when `experimental.agentCollaboration` is on,
   and a change to its protocol would land in what #18776 is settling.
@@ -178,7 +178,16 @@ one answer:
 | Workspaces not loaded yet, or the workspace is starting | 503 `not_ready`             | Same                                                                      |
 | The daemon or the workspace is draining                 | 503 `draining`              | Same. On an open stream: an `error` event `draining`.                     |
 | The workspace was re-registered since resolution        | Not applicable              | 409 `workspace_changed`: A must ask for approval again.                   |
+| The target uses `consensus` approvals                   | 409 `consensus_unsupported` | Same, before dispatch                                                     |
+| B cannot confirm durable parent lineage                 | Not applicable              | 503 `parent_not_persisted`, before dispatch                               |
 | A cap is reached                                        | Not applicable              | 429 `too_many`                                                            |
+
+Resolve also returns B's workspace id, path and `workspaceGeneration`, the
+random UUID assigned when B registers that launcher. A sends the approved
+binding back at launch. B rechecks the generation and grant scope before
+dispatch. A `consensus` bridge fixes its eligible voters when an approval is
+issued, so a browser opening the new child later cannot reliably vote. In v1
+B checks the target policy at resolve and again before dispatch.
 
 Refusals that name workspaces list the ones this grant can use, like the local
 refusal does.
@@ -191,9 +200,16 @@ the target workspace's `launchForRemoteCaller`:
 - `approvalMode`: the declared mode, which `delegatedApprovalMode` bounds by
   the workspace's own mode.
 - `assertCurrent()`: the grant is still valid and the stream is still open.
-- `report`: becomes `accepted`, `waiting` and `settled` events on the stream.
-- `deliverCompletion()`: becomes a `completion` event. If the stream is
-  already closed, B logs the lost completion.
+- `report` supplies `accepted` and `waiting`. B writes one result per
+  launch: `completion` from `deliverCompletion()` for `sent`, or `first_turn`
+  from the tool result for `first-turn`.
+- In both modes, B writes `settled` and closes the stream only after it has
+  written the result and observed the actual turn end on its bridge. The
+  `sent` launcher calls `report.settled()` before delivering its result.
+  Either the five-minute tool wait or the background drain can also time
+  out while the child is still running. In that case B writes the timeout
+  result once and continues reporting the turn until it ends. A terminal
+  `error` closes the stream if B cannot finish the protocol.
 - `source`: the declared caller session, workspace and title, under the
   grant's label.
 
@@ -202,16 +218,22 @@ Caps:
 - B counts all launches under one grant as one caller in each workspace's
   per-caller cap (`serve.maxConcurrentSubSessionsPerCaller`, 16). The workspace
   total (`serve.maxConcurrentSubSessionsTotal`, 24) still applies. With the
-  defaults, one grant takes at most 16 of a workspace's 24 slots.
+  defaults, one grant takes at most 16 of a workspace's 24 slots. B reserves
+  both execution slots before spawning and releases them once, on a confirmed
+  pre-dispatch failure or when B observes the turn end (including session
+  teardown). B continues tracking dispatched turns through its own bridge
+  after a tool or drain timeout, stream close, or grant revocation.
 - B holds at most 16 open launch streams per grant across all workspaces.
   These streams count toward the listener's stream admission like other
   long-lived streams. The Remote Access listener accepts 64 connections in all.
 
 The child's parent is recorded as `daemon-link:<grant id>:<caller session id>`.
-No local session id has that form. So the depth gate still stops the child
-from creating sub-sessions, also after B restarts, while lookups by the field,
-such as the session list's `parentSessionId` filter, find no local session.
-PR① checks every reader of the field and changes any that assume a local id.
+The bridge can return a live child after the parent write fails. Before
+queuing its first prompt or reporting acceptance, B requires
+`parentSessionPersisted === true`. Otherwise B rolls back the unused child,
+releases the execution slots and returns `parent_not_persisted`. On restore
+the depth gate reads the durable marker. No local session id has that form.
+PR① checks all readers, including the session list's `parentSessionId` filter.
 
 Closing the stream never cancels B's turn: A may stop listening, and the
 person may still be answering B's approval.
@@ -220,13 +242,14 @@ person may still be answering B's approval.
 
 #### Links
 
-`qwen daemon link add <name> <url>` reads the secret from standard input and
-writes `~/.qwen/daemon-links.json` (mode 0600), and
+`qwen daemon link add <name> <url> [--allow-http]` reads the secret from
+standard input and writes `~/.qwen/daemon-links.json` (mode 0600), and
 `qwen daemon link remove <name>` deletes the entry. The model can name only
-these links. Plain `http://` is allowed, as it is for Web Shell's remote
-connections, but the user docs recommend TLS or a tunnel. A refuses
-redirects, as the daemon's remote-workspace routes already do when they dial
-another daemon, so the secret is never sent to another origin.
+these links. A requires HTTPS off loopback by default. A loopback HTTP
+endpoint can be used for a local tunnel. For a trusted network, the operator
+can explicitly store `--allow-http` on that link. A validates this policy
+when adding a link and before sending credentials on either request. All
+requests refuse redirects.
 
 #### The tool
 
@@ -255,14 +278,14 @@ For a remote target, A's `resolveWorkspace` returns a proxy launcher. Its
 `launchForRemoteCaller` runs A's caller checks (`assertCurrent`) just before
 it sends the launch, then maps B's stream:
 
-| B's event    | Carries                                    | A does                                                   |
-| ------------ | ------------------------------------------ | -------------------------------------------------------- |
-| `accepted`   | session id, B's workspace path             | Records the launch on the caller, with `daemonLink`.     |
-| `waiting`    | `waitingForInput`                          | Updates the record.                                      |
-| `first_turn` | result, stop reason                        | Returns the tool result (`first-turn` only).             |
-| `completion` | the notification                           | Delivers it to the caller, as for a local `sent` launch. |
-| `settled`    | final status                               | Settles the record. The stream ends.                     |
-| `error`      | code, message, whether it may have started | Fails the launch with B's reason.                        |
+| B's event    | Carries                                    | A does                                                        |
+| ------------ | ------------------------------------------ | ------------------------------------------------------------- |
+| `accepted`   | session id and approved workspace binding  | Records both on the caller with the link name (`daemonLink`). |
+| `waiting`    | `waitingForInput`                          | Updates the record.                                           |
+| `first_turn` | result, stop reason                        | Returns the tool result (`first-turn` only).                  |
+| `completion` | the notification                           | Delivers it to the caller, as for a local `sent` launch.      |
+| `settled`    | final status                               | Settles the record. The stream ends.                          |
+| `error`      | code, message, whether it may have started | Fails the launch with B's reason.                             |
 
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
@@ -276,10 +299,14 @@ it sends the launch, then maps B's stream:
   The tool still waits at most five minutes for a first-turn result, as it
   does for a local launch.
 - **Lost contact.**
-  - A `first-turn` call returns an error saying the sub-session may still be
-    running on B, with its session id if B had accepted it.
-  - A `sent` launch gets a `failed` completion with the same note.
-  - The record settles as `failed`. B's turn keeps running.
+  - A `first-turn` call that is still waiting returns an error saying the
+    child may still be running on B, with its session id if known. If the
+    tool has returned, A updates only the record.
+  - A `sent` launch gets a `failed` completion with the same note only if A
+    has yet to receive its `completion`. A delivers at most one result per
+    launch, including when the connection drops just before `settled`.
+  - The record shows loss of contact if final status is unknown. B continues
+    any turn still running.
 - **The check window.** A checks the caller just before it sends. B checks the
   grant, the workspace generation and the caps before it dispatches. A mode
   change on A between these two checks does not stop that launch. We accept
@@ -293,40 +320,33 @@ it sends the launch, then maps B's stream:
 
 #### One rule for session links
 
-A session on B must never open as a session on A. The tool result, the `sent`
-completion text and the chip each carry the link's name, or show the session
-id as text without a session link. Records and `qwen-session://` links call it
-`daemonLink`, because Web Shell page URLs and the daemon's remote-workspace
-routes already use `daemon` for a daemon's origin. The first review of #18786
-caught this failure: a panel opened for a session that exists only on another
-daemon.
+Remote records carry the operator's link name (`daemonLink`), B's workspace
+id and generation, and the child session id. Two daemons can read the same
+workspace transcript. The session UUID identifies that transcript, while the
+generation identifies the registered runtime that accepted the launch.
 
-- PR② produces the first remote records, so it ships this guard with them. A
-  remote record's chip row shows its state. Clicking it says the session runs
-  on that daemon instead of opening a local panel.
-- A client that ignores the new `daemonLink` field looks the session id up on A
-  and finds nothing. Session ids are random UUIDs, so it cannot open someone
-  else's session.
+PR② returns remote rows only to clients that request support for them.
+Its chip shows the link name and status. Tool results and completion text
+display the link name and session id as plain text. PR③ can emit
+`qwen-remote-session://` links carrying the same binding. Older clients
+recognize only `qwen-session://` and cannot open a remote link locally.
 
 #### Opening a session on B
 
-- **When the browser has a saved remote connection to B** (Web Shell's
-  multi-daemon support, #13727):
-  - Clicking the chip asks each connected daemon for that session id.
-  - The right-panel session tab opens against the daemon that has it.
-    `DaemonSessionProvider` gets that daemon's `baseUrl` and the browser's own
-    token for it.
-  - Approvals, answers and Stop (once #18832 lands) go straight to B, under
-    the browser's own access, and B enforces its own permissions. A's link
-    secret plays no part.
-- **Matching by session id rather than by URL is deliberate.** The URL A uses
-  for B and the origin the browser uses for B often differ, for example
-  through a tunnel.
-- **When no connected daemon has the session,** the row says that the session
-  runs on that daemon, and that adding a remote connection to it lets you
-  open it.
-- **`qwen-session://` links** gain a `daemonLink` parameter and open the same
-  way.
+- PR③ adds `workspaceGeneration` to eligible entries in the `workspaces`
+  list returned by the authenticated `GET /capabilities` route. Web Shell
+  includes it when comparing cached workspace lists and matches the id and
+  generation against its own saved connections. This also works when A and
+  the browser reach B at different URLs, for example through a tunnel.
+- A matching connection supplies the panel's `baseUrl` and browser token.
+  The attach request includes the expected generation. B verifies it on the
+  selected runtime before opening the child. Approvals, answers and Stop
+  (once #18832 lands) use that same attachment. A reconnect rechecks the
+  binding. The generation is a routing identifier and grants no access.
+- If the binding is missing, stale or cannot be matched, the chip and the
+  remote link show where the session ran. They open no panel. A catalog
+  match on the session UUID alone is insufficient, even if only one
+  connected daemon returns it.
 - **The main risk in PR③.** The panel's file previews and artifact links must
   use the panel's daemon, not the page's. The fan-out module notes that full
   multi-provider support is not finished.
@@ -343,10 +363,10 @@ daemon.
    - Links and their commands, the `daemon` parameter with its rules and
      approval text, and asynchronous resolution.
    - The proxy launcher, liveness and lost contact.
-   - `daemonLink` on chip records, with the session-link guard.
+   - The approved binding on remote chip records and the legacy-client guard.
    - An end-to-end test with two daemons.
-3. **PR③ Web Shell.** Open a session on B through the browser's own
-   connection, and `qwen-session://` links with `daemonLink`.
+3. **PR③ Web Shell.** Expose and verify the workspace generation on B's
+   browser API, then open the child from its chip or remote session link.
 
 Later, each when needed:
 
@@ -364,8 +384,8 @@ Later, each when needed:
     card, where the approval already reaches the coordinator.
   - #18786 leaves opening a native session on another Host to "a separate
     address and access contract".
-  - This design defines one for sub-sessions: the record names the daemon
-    (`daemonLink`) and the session id, the browser opens it through its own
+  - A sub-session record carries the link name, workspace id and generation,
+    and child session id. The browser verifies that binding through its own
     connection, and the target enforces its own permissions.
   - Where a Host's native session is a session on the Host daemon, the same
     contract could open it.
@@ -395,7 +415,15 @@ Later, each when needed:
 - **PR①, unit:**
   - the stored hash and the secret printed once;
   - every row of the state table;
-  - two declared callers under one grant sharing one cap bucket;
+  - two callers under one grant share a cap. With the cap full, time out the
+    tool wait and drop the stream while the child awaits approval. The next
+    launch still gets 429. Ending the turn frees exactly one slot.
+  - Force the result and turn end in both orders. In each mode the result
+    appears once before terminal `settled` and EOF. If the `sent` drain
+    times out while the turn is live, the stream stays open until the turn ends.
+  - Fail the parent write and verify rollback, no prompt and no `accepted`.
+  - Change the target policy to `consensus` after resolve. Launch refuses
+    before sending a prompt.
   - the parent marker blocking delegation after a restart, and matching no
     local session in the children filter;
   - the source showing B's label;
@@ -407,13 +435,17 @@ Later, each when needed:
 - **PR②, unit:**
   - an unknown link name refused with the configured names;
   - B's refusals passed on;
+  - HTTPS and loopback HTTP succeed. On non-loopback HTTP, resolve and launch
+    send no credentials by default and succeed with the link's explicit
+    opt-in. Both reject redirects.
   - `daemon:` deny and ask rules;
   - the approval paths in every mode;
   - the approval text;
-  - each row of the event table;
+  - each row of the event table, including EOF between `completion` and
+    `settled` without a second notification;
   - lost contact in both modes and the 60-second idle limit;
   - no resend;
-  - the session-link guard.
+  - legacy clients see plain-text remote results and receive no remote rows.
 - **PR②, end to end:** two daemons on one machine, each with its own home and
   port.
   - A `first-turn` launch answers from B's `QWEN.md`.
@@ -421,9 +453,11 @@ Later, each when needed:
   - A's chip shows the launch running, waiting and done while it is approved
     in B's own Web Shell.
   - Revoking the grant mid-launch is reported on A, and B's turn finishes.
-- **PR③, end to end:** with a saved connection to B, the chip opens B's
-  session and the approval is answered there. Without one, the chip shows the
-  notice.
+- **PR③, end to end:** B and another daemon both list the same child UUID,
+  and only B owns the live turn. With both connected, the chip and remote
+  link open B and an approval reaches B.
+  With only the other daemon connected, both show the notice. Re-registering
+  the workspace between lookup and attach also keeps the panel closed.
 
 ## Acceptance criteria
 
@@ -433,10 +467,17 @@ model calls `create_sub_session` with `daemon: "devbox"` and
 
 - `first-turn` returns B's answer, produced under W's instructions and
   settings.
-- `sent` returns at once, and A gets the completion later.
+- `sent` returns after dispatch. A receives one completion before the stream
+  settles.
 - A's chip shows the launch until B's turn ends, including while it waits for
   an approval.
-- B's child cannot create sub-sessions.
+- B dispatches only after confirming durable parent lineage. The restored
+  child still cannot delegate.
+- A waiting turn on B counts against both execution caps after A disconnects.
+- A browser can act on the child only through its verified workspace
+  generation. A `consensus` target refuses the launch before dispatch.
+- A sends credentials over non-loopback HTTP only with the link's explicit
+  opt-in.
 - The child's mode is never above W's own mode on B.
 - Without a grant, or after it is revoked, B refuses.
 - The model cannot reach a daemon that A's operator has not linked.
@@ -444,7 +485,5 @@ model calls `create_sub_session` with `daemon: "devbox"` and
 ## Open questions
 
 - Should a person's `/send` reach a session on B, after PR③?
-- Should daemons get a stable identity, so that a record and a browser
-  connection match without asking each connected daemon for the session id?
 - Should a grant's secret be rotated in place (same label, new secret), or
   only revoked and granted again?
