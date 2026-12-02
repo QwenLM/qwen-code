@@ -89,27 +89,6 @@ describe('<MaxSizedBox />', () => {
     unmount();
   });
 
-  it('shows plural "lines" when more than one line is hidden', async () => {
-    const { lastFrame, waitUntilReady, unmount } = await render(
-      <OverflowProvider>
-        <MaxSizedBox maxWidth={80} maxHeight={2} additionalHiddenLinesCount={2}>
-          <Box flexDirection="column">
-            <Text>Line 1</Text>
-          </Box>
-        </MaxSizedBox>
-      </OverflowProvider>,
-    );
-    await act(async () => {
-      vi.runAllTimers();
-    });
-    await waitUntilReady();
-    expect(lastFrame()).toContain(
-      '... first 2 lines hidden (Ctrl+O to show) ...',
-    );
-    expect(lastFrame()).toMatchSnapshot();
-    unmount();
-  });
-
   it('shows singular "line" when exactly one line is hidden', async () => {
     const { lastFrame, waitUntilReady, unmount } = await render(
       <OverflowProvider>

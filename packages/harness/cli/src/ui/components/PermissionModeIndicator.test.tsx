@@ -150,13 +150,6 @@ describe('PermissionModeIndicator', () => {
     expect(lastFrame()).toMatchSnapshot();
   });
 
-  it('renders correctly for plan mode', async () => {
-    const { lastFrame } = await render(
-      <PermissionModeIndicator permissionMode={'default'} />,
-    );
-    expect(lastFrame()).toMatchSnapshot();
-  });
-
   it('renders correctly for bypassPermissions mode', async () => {
     const { lastFrame } = await render(
       <PermissionModeIndicator permissionMode={'yolo'} />,

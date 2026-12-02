@@ -301,14 +301,6 @@ describe('BuiltinCommandLoader', () => {
     expect(exportCmd).toBeDefined();
   });
 
-  it('should include rename command', async () => {
-    const loader = new BuiltinCommandLoader(mockConfig);
-    const commands = await loader.loadCommands(new AbortController().signal);
-
-    const renameCmd = commands.find((c) => c.name === 'rename');
-    expect(renameCmd).toBeDefined();
-  });
-
   it('should include new command', async () => {
     const loader = new BuiltinCommandLoader(mockConfig);
     const commands = await loader.loadCommands(new AbortController().signal);

@@ -1523,7 +1523,6 @@ describe('runSubagent', () => {
     ['yolo', 'yolo'],
     ['bypass_permissions', 'yolo'],
     ['BYPASS_PERMISSIONS', 'yolo'],
-    ['yolo', 'yolo'],
     ['YOLO', 'yolo'],
     ['dontAsk', 'dontAsk'],
     ['dont_ask', 'dontAsk'],
@@ -1664,33 +1663,6 @@ describe('runSubagent', () => {
     await runSubagent(makeParams({ definition, context, schedulerContext }));
 
     expect(context.config.isYoloModeDisabled).toHaveBeenCalled();
-    expect(schedulerContext.permissionContext!()?.mode).toBe('acceptEdits');
-  });
-
-  // ── Permission mode aliases ──
-
-  it('should support bypassPermissions as canonical name', async () => {
-    const context = makeMockContext('default');
-    context.config.isYoloModeDisabled = vi.fn(() => false);
-    const definition = makeDefinition({ permissionMode: 'yolo' });
-    const schedulerContext = {
-      permission: { getPermissionMode: () => 'default' },
-    } as unknown as AgentLoopContext;
-
-    await runSubagent(makeParams({ definition, context, schedulerContext }));
-
-    expect(schedulerContext.permissionContext!()?.mode).toBe('yolo');
-  });
-
-  it('should support acceptEdits as canonical name', async () => {
-    const context = makeMockContext('default');
-    const definition = makeDefinition({ permissionMode: 'acceptEdits' });
-    const schedulerContext = {
-      permission: { getPermissionMode: () => 'default' },
-    } as unknown as AgentLoopContext;
-
-    await runSubagent(makeParams({ definition, context, schedulerContext }));
-
     expect(schedulerContext.permissionContext!()?.mode).toBe('acceptEdits');
   });
 

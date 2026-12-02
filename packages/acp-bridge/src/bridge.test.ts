@@ -42249,42 +42249,6 @@ describe('session idle reaper', () => {
     }
   });
 
-  it('does NOT reap a session with an active prompt and client', async () => {
-    vi.useFakeTimers();
-    try {
-      const handle = makeChannel({
-        promptImpl: () => new Promise<never>(() => {}),
-      });
-      const bridge = makeBridge({
-        channelFactory: async () => handle.channel,
-        sessionReapIntervalMs: 1_000,
-        sessionIdleTimeoutMs: 2_000,
-      });
-      const session = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-
-      const promptPromise = bridge
-        .sendPrompt(session.sessionId, {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'hi' }],
-        })
-        .catch(() => {});
-      await vi.waitFor(() => {
-        expect(handle.agent.promptCalls).toHaveLength(1);
-      });
-
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(bridge.sessionCount).toBe(1);
-
-      await bridge.shutdown();
-      await promptPromise;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('does NOT reap a session with a live SSE subscriber', async () => {
     vi.useFakeTimers();
     try {
@@ -42665,24 +42629,6 @@ describe('session idle reaper', () => {
 // Close on last client detach
 // ---------------------------------------------------------------------------
 describe('close on last client detach', () => {
-  it('closes the session when the last client detaches', async () => {
-    const handle = makeChannel();
-    const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      sessionReapIntervalMs: 0,
-    });
-    const session = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-    });
-    expect(bridge.sessionCount).toBe(1);
-
-    await bridge.detachClient(session.sessionId, session.clientId);
-    expect(bridge.sessionCount).toBe(0);
-
-    await bridge.shutdown();
-  });
-
   it('does NOT close when other clients remain', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({

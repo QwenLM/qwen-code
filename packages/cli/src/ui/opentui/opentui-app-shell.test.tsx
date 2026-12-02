@@ -5269,22 +5269,6 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     expect(mocks.state.emitAutoModeEntryNotices).not.toHaveBeenCalled();
   });
 
-  it('announces a session that starts already in AUTO', async () => {
-    const { config } = fakeConfig(ApprovalMode.AUTO);
-    renderApp({ config, approvalMode: ApprovalMode.AUTO });
-    await settle();
-    // No keystroke: --approval-mode auto and tools.approvalMode both land here
-    // before any handler could run.
-    expect(mocks.state.emitAutoModeEntryNotices).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not announce on mount when the session starts outside AUTO', async () => {
-    const { config } = fakeConfig(ApprovalMode.DEFAULT);
-    renderApp({ config, approvalMode: ApprovalMode.DEFAULT });
-    await settle();
-    expect(mocks.state.emitAutoModeEntryNotices).not.toHaveBeenCalled();
-  });
-
   it('reports a refused change instead of repainting a mode it does not hold', async () => {
     const { config, writes } = fakeConfig(ApprovalMode.DEFAULT, {
       refuse: true,

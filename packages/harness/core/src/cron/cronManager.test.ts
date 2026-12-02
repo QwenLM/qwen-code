@@ -551,13 +551,6 @@ describe('CronManager — user presence clock', () => {
     expect(b.getUserIdleDurationMs(60_000)).toBe(10_000);
   });
 
-  it('falls back to the submission clock when no host registers one', () => {
-    const { manager } = makeManager('ses-A');
-    manager.markUserActivity(1_000);
-
-    expect(manager.getUserIdleDurationMs(60_000)).toBe(59_000);
-  });
-
   it('reports nothing when the host clock has no answer either', () => {
     const { manager } = makeManager('ses-A');
     registerUserActivityClock(() => undefined);

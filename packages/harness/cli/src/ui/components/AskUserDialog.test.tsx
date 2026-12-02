@@ -868,34 +868,6 @@ describe('AskUserDialog', () => {
     expect(lastFrame()).toMatchSnapshot();
   });
 
-  it('hides progress header for single question', async () => {
-    const { lastFrame } = await renderWithProviders(
-      <AskUserDialog
-        questions={authQuestion}
-        onSubmit={vi.fn()}
-        onCancel={vi.fn()}
-        width={120}
-      />,
-      { width: 120 },
-    );
-
-    expect(lastFrame()).toMatchSnapshot();
-  });
-
-  it('shows keyboard hints', async () => {
-    const { lastFrame } = await renderWithProviders(
-      <AskUserDialog
-        questions={authQuestion}
-        onSubmit={vi.fn()}
-        onCancel={vi.fn()}
-        width={120}
-      />,
-      { width: 120 },
-    );
-
-    expect(lastFrame()).toMatchSnapshot();
-  });
-
   it('shows Review tab in progress header for multiple questions', async () => {
     const multiQuestions: Question[] = [
       {

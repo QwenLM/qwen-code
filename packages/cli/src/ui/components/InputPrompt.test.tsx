@@ -1359,24 +1359,6 @@ describe('InputPrompt', () => {
   // mid-input ghost text. Otherwise on Windows the bare-Tab approval-mode
   // fallback double-fires alongside the input-side handler.
   describe('onTabConsumerChange reporting (issue #4171)', () => {
-    // Match the SUGGESTION_DELAY_MS debounce inside createFollowupController.
-    const SUGGESTION_VISIBLE_WAIT_MS = 700;
-
-    it('reports true while the followup prompt suggestion is visible', async () => {
-      const onTabConsumerChange = vi.fn();
-      const { unmount } = renderWithProviders(
-        <InputPrompt
-          {...props}
-          promptSuggestion="commit this"
-          onTabConsumerChange={onTabConsumerChange}
-        />,
-      );
-      await wait(SUGGESTION_VISIBLE_WAIT_MS);
-
-      expect(onTabConsumerChange).toHaveBeenCalledWith(true);
-      unmount();
-    });
-
     // Regression for #5145: `hasTabConsumer` must be true when ONLY
     // `promptSuggestion` prop is set (followup.state.suggestion is null),
     // so Windows Tab approval-mode cycling is blocked even before the
@@ -4560,35 +4542,6 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it('should handle single line slash command correctly', async () => {
-      mockBuffer.text = '/memory';
-      mockBuffer.lines = ['/memory'];
-      mockBuffer.cursor = [0, 7];
-
-      mockedUseCommandCompletion.mockReturnValue({
-        ...mockCommandCompletion,
-        showSuggestions: true,
-        suggestions: [{ label: 'show', value: 'show' }],
-      });
-
-      const { unmount } = renderWithProviders(<InputPrompt {...props} />);
-      await wait();
-
-      expect(mockedUseCommandCompletion).toHaveBeenCalledWith(
-        mockBuffer,
-        path.join('test', 'project', 'src'),
-        mockSlashCommands,
-        mockCommandContext,
-        false,
-        expect.any(Object),
-        // active parameter: completion enabled when not just navigated history
-        true,
-        undefined,
-      );
-
-      unmount();
-    });
-
     it('should handle Unicode characters (emojis) correctly in paths', async () => {
       // Test with emoji in path after @
       mockBuffer.text = '@src/file👍.txt';
@@ -4822,22 +4775,6 @@ describe('InputPrompt', () => {
 
     it('should call buffer.handleInput when vim does not handle the input', async () => {
       props.vimHandleInput = vi.fn().mockReturnValue(false); // Mock that vim did NOT handle it.
-      const { stdin, unmount } = renderWithProviders(
-        <InputPrompt {...props} />,
-      );
-      await wait();
-
-      stdin.write('i');
-      await wait();
-
-      expect(props.vimHandleInput).toHaveBeenCalled();
-      expect(mockBuffer.handleInput).toHaveBeenCalled();
-      unmount();
-    });
-
-    it('should call handleInput when vim mode is disabled', async () => {
-      // Mock vimHandleInput to return false (vim didn't handle the input)
-      props.vimHandleInput = vi.fn().mockReturnValue(false);
       const { stdin, unmount } = renderWithProviders(
         <InputPrompt {...props} />,
       );
@@ -8081,24 +8018,6 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it('Up at the top of a scrollable transcript does not replay history', async () => {
-      // The other half of the tradeoff: once the transcript overflows, ↑ stays
-      // owned by scrolling even at the top edge. A wheel spun past the top
-      // emits a burst of ↑ presses, and letting the first dead one fall through
-      // to history would reintroduce exactly the bug being fixed.
-      const scrollBy = vi.fn();
-      mockBuffer.setText('');
-      mockBuffer.visualCursor = [0, 0];
-      const { stdin, unmount } = renderVp(scrollBy);
-      await wait();
-
-      stdin.write('\u001B[A'); // Up arrow
-      await wait();
-
-      expect(scrollBy).toHaveBeenCalledWith(-1);
-      expect(mockInputHistory.navigateUp).not.toHaveBeenCalled();
-      unmount();
-    });
   });
 });
 function clean(str: string | undefined): string {

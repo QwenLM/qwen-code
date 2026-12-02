@@ -860,7 +860,6 @@ describe('retryWithBackoff', () => {
 
       // Verify failures
       expect(mockService.markTerminal).not.toHaveBeenCalled();
-      expect(mockService.markTerminal).not.toHaveBeenCalled();
 
       // Verify sequences
     });
@@ -891,7 +890,6 @@ describe('retryWithBackoff', () => {
       expect(result).toBe(transientError);
 
       expect(fn).toHaveBeenCalledTimes(3);
-      expect(mockService.markRetryOncePerTurn).not.toHaveBeenCalled();
       expect(mockService.markRetryOncePerTurn).not.toHaveBeenCalled();
       expect(mockService.markTerminal).not.toHaveBeenCalled();
     });

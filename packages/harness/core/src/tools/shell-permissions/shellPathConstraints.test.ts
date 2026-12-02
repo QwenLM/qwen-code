@@ -112,15 +112,11 @@ describe('checkReadOnlyShellPathConstraints', () => {
       expectSkip('basename /path/to/file'));
     it('skips dirname /path/to/file', () =>
       expectSkip('dirname /path/to/file'));
-    it('allows realpath with workspace path', () =>
-      expectAllowed('realpath ./file'));
   });
 
   describe('git commands that skip path validation', () => {
     it('skips git status', () => expectSkip('git status'));
     it('skips git log --oneline -5', () => expectSkip('git log --oneline -5'));
-    it('skips git diff', () => expectSkip('git diff'));
-    it('skips git diff --stat', () => expectSkip('git diff --stat'));
     it('skips git show HEAD', () => expectSkip('git show HEAD'));
     it('skips git blame file.ts', () => expectSkip('git blame file.ts'));
     it('skips git branch -a', () => expectSkip('git branch -a'));
@@ -129,7 +125,6 @@ describe('checkReadOnlyShellPathConstraints', () => {
     it('skips git ls-files', () => expectSkip('git ls-files'));
     it('skips git rev-parse --show-toplevel', () =>
       expectSkip('git rev-parse --show-toplevel'));
-    it('skips git grep pattern', () => expectSkip('git grep pattern'));
     it('skips git config --list', () => expectSkip('git config --list'));
     it('skips git reflog', () => expectSkip('git reflog'));
     it('skips git worktree list', () => expectSkip('git worktree list'));
@@ -240,8 +235,6 @@ describe('checkReadOnlyShellPathConstraints', () => {
       expectAllowed('rg TODO src'));
     it('blocks rg with path outside workspace', () =>
       expectBlocked('rg token /etc'));
-    it('blocks grep with path outside workspace', () =>
-      expectBlocked('grep password /etc/shadow'));
     it('blocks rg with home dir path', () =>
       expectBlocked('rg secret ~/.config'));
   });

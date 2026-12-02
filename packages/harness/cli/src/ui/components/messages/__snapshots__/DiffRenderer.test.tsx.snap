@@ -59,19 +59,6 @@ exports[`<OverflowProvider><DiffRenderer /></OverflowProvider> > with useAlterna
 "
 `;
 
-exports[`<OverflowProvider><DiffRenderer /></OverflowProvider> > with useAlternateBuffer = false > should correctly render a diff with multiple hunks and a gap indicator > with terminalWidth 80 and height 6 1`] = `
-" 1  console.log('first hunk');
- 2 -const oldVar = 1;
- 2 +const newVar = 1;
- 3  console.log('end of first hunk');
-...
- 20  console.log('second hunk');
- 21 -const anotherOld = 'test';
- 21 +const anotherNew = 'test';
- 22  console.log('end of second hunk');
-"
-`;
-
 exports[`<OverflowProvider><DiffRenderer /></OverflowProvider> > with useAlternateBuffer = false > should correctly render a diff with multiple hunks and a gap indicator > with terminalWidth 80 and height undefined 1`] = `
 " 1  console.log('first hunk');
  2 -const oldVar = 1;
@@ -174,19 +161,6 @@ exports[`<OverflowProvider><DiffRenderer /></OverflowProvider> > with useAlterna
     +;
  22  console.log('end of secon
      d hunk');
-"
-`;
-
-exports[`<OverflowProvider><DiffRenderer /></OverflowProvider> > with useAlternateBuffer = true > should correctly render a diff with multiple hunks and a gap indicator > with terminalWidth 80 and height 6 1`] = `
-" 1  console.log('first hunk');
- 2 -const oldVar = 1;
- 2 +const newVar = 1;
- 3  console.log('end of first hunk');
-...
- 20  console.log('second hunk');
- 21 -const anotherOld = 'test';
- 21 +const anotherNew = 'test';
- 22  console.log('end of second hunk');
 "
 `;
 

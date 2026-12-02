@@ -24,15 +24,6 @@ describe('usePasteExpansion', () => {
     expect(result.current.isRecentPaste()).toBe(false);
   });
 
-  it('returns true when markUnsafePaste is called', async () => {
-    const { result } = await renderHook(() => usePasteExpansion());
-    act(() => {
-      result.current.markUnsafePaste();
-    });
-
-    expect(result.current.isRecentPaste()).toBe(true);
-  });
-
   it('auto-clears after the guard window', async () => {
     const { result } = await renderHook(() => usePasteExpansion());
 

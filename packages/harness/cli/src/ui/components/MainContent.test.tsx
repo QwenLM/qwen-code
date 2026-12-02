@@ -1008,18 +1008,6 @@ describe('MainContent', () => {
     expect(lastFrame()).not.toContain('AppHeader(minimal)');
   });
 
-  it('does not constrain height in alternate buffer mode', async () => {
-    vi.mocked(useAlternateBuffer).mockReturnValue(true);
-    const { lastFrame, unmount } = await renderWithProviders(<MainContent />, {
-      uiState: defaultMockUiState as Partial<UIState>,
-    });
-    const output = lastFrame();
-    expect(output).toContain('AppHeader(full)');
-    expect(output).toContain('Hello');
-    expect(output).toContain('Hi there');
-    unmount();
-  });
-
   // skip: 现存失败
   it.skip('renders multiple history items with single line padding between them', async () => {
     vi.mocked(useAlternateBuffer).mockReturnValue(true);

@@ -153,16 +153,6 @@ describe('secure-browser-launcher', () => {
   });
 
   describe('Platform-specific behavior', () => {
-    it('should use correct command on macOS', async () => {
-      setPlatform('darwin');
-      await openBrowserSecurely('https://example.com');
-      expect(mockExecFile).toHaveBeenCalledWith(
-        'open',
-        ['https://example.com'],
-        expect.any(Object),
-      );
-    });
-
     it('should use the system URL handler on Windows', async () => {
       setPlatform('win32');
       await openBrowserSecurely('https://example.com');

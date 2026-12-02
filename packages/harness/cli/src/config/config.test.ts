@@ -6301,26 +6301,6 @@ describe('loadCliConfig secureModeEnabled', () => {
     vi.restoreAllMocks();
   });
 
-  it('should fall back to default if bypassPermissions mode is attempted when secureModeEnabled is true', async () => {
-    process.argv = [
-      'node',
-      'script.js',
-      '--permission-mode',
-      'bypass_permissions',
-    ];
-    const argv = await parseArgsForRootCommand();
-    const settings = createLoadedSettings({
-      security: {
-        disableYoloMode: true,
-      },
-    });
-
-    const config = await loadCliConfig(settings, 'test-session', argv, {});
-
-    expect(config.getPermissionMode()).toBe('default');
-    expect(config.isYoloModeDisabled()).toBe(true);
-  });
-
   it('should fall back to default if permission-mode=bypassPermissions is attempted when secureModeEnabled is true', async () => {
     process.argv = [
       'node',

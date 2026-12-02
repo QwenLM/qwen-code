@@ -333,11 +333,6 @@ describe('ToolRegistry', () => {
         excludedTools: ['tool-a'],
       },
       {
-        name: 'should match simple MCP tool names',
-        tools: [mcpTool],
-        excludedTools: [mcpTool.name],
-      },
-      {
         name: 'should match qualified MCP tool names',
         tools: [mcpTool],
         excludedTools: [mcpTool.name],

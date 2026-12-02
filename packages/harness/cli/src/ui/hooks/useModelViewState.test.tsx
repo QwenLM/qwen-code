@@ -88,12 +88,6 @@ describe('useModelViewState', () => {
     vi.restoreAllMocks();
   });
 
-  it('initializes currentModel from config', async () => {
-    const config = makeConfig({ model: 'opus-4-7' });
-    const { result } = await renderHook(() => useModelViewState(config));
-    expect(result.current.currentModel).toBe('opus-4-7');
-  });
-
   it('initializes currentReasoningEffort from config', async () => {
     const config = makeConfig({ reasoningEffort: 'high' });
     const { result } = await renderHook(() => useModelViewState(config));

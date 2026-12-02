@@ -3819,33 +3819,6 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('keeps focus on a row that survives a narrowing', () => {
-    const props = {
-      visibleToolbarActions: ['approvalMode'] as const,
-      availableModes: ['default', 'auto', 'yolo'],
-    };
-    const container = renderChatEditor(props);
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
-        .click(),
-    );
-    const rows = () =>
-      document.querySelectorAll<HTMLElement>(
-        '[data-web-shell-mode-popover] button[title]',
-      );
-    expect(rows()).toHaveLength(3);
-    act(() => rows()[0]!.focus());
-    composerCoreState.focus.mockClear();
-    rerenderChatEditor(container, {
-      ...props,
-      availableModes: ['default', 'auto'],
-    });
-    expect(rows()).toHaveLength(2);
-    expect(document.activeElement).toBe(rows()[0]);
-    expect(composerCoreState.focus).not.toHaveBeenCalled();
-  });
-
   it('leaves the composer unfocused when the mode list widens with no row lost', () => {
     const props = {
       visibleToolbarActions: ['approvalMode'] as const,

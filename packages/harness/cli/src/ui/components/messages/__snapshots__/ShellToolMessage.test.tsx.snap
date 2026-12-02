@@ -218,13 +218,6 @@ exports[`<ShellToolMessage /> > Snapshots > renders in Alternate Buffer mode whi
 "
 `;
 
-exports[`<ShellToolMessage /> > Snapshots > renders in Alternate Buffer mode while unfocused 1`] = `
-" ▫ Shell Command(A shell command)
-   └ Test result
-     Running…
-"
-`;
-
 exports[`<ShellToolMessage /> > Snapshots > renders in Cancelled state with partial output 1`] = `
 " - Shell Command(A shell command)
    └ Partial output before cancellation

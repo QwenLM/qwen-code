@@ -423,23 +423,6 @@ describe('useSelectionList', () => {
       });
     });
 
-    it('should wrap navigation when wrapAround=true', async () => {
-      const { result, waitUntilReady } = await renderSelectionListHook({
-        items,
-        initialIndex: items.length - 1,
-        onSelect: mockOnSelect,
-        wrapAround: true,
-      });
-      expect(result.current.activeIndex).toBe(3);
-      pressKey('down');
-      await waitUntilReady();
-      expect(result.current.activeIndex).toBe(0);
-
-      pressKey('up');
-      await waitUntilReady();
-      expect(result.current.activeIndex).toBe(3);
-    });
-
     it('should call onHighlight when index changes', async () => {
       const { waitUntilReady } = await renderSelectionListHook({
         items,
@@ -1239,36 +1222,6 @@ describe('useSelectionList', () => {
       // Active index should update based on initialIndex and new items
       await waitFor(() => {
         expect(result.current.activeIndex).toBe(0);
-      });
-    });
-
-    it('should handle partial changes in items array', async () => {
-      const initialItems = [
-        { value: 'A', key: 'A' },
-        { value: 'B', key: 'B' },
-        { value: 'C', key: 'C' },
-      ];
-
-      const { result, rerender } = await renderSelectionListHook({
-        onSelect: mockOnSelect,
-        initialIndex: 1,
-        items: initialItems,
-      });
-
-      expect(result.current.activeIndex).toBe(1);
-
-      // Change only one item's disabled status
-      const newItems = [
-        { value: 'A', key: 'A' },
-        { value: 'B', disabled: true, key: 'B' },
-        { value: 'C', key: 'C' },
-      ];
-
-      await rerender({ items: newItems });
-
-      // Should find next valid index since current became disabled
-      await waitFor(() => {
-        expect(result.current.activeIndex).toBe(2);
       });
     });
 

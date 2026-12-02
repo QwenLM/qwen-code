@@ -214,7 +214,6 @@ describe('local TUI session adapter', () => {
     expect(h.adapter.automaticTitleEnabled).toBe(true);
     await h.adapter.applySettings({ automaticTitleEnabled: false });
     expect(h.adapter.automaticTitleEnabled).toBe(false);
-    expect(h.adapter.automaticTitleEnabled).toBe(false);
     await h.adapter.applySettings({ automaticTitleEnabled: true });
     expect(h.adapter.automaticTitleEnabled).toBe(true);
     expect(h.operations.setTitle).not.toHaveBeenCalled();

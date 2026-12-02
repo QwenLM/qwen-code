@@ -126,13 +126,6 @@ describeUnix('ShellSnapshot', () => {
       expect(content.length).toBeGreaterThan(50);
     });
 
-    it('snapshot file contains unalias line', async () => {
-      const result = await createAndSaveSnapshot('/bin/bash');
-      expect(result).toBeDefined();
-      const content = await readFile(result!, 'utf-8');
-      expect(content).toContain('unalias -a');
-    });
-
     it('returns undefined for non-existent shell', async () => {
       const result = await createAndSaveSnapshot('/nonexistent/shell/binary');
       expect(result).toBeUndefined();

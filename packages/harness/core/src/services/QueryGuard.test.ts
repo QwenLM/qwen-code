@@ -97,14 +97,6 @@ describe('QueryGuard', () => {
       expect(guard.isActive).toBe(false);
     });
 
-    it('returns false for stale generation', () => {
-      const guard = new QueryGuard();
-      const gen1 = guard.tryStart()!;
-      guard.forceEnd();
-      // gen1 is now stale
-      expect(guard.end(gen1)).toBe(false);
-    });
-
     it('returns false if not running', () => {
       const guard = new QueryGuard();
       expect(guard.end(0)).toBe(false);

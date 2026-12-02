@@ -159,10 +159,6 @@ describe('HookPlanner', () => {
       expect(planner.createExecutionPlan(PreToolUse)).toBeNull();
     });
 
-    it('should return null when no hooks match context', () => {
-      expectNoMatch(PreToolUse, 'bash', { toolName: 'glob' });
-    });
-
     it('should create plan with matching hooks', () => {
       register(
         entry(PreToolUse, {

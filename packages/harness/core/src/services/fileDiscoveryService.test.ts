@@ -262,13 +262,6 @@ describe('FileDiscoveryService', () => {
       ).toBe(true);
     });
 
-    it('should return false for non-gemini-ignored files', () => {
-      const service = new FileDiscoveryService(projectRoot);
-
-      expect(
-        service.shouldIgnoreFile(path.join(projectRoot, 'src/index.ts')),
-      ).toBe(false);
-    });
   });
 
   describe('edge cases', () => {

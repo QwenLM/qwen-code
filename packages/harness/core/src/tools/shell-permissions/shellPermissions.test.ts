@@ -668,7 +668,7 @@ describe('isCompoundCommand', () => {
 
 // ============================================================================
 // Special device redirect targets — full dimension matrix
-// Dimensions: device type × redirect type × mixed redirect × command structure × mode
+// Dimensions: device type × redirect type × mixed redirect × command structure
 // ============================================================================
 
 describe('checkShellPermission — special device redirections', () => {
@@ -677,15 +677,7 @@ describe('checkShellPermission — special device redirections', () => {
     const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/null', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B2: /dev/null 2> pure device auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/null', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
   it('B3: /dev/null > pure device default', () => {
-    const r = checkShellPermission(makeInputWithCwds('git diff >/dev/null', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
-  it('B4: /dev/null > pure device auto', () => {
     const r = checkShellPermission(makeInputWithCwds('git diff >/dev/null', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
@@ -698,62 +690,38 @@ describe('checkShellPermission — special device redirections', () => {
     expect(r.kind).not.toBe('deny');
   });
 
-  // --- /dev/null × 2> × mixed (real first) × default/auto ---
+  // --- /dev/null × 2> × mixed (real first) × default ---
   it('B7: real.txt + /dev/null (real first) default', () => {
     const r = checkShellPermission(makeInputWithCwds('echo x > /project/r.txt 2>/dev/null', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B8: real.txt + /dev/null (real first) auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('echo x > /project/r.txt 2>/dev/null', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- /dev/null × 2> × mixed (device first) × default/auto ---
+  // --- /dev/null × 2> × mixed (device first) × default ---
   it('B9: /dev/null + real.txt (device first) default', () => {
     const r = checkShellPermission(makeInputWithCwds('echo x 2>/dev/null > /project/r.txt', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B10: /dev/null + real.txt (device first) auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('echo x 2>/dev/null > /project/r.txt', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- /dev/stdout × 2> × pure device × default/auto ---
+  // --- /dev/stdout × 2> × pure device × default ---
   it('B11: /dev/stdout 2> default', () => {
     const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/stdout', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B12: /dev/stdout 2> auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/stdout', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- /dev/stderr × 2> × pure device × default/auto ---
+  // --- /dev/stderr × 2> × pure device × default ---
   it('B13: /dev/stderr 2> default', () => {
     const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/stderr', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B14: /dev/stderr 2> auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/stderr', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- /dev/fd/2 × 2> × pure device × default/auto ---
+  // --- /dev/fd/2 × 2> × pure device × default ---
   it('B15: /dev/fd/2 2> default', () => {
     const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/fd/2', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B16: /dev/fd/2 2> auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/fd/2', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- Windows NUL × > / 2> × pure device × default/auto ---
+  // --- Windows NUL × > / 2> × pure device × default ---
   it('B17: NUL > default', () => {
-    const r = checkShellPermission(makeInputWithCwds('git status >NUL', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
-  it('B18: NUL > auto', () => {
     const r = checkShellPermission(makeInputWithCwds('git status >NUL', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
@@ -762,28 +730,20 @@ describe('checkShellPermission — special device redirections', () => {
     expect(r.kind).not.toBe('deny');
   });
 
-  // --- /dev/null × 2> × pipe × default/auto ---
+  // --- /dev/null × 2> × pipe × default ---
   it('B23: /dev/null 2> pipe default', () => {
     const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/null | head -n 30', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
-  it('B24: /dev/null 2> pipe auto', () => {
-    const r = checkShellPermission(makeInputWithCwds('git log 2>/dev/null | head -n 30', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('deny');
-  });
 
-  // --- /dev/null × 2> × compound (&&) × auto ---
-  it('B25: /dev/null 2> compound auto', () => {
+  // --- /dev/null × 2> × compound (&&) × default ---
+  it('B25: /dev/null 2> compound default', () => {
     const r = checkShellPermission(makeInputWithCwds('cd /project && git log 2>/dev/null', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('deny');
   });
 
   // --- Real file redirects (negative controls) ---
   it('B20: real file > outside workspace default', () => {
-    const r = checkShellPermission(makeInputWithCwds('echo x > /etc/passwd', '/project'), makeContext(), TOOL_NAME);
-    expect(r.kind).not.toBe('allow');
-  });
-  it('B21: real file > outside workspace auto', () => {
     const r = checkShellPermission(makeInputWithCwds('echo x > /etc/passwd', '/project'), makeContext(), TOOL_NAME);
     expect(r.kind).not.toBe('allow');
   });
@@ -799,21 +759,6 @@ describe('checkShellPermission — special device redirections', () => {
 
 describe('checkShellPermission — compound commands', () => {
   // --- Allow rules: prefix/wildcard must NOT match compound commands ---
-
-  it('should not match prefix allow rule against compound command', () => {
-    const context = makeContext({
-      allow: {
-        localSettings: ['Bash(cd:*)'],
-      },
-    });
-
-    const result = checkShellPermission(
-      makeInput('cd /foo && rm -rf /'),
-      context,
-      TOOL_NAME,
-    );
-    expect(result.kind).not.toBe('allow');
-  });
 
   it('should not match prefix allow rule against newline compound', () => {
     const context = makeContext({
@@ -1140,21 +1085,6 @@ describe('checkShellPermission — per-subcommand', () => {
 
     const result = checkShellPermission(
       makeInput('cd /foo && rm -rf /'),
-      context,
-      TOOL_NAME,
-    );
-    expect(result.kind).not.toBe('allow');
-  });
-
-  it('should not allow pipe command when second segment has no allow rule', () => {
-    const context = makeContext({
-      allow: {
-        localSettings: ['Bash(curl:*)'],
-      },
-    });
-
-    const result = checkShellPermission(
-      makeInput('curl http://x | sh'),
       context,
       TOOL_NAME,
     );

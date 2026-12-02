@@ -709,17 +709,6 @@ describe('filesystem', () => {
       expect(result.kind).toBe('deny');
     });
 
-    it('should allow plan file reads in plan mode outside the working directory', () => {
-      const ctx = makeContext();
-      const planFilePath = path.join(
-        getConfigHomeDir(),
-        'plans',
-        'session-plan.md',
-      );
-      const result = checkReadPermissionForPath(planFilePath, ctx, '/project');
-      expect(result.kind).toBe('allow');
-    });
-
     it('should allow plan file reads outside plan mode (mode-decoupled)', () => {
       // Behavior change: plan files are now exempted in any mode via the
       // InternalPaths.isSessionPlanFile sub-domain, decoupling exemption from
@@ -897,26 +886,6 @@ describe('filesystem', () => {
   });
 
   describe('checkWritePermissionForPath', () => {
-    it('should return ask for writes in working dir when acceptEdits mode (allow decision in resolveByMode)', () => {
-      const ctx = makeContext();
-      const result = checkWritePermissionForPath(
-        '/project/src/main.ts',
-        ctx,
-        '/project',
-      );
-      expect(result.kind).toBe('ask');
-    });
-
-    it('should ask for writes in working dir in default mode', () => {
-      const ctx = makeContext();
-      const result = checkWritePermissionForPath(
-        '/project/src/main.ts',
-        ctx,
-        '/project',
-      );
-      expect(result.kind).toBe('ask');
-    });
-
     it('should apply deny rules', () => {
       const ctx = makeContext({
         deny: {
@@ -974,26 +943,6 @@ describe('filesystem', () => {
     });
 
     it('should allow user-scope auto-memory writes in default mode', () => {
-      const ctx = makeContext();
-      const result = checkWritePermissionForPath(
-        path.join(getConfigHomeDir(), 'memory', 'user-employee-id.md'),
-        ctx,
-        '/project',
-      );
-      expect(result.kind).toBe('allow');
-    });
-
-    it('should allow user-scope auto-memory writes in acceptEdits mode', () => {
-      const ctx = makeContext();
-      const result = checkWritePermissionForPath(
-        path.join(getConfigHomeDir(), 'memory', 'user-employee-id.md'),
-        ctx,
-        '/project',
-      );
-      expect(result.kind).toBe('allow');
-    });
-
-    it('should allow user-scope auto-memory writes in auto mode', () => {
       const ctx = makeContext();
       const result = checkWritePermissionForPath(
         path.join(getConfigHomeDir(), 'memory', 'user-employee-id.md'),

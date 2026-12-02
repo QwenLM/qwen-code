@@ -586,11 +586,6 @@ describe('clipboardUtils', () => {
       ).resolves.not.toThrow();
     });
 
-    it('should complete without errors on valid directory', async () => {
-      await expect(
-        cleanupOldClipboardImages(mockTargetDir),
-      ).resolves.not.toThrow();
-    });
   });
 
   describe('splitDragAndDropPaths', () => {

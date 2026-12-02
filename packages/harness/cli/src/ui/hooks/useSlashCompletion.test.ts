@@ -876,51 +876,6 @@ describe('useSlashCompletion', () => {
   });
 
   describe('Sub-Commands', () => {
-    it('should suggest sub-commands for a parent command', async () => {
-      const slashCommands = [
-        createTestCommand({
-          name: 'memory',
-          description: 'Manage memory',
-          subCommands: [
-            createTestCommand({ name: 'show', description: 'Show memory' }),
-            createTestCommand({ name: 'add', description: 'Add to memory' }),
-          ],
-        }),
-      ];
-
-      const { result, unmount } = await renderHook(() =>
-        useTestHarnessForSlashCompletion(
-          true,
-          '/memory ',
-          slashCommands,
-          mockCommandContext,
-        ),
-      );
-
-      await resolveMatch();
-
-      await waitFor(() => {
-        expect(result.current.suggestions).toHaveLength(2);
-        expect(result.current.suggestions).toEqual(
-          expect.arrayContaining([
-            {
-              label: 'show',
-              value: 'show',
-              description: 'Show memory',
-              commandKind: CommandKind.BUILT_IN,
-            },
-            {
-              label: 'add',
-              value: 'add',
-              description: 'Add to memory',
-              commandKind: CommandKind.BUILT_IN,
-            },
-          ]),
-        );
-      });
-      unmount();
-    });
-
     it('should suggest parent command (and siblings) instead of sub-commands when no trailing space', async () => {
       const slashCommands = [
         createTestCommand({

@@ -74,16 +74,6 @@ describe('checkForUpdates', () => {
     expect(result).toBeNull();
   });
 
-  it('should return null if there is no update', async () => {
-    getPackageJson.mockResolvedValue({
-      name: 'test-package',
-      version: '1.0.0',
-    });
-    latestVersion.mockResolvedValue('1.0.0');
-    const result = await checkForUpdates(mockSettings);
-    expect(result).toBeNull();
-  });
-
   it('should return a message if a newer version is available', async () => {
     getPackageJson.mockResolvedValue({
       name: 'test-package',

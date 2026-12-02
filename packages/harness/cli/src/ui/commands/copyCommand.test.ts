@@ -124,18 +124,6 @@ describe('copyCommand', () => {
     );
   });
 
-  it('opens a picker when the latest response contains code blocks', async () => {
-    mockContext.messages = [
-      createAssistantMessage('assistant-1', [
-        'Here is code:\n```ts\nconsole.log("hi");\n```',
-      ]),
-    ];
-
-    const result = await copyCommand.action?.(mockContext, '');
-
-    expect(result?.type).toBe('custom_dialog');
-  });
-
   it('copies the selected code block from the picker', async () => {
     vi.mocked(copyToClipboard).mockResolvedValue(undefined);
     mockContext.messages = [

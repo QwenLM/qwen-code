@@ -106,20 +106,6 @@ describe('<ShellToolMessage />', () => {
           },
         },
       ],
-      [
-        'renders in Alternate Buffer mode while unfocused',
-        {
-          status: CoreToolCallStatus.Executing,
-          executionId: 1,
-        },
-        {
-          config: makeFakeConfig({ useAlternateBuffer: true }),
-          settings: createMockSettings({ ui: { useAlternateBuffer: true } }),
-          uiState: {
-            activeShellId: 1,
-          },
-        },
-      ],
     ])('%s', async (_, props, options) => {
       const { lastFrame, unmount } = await renderWithProviders(
         <ShellToolMessage {...baseProps} {...props} />,

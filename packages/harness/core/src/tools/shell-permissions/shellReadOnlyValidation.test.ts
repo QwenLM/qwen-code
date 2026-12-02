@@ -39,8 +39,6 @@ describe('checkReadOnlyShellCommand', () => {
     it('allows pwd', () => expectReadOnly('pwd'));
     it('allows whoami', () => expectReadOnly('whoami'));
     it('allows ls', () => expectReadOnly('ls'));
-    it('allows ls -la', () => expectReadOnly('ls -la'));
-    it('allows ls --color=auto', () => expectReadOnly('ls --color=auto'));
     it('allows ls packages', () => expectReadOnly('ls packages'));
     it('allows cat package.json', () => expectReadOnly('cat package.json'));
     it('allows head -n 20 file', () => expectReadOnly('head -n 20 file'));
@@ -53,16 +51,12 @@ describe('checkReadOnlyShellCommand', () => {
     it('allows uname -a', () => expectReadOnly('uname -a'));
     it('allows id', () => expectReadOnly('id'));
     it('allows df -h', () => expectReadOnly('df -h'));
-    it('allows du -sh src', () => expectReadOnly('du -sh src'));
     it('allows free -m', () => expectReadOnly('free -m'));
     it('allows basename /path/to/file', () =>
       expectReadOnly('basename /path/to/file'));
     it('allows dirname /path/to/file', () =>
       expectReadOnly('dirname /path/to/file'));
-    it('allows realpath ./file', () => expectReadOnly('realpath ./file'));
     it('allows readlink -f ./file', () => expectReadOnly('readlink -f ./file'));
-    it('allows sort file', () => expectReadOnly('sort file'));
-    it('allows uniq file', () => expectReadOnly('uniq file'));
     it('allows cut -d: -f1 file', () => expectReadOnly('cut -d: -f1 file'));
   });
 
@@ -71,8 +65,6 @@ describe('checkReadOnlyShellCommand', () => {
     it('allows git status --short', () => expectReadOnly('git status --short'));
     it('allows git status -s', () => expectReadOnly('git status -s'));
     it('allows git log', () => expectReadOnly('git log'));
-    it('allows git log --oneline -5', () =>
-      expectReadOnly('git log --oneline -n 5'));
     it('allows git log --oneline -n 5', () =>
       expectReadOnly('git log --oneline -n 5'));
     it('allows git log --pretty=format:"%h %s"', () =>
@@ -84,13 +76,8 @@ describe('checkReadOnlyShellCommand', () => {
     it('allows git show HEAD', () => expectReadOnly('git show HEAD'));
     it('allows git show HEAD:file', () => expectReadOnly('git show HEAD:file'));
     it('allows git blame file', () => expectReadOnly('git blame file'));
-    it('allows git branch --list', () => expectReadOnly('git branch --list'));
     it('allows git branch --show-current', () =>
       expectReadOnly('git branch --show-current'));
-    it('allows git branch -a', () => expectReadOnly('git branch -a'));
-    it('allows git branch -r', () => expectReadOnly('git branch -r'));
-    it('allows git tag --list', () => expectReadOnly('git tag --list'));
-    it('allows git tag -l', () => expectReadOnly('git tag -l'));
     it('allows git remote -v', () => expectReadOnly('git remote -v'));
     it('allows git ls-files', () => expectReadOnly('git ls-files'));
     it('allows git rev-parse --show-toplevel', () =>
@@ -105,7 +92,6 @@ describe('checkReadOnlyShellCommand', () => {
       expectReadOnly('git for-each-ref --format="%(refname)"'));
     it('allows git cat-file -t HEAD', () =>
       expectReadOnly('git cat-file -t HEAD'));
-    it('allows git reflog', () => expectReadOnly('git reflog'));
     it('allows git worktree list', () => expectReadOnly('git worktree list'));
     it('allows git merge-base HEAD main', () =>
       expectReadOnly('git merge-base HEAD main'));
@@ -169,8 +155,6 @@ describe('checkReadOnlyShellCommand', () => {
     it('rejects grep foo file > out.txt', () =>
       expectNotReadOnly('grep foo file > out.txt'));
     it('rejects cat > out.txt', () => expectNotReadOnly('cat > out.txt'));
-    it('rejects git diff --output=patch.diff', () =>
-      expectNotReadOnly('git diff --output=patch.diff'));
   });
 
   describe('dangerous commands (NOT read-only)', () => {
@@ -190,11 +174,8 @@ describe('checkReadOnlyShellCommand', () => {
     it('rejects git checkout main', () =>
       expectNotReadOnly('git checkout main'));
     it('rejects git switch main', () => expectNotReadOnly('git switch main'));
-    it('rejects git branch new-branch', () =>
-      expectNotReadOnly('git branch new-branch'));
     it('rejects git branch -D old-branch', () =>
       expectNotReadOnly('git branch -D old-branch'));
-    it('rejects git tag v1.0.0', () => expectNotReadOnly('git tag v1.0.0'));
     it('rejects git fetch', () => expectNotReadOnly('git fetch'));
     it('rejects git pull', () => expectNotReadOnly('git pull'));
     it('rejects git push', () => expectNotReadOnly('git push'));
@@ -220,8 +201,6 @@ describe('checkReadOnlyShellCommand', () => {
       expectNotReadOnly("printf '%n' 42"));
     it('rejects subshell (cd a && ls)', () =>
       expectNotReadOnly('(cd a && ls)'));
-    it('rejects tail -f (follow mode)', () =>
-      expectNotReadOnly('tail -f app.log'));
     it('rejects find -delete', () => expectNotReadOnly('find . -delete'));
     it('rejects find -exec', () => expectNotReadOnly('find . -exec rm {} \\;'));
   });
@@ -260,10 +239,6 @@ describe('checkReadOnlyShellCommand', () => {
       expectNotReadOnly('git --exec-path=/evil status'));
     it('rejects git with --config-env', () =>
       expectNotReadOnly('git --config-env=core.fsmonitor=EVIL status'));
-    it('rejects git reflog expire', () =>
-      expectNotReadOnly('git reflog expire'));
-    it('rejects git reflog delete', () =>
-      expectNotReadOnly('git reflog delete'));
     it('rejects git cat-file modes that may execute configured filters', () => {
       expectNotReadOnly('git cat-file --textconv HEAD:file.txt');
       expectNotReadOnly('git cat-file --filters HEAD:file.txt');

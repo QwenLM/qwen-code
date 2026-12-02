@@ -3885,11 +3885,6 @@ describe('InputPrompt', () => {
         vimHandled: false,
         expectBufferHandleInput: true,
       },
-      {
-        name: 'should call handleInput when vim mode is disabled',
-        vimHandled: false,
-        expectBufferHandleInput: true,
-      },
     ])('$name', async ({ vimHandled, expectBufferHandleInput }) => {
       mockVimHandleInput.mockReturnValue(vimHandled);
       const { stdin, unmount } = await renderWithProviders(

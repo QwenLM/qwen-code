@@ -133,13 +133,6 @@ describe('WorkspaceContext with real filesystem', () => {
       expect(workspaceContext.isPathWithinWorkspace(invalidPath)).toBe(false);
     });
 
-    it('should reject non-existent paths outside workspace', () => {
-      const workspaceContext = new WorkspaceContext(cwd, [otherDir]);
-      const invalidPath = path.join(tempDir, 'outside-workspace', 'file.txt');
-
-      expect(workspaceContext.isPathWithinWorkspace(invalidPath)).toBe(false);
-    });
-
     it('should handle nested directories correctly', () => {
       const workspaceContext = new WorkspaceContext(cwd, [otherDir]);
       const nestedPath = path.join(cwd, 'deeply', 'nested', 'path', 'file.txt');
