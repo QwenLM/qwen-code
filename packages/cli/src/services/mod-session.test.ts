@@ -646,11 +646,15 @@ describe('Mod session ownership', () => {
         startTime: '2026-10-20T08:00:00.000Z',
       },
     }));
+    const generator = vi.fn<() => unknown>(() => ({
+      contextWindowSize: 1_000,
+      authType: 'openai',
+    }));
     const { session, runtime, config } = setup({
       getProjectRoot: () => '/project',
       getModel: () => 'qwen-max',
       getChatRecordingService: recorder,
-      getContentGeneratorConfig: () => ({ contextWindowSize: 1_000 }),
+      getContentGeneratorConfig: generator,
       getResumedSessionData: resumed,
     });
     await session.loadCommands(new AbortController().signal);
@@ -667,7 +671,18 @@ describe('Mod session ownership', () => {
         context: { tokens: 304, window: 1_000, percent: 30 },
         rateLimits: [],
       },
+      // How, never who: an API key names no account.
+      identity: { kind: 'api-key', isVerified: false },
     });
+    for (const [authType, kind] of [
+      ['vertex-ai', 'vertex'],
+      ['qwen-oauth', 'qwen-oauth'],
+      [undefined, 'none'],
+    ]) {
+      generator.mockReturnValue({ contextWindowSize: 1_000, authType });
+      expect(facts().identity).toEqual({ kind, isVerified: false });
+    }
+    generator.mockReturnValue({ contextWindowSize: 1_000 });
 
     // The last response can arrive after the last dispatch: only the
     // telemetry listener sees it before the config moves on.
@@ -1966,6 +1981,30 @@ describe('Mod session ownership', () => {
     // Mods read the session's environment and settings.
     const reads = mocks.create.mock.calls[0][15] as ModHostReads;
     expect(reads.env('PATH')).toBe(process.env['PATH']);
+    // ...and its transcript, once it holds a record.
+    const cursor = vi.fn(() => ({ recordId: null as string | null }));
+    const readActiveTranscriptChain = vi.fn(async () => [
+      {
+        uuid: 'u1',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      },
+    ]);
+    Object.assign(config, {
+      getChatRecordingService: () => ({
+        getTranscriptCursor: cursor,
+        readActiveTranscriptChain,
+      }),
+    });
+    expect(await reads.messages({})).toEqual([]);
+    expect(readActiveTranscriptChain).not.toHaveBeenCalled();
+    cursor.mockReturnValue({ recordId: 'u1' });
+    expect(await reads.messages({ last: 1 })).toEqual([
+      { role: 'user', text: 'hi', toolUses: [], uuid: 'u1' },
+    ]);
+    // After the config moves on, the old session reads no transcript.
+    config.getSessionId.mockReturnValue('session-2');
+    expect(await reads.messages({})).toEqual([]);
   });
 
   it.each([
