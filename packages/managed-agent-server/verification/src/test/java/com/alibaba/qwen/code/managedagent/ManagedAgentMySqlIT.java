@@ -12,9 +12,15 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.RenewWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinitionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -28,13 +34,16 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRepositoryContract;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.aopalliance.intercept.MethodInterceptor;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -42,10 +51,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
@@ -54,6 +69,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,8 +80,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -110,30 +130,289 @@ class ManagedAgentMySqlIT {
     void concurrentUnboundCreatesReplayForTheirOwnerOnMySql() throws Exception {
         var source = dataSource();
         Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
-        var jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(source);
+        var reservationWritten = new CountDownLatch(1);
+        var resumeCreator = new CountDownLatch(1);
+        var creatorCommitted = new CountDownLatch(1);
+        var deadlockVictims = new AtomicInteger();
+        var modeInsertsAfterCommit = new AtomicInteger();
+        var jdbc = new ManagedSchemaJdbcTemplate(source) {
+            @Override
+            public int update(String sql, Object... args) {
+                boolean modeInsert = sql.startsWith("INSERT INTO ma_request_receipt")
+                        && "SESSION_CREATE_MODE".equals(args[1]);
+                if (modeInsert && creatorCommitted.getCount() == 0) {
+                    modeInsertsAfterCommit.incrementAndGet();
+                }
+                int rows;
+                try {
+                    rows = super.update(sql, args);
+                } catch (PessimisticLockingFailureException error) {
+                    if (error.getMostSpecificCause() instanceof SQLException cause && cause.getErrorCode() == 1213) {
+                        deadlockVictims.incrementAndGet();
+                    }
+                    throw error;
+                }
+                if (modeInsert) {
+                    reservationWritten.countDown();
+                    try {
+                        assertThat(resumeCreator.await(15, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                }
+                return rows;
+            }
+        };
         var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var harnessRules = new SdkHarnessRules();
         var store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
-                ignored -> {}, registry, new ManagedAgentProperties(),
-                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
-        var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
-        String tenant = UUID.randomUUID().toString();
-        Supplier<Admission> create = () -> transactions.execute(status -> store.insertSessionCommand(
-                tenant, "Actor", "CREATE_SESSION", "same-key", "digest",
-                "qwen-code", null, "Owned", List.of(), null));
-        var first = CompletableFuture.supplyAsync(create);
-        var second = CompletableFuture.supplyAsync(create);
-        var one = first.get(10, TimeUnit.SECONDS);
-        var two = second.get(10, TimeUnit.SECONDS);
-        assertThat(one.sessionId()).isEqualTo(two.sessionId());
-        assertThat(one.replayed()).isNotEqualTo(two.replayed());
+                ignored -> {}, registry, new ManagedAgentProperties(), harnessRules);
+        var transactions = new TransactionInterceptor();
+        transactions.setTransactionManager(new DataSourceTransactionManager(source));
+        transactions.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var factory = new ProxyFactory(store);
+        factory.addAdvice((MethodInterceptor) invocation -> {
+            try {
+                return invocation.proceed();
+            } catch (CreationDeadlockException error) {
+                // TransactionInterceptor sits inside this outer advice, so the victim transaction
+                // has already rolled back before exposing the failure after the winner commits.
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                assertThat(creatorCommitted.await(15, TimeUnit.SECONDS)).isTrue();
+                throw error;
+            }
+        });
+        factory.addAdvice(transactions);
+        var transactionalStore = (AgentStateStore) factory.getProxy();
+        var service = new ManagedAgentService(transactionalStore, new RequestDigests(), null,
+                new UnavailableHarnessConnector(), registry, harnessRules);
+        // For this tenant and same-key, the command receipt hash sorts before the mode receipt hash
+        // in uk_ma_request_receipt_business_key, so the creator's command insert lands in the gap
+        // locked by waiting duplicate mode inserts and triggers InnoDB 1213 deadlocks.
+        String tenant = "00000000-0000-0000-0000-000000000001";
+        String schema = jdbc.queryForObject("SELECT DATABASE()", String.class);
+        Supplier<CommandAdmission> create = () -> {
+            var admission = service.createSession(tenant, "Actor", "same-key",
+                    "qwen-code", null, "Owned", Map.of(), List.of(), null);
+            if (!admission.replayed()) {
+                creatorCommitted.countDown();
+            }
+            return admission;
+        };
+        int callers = 8;
+        List<CommandAdmission> admissions = new ArrayList<>();
+        try (var executor = Executors.newFixedThreadPool(callers)) {
+            var pending = new ArrayList<CompletableFuture<CommandAdmission>>();
+            pending.add(CompletableFuture.supplyAsync(create, executor));
+            try {
+                assertThat(reservationWritten.await(10, TimeUnit.SECONDS)).isTrue();
+                for (int index = 1; index < callers; index++) {
+                    pending.add(CompletableFuture.supplyAsync(create, executor));
+                }
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, callers - 1, "duplicate creation-mode inserts");
+            } finally {
+                resumeCreator.countDown();
+            }
+            for (var request : pending) {
+                admissions.add(request.get(20, TimeUnit.SECONDS));
+            }
+        }
+        assertThat(deadlockVictims.get()).isPositive();
+        assertThat(modeInsertsAfterCommit).hasValue(0);
+        String sessionId = admissions.getFirst().sessionId();
+        assertThat(admissions).extracting(CommandAdmission::sessionId).containsOnly(sessionId);
+        assertThat(admissions).filteredOn(CommandAdmission::replayed).hasSize(callers - 1);
         assertThat(store.listSessions(tenant, "Actor", null, null, 10).sessions())
-                .extracting(session -> session.sessionId()).containsExactly(one.sessionId());
+                .extracting(session -> session.sessionId()).containsExactly(sessionId);
         assertThat(store.listSessions(tenant, "actor", null, null, 10).sessions()).isEmpty();
-        assertThatThrownBy(() -> transactions.execute(status -> store.insertSessionCommand(
-                tenant, "actor", "CREATE_SESSION", "same-key", "changed-digest",
-                "qwen-code", null, "Changed", List.of(), null)))
+        assertThatThrownBy(() -> transactionalStore.insertSessionCommand(tenant, "actor", "CREATE_SESSION", "same-key",
+                "changed-digest", "qwen-code", null, "Changed", List.of(), null))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+    }
+
+    @Test
+    void concurrentUnboundCreatesRecoverWithoutCommitBarrierOnMySql() throws Exception {
+        var source = dataSource();
+        Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
+        var reservationWritten = new CountDownLatch(1);
+        var resumeCreator = new CountDownLatch(1);
+        var deadlockVictims = new AtomicInteger();
+        var jdbc = new ManagedSchemaJdbcTemplate(source) {
+            @Override
+            public int update(String sql, Object... args) {
+                boolean modeInsert = sql.startsWith("INSERT INTO ma_request_receipt")
+                        && "SESSION_CREATE_MODE".equals(args[1]);
+                int rows;
+                try {
+                    rows = super.update(sql, args);
+                } catch (PessimisticLockingFailureException error) {
+                    if (error.getMostSpecificCause() instanceof SQLException cause && cause.getErrorCode() == 1213) {
+                        deadlockVictims.incrementAndGet();
+                    }
+                    throw error;
+                }
+                if (modeInsert) {
+                    reservationWritten.countDown();
+                    try {
+                        assertThat(resumeCreator.await(15, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                }
+                return rows;
+            }
+        };
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var harnessRules = new SdkHarnessRules();
+        var store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
+                ignored -> {}, registry, new ManagedAgentProperties(), harnessRules);
+        var transactions = new TransactionInterceptor();
+        transactions.setTransactionManager(new DataSourceTransactionManager(source));
+        transactions.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var factory = new ProxyFactory(store);
+        factory.addAdvice(transactions);
+        var transactionalStore = (AgentStateStore) factory.getProxy();
+        var service = new ManagedAgentService(transactionalStore, new RequestDigests(), null,
+                new UnavailableHarnessConnector(), registry, harnessRules);
+        String tenant = "00000000-0000-0000-0000-000000000001";
+        String schema = jdbc.queryForObject("SELECT DATABASE()", String.class);
+        Supplier<CommandAdmission> create = () -> service.createSession(tenant, "Actor", "same-key",
+                "qwen-code", null, "Owned", Map.of(), List.of(), null);
+        int callers = 8;
+        List<CommandAdmission> admissions = new ArrayList<>();
+        try (var executor = Executors.newFixedThreadPool(callers)) {
+            var pending = new ArrayList<CompletableFuture<CommandAdmission>>();
+            pending.add(CompletableFuture.supplyAsync(create, executor));
+            try {
+                assertThat(reservationWritten.await(10, TimeUnit.SECONDS)).isTrue();
+                for (int index = 1; index < callers; index++) {
+                    pending.add(CompletableFuture.supplyAsync(create, executor));
+                }
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, callers - 1, "duplicate creation-mode inserts");
+            } finally {
+                resumeCreator.countDown();
+            }
+            for (var request : pending) {
+                admissions.add(request.get(20, TimeUnit.SECONDS));
+            }
+        }
+        assertThat(deadlockVictims.get()).isPositive();
+        String sessionId = admissions.getFirst().sessionId();
+        assertThat(admissions).extracting(CommandAdmission::sessionId).containsOnly(sessionId);
+        assertThat(admissions).filteredOn(CommandAdmission::replayed).hasSize(callers - 1);
+        assertThat(store.listSessions(tenant, "Actor", null, null, 10).sessions())
+                .extracting(session -> session.sessionId()).containsExactly(sessionId);
+    }
+
+    @Test
+    void concurrentUnboundCreatesAgainstWorkspaceKeyConflictWithoutDeadlockOnMySql() throws Exception {
+        var source = dataSource();
+        Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
+        int callers = 8;
+        var modeWritten = new CountDownLatch(1);
+        var resumeBoundCreator = new CountDownLatch(1);
+        var allHoldSharedModeLock = new CyclicBarrier(callers);
+        var deadlocks = new AtomicInteger();
+        var jdbc = new ManagedSchemaJdbcTemplate(source) {
+            @Override
+            public int update(String sql, Object... args) {
+                boolean modeInsert = sql.startsWith("INSERT INTO ma_request_receipt")
+                        && "SESSION_CREATE_MODE".equals(args[1]);
+                try {
+                    int rows = super.update(sql, args);
+                    if (modeInsert) {
+                        modeWritten.countDown();
+                        try {
+                            assertThat(resumeBoundCreator.await(15, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException error) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(error);
+                        }
+                    }
+                    return rows;
+                } catch (DuplicateKeyException duplicate) {
+                    if (modeInsert) {
+                        try {
+                            allHoldSharedModeLock.await(15, TimeUnit.SECONDS);
+                        } catch (Exception barrierError) {
+                            throw new AssertionError(barrierError);
+                        }
+                    }
+                    throw duplicate;
+                }
+            }
+        };
+        // For this tenant, actor and bound-key, the actor creation receipt hash sorts after the
+        // mode receipt hash so the bound creator commits cleanly and wakes all waiting unbound
+        // callers together with shared locks on the mode row.
+        String tenant = "00000000-0000-0000-0000-000000000003";
+        String schema = jdbc.queryForObject("SELECT DATABASE()", String.class);
+        jdbc.update("INSERT INTO ma_workspace (tenant_id,workspace_id,workspace_generation,storage_id,"
+                + "display_name,config_ref,policy_ref,state) VALUES (?,'ws',1,'storage','Workspace',?,?,'ACTIVE')",
+                tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,workspace_id,actor_id,role) VALUES (?,'ws',?,'OWNER')",
+                tenant, "actor".getBytes(StandardCharsets.UTF_8));
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var harnessRules = new SdkHarnessRules();
+        var store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
+                ignored -> {}, registry, new ManagedAgentProperties(), harnessRules);
+        var transactions = new TransactionInterceptor();
+        transactions.setTransactionManager(new DataSourceTransactionManager(source));
+        transactions.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var factory = new ProxyFactory(store);
+        factory.addAdvice((MethodInterceptor) invocation -> {
+            try {
+                return invocation.proceed();
+            } catch (CreationDeadlockException error) {
+                deadlocks.incrementAndGet();
+                throw error;
+            }
+        });
+        factory.addAdvice(transactions);
+        var transactionalStore = (AgentStateStore) factory.getProxy();
+        var service = new ManagedAgentService(transactionalStore, new RequestDigests(), null,
+                new UnavailableHarnessConnector(), registry, harnessRules);
+        List<Throwable> failures = new ArrayList<>();
+        try (var executor = Executors.newFixedThreadPool(callers + 1)) {
+            var boundCreator = CompletableFuture.supplyAsync(() -> transactionalStore.insertWorkspaceSessionCommand(
+                    SessionCreationCommand.builder()
+                            .tenantId(tenant)
+                            .actorId("actor")
+                            .idempotencyKey("bound-key")
+                            .requestDigest("bound-digest")
+                            .agentId("qwen-code")
+                            .selection(new WorkspaceSelection("ws", "."))
+                            .build()), executor);
+            List<CompletableFuture<Throwable>> pending;
+            try {
+                assertThat(modeWritten.await(10, TimeUnit.SECONDS)).isTrue();
+                pending = IntStream.range(0, callers)
+                        .mapToObj(index -> CompletableFuture.supplyAsync(() -> {
+                            try {
+                                service.createSession(tenant, "actor", "bound-key",
+                                        "qwen-code", null, "Unbound", Map.of(), List.of(), null);
+                                return null;
+                            } catch (Throwable error) {
+                                return error;
+                            }
+                        }, executor))
+                        .toList();
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, callers, "duplicate creation-mode inserts");
+            } finally {
+                resumeBoundCreator.countDown();
+            }
+            assertThat(boundCreator.get(20, TimeUnit.SECONDS).replayed()).isFalse();
+            for (var request : pending) {
+                failures.add(request.get(20, TimeUnit.SECONDS));
+            }
+        }
+        assertThat(deadlocks).hasValue(0);
+        assertThat(failures).hasSize(callers).allSatisfy(error -> assertThat(error)
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        managed -> assertThat(managed.getCode()).isEqualTo("idempotency_conflict")));
     }
 
     @ParameterizedTest

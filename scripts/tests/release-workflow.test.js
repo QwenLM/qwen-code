@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -4521,9 +4521,342 @@ esac`,
   it('pushes new release branches without replacing an existing release', () => {
     expect(releaseStepScript).not.toContain('git push --force');
     expect(releaseStepScript).toMatch(
-      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --set-upstream origin "\$\{release_branch_name\}" --follow-tags\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
+      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --set-upstream origin "\$\{release_branch_name\}" --follow-tags 2>&1[\s\S]*?\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
     );
   });
+
+  const runPushReleaseBranchScenario = (
+    pushOutcomes,
+    { failTee = false } = {},
+  ) => {
+    const releaseStepScriptAbsolutePath = join(
+      process.cwd(),
+      '.github/scripts/run-release-step.sh',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'release-push-retry-'));
+    const bin = join(dir, 'bin');
+    const log = join(dir, 'calls.log');
+    const counterFile = join(dir, 'push-count');
+    const outcomesFile = join(dir, 'outcomes.json');
+    const githubOutput = join(dir, 'github-output');
+    mkdirSync(bin);
+    writeFileSync(log, '');
+    writeFileSync(counterFile, '0');
+    writeFileSync(outcomesFile, JSON.stringify(pushOutcomes));
+    writeFileSync(githubOutput, '');
+
+    // Minimal stub binaries so `push-release-branch` reaches `git push`
+    // without touching a real remote or sleeping in real time.
+    writeFileSync(
+      join(bin, 'git'),
+      [
+        '#!/usr/bin/env bash',
+        'cmd="${1:-}"',
+        'case "$cmd" in',
+        '  add) exit 0 ;;',
+        '  diff) exit 0 ;;',
+        '  ls-remote) exit 0 ;;',
+        '  push)',
+        '    count="$(cat "$COUNTER_FILE")"',
+        '    next=$((count + 1))',
+        '    printf "%s" "$next" > "$COUNTER_FILE"',
+        '    printf "git %s\\n" "$*" >> "$CALLS_LOG"',
+        '    exec "$REAL_NODE" -e \'const fs = require("node:fs"); const list = JSON.parse(fs.readFileSync(process.env.OUTCOMES_FILE, "utf8")); const idx = Number(process.argv[1]) - 1; const item = list[Math.min(idx, list.length - 1)]; if (item.stderr) process.stderr.write(item.stderr); if (item.stdout) process.stdout.write(item.stdout); process.exit(item.code);\' "$next"',
+        '    ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(bin, 'sleep'),
+      '#!/usr/bin/env bash\nprintf "sleep %s\\n" "$*" >> "$CALLS_LOG"\n',
+      { mode: 0o755 },
+    );
+    if (failTee) {
+      writeFileSync(join(bin, 'tee'), '#!/usr/bin/env bash\ncat\nexit 1\n', {
+        mode: 0o755,
+      });
+    }
+
+    try {
+      const result = spawnSync(
+        'bash',
+        [releaseStepScriptAbsolutePath, 'push-release-branch'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            REAL_NODE: process.execPath,
+            CALLS_LOG: log,
+            COUNTER_FILE: counterFile,
+            OUTCOMES_FILE: outcomesFile,
+            BRANCH_NAME: 'release/v0.29.2',
+            RELEASE_TAG: 'v0.29.2',
+            RELEASE_VERSION: '0.29.2',
+            IS_DRY_RUN: 'false',
+            CI_BOT_PAT: 'stub-pat',
+            GITHUB_OUTPUT: githubOutput,
+          },
+        },
+      );
+      return { result, calls: readFileSync(log, 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const pushTimeoutRejection =
+    'To https://github.com/QwenLM/qwen-code\n' +
+    ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\n' +
+    "error: failed to push some refs to 'https://github.com/QwenLM/qwen-code'\n";
+
+  it.skipIf(process.platform === 'win32')(
+    'retries push-release-branch on GitHub workflow-check timeout and recovers past 45s',
+    () => {
+      const recovered = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: pushTimeoutRejection },
+        {
+          code: 0,
+          stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+        },
+      ]);
+      expect(recovered.result.status, recovered.result.stderr).toBe(0);
+      expect(recovered.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 180',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(recovered.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+      expect(recovered.result.stderr).toContain(
+        '* [new branch] release/v0.29.2 -> release/v0.29.2',
+      );
+      expect(recovered.result.stdout).toContain('attempt 1 of 4');
+      expect(recovered.result.stdout).toContain('attempt 2 of 4');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'exhausts push-release-branch workflow-check timeout retries and preserves exit status and stderr',
+    () => {
+      const exhausted = runPushReleaseBranchScenario([
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-1\n` },
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-2\n` },
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-3\n` },
+        { code: 128, stderr: `${pushTimeoutRejection}attempt-marker-4\n` },
+      ]);
+      expect(exhausted.result.status).toBe(128);
+      expect(exhausted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 180',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 360',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      for (const marker of [
+        'attempt-marker-1',
+        'attempt-marker-2',
+        'attempt-marker-3',
+        'attempt-marker-4',
+      ]) {
+        expect(exhausted.result.stderr).toContain(marker);
+      }
+      expect(exhausted.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not retry push-release-branch on permission refusals or non-fast-forward conflicts and keeps stderr',
+    () => {
+      const scopeRefusal =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release.yml` without `workflows` scope)\n';
+      const nonFastForward =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [rejected]              release/v0.29.2 -> release/v0.29.2 (fetch first)\n';
+
+      const refused = runPushReleaseBranchScenario([
+        { code: 1, stderr: scopeRefusal },
+      ]);
+      expect(refused.result.status).toBe(1);
+      expect(refused.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(refused.result.stderr).toContain(
+        'refusing to allow a Personal Access Token',
+      );
+
+      const conflicted = runPushReleaseBranchScenario([
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(conflicted.result.status).toBe(1);
+      expect(conflicted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(conflicted.result.stderr).toContain('fetch first');
+
+      // Stops immediately if a retry sees the branch already pushed (fetch first).
+      const raced = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(raced.result.status).toBe(1);
+      expect(raced.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(raced.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+      expect(raced.result.stderr).toContain('fetch first');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'streams git push stderr live before the push command returns',
+    async () => {
+      const releaseStepScriptAbsolutePath = join(
+        process.cwd(),
+        '.github/scripts/run-release-step.sh',
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'release-push-stream-'));
+      const bin = join(dir, 'bin');
+      const gateFile = join(dir, 'release-gate');
+      const githubOutput = join(dir, 'github-output');
+      mkdirSync(bin);
+      writeFileSync(githubOutput, '');
+
+      writeFileSync(
+        join(bin, 'git'),
+        [
+          '#!/usr/bin/env bash',
+          'if [ "${1:-}" = "push" ]; then',
+          '  echo "PUSH-LIVE-STREAM-MARKER: pack in flight" >&2',
+          '  i=0',
+          '  while [ ! -f "$GATE_FILE" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done',
+          'fi',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+
+      let child;
+      const killGroup = () => {
+        if (!child?.pid) return;
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }
+      };
+
+      try {
+        child = spawn(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'push-release-branch'],
+          {
+            cwd: dir,
+            detached: true,
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              GATE_FILE: gateFile,
+              BRANCH_NAME: 'release/v0.29.2',
+              RELEASE_TAG: 'v0.29.2',
+              RELEASE_VERSION: '0.29.2',
+              IS_DRY_RUN: 'false',
+              CI_BOT_PAT: 'stub-pat',
+              GITHUB_OUTPUT: githubOutput,
+            },
+          },
+        );
+        let stderr = '';
+        let markerSeenBeforeExit = false;
+        const exitCode = await new Promise((resolveExit, rejectExit) => {
+          const timer = setTimeout(() => {
+            killGroup();
+            rejectExit(
+              new Error(
+                'timed out waiting for live stderr marker before git push exit',
+              ),
+            );
+          }, 8000);
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString();
+            if (
+              !markerSeenBeforeExit &&
+              stderr.includes('PUSH-LIVE-STREAM-MARKER: pack in flight')
+            ) {
+              markerSeenBeforeExit = true;
+              writeFileSync(gateFile, 'go');
+            }
+          });
+          child.once('error', (err) => {
+            clearTimeout(timer);
+            rejectExit(err);
+          });
+          child.once('close', (code) => {
+            clearTimeout(timer);
+            resolveExit(code ?? 1);
+          });
+        });
+
+        expect(markerSeenBeforeExit).toBe(true);
+        expect(exitCode).toBe(0);
+      } finally {
+        killGroup();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a successful git push green even when tee log capture fails',
+    () => {
+      const teeFailed = runPushReleaseBranchScenario(
+        [
+          {
+            code: 0,
+            stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+          },
+        ],
+        { failTee: true },
+      );
+      expect(teeFailed.result.status, teeFailed.result.stderr).toBe(0);
+      expect(teeFailed.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(teeFailed.result.stdout).toContain('push log capture failed');
+    },
+  );
 
   it('reads the release tree with the run-scoped token, not the bot PAT', () => {
     // The publish checkout is read-only and the repository is public, so

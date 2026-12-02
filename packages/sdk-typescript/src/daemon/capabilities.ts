@@ -423,6 +423,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /workspace/generate` runs the same stateless, tool-free generation
   // protocol against the resolved workspace runtime without a live session.
   workspace_generation: { since: 'v1' },
+  // Allows explicit workspace selection, fast-only routing and reasoning control.
+  workspace_generation_options: { since: 'v1' },
   // Side question (/btw) against the session's conversation context.
   // Single-turn, tool-free LLM call via runForkedAgent (cache path).
   session_btw: { since: 'v1' },

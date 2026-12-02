@@ -526,6 +526,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mod_rows',
       'session_generation',
       'workspace_generation',
+      'workspace_generation_options',
       'session_btw',
       'session_btw_stream',
       'mcp_workspace_pool',

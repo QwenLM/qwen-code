@@ -15441,6 +15441,66 @@ describe('runQwenServe runtime startup failures', () => {
   });
 
   it.each([true, false])(
+    'advertises workspace generation options on both bootstrap envelopes only for a trusted workspace (trusted: %s)',
+    async (trusted) => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-generation-')),
+      );
+      vi.spyOn(
+        trustPolicyRuntime,
+        'readDaemonTrustPolicySnapshot',
+      ).mockResolvedValue({
+        revision: 'workspace-generation',
+        folderTrustEnabled: !trusted,
+        ideTrust: undefined,
+        trustedFolders: {},
+      });
+      const createBridge = vi
+        .spyOn(acpBridge, 'createAcpSessionBridge')
+        .mockImplementation(() => {
+          throw new Error('runtime boom');
+        });
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+        },
+      );
+      try {
+        const [capabilities, status] = await Promise.all([
+          fetch(`${handle.url}/capabilities`).then(
+            (res) => res.json() as Promise<{ features: string[] }>,
+          ),
+          fetch(`${handle.url}/daemon/status`).then(
+            (res) =>
+              res.json() as Promise<{ capabilities: { features: string[] } }>,
+          ),
+        ]);
+        for (const features of [
+          capabilities.features,
+          status.capabilities.features,
+        ]) {
+          expect(features).toContain('workspace_generation');
+          expect(features.includes('workspace_generation_options')).toBe(
+            trusted,
+          );
+        }
+        expect(createBridge).not.toHaveBeenCalled();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
+
+  it.each([true, false])(
     'mirrors the native directory picker probe on the bootstrap envelopes (available: %s)',
     async (available) => {
       tmpDir = fs.realpathSync(
