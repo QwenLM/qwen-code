@@ -235,6 +235,18 @@ class SessionControlRequestTest {
         assertTrue(assertSuccessResponse(transport).getJSONObject("response").isEmpty());
     }
 
+    @Test
+    void dispatchesInterruptToTheConfiguredConsumer() throws Exception {
+        FixtureTransport transport = new FixtureTransport("interrupt");
+        CountDownLatch entered = new CountDownLatch(1);
+        Timeout timeout = new Timeout(2L, TimeUnit.SECONDS);
+        new Session(transport).sendPrompt("test", new SessionEventSimpleConsumers(timeout,
+                blockingContentConsumers(entered, new CountDownLatch(0), timeout)));
+
+        assertTrue(assertSuccessResponse(transport).getJSONObject("response").isEmpty());
+        assertEquals(0L, entered.getCount());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"can_use_tool", "interrupt"})
     @org.junit.jupiter.api.Timeout(value = 3, unit = TimeUnit.SECONDS)

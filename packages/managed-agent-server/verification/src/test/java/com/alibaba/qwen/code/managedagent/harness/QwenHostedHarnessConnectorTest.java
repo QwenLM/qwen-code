@@ -3115,6 +3115,14 @@ class QwenHostedHarnessConnectorTest {
         if (cancel) {
             when(client.cancelManagedRuntime(any())).thenReturn(receipt);
             connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "other-checkpoint", "takeover-activation");
+            assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
+                    false).runtimeRecovery()).isEqualTo(expectedRecovery);
+            connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "takeover-checkpoint", "other-activation");
+            assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
+                    false).runtimeRecovery()).isEqualTo(expectedRecovery);
+            connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
                     "takeover-checkpoint", "takeover-activation");
         } else {
             when(client.continueManagedRuntime(any(), any(), any(), any())).thenReturn(receipt);
