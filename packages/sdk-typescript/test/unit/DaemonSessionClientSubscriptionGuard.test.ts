@@ -19,7 +19,7 @@ describe('DaemonSessionClient event subscription cleanup', () => {
       let connections = 0;
       const subscribeEvents = vi.fn(async function* (
         _sessionId: string,
-        opts: Parameters<DaemonClient['subscribeEvents']>[1],
+        opts: NonNullable<Parameters<DaemonClient['subscribeEvents']>[1]>,
       ) {
         connections++;
         opts.onSseStreamAccepted?.(`stream-${connections}`);
