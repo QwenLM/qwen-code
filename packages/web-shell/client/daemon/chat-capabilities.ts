@@ -154,6 +154,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mod_rows: [],
   session_generation: [],
   workspace_generation: [],
+  workspace_generation_options: [],
   session_btw: [],
   session_btw_stream: [],
   session_shell_command: [],
