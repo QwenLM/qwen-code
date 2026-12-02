@@ -786,6 +786,40 @@ describe('single-store multi-version extensions', () => {
     expect(mgrC.getLoadedExtensions()).toEqual([]);
   });
 
+  it('fails closed on `uninstall <name>` when the selected slot artifact is gone', async () => {
+    const { extensionsDir, sourcesDir, wsA, makeManager } =
+      await setupHarness();
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    const mgr = await makeManager(wsA);
+    const primary = await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      async () => undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'user' },
+    );
+    const selected = await installWorkspaceVersion(mgr, wsA, {
+      type: 'local',
+      source: srcV2,
+    });
+    await fs.rm(selected.path, { recursive: true, force: true });
+    await mgr.refreshCache();
+
+    // The workspace still selects the vanished slot, so its own view is empty;
+    // the global primary is only reachable through the management view.
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+    expect(mgr.getAllLoadedExtensions().map((ext) => ext.id)).toEqual([
+      primary.id,
+    ]);
+
+    await expect(mgr.uninstallExtension('foo', false, wsA)).rejects.toThrow(
+      'Extension not found',
+    );
+    expect(fsSync.existsSync(path.join(extensionsDir, 'foo'))).toBe(true);
+  });
+
   it('clears workspace-scoped sensitive keychain settings on versioned uninstall without touching other workspaces', async () => {
     const { root, sourcesDir, wsA, wsB, makeManager } = await setupHarness();
     vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
@@ -915,6 +949,77 @@ describe('single-store multi-version extensions', () => {
     expect(second.versionSlot).toBe(first.versionSlot);
     expect(second.path).toBe(first.path);
     expect(await fs.readdir(path.join(versionsDir, 'claude-hooked'))).toEqual([
+      first.versionSlot,
+    ]);
+  });
+
+  it('reuses one versioned slot for the same hooked Claude marketplace plugin from two copies', async () => {
+    const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
+      await setupHarness();
+
+    const makeMarketplaceCopy = async (dirName: string) => {
+      const dir = path.join(sourcesDir, dirName);
+      await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+      await fs.mkdir(path.join(dir, 'plugin', 'hooks'), { recursive: true });
+      await fs.mkdir(path.join(dir, 'plugin', 'scripts'), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, '.claude-plugin', 'marketplace.json'),
+        JSON.stringify({
+          name: 'example-market',
+          owner: { name: 'Test Owner' },
+          plugins: [
+            {
+              name: 'market-hooked',
+              version: '1.0.0',
+              source: './plugin',
+              hooks: './hooks/hooks.json',
+            },
+          ],
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugin', 'hooks', 'hooks.json'),
+        JSON.stringify({
+          hooks: {
+            PostToolUse: [
+              {
+                hooks: [
+                  {
+                    type: 'command',
+                    command: '${CLAUDE_PLUGIN_ROOT}/scripts/run.sh',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugin', 'scripts', 'run.sh'),
+        '#!/bin/sh\necho hooked\n',
+      );
+      return dir;
+    };
+
+    const copyA = await makeMarketplaceCopy('market-copy-a');
+    const copyB = await makeMarketplaceCopy('market-copy-b');
+    const mgrA = await makeManager(wsA);
+    const mgrB = await makeManager(wsB);
+    const first = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: copyA,
+      pluginName: 'market-hooked',
+    });
+    const second = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: copyB,
+      pluginName: 'market-hooked',
+    });
+
+    expect(second.id).toBe(first.id);
+    expect(second.versionSlot).toBe(first.versionSlot);
+    expect(second.path).toBe(first.path);
+    expect(await fs.readdir(path.join(versionsDir, 'market-hooked'))).toEqual([
       first.versionSlot,
     ]);
   });

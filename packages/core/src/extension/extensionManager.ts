@@ -1362,7 +1362,7 @@ export class ExtensionManager {
         installed.config.name.toLowerCase() === identifier ||
         installed.installMetadata?.source.toLowerCase() === identifier,
     );
-    if (matches.length <= 1) return matches[0];
+    if (matches.length === 0) return undefined;
     const name = matches[0]!.name;
     const selectedId = this.storeSnapshot
       ? this.extensionStore.getWorkspaceExtensionId(
@@ -1371,6 +1371,13 @@ export class ExtensionManager {
           workspaceDir,
         )
       : undefined;
+    if (selectedId === undefined) {
+      return matches.length === 1 ? matches[0] : undefined;
+    }
+    // The snapshot names exactly one artifact for this workspace and name. If
+    // it is missing from the loaded matches (a selected slot whose directory
+    // disappeared), fail closed instead of deleting a copy this workspace does
+    // not run.
     return matches.find((installed) => installed.id === selectedId);
   }
 
@@ -3153,9 +3160,9 @@ export class ExtensionManager {
           initialActivation.scope === 'workspace' &&
           initialActivation.versioned === true;
         if (useVersionedSlot) {
-          const contentHashDir = externalContent
-            ? localSourcePath
-            : sourceBeforeConversion;
+          // Hash the content actually installed (the converted plugin), not
+          // the marketplace root it was selected from: sibling plugins must
+          // not change this plugin's identity.
           const contentHash =
             installMetadata.type === 'local' ||
             installMetadata.type === 'archive-url' ||
@@ -3163,7 +3170,7 @@ export class ExtensionManager {
               installMetadata.type !== 'link' &&
               installMetadata.credentialPersistence !== 'stored' &&
               installMetadata.type !== 'snapshot')
-              ? await computeDirectoryContentHash(contentHashDir, skipSymlinks)
+              ? await computeDirectoryContentHash(localSourcePath, skipSymlinks)
               : undefined;
           const versionKey = computeVersionKey(
             newExtensionConfig,
