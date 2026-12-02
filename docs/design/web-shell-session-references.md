@@ -4,7 +4,7 @@
 
 ## Problem
 
-The Qwen Code terminal can include an earlier session as context for a new prompt. Web Shell needs the same workflow in its composer so users can reuse a previous investigation or decision while continuing the current session.
+Web Shell users need to reference an earlier session from the composer so they can reuse a previous investigation or decision while continuing the current session. A reference should identify the source. The model can read that source when it needs the history.
 
 ## Design
 
@@ -12,7 +12,9 @@ Web Shell adds a Sessions category to its desktop `@` picker and to the touch co
 
 The daemon advertises `session_references`. Web Shell exposes the category when the capability is present and the composer resolves to a trusted local workspace. The main composer and split panes use their respective workspace identities. Managed, SSH, Live, and standalone composers are outside this feature's scope.
 
-The ACP backend reads references under the receiving session's workspace identity and runtime storage. This identity also applies when the receiving session runs from a Git worktree or changes its working directory. Each active workspace task resolves at most once per submitted message. The existing transcript projection keeps visible conversation text and one-line tool statuses. Its default budget of 8,000 estimated tokens per reference favors recent messages. The projection is escaped and labeled as untrusted reference material inside a system reminder sent to the model. The user-facing message retains the submitted text. Cancelling a reference read during a queued message preserves the submitted message.
+The ACP backend resolves references to IDs under the receiving session's workspace identity and runtime storage. This identity also applies when the receiving session runs from a Git worktree or changes its working directory. The model request carries the submitted message and the deduplicated IDs. A manually typed title accompanies its resolved ID so the model can identify which reference the user meant.
+
+The model can call `read_session` to read an explicitly referenced session during the active turn. Accepted steering messages can add references to that turn. The tool rechecks workspace trust and source eligibility before reading. It returns escaped, untrusted reference material as a tool result. The existing transcript projection keeps visible conversation text and one-line tool statuses, favoring recent messages with a default budget of 8,000 estimated tokens. The tool also bounds the escaped excerpt to 24,000 characters. The user-facing message retains the submitted text, including when reference resolution is cancelled.
 
 Manual title resolution scans the active workspace catalog up to the existing title lookup limit to detect ambiguous titles. Picking a session uses a direct UUID lookup.
 
@@ -20,4 +22,4 @@ References to the current, archived, hidden, missing, or foreign sessions and am
 
 ## Verification
 
-In a local workspace with a saved conversation, choose the session from the picker and check the submitted text and the recipient's model request. Repeat with a typed ID and a title, then switch between two registered workspaces and verify that both picker results and prompt context follow the recipient. A missing or ineligible reference should leave the turn able to complete. An older daemon should expose the existing picker categories.
+In a local workspace with a saved conversation, choose the session from the picker and check that the first model request carries its ID without transcript text. When the model calls `read_session`, verify that the excerpt arrives in a tool response. Repeat with a typed ID, an exact title, and an accepted steering message. Switch between two registered workspaces to verify that the picker and tool follow the receiving session's workspace. Try an unmentioned ID or a reference from another turn and verify that the tool declines the read. A missing or ineligible reference should leave the turn able to complete. An older daemon should expose the existing picker categories.

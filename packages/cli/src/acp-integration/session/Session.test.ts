@@ -717,6 +717,7 @@ describe('Session', () => {
     ensureTool: ReturnType<typeof vi.fn>;
     isDeferredAndHidden: ReturnType<typeof vi.fn>;
     registerTool: ReturnType<typeof vi.fn>;
+    unregisterTool: ReturnType<typeof vi.fn>;
     registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
     revealDeferredTool: ReturnType<typeof vi.fn>;
     unrevealDeferredTool: ReturnType<typeof vi.fn>;
@@ -1099,6 +1100,7 @@ describe('Session', () => {
       ensureTool: vi.fn(async (name: string) => mockToolRegistry.getTool(name)),
       isDeferredAndHidden: vi.fn().mockReturnValue(false),
       registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
@@ -30383,20 +30385,21 @@ describe('Session', () => {
 
       it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
         const text = '  please also check @session:Prior  ';
-        const reference = { text: 'Referenced session content' };
+        const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const references = [{ session_id: referenceId, title: 'Prior' }];
         let startLookup!: () => void;
-        let finishLookup!: (parts: Part[]) => void;
+        let finishLookup!: (value: typeof references) => void;
         const lookupStarted = new Promise<void>((resolve) => {
           startLookup = resolve;
         });
-        const unfinishedLookup = new Promise<Part[]>((resolve) => {
+        const unfinishedLookup = new Promise<typeof references>((resolve) => {
           finishLookup = resolve;
         });
         const resolveReference = vi
-          .spyOn(sessionReferences, 'resolveSessionReferenceParts')
+          .spyOn(sessionReferences, 'resolveSessionReferences')
           .mockImplementation(async () => {
             startLookup();
-            return stop ? unfinishedLookup : [reference];
+            return stop ? unfinishedLookup : references;
           });
         const todoReminder =
           '<system-reminder>unfinished todo: check tests</system-reminder>';
@@ -30431,7 +30434,15 @@ describe('Session', () => {
           }),
         };
 
-        mockToolRegistry.getTool.mockReturnValue(tool);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((value) => {
+          readSessionTool = value;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : tool,
+        );
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
           messages: [text],
@@ -30470,7 +30481,9 @@ describe('Session', () => {
           await lookupStarted;
           await session.cancelPendingPrompt();
           expect(await turn).toMatchObject({ stopReason: 'cancelled' });
-          finishLookup([]);
+          finishLookup(references);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mockToolRegistry.registerTool).not.toHaveBeenCalled();
           expect(
             mockChatRecordingService.recordMidTurnUserMessage,
           ).toHaveBeenCalledWith([midTurnPart], text);
@@ -30499,7 +30512,13 @@ describe('Session', () => {
         expect(functionResponseIndex).toBeGreaterThanOrEqual(0);
         expect(reminderIndex).toBeGreaterThan(functionResponseIndex);
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
-        expect(nextMessage[midTurnIndex + 1]).toEqual(reference);
+        const reference = nextMessage[midTurnIndex + 1];
+        expect(reference).toEqual({
+          text: expect.stringContaining(JSON.stringify(references)),
+        });
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
+          'read_session',
+        );
         expect(resolveReference).toHaveBeenCalledWith(
           text,
           mockConfig,
@@ -45606,12 +45625,26 @@ describe('Session', () => {
       expect(sentText).toContain('- Prompts: 1');
     });
 
-    it.each([false, true])(
-      'keeps the submitted text and resolves only a user session reference (channel=%s)',
-      async (channel) => {
+    it.each([
+      { channel: false, retry: false },
+      { channel: false, retry: true },
+      { channel: true, retry: false },
+    ])(
+      'keeps the submitted text and resolves only a user session reference (channel=$channel, retry=$retry)',
+      async ({ channel, retry }) => {
+        const id = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
         const resolveReference = vi
-          .spyOn(sessionReferences, 'resolveSessionReferenceParts')
-          .mockResolvedValue([{ text: 'Referenced session content' }]);
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockResolvedValue([{ session_id: id, title: 'Prior' }]);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((tool) => {
+          readSessionTool = tool;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : undefined,
+        );
         const text = 'Compare @session:Prior';
         mockChat.sendMessageStream = vi
           .fn()
@@ -45620,20 +45653,34 @@ describe('Session', () => {
         await session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text }],
-          ...(channel ? { _meta: { [CHANNEL_PROMPT_META_KEY]: true } } : {}),
+          _meta: {
+            ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+            ...(retry ? { 'qwen.daemon.retry': true } : {}),
+          },
         });
 
         expect(textParts(firstSentMessage())).toEqual(
-          channel ? [text] : ['Referenced session content', text],
+          channel ? [text] : [expect.stringContaining(id), text],
         );
-        expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-          text,
-          undefined,
-          undefined,
-          expect.any(String),
-          undefined,
-        );
+        if (retry) {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).not.toHaveBeenCalled();
+        } else {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).toHaveBeenCalledWith(
+            text,
+            undefined,
+            undefined,
+            expect.any(String),
+            undefined,
+          );
+        }
         expect(resolveReference).toHaveBeenCalledTimes(channel ? 0 : 1);
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledTimes(
+          channel ? 0 : 1,
+        );
       },
     );
 
