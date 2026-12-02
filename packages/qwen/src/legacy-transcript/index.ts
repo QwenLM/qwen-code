@@ -25,7 +25,11 @@ export const DEFAULT_LARGE_SESSION_NOTICE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
 const UUID_PATTERN = /^[0-9a-fA-F-]{32,36}$/;
 
-/** Known flags that consume the following argv token as their value. */
+/**
+ * Harness root flags that consume the next argv token as their value.
+ * Legacy 0.28 flags (e.g. `--approval-mode`, `--auth-type`, `--include-directories`)
+ * are already translated or dropped by `translateLegacyArgv` before this runs.
+ */
 const VALUE_TAKING_FLAGS = new Set([
   '-m',
   '--model',
@@ -33,8 +37,6 @@ const VALUE_TAKING_FLAGS = new Set([
   '--prompt',
   '-i',
   '--prompt-interactive',
-  '-r',
-  '--resume',
   '-w',
   '--cwd',
   '--workspace',
@@ -53,14 +55,10 @@ const VALUE_TAKING_FLAGS = new Set([
   '--config-dir',
   '--output-format',
   '--input-format',
-  '--approval-mode',
   '--permission-mode',
-  '--auth-type',
-  '--openai-api-key',
-  '--openai-base-url',
-  '--include-directories',
   '--allowed-tools',
   '--allowed-mcp-server-names',
+  '-e',
   '--extensions',
   '--session-id',
 ]);
