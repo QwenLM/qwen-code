@@ -44,14 +44,14 @@ describe('SettingsSchema', () => {
     });
   });
 
-  it('exposes a default-on Generated UI setting that applies without a restart', () => {
+  it('exposes a default-on Generated UI setting that requires restarting its owner', () => {
     expect(
       getSettingsSchema().experimental.properties.generatedUi,
     ).toMatchObject({
       type: 'boolean',
       default: true,
       category: 'Experimental',
-      requiresRestart: false,
+      requiresRestart: true,
       showInDialog: true,
     });
   });

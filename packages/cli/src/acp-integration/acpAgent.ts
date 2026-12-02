@@ -7996,21 +7996,17 @@ class QwenAgent implements Agent {
   private async reloadGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
   }> {
-    const settingByWorkspace = new Map<string, boolean>();
     let restartRequired = false;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
       sessions.map(async ([id, session]) => {
         const config = session.getConfig();
-        const workspace = this.sessionWorkspaceRoot(config);
-        let enabled = settingByWorkspace.get(workspace);
-        if (enabled === undefined) {
-          enabled = isGeneratedUiSettingEnabled(
-            this.loadRequestSettings(workspace).merged.experimental
-              ?.generatedUi,
-          );
-          settingByWorkspace.set(workspace, enabled);
-        }
+        // Read and apply in one step, so overlapping reloads leave each
+        // session with the value the last one read.
+        const enabled = isGeneratedUiSettingEnabled(
+          this.loadRequestSettings(this.sessionWorkspaceRoot(config)).merged
+            .experimental?.generatedUi,
+        );
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
         if (!result.changed) return;

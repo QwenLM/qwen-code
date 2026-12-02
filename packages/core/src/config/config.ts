@@ -9469,8 +9469,10 @@ export class Config {
     return this.mcpAppHostSupported && this.sessionSourceType !== 'channel';
   }
 
-  private generatedUiUnavailableReason(): BundledGeneratedUiStatus['reason'] {
-    if (!this.bundledGeneratedUiSetting) return 'setting-disabled';
+  private generatedUiUnavailableReason(
+    setting = this.bundledGeneratedUiSetting,
+  ): BundledGeneratedUiStatus['reason'] {
+    if (!setting) return 'setting-disabled';
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
       this.getBareMode() ||
@@ -9559,19 +9561,24 @@ export class Config {
 
   /**
    * Applies a reloaded `experimental.generatedUi`. Only a session that started
-   * with the feature active can change its status, reconnecting or
-   * disconnecting the bundled server; one that started with the setting off
-   * never prepared the server or skill, so turning it on needs a new session.
+   * with the feature active can change its status, which adds the bundled
+   * server to its MCP servers or drops it; one that started with the setting
+   * off never prepared the server or skill, so turning it on needs a new
+   * session.
    */
   async applyGeneratedUiSetting(
     enabled: boolean,
   ): Promise<{ changed: boolean; restartRequired: boolean }> {
     if (!this.bundledGeneratedUiActive) {
+      // Nothing was prepared for a session that started with the setting
+      // off, so missing assets are the only gap a new session closes. One
+      // that cannot render cards or run the server would stay without it.
       return {
         changed: false,
         restartRequired:
           enabled &&
-          this.bundledGeneratedUiStatus.reason === 'setting-disabled',
+          this.bundledGeneratedUiStatus.reason === 'setting-disabled' &&
+          this.generatedUiUnavailableReason(true) === 'assets-missing',
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
@@ -9579,7 +9586,7 @@ export class Config {
     const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
     if (changed) {
       // The status already follows the setting; a server that fails to
-      // reconnect leaves its tool missing, as at startup.
+      // come back leaves its tool missing, as at startup.
       try {
         await this.refreshMcpServers();
       } catch (error) {

@@ -7979,12 +7979,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           .mockResolvedValueOnce({ changed: false, restartRequired: true }),
       },
     );
-    vi.mocked(loadSettings).mockReturnValue(
-      makeSessionSettings({
-        mcpServers: {},
-        experimental: { generatedUi: false },
-      }),
-    );
+    const workspaceSettings = (generatedUi: boolean) =>
+      makeSessionSettings({ mcpServers: {}, experimental: { generatedUi } });
+    vi.mocked(loadSettings).mockReturnValue(workspaceSettings(true));
     const agentPromise = runAcpAgent(
       mockConfig,
       makeSessionSettings(),
@@ -8004,6 +8001,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
       };
       session.refreshSkillsFromSettings = vi.fn().mockResolvedValue(undefined);
+      // The file changed after the session started: the reload reads it again.
+      vi.mocked(loadSettings).mockReturnValue(workspaceSettings(false));
       const reload = () =>
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           cwd: '/tmp',
@@ -8011,7 +8010,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
 
       await expect(reload()).resolves.toEqual({ restartRequired: false });
-      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledWith(false);
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenNthCalledWith(
+        1,
+        false,
+      );
       expect(innerConfig.getLlmClient().setTools).toHaveBeenCalled();
       expect(session.refreshSkillsFromSettings).toHaveBeenCalledWith({
         reloadSettings: false,

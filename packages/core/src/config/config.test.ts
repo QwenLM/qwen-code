@@ -4127,6 +4127,18 @@ describe('Server Config (config.ts)', () => {
         restartRequired: false,
       });
       expectUnavailable(unsupported, 'unsupported-client');
+      // A new session would not render cards either.
+      const offElsewhere = create(
+        { bundledGeneratedUi: { enabled: false } },
+        false,
+      );
+      await offElsewhere.initialize();
+      await expect(offElsewhere.applyGeneratedUiSetting(true)).resolves.toEqual(
+        {
+          changed: false,
+          restartRequired: false,
+        },
+      );
     });
 
     it.each([

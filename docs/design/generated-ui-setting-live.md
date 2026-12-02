@@ -18,10 +18,14 @@ receiving `generated_ui_show` and the `generated-ui` skill.
 - The name stays `experimental.generatedUi`. The issue's
   `experimental.intelligentUi` would add a settings migration for no change in
   behavior, and every user-facing surface already says Generated UI.
-- Turning the setting off applies to running sessions at once.
+- Turning the setting off in Web Shell applies to running sessions at once.
 - Turning it back on applies at once to sessions that started with the feature
   on. A session that started with it off has no prepared server or skill, so
   it picks the feature up only when recreated, and Web Shell says so.
+- Only the daemon's settings routes push the value to running sessions. The
+  schema keeps `requiresRestart: true`, so the terminal settings dialog, the
+  editor schema and the settings reference still tell users who change it
+  another way that a restart applies it.
 
 ## What already follows the live status
 
@@ -35,9 +39,9 @@ value:
 
 Web Shell already tears cards down when a session's status turns disabled: on
 a policy-related `settings_changed` it reads the session context, which asks
-the agent for its current status, and releases live and parked activations.
-What is missing is the setting itself, frozen into the config at startup, and
-the push that reaches running sessions.
+the agent for its current status, and releases the live and parked activations
+of that workspace in the page. What is missing is the setting itself, frozen
+into the config at startup, and the push that reaches running sessions.
 
 ## Design
 
@@ -48,33 +52,48 @@ directory; the setting becomes a live flag. Applying a new value:
 
 - changes nothing when the effective status does not change;
 - in a session that started with the feature active, makes the status
-  `setting-disabled` (off) or `enabled` (on), then reconciles MCP servers so
-  the bundled server disconnects or reconnects;
+  `setting-disabled` (off) or `enabled` (on), then reconciles MCP servers, so
+  the bundled server leaves or rejoins the session's servers and its tool
+  leaves or rejoins the tool registry. The server process can keep running;
+  a late call fails because the tool is gone;
 - in a session that started with the status `setting-disabled`, changes
-  nothing and reports that turning it on needs a new session.
+  nothing. It reports that turning the feature on needs a new session only
+  when a new session would have it: the session renders cards and runs where
+  the bundled server can. An IM channel or headless session never asks for a
+  restart.
 
 ### ACP agent
 
 The workspace settings reload applies the setting to every live session, the
-way it already applies `tools.workflowsEnabled`, using the settings of each
-session's own workspace. Busy sessions are included: a running turn keeps its
-tool declarations, but a `generated_ui_show` call it makes afterwards fails as
-a tool error through the existing execution check. When a session's status
-changes, the agent refreshes the model's tool declarations, sends the updated
-skills and commands, and notifies `mcp-changed`, as the MCP reload does.
+way it already applies `tools.workflowsEnabled`. Each session reads the
+setting from its own workspace right before applying it, so the value a
+session ends with is the one the last reload read. Busy sessions are included:
+a running turn keeps its tool declarations, but a `generated_ui_show` call it
+makes afterwards fails as a tool error. When a session's status changes, the
+agent refreshes the model's tool declarations, sends the updated skills and
+commands, and notifies `mcp-changed`, as the MCP reload does.
 
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
-the `modelPreferencesOnly` precedent. A full reload also applies it, so an
-edited settings file reaches running sessions through `/reload`.
+the `modelPreferencesOnly` precedent, and answers whether a session must be
+recreated. A full reload also applies the setting, so an edited settings file
+reaches running sessions through `/reload`; it does not report the restart
+answer, which only the settings route shows.
 
 ### Daemon
 
-Writing `experimental.generatedUi` through the workspace settings route
-persists it, then sends the `generatedUiOnly` reload to the workspace runtime,
-and for a user-scope write to each sibling workspace runtime as well, then
-broadcasts `settings_changed`. A failed push to a sibling is logged and does
-not fail the write. The route answers `requiresRestart: true` only when a live
-session reported that it needs to be recreated to turn the feature on.
+Writing `experimental.generatedUi` through a workspace settings route persists
+it, then sends the `generatedUiOnly` reload before broadcasting
+`settings_changed`. The bound route sends it to its workspace runtime, and for
+a user-scope write to each sibling workspace runtime as well. The
+workspace-qualified route accepts workspace scope only, so it sends it to the
+runtime it resolved. SSH workspaces never run Generated UI, so neither route
+sends it there.
+
+Once pushed, the runtimes' answer replaces the schema's restart flag: the
+route answers `requiresRestart: true` when a live session reported that it
+needs to be recreated, or when a runtime could not apply the value. A failed
+push is logged and does not fail the write; a runtime with no live sessions has
+nothing to apply.
 
 ### Web Shell
 
@@ -89,6 +108,7 @@ route asks for it.
 - Renaming the setting.
 - Preparing the bundled server and skill inside a session that started with
   the feature off.
+- Applying changes written outside the daemon's settings routes at once.
 - TUI and headless clients: they do not render cards, so their status is
   `unsupported-client` either way.
 
@@ -97,9 +117,13 @@ route asks for it.
 - A busy session keeps the tool declarations of its current turn until the
   turn ends. Its calls are refused, so no card appears, but the model may try
   once.
-- Reconnecting the bundled server when turning the feature back on can fail
-  like any MCP server start. The status then follows the server state, as it
-  does at startup.
+- Re-adding the bundled server when turning the feature back on can fail like
+  any MCP server start. The status then follows the server state, as it does
+  at startup.
+- Web Shell observes the change through the open session. When the setting is
+  turned off while no session is open, such as from New task, a card parked
+  from an earlier session is not released by this change. Parked cards cannot
+  call tools or send messages.
 
 ## Acceptance criteria
 
@@ -110,7 +134,9 @@ route asks for it.
 - A `generated_ui_show` call after the switch fails as a tool error.
 - Turning it back on in the same session: the next card renders and runs.
 - A session started with it off stays without the feature after turning it
-  on, and the settings page says that the session must be recreated.
+  on, and the settings page says that the session must be recreated. A
+  session that cannot render cards does not cause that notice.
 - Saved view state survives turning the feature off and on.
 - A user-scope write reaches sibling workspace runtimes; a failed push to one
-  does not fail the write.
+  asks for a restart instead of failing the write.
+- The terminal settings dialog still says the setting requires a restart.

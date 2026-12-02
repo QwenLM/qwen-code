@@ -4585,10 +4585,10 @@ const SETTINGS_SCHEMA = {
         type: 'boolean',
         label: 'Generated UI',
         category: 'Experimental',
-        requiresRestart: false,
+        requiresRestart: true,
         default: true,
         description:
-          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. A change made in Web Shell settings applies to running sessions at once, except that a session started with it off must be recreated to turn it on; other changes apply after restarting the owning session.',
         showInDialog: true,
       },
       mods: {

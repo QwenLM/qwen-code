@@ -21,6 +21,7 @@ import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
 } from '../../config/settingsUtils.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
@@ -337,22 +338,21 @@ describe('Mods settings', () => {
 describe('POST /workspace/settings', () => {
   it('applies Generated UI to live sessions before announcing the change', async () => {
     const order: string[] = [];
-    const runtime = (workspaceCwd: string, restartRequired: unknown) => ({
+    const runtime = (workspaceCwd: string, answer: unknown) => ({
       workspaceCwd,
       bridge: {
-        invokeWorkspaceCommand: vi.fn(async (...args: unknown[]) => {
+        invokeWorkspaceCommand: vi.fn(async () => {
           order.push(`reload ${workspaceCwd}`);
-          if (restartRequired instanceof Error) throw restartRequired;
-          expect(args).toEqual([
-            SERVE_CONTROL_EXT_METHODS.workspaceReload,
-            { cwd: workspaceCwd, generatedUiOnly: true },
-          ]);
-          return { restartRequired };
+          if (answer instanceof Error) throw answer;
+          return { restartRequired: answer };
         }),
       },
     });
     const primary = runtime('/workspace', false);
-    const sibling = runtime('/sibling', new Error('channel closed'));
+    const sibling = runtime(
+      '/sibling',
+      new SessionNotFoundError('workspace-command'),
+    );
     const generatedUiRuntimes = vi.fn((userScope: boolean) =>
       userScope ? [primary, sibling] : [primary],
     );
@@ -360,13 +360,14 @@ describe('POST /workspace/settings', () => {
       generatedUiRuntimes: generatedUiRuntimes as never,
     });
     broadcastSettingsChanged.mockImplementation(() => order.push('broadcast'));
+    const write = (scope: string, value: boolean) =>
+      request(app)
+        .post('/workspace/settings')
+        .send({ scope, key: 'experimental.generatedUi', value });
 
-    const off = await request(app).post('/workspace/settings').send({
-      scope: 'user',
-      key: 'experimental.generatedUi',
-      value: false,
-    });
+    const off = await write('user', false);
     expect(off.status).toBe(200);
+    // A runtime without live sessions has nothing to restart.
     expect(off.body.requiresRestart).toBe(false);
     expect(generatedUiRuntimes).toHaveBeenLastCalledWith(true);
     expect(order).toEqual([
@@ -374,18 +375,27 @@ describe('POST /workspace/settings', () => {
       'reload /sibling',
       'broadcast',
     ]);
+    for (const { bridge, workspaceCwd } of [primary, sibling]) {
+      expect(bridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: workspaceCwd, generatedUiOnly: true },
+      );
+    }
 
     primary.bridge.invokeWorkspaceCommand.mockResolvedValueOnce({
       restartRequired: true,
     } as never);
-    const on = await request(app).post('/workspace/settings').send({
-      scope: 'workspace',
-      key: 'experimental.generatedUi',
-      value: true,
-    });
+    const on = await write('workspace', true);
     expect(on.status).toBe(200);
     expect(on.body.requiresRestart).toBe(true);
     expect(generatedUiRuntimes).toHaveBeenLastCalledWith(false);
+
+    sibling.bridge.invokeWorkspaceCommand.mockRejectedValueOnce(
+      new Error('channel closed'),
+    );
+    const failed = await write('user', false);
+    expect(failed.status).toBe(200);
+    expect(failed.body.requiresRestart).toBe(true);
   });
 
   it('updates live sessions when Session Workflow changes', async () => {
@@ -1309,6 +1319,46 @@ describe('POST /workspace/settings', () => {
 });
 
 describe('POST /workspaces/:workspace/settings', () => {
+  it('applies Generated UI to the resolved runtime before announcing the change', async () => {
+    const order: string[] = [];
+    const { app, invokeWorkspaceCommand, publishWorkspaceEvent } =
+      makeQualifiedApp({
+        invokeWorkspaceCommand: vi.fn(async () => {
+          order.push('reload');
+          return { restartRequired: true };
+        }),
+      });
+    publishWorkspaceEvent.mockImplementation(() => order.push('publish'));
+
+    const res = await request(app).post('/workspaces/secondary/settings').send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.requiresRestart).toBe(true);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', generatedUiOnly: true },
+    );
+    expect(order).toEqual(['reload', 'publish']);
+  });
+
+  it('does not push Generated UI to an SSH workspace', async () => {
+    const { app, invokeWorkspaceCommand } = makeQualifiedApp({ ssh: true });
+
+    const res = await request(app).post('/workspaces/primary/settings').send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: false,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.requiresRestart).toBe(false);
+    expect(invokeWorkspaceCommand).not.toHaveBeenCalled();
+  });
+
   // R8-1, second call site: the qualified route accepts workspace scope only,
   // so without the guard it is the easier of the two paths to write a dead
   // entry through. Fixing the sibling route does not fix this one.

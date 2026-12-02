@@ -469,8 +469,10 @@ interface GeneratedUiRuntime {
 /**
  * Applies a written `experimental.generatedUi` to the live sessions of each
  * runtime before observers hear of the change, so their re-read sees the new
- * status. Best-effort: an unreachable runtime is logged. Returns whether a
- * session must be recreated to turn the feature on.
+ * status. Returns whether a session must be recreated for the value to take
+ * effect: one that started without the feature, or one on a runtime that
+ * could not apply it (logged). A runtime with no live sessions has nothing
+ * to apply.
  */
 async function reloadLiveGeneratedUi(
   runtimes: readonly GeneratedUiRuntime[],
@@ -486,12 +488,11 @@ async function reloadLiveGeneratedUi(
         });
         return result?.restartRequired === true;
       } catch (err) {
-        if (!(err instanceof SessionNotFoundError)) {
-          writeStderrLine(
-            `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-        return false;
+        if (err instanceof SessionNotFoundError) return false;
+        writeStderrLine(
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return true;
       }
     }),
   );
@@ -524,7 +525,7 @@ export interface WorkspaceSettingsRouteDeps {
    * implementations must not throw for an unreachable sibling.
    */
   updateSiblingSessionWorkflows?: () => Promise<void>;
-  /** The runtimes a Generated UI setting write reaches. */
+  /** The runtimes a Generated UI setting write reaches; none over SSH. */
   generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
     key: string,
@@ -850,12 +851,14 @@ export function registerWorkspaceSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // Once pushed to live sessions, their answer replaces the schema's
+      // restart flag, which still applies to writes from other clients.
       const generatedUiRestart =
         key === 'experimental.generatedUi' && deps.generatedUiRuntimes
           ? await reloadLiveGeneratedUi(
               deps.generatedUiRuntimes(settingScope === SettingScope.User),
             )
-          : false;
+          : undefined;
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -893,7 +896,7 @@ export function registerWorkspaceSettingsRoutes(
         scope,
         value: publicValue,
         requiresRestart:
-          def.requiresRestart || imageSyncFailed || generatedUiRestart,
+          (generatedUiRestart ?? def.requiresRestart) || imageSyncFailed,
       });
     },
   );
@@ -1150,14 +1153,13 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // SSH workspaces never run Generated UI.
       const generatedUiRestart =
         key === 'experimental.generatedUi'
           ? await reloadLiveGeneratedUi(
-              settingScope === SettingScope.User
-                ? deps.workspaceRegistry.listAll()
-                : [runtime],
+              runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
             )
-          : false;
+          : undefined;
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.
@@ -1194,7 +1196,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         scope,
         value: publicValue,
         requiresRestart:
-          def.requiresRestart || imageSyncFailed || generatedUiRestart,
+          (generatedUiRestart ?? def.requiresRestart) || imageSyncFailed,
       });
     },
   );
