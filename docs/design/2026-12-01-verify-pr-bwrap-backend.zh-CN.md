@@ -15,10 +15,7 @@
 
 v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）。在没有 Docker、受限使用 Docker 或希望降低单次调用约 288 ms 容器冷启动开销的 Linux 开发机或 ECS 上，维护者验证可信 PR 时缺少一种无凭据的原生轻量沙箱，否则只能退回显式 `--execution host` 豁免。
 
-同时，[`/verify-pr` 分级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md) §2.2 明确指出了两种朴素 Bubblewrap 方案的安全缺陷：
-
-1. **只读挂载宿主机根目录（`--ro-bind / /`）**会让宿主机 `$HOME` 与凭据文件在沙箱内仍然可读。
-2. **在非特权 `bwrap` 内伪造 `/.dockerenv` 或 `/run/.containerenv`** 会击穿容器门禁的标记假设：普通用户起一个挂 `/home` 并把 `/dev/null` 绑定到 `/.dockerenv`、同时设 `HOME=/tmp/empty-home` 的 `bwrap` 进程，可以通过 `--require-isolation`，而 `$HOST_HOME/.npmrc` 仍可读。
+同时，[`/verify-pr` 分级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md) §2.2 明确警示不得在非特权 `bwrap` 内伪造 `/.dockerenv` 或 `/run/.containerenv`（普通用户起一个挂 `/home` 并把 `/dev/null` 绑定到 `/.dockerenv`、同时设 `HOME=/tmp/empty-home` 的 `bwrap` 进程，可以通过 `--require-isolation` 而 `$HOST_HOME/.npmrc` 仍可读），且直接只读挂载宿主机根目录（`--ro-bind / /`）同样会让宿主机 `$HOME` 与凭据文件在沙箱内可读。
 
 ## 2. 目标与非目标
 
@@ -52,14 +49,14 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 `scripts/verify-pr-bwrap-host.mjs` 从 `--tmpfs /` 而非 `--ro-bind / /` 构造沙箱根目录：
 
-- 系统只读挂载：`/usr`，以及按宿主机布局匹配的 `/bin`、`/sbin`、`/lib`、`/lib64`（usr-merge 符号链接或只读目录绑定）、`/etc/ld.so.cache`、可选的 `/etc/alternatives`，以及仅限公开 CA 信任路径（`/etc/ssl/certs`、`/etc/ssl/openssl.cnf`、`/etc/ca-certificates`、`/etc/pki/tls/certs`、`/etc/pki/tls/cert.pem`、`/etc/pki/tls/openssl.cnf`、`/etc/pki/ca-trust/extracted`，绝不整树挂载 `/etc/ssl` 或 `/etc/pki` 以排除私钥子目录）。
+- 系统只读挂载：`/usr`，以及按宿主机布局匹配的 `/bin`、`/sbin`、`/lib`、`/lib64`（usr-merge 符号链接或只读目录绑定）、`/etc/ld.so.cache`、可选的 `/etc/alternatives`，以及仅限单个公开 CA 证书 bundle 与配置文件（`/etc/ssl/certs/ca-certificates.crt`、`/etc/ssl/certs/ca-bundle.crt`、`/etc/ssl/cert.pem`、`/etc/ssl/openssl.cnf`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/pki/tls/certs/ca-bundle.trust.crt`、`/etc/pki/tls/cert.pem`、`/etc/pki/tls/openssl.cnf`、`/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`、`/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt`；绝不挂载 `/etc/ssl`、`/etc/pki`、`/etc/ssl/certs` 或 `/etc/pki/tls/certs` 目录本身，彻底排除任何私钥文件）。
 - 通过 `--ro-bind-data <fd>` 注入最小合成 `/etc` 文件（零暴露宿主机 `/etc`）：
   - `/etc/passwd` 与 `/etc/group`（仅含当前 UID/GID 的单行 `verify` 记录，确保 `os.userInfo()` 不读宿主机 `/etc/passwd` 也能正常工作）。
   - `/etc/hosts`（`127.0.0.1 localhost`、`::1 localhost`）与 `/etc/nsswitch.conf`（`hosts: files`），确保在 `--unshare-net` 下 Vite/Vitest 与沙箱内本地回环服务可正常解析 `localhost`。
-- 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`；若宿主机 `$HOME` 无法解析则 fail-closed 拒绝，绝不静默跳过凭据路径守卫。
-- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`（当 `<host-dir>/bin` 存在时将 `/opt/<name>/bin` 加入默认仅含 `/usr/bin:/bin` 的 `PATH`）；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）、任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`），或任何与可写 `prCloneDir` / `artifactDir` 重叠的 `trustedScriptsDir` / `toolchainBinds` 均以 fail-closed 拒绝。
-- 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用。既有容器门禁使用的共享 `CREDENTIAL_ENV` 保持不变以避免收紧存量容器流程；`bwrap` 在自身启动器内叠加 `BWRAP_EXTRA_CREDENTIAL_ENV`、`HOME`/`QWEN_HOME` 覆写禁止以及 `SECRET_ENV_NAME_RE`（覆盖 token、secret、private key、JWT、数据库 `*_URL`/`*_URI`、`PGPASSWORD`、`MYSQL_PWD`，仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）。
-- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；同时将 `scripts/`、`packages/**/scripts/` 与 `integrations/**/scripts/` 下具备构建/生命周期文件名的脚本（`.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`/`.py`，排除 `/src/`、`__tests__`/`test`/`tests`/`fixtures` 及 `*.test.*`/`*.spec.*`）、`packages/` 与 `integrations/` 下 1–2 层包根的生命周期/构建脚本（`build`/`install`/`postinstall`/`preinstall`/`prepare`，扩展名限 `.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.py`，排除 `/src/`）以及 `esbuild*`/`build.mjs` 构建入口纳入 `build-or-install-script` 强制升级规则，直接路由至 `hardware-isolated`，同时避免误升级常规 `/src/` 源码、开发脚本或测试夹具。
+- 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`；若宿主机 `$HOME`（或调用方显式传入的 `hostHome`）无法解析则 fail-closed 拒绝，绝不静默跳过凭据路径守卫。
+- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`（当 `<host-dir>/bin` 存在时将 `/opt/<name>/bin` 加入默认仅含 `/usr/bin:/bin` 的 `PATH`）；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）、任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`），或任何与可写 `prCloneDir` / `artifactDir` 重叠的 `trustedScriptsDir` / `toolchainBinds` / `proxySocketDir` 均以 fail-closed 拒绝，同时拒绝 `artifactDir` 等于或包含 `prCloneDir`。
+- 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用。既有容器门禁使用的共享 `CREDENTIAL_ENV` 保持不变以避免收紧存量容器流程；`bwrap` 在自身启动器内叠加 `BWRAP_EXTRA_CREDENTIAL_ENV`、`HOME`/`QWEN_HOME` 覆写禁止以及 `SECRET_ENV_NAME_RE`（覆盖 token、secret、private key、JWT、`*_AUTH`/`*_KEY`、数据库 `*_URL`/`*_URI`、`PGPASSWORD`、`MYSQL_PWD`，仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）。
+- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；对 `scripts/`、`packages/**/scripts/` 与 `integrations/**/scripts/` 下的全部非测试脚本文件（`.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`/`.py`，排除 `/src/`、`__tests__`/`test`/`tests`/`fixtures` 及 `*.test.*`/`*.spec.*`）、`packages/` 与 `integrations/` 下 1–2 层包根的生命周期/构建脚本（`build`/`install`/`postinstall`/`preinstall`/`prepare`，扩展名限 `.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.py`，排除 `/src/`）以及 `esbuild*`/`build.mjs` 构建入口一律按 `build-or-install-script` fail-closed 升级至 `hardware-isolated`，不再维护易遗漏的 basename 白名单。
 
 ### D3：通过 Seccomp 禁止嵌套 User Namespace
 
@@ -79,8 +76,8 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 ### D5：诚实披露资源预算与完整生命周期回收
 
-- 由于 v1 `bwrap` 宿主启动器不创建 cgroup scope，因此强制要求存在非组/全局可写的 `prlimit` 二进制（缺失时 `--preflight` 与 `buildBwrapLaunchPlan` 均 fail-closed 拒绝），始终如实记录 `resourceBudgetMode: "prlimit-only"`（绝不在未实际施加内存/PID cgroup 限额时宣称 `"cgroup-v2"`；`--preflight` 另行输出 `hostCgroupV2Delegated` 作为宿主机遥测）。默认通过 `prlimit --fsize` 限制单进程文件大小，而 `--nproc` 保持显式按需启用（`--max-nproc <n>`），因为 Linux 即便在 user namespace 内也按宿主机真实 UID 全局计数 `RLIMIT_NPROC`，写死默认上限会在多会话开发机上触发 `EAGAIN`。
-- `runBwrapRound()` 在独立进程组（`detached: true`）中拉起 `bwrap`，通过 `writeOwnershipRecord()` 落盘 `ownership.json`，执行 `timeoutSec` 超时控制，调用 `reapOwnership()` 保证工作进程消失、临时目录清除与令牌吊销，在 worker 退出后重检 `artifactDir` 符号链接与 `realpath` 一致性（防止沙箱内替换目录指向宿主机路径），将 `commandExitCode` 与 `outputStatus` 解耦（使发现测试失败的轮次仍以 `outputStatus: "complete"` 出具认证，同时超时/截断/启动异常仍 fail-closed），最后经由 `writeExecutionRecordAndBoundary({ verifyLivePid: true })` 落盘 `execution-record.json` 与 `boundary.json (mode: "bwrap")`。
+- 由于 v1 `bwrap` 宿主启动器不创建 cgroup scope，`--preflight`（`probeBwrapCapabilities()`）强制校验 `prlimit` 为真实且非组/全局可写的可执行文件（缺失时 fail-closed），`buildBwrapLaunchPlan()` 在未提供绝对 `prlimitPath` 时拒绝设置资源上限，并始终如实记录 `resourceBudgetMode: "prlimit-only"`（绝不在未实际施加内存/PID cgroup 限额时宣称 `"cgroup-v2"`；`--preflight` 另行输出 `hostCgroupV2Delegated` 作为宿主机遥测）。默认通过 `prlimit --fsize` 限制单进程文件大小，而 `--nproc` 保持显式按需启用（`--max-nproc <n>`），因为 Linux 即便在 user namespace 内也按宿主机真实 UID 全局计数 `RLIMIT_NPROC`，写死默认上限会在多会话开发机上触发 `EAGAIN`。
+- `runBwrapRound()` 在启动前校验 `prCloneDir` 为 git 检出根目录且 `HEAD` 与 `contextSnapshot.headRefOid` 一致，在独立进程组（`detached: true`）中拉起 `bwrap`，通过 `writeOwnershipRecord()` 落盘 `ownership.json`（若写入失败立即强杀子进程组并清理），执行 `timeoutSec` 超时控制，调用 `reapOwnership()` 保证工作进程消失、临时目录清除与令牌吊销，在 worker 退出后重检 `artifactDir` 符号链接与 `realpath` 一致性（防止沙箱内替换目录指向宿主机路径），将 `execution-record.json` 中的 `commandExitCode`（以及启动器 JSON 中的 `exitCode`）与 `outputStatus` 解耦（使发现测试失败的轮次仍以 `outputStatus: "complete"` 出具认证，同时超时/截断/启动异常仍 fail-closed），最后经由 `writeExecutionRecordAndBoundary({ verifyLivePid: true })` 落盘 `execution-record.json` 与 `boundary.json (mode: "bwrap")`。
 - `verify-pr-prepare.mjs --execution bwrap --context-out <path>` 在写出快照与请求 review-state API 之前，对任何归类为 `hardware-isolated` 的 PR 直接 fail-closed 拒绝。
 
 ## 4. 约束与残余风险
@@ -91,6 +88,6 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 ## 5. 验证计划与验收标准
 
-- `scripts/tests/verify-pr-bwrap-host.test.js` 通过 BPF 生成单测、非法挂载/凭据环境变量拒绝单测，以及真实 Linux 集成测试：覆盖 `--preflight`、6 个命名空间隔离、真实 seccomp 拦截嵌套 `unshare --user` / `bwrap` 且 Node `worker_threads` 正常、凭据与符号链接隐藏、`--unshare-net` + UDS 模型代理全链路与令牌吊销、完整 `runBwrapRound` -> `verify-pr-check.mjs` 通过，以及各类 fail-closed 拒绝（升级/外部 PR、摘要篡改、超时回收、伪造 `boundary.json`）。
-- 更新后的 `verify-pr-check.test.js`、`verify-pr-prepare.test.js`、`verify-pr-vm-lifecycle.test.js`、`verify-pr-vm-runner.test.js`、`verify-pr-model-proxy.test.js` 与 `qwen-triage-workflow.test.js` 全量通过且无回归。
+- `scripts/tests/verify-pr-bwrap-host.test.js` 通过 BPF 生成单测、非法挂载/凭据环境变量拒绝单测，以及真实 Linux 集成测试：覆盖 `--preflight`、6 个命名空间隔离、真实 seccomp 拦截嵌套 `unshare --user` / `bwrap` 且 Node `worker_threads` 正常、凭据与符号链接隐藏、`--unshare-net` + UDS 模型代理全链路与令牌吊销、完整 `runBwrapRound` -> `verify-pr-check.mjs` 通过，以及各类 fail-closed 拒绝（升级/外部 PR、HEAD 不匹配的 clone、摘要篡改、超时回收、伪造 `boundary.json`）。
+- 更新后的 `verify-pr-check.test.js`、`verify-pr-prepare.test.js`、`verify-pr-vm-lifecycle.test.js`、`verify-pr-vm-runner.test.js` 以及回归套件 `verify-pr-model-proxy.test.js`、`qwen-triage-workflow.test.js` 全量通过且无回归。
 - 所有新增与修改文件均通过 `npm run lint` 与 `npm run format` 检查。

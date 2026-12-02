@@ -232,9 +232,7 @@ const ESCALATION_RULES = [
       }
       if (
         /^(?:scripts|(?:packages|integrations)\/.+\/scripts)\//i.test(p) &&
-        /(?:^|\/)(?:preinstall|install|postinstall|preprepare|prepare|postprepare|prebuild|build|postbuild|bundle(?:[-_][^/]+)?|(?:pre)?package(?:[-_][^/]+)?|esbuild[-_][^/]+|copy[-_](?:files|bundle[-_]assets|browser[-_]use[-_]assets|bundled[-_]cli)|generate[-_](?:git[-_]commit[-_]info|notices|settings[-_]schema|model[-_]catalog|managed[-_]agent[-_]api|uniffi[-_]bindings)|install[-_]native|sync[-_]extension|rewrite[-_]ink[-_]imports|opentui[-_]package[-_]assets|sdk[-_]node[-_]exporter[-_]stub|peer[-_]build[-_]assertions|serve[-_]bridge[-_]bin[-_]build[-_]options|manifest[-_]version|resolve[-_]ubrn|(?:preinstall|install|postinstall|prepare|build)[-_][^/]+)\.(?:[cm]?[jt]sx?|py)$/i.test(
-          p,
-        )
+        /\.(?:[cm]?[jt]sx?|py)$/i.test(p)
       ) {
         return true;
       }

@@ -1596,7 +1596,9 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
         .split(/[,;()—–]|:\s+|\.\s+/)
         .some(
           (clause) =>
-            !/\b(?:not|no|without|never|neither|nor)\b|\bnon-/i.test(clause) &&
+            !/\b(?:not|no|without|never|neither|nor)\b|\bnon-|\b[a-z0-9-]+-free\b/i.test(
+              clause,
+            ) &&
             (/\bwaived\b/i.test(clause) ||
               /\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|container)\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/i.test(
                 clause,

@@ -984,16 +984,24 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      checker-gate integrity (`outputStatus` equal to complete), not whether the
      sandboxed verification command succeeded. A failing test command inside
      the sandbox still exits zero from the launcher with `ok` set to true and
-     records its exit code in `commandExitCode` (and output in `stdout` and
-     `stderr`), so always inspect `commandExitCode` rather than relying on the
-     launcher exit code alone.
-   - **Isolation and teardown:** the launcher builds a minimal tmpfs root
+     records the command status in `exitCode` in the launcher JSON (and as
+     `commandExitCode` in host-owned `execution-record.json`), plus output in
+     `stdout` and `stderr`, so always inspect `exitCode` rather than relying on
+     the launcher exit code alone.
+   - **Sandbox mount paths:** inside the sandbox, `--pr-clone` is bound
+     read-write at /work as the default working directory, while
+     `--artifact-dir` maps to its relative path inside the work tree when
+     nested under `--pr-clone`, or to the /artifacts mount when disjoint;
+     passing `--artifact-dir` equal to or containing `--pr-clone` is refused.
+   - **Isolation and teardown:** the launcher verifies that `--pr-clone` is
+     checked out at the prepared `headRefOid`, builds a minimal tmpfs root
      (never bind-mounting host root read-only, never mounting host `$HOME`,
-     and binding only public CA certificate files rather than private TLS key
-     subtrees), injects synthesized `passwd`, `group`, `hosts`, and
-     `nsswitch.conf` files via `--ro-bind-data`, clears host env, loads the
-     nested-`CLONE_NEWUSER` seccomp BPF filter, isolates networking
-     (`--unshare-all`), reaps the worker process group and scratch files via
+     and binding only individual public CA certificate bundle files rather than
+     certificate directories or private TLS key subtrees), injects synthesized
+     `passwd`, `group`, `hosts`, and `nsswitch.conf` files via
+     `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
+     worker process group and scratch files via
      `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
      artifact directory against post-round symlink replacement, and writes
      host-owned `execution-record.json` under `--launcher-dir` plus

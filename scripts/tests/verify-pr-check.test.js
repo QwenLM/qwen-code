@@ -7030,12 +7030,14 @@ describe('bwrap lightweight backend contract', () => {
       );
     }
 
-    // R1-15 & R2-1: truthful-negative and colon-bearing telemetry Boundary prose must stay silent.
+    // R1-15 & R2-1: truthful-negative, -free, and colon-bearing telemetry Boundary prose must stay silent.
     for (const truthfulProse of [
       'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
       'bwrap sandbox sharing the host kernel, not a virtual machine.',
       'Bubblewrap (bwrap) sandbox (KVM unavailable; sha256:1234abcd; uid:1000; 12:30 UTC).',
       'bwrap sandbox running node:test with node:fs helpers.',
+      'Ran in a Docker-free bwrap sandbox.',
+      'Ran in a container-free bwrap sandbox.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({

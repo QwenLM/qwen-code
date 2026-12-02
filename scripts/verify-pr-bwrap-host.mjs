@@ -147,7 +147,7 @@ const CREDENTIAL_ENV_SET = new Set([
 ]);
 const ALLOWED_PROXY_ENV = new Set(['QWEN_VERIFY_PROXY_TOKEN']);
 const SECRET_ENV_NAME_RE =
-  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_|$)|^(?:DATABASE|REDIS|MONGO|MONGODB|POSTGRES|MYSQL|PG)_(?:URL|URI)$|^(?:PGPASSWORD|MYSQL_PWD)$/i;
+  /(?:^|_)(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_|$)|_(?:AUTH|KEY)$|^(?:DATABASE|REDIS|MONGO|MONGODB|POSTGRES|MYSQL|PG)_(?:URL|URI)$|^(?:PGPASSWORD|MYSQL_PWD)$/i;
 const CREDENTIAL_REL_BASES = Object.freeze([
   ...CREDENTIAL_PATHS.map(([rel]) => rel.replace(/^\/+|\/+$/g, '')),
   '.qwen',
@@ -771,8 +771,10 @@ export function buildBwrapLaunchPlan({
     }
     try {
       resolvedHostHome = realpathSync(resolvedHostHome);
-    } catch {
-      resolvedHostHome = resolve(resolvedHostHome);
+    } catch (error) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: hostHome unreadable (${error.code ?? 'ENOENT'}): ${resolvedHostHome}`,
+      );
     }
   } else {
     throw new Error(
@@ -799,6 +801,11 @@ export function buildBwrapLaunchPlan({
   if (artifactSensitive) {
     throw new Error(
       `artifactDir points to sensitive host path (${artifactSensitive}): ${realArtifact}`,
+    );
+  }
+  if (realArtifact === realPrClone || withinPrefix(realArtifact, realPrClone)) {
+    throw new Error(
+      `artifactDir must not equal or contain prCloneDir: ${realArtifact}`,
     );
   }
 
@@ -891,6 +898,22 @@ export function buildBwrapLaunchPlan({
     realProxyDir = realpathSync(proxySocketDir);
     if (!lstatSync(realProxyDir).isDirectory()) {
       throw new Error(`proxySocketDir is not a directory: ${proxySocketDir}`);
+    }
+    const proxySensitive = isSensitiveHostPath(realProxyDir, resolvedHostHome);
+    if (proxySensitive) {
+      throw new Error(
+        `proxySocketDir points to sensitive host path (${proxySensitive}): ${realProxyDir}`,
+      );
+    }
+    if (
+      withinPrefix(realPrClone, realProxyDir) ||
+      withinPrefix(realProxyDir, realPrClone) ||
+      withinPrefix(realArtifact, realProxyDir) ||
+      withinPrefix(realProxyDir, realArtifact)
+    ) {
+      throw new Error(
+        `refusing proxySocketDir overlapping writable prCloneDir or artifactDir: ${realProxyDir}`,
+      );
     }
   }
 
@@ -987,17 +1010,23 @@ export function buildBwrapLaunchPlan({
     '/etc/alternatives',
     '/etc/alternatives',
     '--ro-bind-try',
-    '/etc/ssl/certs',
-    '/etc/ssl/certs',
+    '/etc/ssl/certs/ca-certificates.crt',
+    '/etc/ssl/certs/ca-certificates.crt',
+    '--ro-bind-try',
+    '/etc/ssl/certs/ca-bundle.crt',
+    '/etc/ssl/certs/ca-bundle.crt',
+    '--ro-bind-try',
+    '/etc/ssl/cert.pem',
+    '/etc/ssl/cert.pem',
     '--ro-bind-try',
     '/etc/ssl/openssl.cnf',
     '/etc/ssl/openssl.cnf',
     '--ro-bind-try',
-    '/etc/ca-certificates',
-    '/etc/ca-certificates',
+    '/etc/pki/tls/certs/ca-bundle.crt',
+    '/etc/pki/tls/certs/ca-bundle.crt',
     '--ro-bind-try',
-    '/etc/pki/tls/certs',
-    '/etc/pki/tls/certs',
+    '/etc/pki/tls/certs/ca-bundle.trust.crt',
+    '/etc/pki/tls/certs/ca-bundle.trust.crt',
     '--ro-bind-try',
     '/etc/pki/tls/cert.pem',
     '/etc/pki/tls/cert.pem',
@@ -1005,8 +1034,11 @@ export function buildBwrapLaunchPlan({
     '/etc/pki/tls/openssl.cnf',
     '/etc/pki/tls/openssl.cnf',
     '--ro-bind-try',
-    '/etc/pki/ca-trust/extracted',
-    '/etc/pki/ca-trust/extracted',
+    '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
+    '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
+    '--ro-bind-try',
+    '/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt',
+    '/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt',
     '--proc',
     '/proc',
     '--dev',
@@ -1234,6 +1266,53 @@ function readSingleLinkKeyFile(filePath) {
   return { error: null, value: key };
 }
 
+function verifyPrCloneHead(realPrClone, expectedHeadOid) {
+  if (
+    typeof expectedHeadOid !== 'string' ||
+    !/^[0-9a-f]{40}$/i.test(expectedHeadOid)
+  ) {
+    return `invalid expected headRefOid in host context: ${expectedHeadOid}`;
+  }
+  const gitBaseArgs = [
+    '-C',
+    realPrClone,
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+  ];
+  const topRes = spawnSync(
+    'git',
+    [...gitBaseArgs, 'rev-parse', '--show-toplevel'],
+    { encoding: 'utf8', timeout: 5000 },
+  );
+  if (topRes.status !== 0) {
+    return `prCloneDir is not a git checkout (${topRes.error?.code ?? topRes.status}): ${realPrClone}`;
+  }
+  let realTop;
+  try {
+    realTop = realpathSync(topRes.stdout.trim());
+  } catch (error) {
+    return `prCloneDir git toplevel unreadable (${error.code ?? 'ERR'}): ${realPrClone}`;
+  }
+  if (realTop !== realPrClone) {
+    return `prCloneDir must be the git checkout root (resolved toplevel ${realTop} !== ${realPrClone})`;
+  }
+  const headRes = spawnSync(
+    'git',
+    [...gitBaseArgs, 'rev-parse', '--verify', 'HEAD^{commit}'],
+    { encoding: 'utf8', timeout: 5000 },
+  );
+  if (headRes.status !== 0) {
+    return `prCloneDir HEAD could not be resolved (${headRes.error?.code ?? headRes.status}): ${realPrClone}`;
+  }
+  const actualHead = headRes.stdout.trim();
+  if (actualHead.toLowerCase() !== expectedHeadOid.toLowerCase()) {
+    return `prCloneDir HEAD mismatch: expected ${expectedHeadOid}, got ${actualHead}`;
+  }
+  return null;
+}
+
 function killWorkerGroup(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return;
   try {
@@ -1394,6 +1473,15 @@ export async function runBwrapRound({
     );
     return result;
   }
+  if (
+    canonicalArtifact === realPrClone ||
+    withinPrefix(canonicalArtifact, realPrClone)
+  ) {
+    errors.push(
+      'artifactDir must not equal or contain prCloneDir (must be disjoint or a strict subdirectory of prCloneDir)',
+    );
+    return result;
+  }
 
   const ctxRead = readSingleLinkJsonFile(contextPath, 'host context');
   if (ctxRead.error) {
@@ -1432,6 +1520,12 @@ export async function runBwrapRound({
     errors.push(
       `bwrap backend refused: PR requires executionClass=${tcCheck.requiredExecutionClass} (prTrust=${contextSnapshot.trustClassification?.prTrust ?? 'unknown'}); never downgrading hardware-isolated PRs to bwrap`,
     );
+    return result;
+  }
+
+  const headErr = verifyPrCloneHead(realPrClone, contextSnapshot.headRefOid);
+  if (headErr) {
+    errors.push(headErr);
     return result;
   }
 
@@ -1481,6 +1575,12 @@ export async function runBwrapRound({
   ) {
     errors.push(
       'launcherDir must not overlap or nest inside artifactDir or prCloneDir',
+    );
+    return result;
+  }
+  if (realArtifact === realPrClone || withinPrefix(realArtifact, realPrClone)) {
+    errors.push(
+      'artifactDir must not equal or contain prCloneDir (must be disjoint or a strict subdirectory of prCloneDir)',
     );
     return result;
   }
