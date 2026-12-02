@@ -188,7 +188,7 @@ final class RuntimeObservationCoordinator {
         return bindingRegistry.persistedSession(harnessId, runtimeId)
                 .thenCompose(saved -> {
                     RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
-                    if (!observation && !isExternalFilesBinding(binding)) {
+                    if (!observation && !isExternalWorkspaceBinding(binding)) {
                         throw notFound("runtime_session_not_found",
                                 "Runtime Session is not active in this Broker process");
                     }
@@ -205,12 +205,13 @@ final class RuntimeObservationCoordinator {
                 .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
     }
 
-    static boolean isExternalFilesBinding(RuntimeBindingRecord binding) {
+    static boolean isExternalWorkspaceBinding(RuntimeBindingRecord binding) {
         return binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+                && WorkspaceExecutionProfile.admitsExternalWorkspaceDigest(
+                        binding.getRequest().getScope().getCapabilityDigest());
     }
 
-    CompletionStage<SessionContext> adoptExternalFileRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+    CompletionStage<SessionContext> adoptExternalWorkspaceRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
         // The binding must be locally attested before the release path can use it.
         return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
     }
@@ -224,7 +225,7 @@ final class RuntimeObservationCoordinator {
         Map<String, Object> descriptor = immutableMap(publisher, "publisher");
         CompletionStage<SessionContext> sessionStage = writerGeneration != null
                 ? requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
-                : bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId);
+                : requireRequestSession(harnessSessionId, runtimeSessionId);
         return sessionStage.thenCompose(context -> {
             context.lock();
             try {

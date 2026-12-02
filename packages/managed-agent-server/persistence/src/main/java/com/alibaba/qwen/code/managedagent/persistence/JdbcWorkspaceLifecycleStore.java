@@ -557,13 +557,23 @@ public class JdbcWorkspaceLifecycleStore
                         Integer.class, operation.tenantId(), operation.sessionId()) == 0
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_execution").isEmpty()
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_registration").isEmpty()
-                && (operation.lifecycleProtocolVersion() != 2 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding"
-                        + " WHERE tenant_id = ? AND isolation_class = 'session' AND isolation_key = ?", Integer.class,
-                        operation.tenantId(), operation.sessionId()) == 0
+                && (operation.lifecycleProtocolVersion() != 2
+                        || !hasDedicatedRuntimeActivity(operation.tenantId(), operation.sessionId())
                         && !jdbc.execute((ConnectionCallback<Boolean>) connection -> RuntimeAdmissionFences
                                 .hasSharedRuntimeSessions(connection, operation.tenantId(), operation.sessionId()))
                         && jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?",
                                 Integer.class, operation.tenantId(), operation.sessionId()) == 0);
+    }
+
+    private boolean hasDedicatedRuntimeActivity(String tenantId, String sessionId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?",
+                Integer.class, tenantId, sessionId) > 0
+                || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
+                        + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ?",
+                        Integer.class, tenantId, sessionId) > 0
+                || jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution e JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
+                        + " WHERE b.tenant_id = ? AND (e.harness_session_id = ? OR b.isolation_class = 'session' AND b.isolation_key = ?)",
+                        Integer.class, tenantId, sessionId, sessionId) > 0;
     }
 
     private String latestHookExecutionResource(OperationRecord operation, String occurrence) {

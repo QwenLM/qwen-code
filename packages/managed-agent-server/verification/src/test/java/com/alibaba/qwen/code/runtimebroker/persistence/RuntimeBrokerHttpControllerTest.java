@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.qwen.code.runtimebroker.DelegatingBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -164,10 +165,22 @@ public class RuntimeBrokerHttpControllerTest {
         verifyExternalFileHistoryAcrossBrokerReplicas(source);
     }
 
+    @Test
+    void externalDeveloperRuntimeReachesTheOriginalRuntimeAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-developer-replica-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        verifyExternalWorkspaceAcrossBrokerReplicas(source, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+    }
+
     static void verifyExternalFileHistoryAcrossBrokerReplicas(DataSource source) throws Exception {
+        verifyExternalWorkspaceAcrossBrokerReplicas(source, WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+    }
+
+    static void verifyExternalWorkspaceAcrossBrokerReplicas(DataSource source, String capabilityDigest) throws Exception {
         ManagedSchema.initialize(source);
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+                capabilityDigest, "workspace");
         var placements = new AtomicInteger();
         RuntimeProvisioner provisioner = new RuntimeProvisioner() {
             private final URI endpoint = URI.create("http://127.0.0.1:1234");
