@@ -884,6 +884,54 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void unclaimedDemandAgeReportsOnlyDemandWithoutALivePullHolder() {
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, "absent")).isNull();
+        // Unplaced Session: null until demand is recorded, then non-null age.
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNull();
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNotNull().isGreaterThanOrEqualTo(0L);
+
+        // A live pull-held claim reservation suppresses unclaimed demand even though demand stays recorded.
+        var unplaced = new JdbcHarnessPlacementStore.Placement(TENANT, SESSION, null, null, null, 0, "UNASSIGNED");
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced, "pod-a", "boot-a", true));
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNull();
+
+        // Abandoning the reservation makes the recorded demand unclaimed again.
+        assertThat(tx.<Boolean>execute(status -> placements.abandonClaim(TENANT, SESSION, "pod-a", "boot-a",
+                claim.placement().epoch()))).isTrue();
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNotNull().isGreaterThanOrEqualTo(0L);
+
+        // Once a successor claims and acquires a live writer lease, unclaimed demand is null even if demand is present.
+        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, claim.placement(),
+                "pod-b", "boot-b", true));
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNull();
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(successor.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNull();
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = ? WHERE tenant_id = ? AND session_id = ?",
+                now - 5_000, TENANT, SESSION);
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNull();
+
+        // When the pull holder's writer lease lapses, recorded demand is unclaimed again.
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                now - 1, TENANT, SESSION);
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNotNull().isGreaterThanOrEqualTo(5_000L);
+
+        // A non-pull-held placement with recorded demand counts as unclaimed in pull-only mode.
+        jdbc.update("UPDATE ma_session SET is_harness_pull_held = 0 WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                now + 60_000, TENANT, SESSION);
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNotNull().isGreaterThanOrEqualTo(5_000L);
+
+        // A RELEASED pull-held placement with recorded demand counts as unclaimed.
+        jdbc.update("UPDATE ma_session SET is_harness_pull_held = 1, harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        assertThat(placements.unclaimedDemandAgeMillis(TENANT, SESSION)).isNotNull().isGreaterThanOrEqualTo(5_000L);
+    }
+
+    @Test
     void claimCandidatesAreOpenSessionsOldestDemandFirst() {
         var released = released();
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));

@@ -135,10 +135,9 @@ const { mockRunManagedAutoMemoryDream, mockRunManagedRememberByAgent } =
 const { mockExecuteGeneration } = vi.hoisted(() => ({
   mockExecuteGeneration: vi.fn(),
 }));
-vi.mock('./generation.js', () => ({
+vi.mock('./generation.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./generation.js')>()),
   executeGeneration: mockExecuteGeneration,
-  GENERATION_MAX_PROMPT_BYTES: 32 * 1024,
-  GENERATION_TIMEOUT_MS: 60_000,
 }));
 
 const { mockDebugLogger } = vi.hoisted(() => ({
@@ -4225,6 +4224,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         requestId: 'request-text',
         prompt: 'say hello',
         purpose: 'text',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
       }),
     ).resolves.toMatchObject({
       requestId: 'request-text',
@@ -4237,6 +4238,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       'say hello',
       expect.any(AbortSignal),
       expect.any(Function),
+      { modelPolicy: 'fast-only', reasoningEffort: 'none' },
     );
     expect(extNotification).toHaveBeenCalledTimes(2);
 

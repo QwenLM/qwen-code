@@ -211,6 +211,10 @@ import {
   type ScheduledTaskSessionSection,
 } from './scheduled-task-session-groups';
 import {
+  partitionSessionsByColor,
+  SESSION_GROUP_COLORS,
+} from './sessionColorGroups';
+import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
@@ -639,21 +643,6 @@ export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionAction
 
 export const DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
   [];
-
-/**
- * Palette order for the quick color-grouping buckets. Mirrors core's
- * `GROUP_COLOR_OPTIONS`; kept as a local constant so the client never imports
- * from core. Used both to order the color sections and as a fallback when the
- * daemon's color catalog has not loaded yet.
- */
-const SESSION_GROUP_COLORS: DaemonSessionGroupPresetColor[] = [
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'blue',
-  'purple',
-];
 
 type GroupEditorMode = 'create' | 'edit';
 
@@ -1141,6 +1130,7 @@ function SidebarSessionSurface({
   open,
   onOpenChange,
   isCloseBlocked,
+  onPendingGroupClose,
   home,
   children: defaultChildren,
   content,
@@ -1153,7 +1143,8 @@ function SidebarSessionSurface({
   width: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  isCloseBlocked: () => boolean;
+  isCloseBlocked: (allowPendingGroupClose?: boolean) => boolean;
+  onPendingGroupClose?: () => void;
   home?: {
     anchor: RefObject<HTMLButtonElement | null>;
     hidden: boolean;
@@ -1179,12 +1170,13 @@ function SidebarSessionSurface({
   const anchorRef = home?.anchor ?? triggerRef;
   if (home && open) pointerOpenRef.current = true;
   const changeOpen = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen && isCloseBlocked()) return;
+    (nextOpen: boolean, allowPendingGroupClose = false) => {
+      if (!nextOpen && isCloseBlocked(allowPendingGroupClose)) return;
+      if (!nextOpen && allowPendingGroupClose) onPendingGroupClose?.();
       if (nextOpen && !open) focusInsideSurfaceRef.current = false;
       onOpenChange(nextOpen);
     },
-    [isCloseBlocked, onOpenChange, open],
+    [isCloseBlocked, onOpenChange, onPendingGroupClose, open],
   );
   const cancelClose = useCallback(
     () => window.clearTimeout(closeTimerRef.current),
@@ -1359,6 +1351,7 @@ function SidebarSessionSurface({
             if (home && focusInsideSurfaceRef.current) {
               home.anchor.current?.focus();
             }
+            changeOpen(false, true);
           }}
           onPointerEnter={cancelClose}
           onPointerLeave={closeAfterDelay}
@@ -1384,6 +1377,7 @@ function SidebarSessionSurface({
               event.preventDefault();
             } else {
               interactionOpenRef.current = false;
+              changeOpen(false, true);
             }
           }}
         >
@@ -2486,6 +2480,34 @@ export function WebShellSidebar({
   const groupMenuRef = useRef<HTMLDivElement>(null);
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const groupMenuOpeningRef = useRef(false);
+  const groupMenuRequestRef = useRef(0);
+  const invalidateGroupCatalogRequests = useCallback((): number => {
+    const requestId = groupMenuRequestRef.current + 1;
+    groupMenuRequestRef.current = requestId;
+    groupMenuOpeningRef.current = false;
+    setGroupMenu(null);
+    setActionSheetGroupsLoading(false);
+    return requestId;
+  }, []);
+  const closeActionSheet = useCallback(
+    (sessionIdentity?: string) => {
+      if (
+        !actionSheetTarget ||
+        (sessionIdentity !== undefined &&
+          actionSheetTarget.identity !== sessionIdentity)
+      ) {
+        return;
+      }
+      invalidateGroupCatalogRequests();
+      setActionSheetTarget(null);
+    },
+    [actionSheetTarget, invalidateGroupCatalogRequests],
+  );
+  const closeActionSheetRef = useRef(closeActionSheet);
+  useLayoutEffect(() => {
+    closeActionSheetRef.current = closeActionSheet;
+  }, [closeActionSheet]);
   const focusGroupMenuSelection = useCallback(() => {
     const items = Array.from(
       groupMenuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -2532,9 +2554,10 @@ export function WebShellSidebar({
     [focusGroupMenuSelection, groupMenu],
   );
   const isCollapsedCloseBlocked = useCallback(
-    () =>
+    (allowPendingGroupClose = false) =>
       searchOpen ||
       sessionMenuOpenRef.current ||
+      (!allowPendingGroupClose && groupMenuOpeningRef.current) ||
       groupMenu !== null ||
       deleteCandidate !== null ||
       actionSheetTarget !== null ||
@@ -4787,7 +4810,7 @@ export function WebShellSidebar({
 
   useEffect(() => {
     if (selectionMode) {
-      setActionSheetTarget(null);
+      closeActionSheetRef.current();
     }
   }, [selectionMode]);
 
@@ -4806,17 +4829,17 @@ export function WebShellSidebar({
       targetCwd !== primaryWorkspaceCwd &&
       !workspaces.some((entry) => entry.cwd === targetCwd)
     ) {
-      setActionSheetTarget(null);
+      closeActionSheet();
     }
-  }, [actionSheetTarget, primaryWorkspaceCwd, workspaces]);
+  }, [actionSheetTarget, closeActionSheet, primaryWorkspaceCwd, workspaces]);
 
   const prevMobileOpenRef = useRef(Boolean(mobileOpen));
   useEffect(() => {
     if (prevMobileOpenRef.current && !mobileOpen) {
-      setActionSheetTarget(null);
+      closeActionSheet();
     }
     prevMobileOpenRef.current = Boolean(mobileOpen);
-  }, [mobileOpen]);
+  }, [closeActionSheet, mobileOpen]);
 
   const handleBindPrFromMenu = useCallback((session: DaemonSessionSummary) => {
     setBindPrError(undefined);
@@ -5025,9 +5048,7 @@ export function WebShellSidebar({
             : deleteSession
           : undefined;
     setDeleteCandidate(null);
-    setActionSheetTarget((current) =>
-      current && current.identity === sessionIdentity ? null : current,
-    );
+    closeActionSheet(sessionIdentity);
     if (!removeSession) return;
     if (busySessionIdsRef.current.has(sessionIdentity)) return;
     setSessionBusy(sessionId, true, deleteCandidate.workspaceCwd);
@@ -5049,6 +5070,7 @@ export function WebShellSidebar({
   }, [
     bumpWorkspaceReload,
     canDeleteSession,
+    closeActionSheet,
     deleteArchivedSession,
     deleteCandidate,
     deleteSession,
@@ -5668,22 +5690,37 @@ export function WebShellSidebar({
   );
 
   const loadGroupCatalogForSession = useCallback(
-    async (session: DaemonSessionSummary): Promise<number | null> => {
-      if (!canOrganizeSession(session, 'group')) return null;
+    async (session: DaemonSessionSummary): Promise<boolean> => {
+      if (!canOrganizeSession(session, 'group')) return false;
+      const requestId = invalidateGroupCatalogRequests();
+      setActionSheetGroupsLoading(true);
       try {
         const sessionActions = getSessionWorkspaceActions(session);
-        if (!sessionActions) return null;
+        if (!sessionActions) return false;
         const catalog = await sessionActions.listSessionGroups();
-        if (!canOrganizeSession(session, 'group')) return null;
+        if (requestId !== groupMenuRequestRef.current) return false;
+        if (!canOrganizeSession(session, 'group')) return false;
         setMenuGroups(catalog.groups);
         setColorOptions(catalog.colorOptions);
-        return catalog.groups.length;
+        return true;
       } catch (err) {
-        onError(err, t('sidebar.groupsLoadFailed'));
-        return null;
+        if (requestId === groupMenuRequestRef.current) {
+          onError(err, t('sidebar.groupsLoadFailed'));
+        }
+        return false;
+      } finally {
+        if (requestId === groupMenuRequestRef.current) {
+          setActionSheetGroupsLoading(false);
+        }
       }
     },
-    [canOrganizeSession, getSessionWorkspaceActions, onError, t],
+    [
+      canOrganizeSession,
+      getSessionWorkspaceActions,
+      invalidateGroupCatalogRequests,
+      onError,
+      t,
+    ],
   );
 
   const openGroupMenuFromAnchor = useCallback(
@@ -5691,21 +5728,39 @@ export function WebShellSidebar({
       if (!canOrganizeSession(session, 'group')) return;
       const returnFocus = groupMenuTriggerRef.current;
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
+      // Selection unmounts this dropdown item; preserve its geometry up front.
+      const savedRect = anchorEl.getBoundingClientRect();
+      const requestId = invalidateGroupCatalogRequests();
+      groupMenuOpeningRef.current = true;
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
         if (!sessionActions) return;
         const catalog = await sessionActions.listSessionGroups();
+        if (requestId !== groupMenuRequestRef.current) return;
         if (!canOrganizeSession(session, 'group')) return;
         setMenuGroups(catalog.groups);
         setColorOptions(catalog.colorOptions);
         groupCount = catalog.groups.length;
       } catch (err) {
-        onError(err, t('sidebar.groupsLoadFailed'));
+        if (requestId === groupMenuRequestRef.current) {
+          onError(err, t('sidebar.groupsLoadFailed'));
+        }
         return;
+      } finally {
+        if (requestId === groupMenuRequestRef.current) {
+          groupMenuOpeningRef.current = false;
+        }
       }
-      if (!anchorEl.isConnected) return;
-      const rect = anchorEl.getBoundingClientRect();
+      // The More trigger keeps the session row alive after the parent menu closes.
+      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)
+        return;
+      const liveAnchor = returnFocus?.isConnected
+        ? returnFocus
+        : anchorEl.isConnected
+          ? anchorEl
+          : undefined;
+      const rect = liveAnchor?.getBoundingClientRect() ?? savedRect;
       const viewportWidth =
         typeof window === 'undefined'
           ? rect.right + GROUP_MENU_WIDTH
@@ -5738,7 +5793,13 @@ export function WebShellSidebar({
         returnFocus: returnFocus ?? undefined,
       });
     },
-    [canOrganizeSession, getSessionWorkspaceActions, onError, t],
+    [
+      canOrganizeSession,
+      getSessionWorkspaceActions,
+      invalidateGroupCatalogRequests,
+      onError,
+      t,
+    ],
   );
 
   const assignSessionGroup = useCallback(
@@ -5903,11 +5964,11 @@ export function WebShellSidebar({
   );
 
   const sessionSections = useMemo<SessionSection[]>(() => {
+    const { colorSections, remainingSessions } = partitionSessionsByColor(
+      sourceScopedSessions,
+      organizationEnabled,
+    );
     const validGroupIds = new Set(groups.map((group) => group.id));
-    const sessionsByColor = new Map<
-      DaemonSessionGroupPresetColor,
-      DaemonSessionSummary[]
-    >();
     const sessionsByGroupId = new Map<string, DaemonSessionSummary[]>();
     const scheduledTaskSections = new Map<
       string,
@@ -5917,27 +5978,10 @@ export function WebShellSidebar({
       sessionsByGroupId.set(group.id, []);
     }
     const recentSessions: DaemonSessionSummary[] = [];
-    // Bucket the source-filtered catalog in one pass, pinned rows included:
-    // they are lifted into the Pinned section, but their group/color section
-    // must keep them, otherwise a section whose members are all pinned
-    // rendered `· 0`, indistinguishable from lost memberships (#10391).
-    // One pass (instead of bucketing the unpinned rows first and appending
-    // the pinned ones) preserves the daemon catalog order — pinned rows sort
-    // first there — so a pinned member is never pushed behind its section's
-    // preview limit by rows it sorts ahead of.
-    for (const session of sourceScopedSessions) {
-      // Color takes precedence: the picker keeps color and group mutually
-      // exclusive, but stay defensive if a store somehow carries both.
-      if (
-        organizationEnabled &&
-        session.color &&
-        SESSION_GROUP_COLORS.includes(session.color)
-      ) {
-        const bucket = sessionsByColor.get(session.color) ?? [];
-        bucket.push(session);
-        sessionsByColor.set(session.color, bucket);
-        continue;
-      }
+    // Color partitioning and this pass both preserve catalog order, pinned rows
+    // included. Pinned members still count in their color/group section even
+    // when the rows are lifted into the Pinned section (#10391).
+    for (const session of remainingSessions) {
       const groupSessions =
         session.groupId && validGroupIds.has(session.groupId)
           ? sessionsByGroupId.get(session.groupId)
@@ -5961,11 +6005,9 @@ export function WebShellSidebar({
     const sections: SessionSection[] = [];
     // Color buckets first, in palette order; only render non-empty ones so the
     // sidebar never shows six empty color headers.
-    for (const color of SESSION_GROUP_COLORS) {
-      const colorSessions = sessionsByColor.get(color);
-      if (!colorSessions || colorSessions.length === 0) continue;
+    for (const { id, color, sessions: colorSessions } of colorSections) {
       sections.push({
-        id: `color:${color}`,
+        id,
         kind: 'color',
         label: t(`sidebar.groupColor.${color}`),
         countLabel: String(colorSessions.length),
@@ -6911,6 +6953,7 @@ export function WebShellSidebar({
       const touchActionSheetAvailable =
         touchRecentHasActions || touchDefaultHasActions;
       const openRowActionSheet = (triggerEl?: HTMLElement | null) => {
+        invalidateGroupCatalogRequests();
         setActionSheetTarget({
           session,
           identity: sessionIdentity,
@@ -7530,6 +7573,7 @@ export function WebShellSidebar({
       connection.error,
       onSelectCurrentSession,
       openGroupMenuFromAnchor,
+      invalidateGroupCatalogRequests,
       currentSessionActive,
       onAddSessionToSplitView,
       resolveSessionWorkspaceScope,
@@ -9235,15 +9279,7 @@ export function WebShellSidebar({
             colorOptions: menuColorOptions,
             selectedGroupId,
             selectedColor,
-            onLoad: async () => {
-              setActionSheetGroupsLoading(true);
-              try {
-                const count = await loadGroupCatalogForSession(session);
-                return count !== null;
-              } finally {
-                setActionSheetGroupsLoading(false);
-              }
-            },
+            onLoad: () => loadGroupCatalogForSession(session),
             onAssignGroup: (groupId: string | null) =>
               assignSessionGroup(session, groupId),
             onAssignColor: (color: DaemonSessionGroupPresetColor) =>
@@ -9424,7 +9460,9 @@ export function WebShellSidebar({
         <SessionActionSheet
           open={actionSheetModel !== null}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setActionSheetTarget(null);
+            if (!nextOpen) {
+              closeActionSheet();
+            }
           }}
           session={actionSheetModel?.session ?? null}
           label={actionSheetModel?.label ?? ''}
@@ -9895,6 +9933,7 @@ export function WebShellSidebar({
           open={homePreviewOpen}
           onOpenChange={setHomePreviewOpen}
           isCloseBlocked={isCollapsedCloseBlocked}
+          onPendingGroupClose={invalidateGroupCatalogRequests}
           home={{
             anchor: homeTriggerRef,
             hidden: homeHidden,
@@ -10141,6 +10180,7 @@ export function WebShellSidebar({
               }
               header={sessionHeader}
               isCloseBlocked={isCollapsedCloseBlocked}
+              onPendingGroupClose={invalidateGroupCatalogRequests}
             >
               {!channelNavigationEnabled &&
                 !liveView &&
