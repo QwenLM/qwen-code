@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -107,6 +108,8 @@ public class ManagedAgentService implements UserMessagePolicy {
     private static final String CANCEL = "CANCEL_TURN";
     private static final String RENAME = "RENAME_SESSION";
     private static final String UNARCHIVE = "UNARCHIVE_SESSION";
+    private static final int UNBOUND_CREATE_ATTEMPTS = 3;
+    private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
@@ -321,20 +324,62 @@ public class ManagedAgentService implements UserMessagePolicy {
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
         Admission admission;
-        try {
-            admission = memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
-                    modelConfig, memoryStoreId)
-                    : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
-                    : store.insertSessionCommand(tenantId, actorId, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision,
-                    effectiveTitle, input, payloadDigest, modelConfig);
-        } catch (DuplicateKeyException error) {
-            admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                admission = memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                        idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
+                        modelConfig, memoryStoreId)
+                        : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
+                        : store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision,
+                                effectiveTitle, input, payloadDigest, modelConfig);
+                break;
+            } catch (DuplicateKeyException error) {
+                admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
+                break;
+            } catch (CreationDeadlockException error) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                    throw error;
+                }
+                // A committed winner can be replayed without repeating the insert.
+                Admission replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+                if (attempt == UNBOUND_CREATE_ATTEMPTS) {
+                    throw error;
+                }
+                pauseBeforeCreateRetry(attempt, error);
+                replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+            }
         }
         dispatch(tenantId, admission);
         return response(admission);
+    }
+
+    private Admission replayCommittedCreation(String tenantId, String actorId,
+            String idempotencyKey, String requestDigest) {
+        var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (committed == null) {
+            return null;
+        }
+        requireReceiptVisibility(committed, actorId);
+        return store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+    }
+
+    private static void pauseBeforeCreateRetry(int attempt, CreationDeadlockException error) {
+        try {
+            Thread.sleep(UNBOUND_CREATE_RETRY_BACKOFF_MS << (attempt - 1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId,
@@ -787,10 +832,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         } catch (DuplicateKeyException error) {
             admission = store.replayWorkspaceSessionCommand(tenantId,
                     actorId, idempotencyKey, requestDigest);
-        }
-        // A creation with input warms through its first Turn's dispatch.
-        if (admission.turnId() == null && worktreeReady(tenantId, admission.sessionId())) {
-            coordinator.warmSession(tenantId, admission.sessionId());
         }
         dispatch(tenantId, admission, true);
         return response(admission);

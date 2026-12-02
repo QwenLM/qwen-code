@@ -867,7 +867,10 @@ export class ExtensionManager {
     }
     this.turnReaders++;
     try {
-      const release = await this.extensionStore.acquireTurnReader(generation);
+      const release = await this.extensionStore.acquireTurnReader(
+        generation,
+        this.workspaceDir,
+      );
       let held = true;
       return async () => {
         if (!held) return;

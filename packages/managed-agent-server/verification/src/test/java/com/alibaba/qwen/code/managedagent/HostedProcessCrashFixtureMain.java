@@ -110,7 +110,6 @@ public final class HostedProcessCrashFixtureMain {
                         "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
                         "--qwen.managed-agent.harness.approval-mode=yolo",
-                        "--qwen.managed-agent.runtime-broker.session-create-warm=false",
                         "--qwen.managed-agent.dispatch.scan-delay=100ms",
                         "--qwen.managed-agent.dispatch.lease-duration=3s",
                         "--qwen.managed-agent.dispatch.lease-renew-interval=1s"));
