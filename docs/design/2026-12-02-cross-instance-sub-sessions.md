@@ -73,7 +73,8 @@ other sessions and the controllers trusted to send them.
 
 - Follow-ups (`sessionId`) and a person's `/send` to a session on B.
 - Relaying B's approvals and questions through A when the browser cannot reach
-  B. That relay is designed together with #18776.
+  B. It is left to #18776, together with opening a session on a target the
+  browser cannot reach.
 - A caller-side cancel of a remote launch.
 - A target behind NAT that only dials out.
 - Keeping launches across a restart of either daemon, as for local launches.
@@ -223,7 +224,9 @@ person may still be answering B's approval.
 writes `~/.qwen/daemon-links.json` (mode 0600), and
 `qwen daemon link remove <name>` deletes the entry. The model can name only
 these links. Plain `http://` is allowed, as it is for Web Shell's remote
-connections, but the user docs recommend TLS or a tunnel.
+connections, but the user docs recommend TLS or a tunnel. A refuses
+redirects, as the daemon's remote-workspace routes already do when they dial
+another daemon, so the secret is never sent to another origin.
 
 #### The tool
 
@@ -293,9 +296,10 @@ it sends the launch, then maps B's stream:
 A session on B must never open as a session on A. The tool result, the `sent`
 completion text and the chip each carry the link's name, or show the session
 id as text without a session link. Records and `qwen-session://` links call it
-`daemonLink`, because Web Shell page URLs already use `daemon` for a daemon's
-origin. The first review of #18786 caught this failure: a panel opened for a
-session that exists only on another daemon.
+`daemonLink`, because Web Shell page URLs and the daemon's remote-workspace
+routes already use `daemon` for a daemon's origin. The first review of #18786
+caught this failure: a panel opened for a session that exists only on another
+daemon.
 
 - PR② produces the first remote records, so it ships this guard with them. A
   remote record's chip row shows its state. Clicking it says the session runs
@@ -365,8 +369,11 @@ Later, each when needed:
     connection, and the target enforces its own permissions.
   - Where a Host's native session is a session on the Host daemon, the same
     contract could open it.
-  - We propose settling the record field and the open path once, in #18776,
-    and designing the relay for unreachable targets once, for both.
+  - We propose settling the record field and the open path once, in #18776.
+  - When the browser cannot reach the target, a run's approval still travels
+    through the coordinator, but a sub-session's has no such path, and neither
+    can open the session itself. We propose settling that in #18776 too, as one
+    path for both.
 - **#17419** (Agent Collaboration across workspaces of one daemon) is
   unaffected.
 - **SSH workspaces** may be enough when the need is only to run commands on
