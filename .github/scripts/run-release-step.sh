@@ -312,8 +312,8 @@ case "${step}" in
         git push --set-upstream origin "${release_branch_name}" --follow-tags 2>&1 | tee "${push_log}" >&2 || {
           pipe_statuses=("${PIPESTATUS[@]}")
           push_status="${pipe_statuses[0]}"
-          if [[ "${push_status}" -eq 0 ]]; then
-            push_status="${pipe_statuses[1]:-1}"
+          if [[ "${pipe_statuses[1]:-0}" -ne 0 ]]; then
+            echo "::warning::push log capture failed; continuing on git's exit status (${push_status})"
           fi
         }
         push_output="$(cat "${push_log}")"

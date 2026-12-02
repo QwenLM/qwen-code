@@ -4525,7 +4525,10 @@ esac`,
     );
   });
 
-  const runPushReleaseBranchScenario = (pushOutcomes) => {
+  const runPushReleaseBranchScenario = (
+    pushOutcomes,
+    { failTee = false } = {},
+  ) => {
     const releaseStepScriptAbsolutePath = join(
       process.cwd(),
       '.github/scripts/run-release-step.sh',
@@ -4576,6 +4579,11 @@ esac`,
       '#!/usr/bin/env bash\nprintf "sleep %s\\n" "$*" >> "$CALLS_LOG"\n',
       { mode: 0o755 },
     );
+    if (failTee) {
+      writeFileSync(join(bin, 'tee'), '#!/usr/bin/env bash\ncat\nexit 1\n', {
+        mode: 0o755,
+      });
+    }
 
     try {
       const result = spawnSync(
@@ -4742,7 +4750,8 @@ esac`,
           '#!/usr/bin/env bash',
           'if [ "${1:-}" = "push" ]; then',
           '  echo "PUSH-LIVE-STREAM-MARKER: pack in flight" >&2',
-          '  while [ ! -f "$GATE_FILE" ]; do sleep 0.05; done',
+          '  i=0',
+          '  while [ ! -f "$GATE_FILE" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done',
           'fi',
           'exit 0',
         ].join('\n'),
@@ -4755,12 +4764,27 @@ esac`,
         mode: 0o755,
       });
 
+      let child;
+      const killGroup = () => {
+        if (!child?.pid) return;
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }
+      };
+
       try {
-        const child = spawn(
+        child = spawn(
           'bash',
           [releaseStepScriptAbsolutePath, 'push-release-branch'],
           {
             cwd: dir,
+            detached: true,
             env: {
               ...process.env,
               PATH: `${bin}:${process.env.PATH}`,
@@ -4778,7 +4802,7 @@ esac`,
         let markerSeenBeforeExit = false;
         const exitCode = await new Promise((resolveExit, rejectExit) => {
           const timer = setTimeout(() => {
-            child.kill('SIGKILL');
+            killGroup();
             rejectExit(
               new Error(
                 'timed out waiting for live stderr marker before git push exit',
@@ -4808,8 +4832,29 @@ esac`,
         expect(markerSeenBeforeExit).toBe(true);
         expect(exitCode).toBe(0);
       } finally {
+        killGroup();
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a successful git push green even when tee log capture fails',
+    () => {
+      const teeFailed = runPushReleaseBranchScenario(
+        [
+          {
+            code: 0,
+            stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+          },
+        ],
+        { failTee: true },
+      );
+      expect(teeFailed.result.status, teeFailed.result.stderr).toBe(0);
+      expect(teeFailed.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(teeFailed.result.stdout).toContain('push log capture failed');
     },
   );
 
