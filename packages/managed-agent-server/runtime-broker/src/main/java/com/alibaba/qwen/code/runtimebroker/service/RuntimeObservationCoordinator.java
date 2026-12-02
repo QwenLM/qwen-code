@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -206,9 +207,12 @@ final class RuntimeObservationCoordinator {
     }
 
     static boolean isExternalWorkspaceBinding(RuntimeBindingRecord binding) {
-        return binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.admitsExternalWorkspaceDigest(
-                        binding.getRequest().getScope().getCapabilityDigest());
+        if (binding == null || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+            return false;
+        }
+        String digest = binding.getRequest().getScope().getCapabilityDigest();
+        return WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
     CompletionStage<SessionContext> adoptExternalWorkspaceRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
@@ -225,7 +229,7 @@ final class RuntimeObservationCoordinator {
         Map<String, Object> descriptor = immutableMap(publisher, "publisher");
         CompletionStage<SessionContext> sessionStage = writerGeneration != null
                 ? requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
-                : requireRequestSession(harnessSessionId, runtimeSessionId);
+                : bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId);
         return sessionStage.thenCompose(context -> {
             context.lock();
             try {

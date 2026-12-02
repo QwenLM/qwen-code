@@ -173,16 +173,74 @@ public class RuntimeBrokerHttpControllerTest {
         verifyExternalWorkspaceAcrossBrokerReplicas(source, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
     }
 
+    @Test
+    void externalDeveloperToolV3AcknowledgeAdoptsAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-developer-ack-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisioner provisioner = externalWorkspaceTestProvisioner(new AtomicInteger());
+        try (Fixture original = new Fixture(source, scope, provisioner, "original");
+                Fixture acknowledger = new Fixture(source, scope, provisioner, "acknowledger")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"echo hi\"}}";
+            String hex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8)));
+            ToolExecutionRecord prepared = original.service.prepareExecution("harness", "runtime", "v3-ack",
+                    Map.of("sessionId", "runtime", "promptId", "turn", "callId", "call-v3",
+                            "argsDigest", "sha256:" + hex, "runtimeProtocol", 3, "inputDigest", hex))
+                    .toCompletableFuture().join();
+            original.transport.fail = false;
+            HttpResponse<String> started = original.post("/executions/" + prepared.getExecutionCallId() + ":start", Map.of(
+                    "protocolVersion", 1, "requestId", "start", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "payloadJson", payload));
+            assertEquals(200, started.statusCode(), started.body());
+            acknowledger.transport.runtimeStatus = Map.of("state", "settled");
+            HttpResponse<String> acknowledged = acknowledger.post("/executions/" + prepared.getExecutionCallId() + ":acknowledge", Map.of(
+                    "protocolVersion", 1, "requestId", "ack", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "receipt", Map.of("executionCallId", prepared.getExecutionCallId())));
+            assertEquals(200, acknowledged.statusCode(), acknowledged.body());
+            assertTrue(JSON.parseObject(acknowledged.body()).getBooleanValue("acknowledged"));
+            assertEquals(0, acknowledger.transport.acquisitions.get());
+        }
+    }
+
+    @Test
+    void externalShellCapabilityDigestStaysLocalOnlyAcrossBrokerReplicas() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-ext-shell-closed-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisioner provisioner = externalWorkspaceTestProvisioner(new AtomicInteger());
+        try (Fixture original = new Fixture(source, scope, provisioner, "original");
+                Fixture cold = new Fixture(source, scope, provisioner, "cold")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            HttpResponse<String> rejected = cold.post("/tool-sessions/runtime/control", Map.of(
+                    "protocolVersion", 1, "requestId", "bind", "harnessSessionId", "harness",
+                    "operation", Map.of("kind", "raw-file-history", "action", "bind",
+                            "state", Map.of("ownerSessionId", "harness", "snapshots", List.of(), "files", Map.of()))));
+            assertEquals(404, rejected.statusCode(), rejected.body());
+            assertEquals("runtime_session_not_found", JSON.parseObject(rejected.body()).getString("code"));
+            assertEquals(0, cold.transport.controls.get());
+        }
+    }
+
     static void verifyExternalFileHistoryAcrossBrokerReplicas(DataSource source) throws Exception {
         verifyExternalWorkspaceAcrossBrokerReplicas(source, WorkspaceExecutionProfile.CAPABILITY_DIGEST);
     }
 
-    static void verifyExternalWorkspaceAcrossBrokerReplicas(DataSource source, String capabilityDigest) throws Exception {
-        ManagedSchema.initialize(source);
-        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                capabilityDigest, "workspace");
-        var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = new RuntimeProvisioner() {
+    private static RuntimeProvisioner externalWorkspaceTestProvisioner(AtomicInteger placements) {
+        return new RuntimeProvisioner() {
             private final URI endpoint = URI.create("http://127.0.0.1:1234");
 
             @Override
@@ -225,6 +283,14 @@ public class RuntimeBrokerHttpControllerTest {
                         endpoint, seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
             }
         };
+    }
+
+    static void verifyExternalWorkspaceAcrossBrokerReplicas(DataSource source, String capabilityDigest) throws Exception {
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                capabilityDigest, "workspace");
+        var placements = new AtomicInteger();
+        RuntimeProvisioner provisioner = externalWorkspaceTestProvisioner(placements);
         try (Fixture original = new Fixture(source, scope, provisioner, "original");
                 Fixture binder = new Fixture(source, scope, provisioner, "binder");
                 Fixture preparer = new Fixture(source, scope, provisioner, "preparer")) {

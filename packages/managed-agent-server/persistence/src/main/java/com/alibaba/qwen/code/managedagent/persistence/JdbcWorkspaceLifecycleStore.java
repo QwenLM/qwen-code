@@ -566,14 +566,12 @@ public class JdbcWorkspaceLifecycleStore
     }
 
     private boolean hasDedicatedRuntimeActivity(String tenantId, String sessionId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?",
-                Integer.class, tenantId, sessionId) > 0
-                || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
                         + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ?",
                         Integer.class, tenantId, sessionId) > 0
-                || jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution e JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
-                        + " WHERE b.tenant_id = ? AND (e.harness_session_id = ? OR b.isolation_class = 'session' AND b.isolation_key = ?)",
-                        Integer.class, tenantId, sessionId, sessionId) > 0;
+                || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding b JOIN ma_tool_execution e ON e.binding_id = b.binding_id"
+                        + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ?",
+                        Integer.class, tenantId, sessionId) > 0;
     }
 
     private String latestHookExecutionResource(OperationRecord operation, String occurrence) {

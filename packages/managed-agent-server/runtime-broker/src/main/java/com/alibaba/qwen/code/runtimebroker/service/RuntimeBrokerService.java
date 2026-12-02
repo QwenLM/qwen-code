@@ -1630,23 +1630,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         return observationCoordinator.adoptExternalWorkspaceRelease(record, binding)
                                 .thenCompose(ignored -> release(harnessSessionId, runtimeSessionId, drain, authority));
                     }
-                    // A Broker that died mid-acquire or mid-release leaves the
-                    // Session ACQUIRING or RELEASING; both pin a LOST
-                    // generation, and neither can ever be confirmed by a
-                    // Runtime that is proven gone.
-                    if (record.isActive() && binding != null
-                            && binding.getState() == RuntimeBindingRecord.State.LOST
-                            && binding.getGeneration() == record.getRuntimeGeneration()
-                            && binding.hasStoppedWriters() && !binding.getRequest().isManagedContext()
-                            && !executionRepository.hasActiveByRuntimeSession(record.getBindingId(), record.getRuntimeGeneration(), runtimeSessionId)) {
-                        RuntimeSessionRecord releasing = record.getState() == RuntimeSessionRecord.State.RELEASING ? record
-                                : sessionRepository.compareAndSet(record, record.withState(RuntimeSessionRecord.State.RELEASING, clock.instant()));
-                        if (releasing != null) {
-                            sessionRelease.finishSessionRelease(releasing);
-                            return CompletableFuture.completedFuture(true);
-                        }
+                    if (sessionRelease.tryFinishLostSessionRelease(record, binding, clock.instant())) {
+                        return CompletableFuture.completedFuture(true);
                     }
-                    throw unavailable("runtime_reconciliation_required", "Runtime Session is not active in this Broker process");
+                    throw unavailable("runtime_reconciliation_required",
+                            "Runtime Session is not active in this Broker "
+                                    + "process");
                 });
     }
 
