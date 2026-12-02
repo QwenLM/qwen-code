@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SparklesIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -160,22 +161,36 @@ export function WelcomeSuggestions({
     <ul
       role="list"
       aria-label={label}
-      className="m-0 grid list-none gap-0.5 px-2 py-1"
+      className="mx-0 mt-0 mb-2 flex list-none flex-col p-0"
     >
       {props.suggestions.map(({ title, description, prompt }, index) => (
-        <li key={`${index}:${prompt}`} className="min-w-0">
+        <li
+          key={`${index}:${prompt}`}
+          className="min-w-0 border-b border-border/60 last:border-b-0"
+        >
           <Button
             type="button"
             variant="ghost"
-            className="h-auto min-h-8 w-full flex-col items-start gap-0.5 py-1.5 text-start whitespace-normal text-foreground"
+            title={description ? `${title} — ${description}` : title}
+            className="h-auto w-full cursor-pointer justify-start gap-2.5 rounded-md px-3 py-1.5 text-start text-[13px] font-normal text-foreground hover:bg-accent/70 dark:hover:bg-accent/70"
             onClick={() => props.onSelect(index)}
           >
-            <span className="line-clamp-2 w-full wrap-anywhere">{title}</span>
-            {description && (
-              <span className="line-clamp-2 w-full text-xs font-normal wrap-anywhere text-foreground/75">
-                {description}
-              </span>
-            )}
+            <SparklesIcon
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="size-3.5 shrink-0 text-foreground/50 transition-colors group-hover/button:text-foreground/80"
+            />
+            <span className="min-w-0 flex-1 truncate leading-snug">
+              <span className="font-medium text-foreground">{title}</span>
+              {description && (
+                <>
+                  {' '}
+                  <span className="ms-1.5 text-foreground/55 transition-colors group-hover/button:text-foreground/75">
+                    {description}
+                  </span>
+                </>
+              )}
+            </span>
           </Button>
         </li>
       ))}
