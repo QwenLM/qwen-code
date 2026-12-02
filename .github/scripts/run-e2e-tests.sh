@@ -4,6 +4,8 @@ set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/apt-mirror-probe.sh"
+# shellcheck source=.github/scripts/docker-build-network.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/docker-build-network.sh"
 
 sandbox="${1:?usage: run-e2e-tests.sh <sandbox> <shard>}"
 shard="${2:?usage: run-e2e-tests.sh <sandbox> <shard>}"
@@ -75,6 +77,7 @@ if [ "$sandbox" = 'sandbox:docker' ]; then
     # concurrent shard is testing.
     timeout 20m docker image prune --all --force --filter 'label=org.qwen-code.ci.sandbox=true' --filter 'until=24h' || echo "::warning::old CI sandbox image cleanup failed on ${RUNNER_NAME:-this runner}"
     apply_apt_mirror
+    apply_docker_build_network
     if ! build_image; then
       echo "::warning::sandbox image build failed; retrying once"
       build_image
