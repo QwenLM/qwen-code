@@ -5,7 +5,7 @@
  */
 
 import type { GlobToolParams, GlobPath } from './glob.js';
-import { GlobTool, sortFileEntries } from './glob.js';
+import { GlobTool, omitGlobMatches, sortFileEntries } from './glob.js';
 import type { ToolResult } from './tools.js';
 import { partListUnionToString } from '../core/llm-request.js';
 import path from 'node:path';
@@ -177,6 +177,29 @@ describe('GlobTool', () => {
         'No files found matching pattern "*.nonexistent"',
       );
       expect(result.returnDisplay).toBe('No files found');
+    });
+
+    it('renders the ordinary empty result when every collected match is omitted', async () => {
+      const params = { pattern: '*.fixture' };
+      const empty = await run(params);
+      await put('sample.fixture');
+      const matches = await run(params);
+      expect(
+        omitGlobMatches(matches, new Set(matches.collectedFilePaths)),
+      ).toEqual(empty);
+    });
+
+    it('fills the display from retained matches before applying the display limit', async () => {
+      const result = await run(
+        { pattern: '*.txt' },
+        toolWith({ getTruncateToolOutputLines: () => 1 }),
+      );
+      const [first, second] = result.collectedFilePaths!;
+      const visible = omitGlobMatches(result, new Set([first]));
+      expect(visible.resultFilePaths).toEqual([second]);
+      expect(visible.llmContent).toContain(second);
+      expect(visible.llmContent).not.toContain(first);
+      expect(visible.returnDisplay).toBe('Found 1 matching file(s)');
     });
 
     it('should match a real directory by name', async () => {

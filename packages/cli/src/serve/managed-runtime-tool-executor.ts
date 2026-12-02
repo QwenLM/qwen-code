@@ -28,7 +28,10 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js'
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
-import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
+import {
+  GlobTool,
+  omitGlobMatches,
+} from '@qwen-code/qwen-code-core/tools/glob.js';
 import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
@@ -2711,8 +2714,7 @@ export class ManagedToolExecutor {
           (result as { resultFilePaths?: unknown }).resultFilePaths;
         if (Array.isArray(resultPaths)) {
           const realRoot = await realpathDeepestExisting(root);
-          const withheld: string[] = [];
-          let withheldCount = 0;
+          const withheld = new Set<string>();
           for (const hit of resultPaths) {
             if (typeof hit !== 'string') continue;
             const realParent = await realpathDeepestExisting(path.dirname(hit));
@@ -2747,12 +2749,11 @@ export class ManagedToolExecutor {
               );
             }
             if (ownedParent) {
-              withheld.push(hit);
-              withheldCount++;
+              withheld.add(hit);
             }
           }
-          if (withheldCount > 0) {
-            result = withdrawGlobHits(result, withheld, withheldCount);
+          if (withheld.size > 0) {
+            result = omitGlobMatches(result, withheld);
           }
         }
         result = relativizeGlobResult(result, root);
@@ -3190,72 +3191,6 @@ async function isDirectoryHit(hit: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/**
- * Drop withheld paths from a glob result's content and from the paths it
- * reports, so the "Found N" count certifies only what is returned.
- */
-function withdrawGlobHits(
-  result: ToolResult,
-  withheld: readonly string[],
-  count: number,
-): ToolResult {
-  const next: ToolResult = { ...result };
-  const dropped = new Set(withheld);
-  // A withheld directory leaves no hit of its own and its own listing
-  // collapses into a single-line "No files found" answer, which only
-  // discloses that the estate is empty rather than what it holds.
-  for (const directory of withheld) {
-    for (const key of ['llmContent', 'returnDisplay'] as const) {
-      if (typeof next[key] === 'string') {
-        next[key] = withdrawDirectoryHit(next[key], directory);
-      }
-    }
-  }
-  const strip = (value: readonly string[] | undefined) =>
-    Array.isArray(value)
-      ? value.filter((hit) => typeof hit !== 'string' || !dropped.has(hit))
-      : value;
-  const record = next as {
-    resultFilePaths?: string[];
-    collectedFilePaths?: string[];
-  };
-  record.resultFilePaths = strip(record.resultFilePaths);
-  record.collectedFilePaths = strip(record.collectedFilePaths);
-  if (typeof next.llmContent === 'string') {
-    next.llmContent = recountGlobText(next.llmContent, count);
-  }
-  if (typeof next.returnDisplay === 'string') {
-    next.returnDisplay = recountGlobText(next.returnDisplay, count);
-  }
-  return next;
-}
-
-/** Remove a withheld directory's own hit from a model-facing glob text. */
-function withdrawDirectoryHit(text: string, directory: string): string {
-  const lines = text.split('\n');
-  const kept = lines.filter((line) => line.trim() !== directory);
-  if (kept.length === lines.length) return text;
-  const separator = kept.indexOf('---');
-  if (separator < 0) return kept.join('\n');
-  const listing = kept.slice(separator + 1);
-  const nextSeparator = listing.indexOf('---');
-  const entries = nextSeparator < 0 ? listing : listing.slice(0, nextSeparator);
-  return entries.some((line) => line.trim() !== '')
-    ? kept.join('\n')
-    : 'No files found';
-}
-
-/** Rebuild the counted "Found N" figure after hits were withheld. */
-function recountGlobText(text: string, withheldCount: number): string {
-  const match = /Found (at least )?(\d+)/.exec(text);
-  if (!match) return text;
-  const found = Number(match[2]);
-  return text.replace(
-    match[0],
-    `Found ${match[1] ?? ''}${Math.max(0, found - withheldCount)}`,
-  );
 }
 
 /** The relative-shape test every containment check shares. */
