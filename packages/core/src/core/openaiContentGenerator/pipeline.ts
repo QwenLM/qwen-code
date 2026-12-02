@@ -429,10 +429,11 @@ function hasNonThoughtCandidateParts(
 }
 
 /**
- * Releases whatever the trailing-tag filter is still withholding. The
- * normal-end flush and the error-path flush both come through here so one
- * guard cannot drift from the other. Every condition below names a state in
- * which releasing the tail is unsafe, not merely unnecessary:
+ * Releases the trailing-tag filter's withheld tail and the leading-block
+ * demoter's buffered block. The normal-end flush and the error-path flush both
+ * come through here so one guard cannot drift from the other. Every condition
+ * below names a state in which releasing the filter tail is unsafe, not merely
+ * unnecessary:
  *
  * - a cancellation is not a stream failure to recover from, spelled exactly as
  *   the PROTOCOL_TAG_LEAK branch in the catch below spells it so one catch does
@@ -461,19 +462,20 @@ function hasNonThoughtCandidateParts(
  * The trailing filter's tail is whitespace plus a tag fragment and never
  * prose, so withholding it in these states loses no model output.
  *
- * The demoter's buffer is a second, larger hold: up to 64 KiB of leading block
- * body. A clean end flushes it before the guard below, because that buffer is
- * model output where the filter's hold is only a tag fragment. A truncated
- * stream withholds it instead: releasing it would show the raw block as answer
- * text and mark the attempt as delivered content, which shuts transport
- * replay. A buffer that does not resolve into a balanced block is reported as
- * the same protocol leak the converter's final pass raises on a finished turn.
+ * The demoter's buffer is a second, larger hold: the whole leading block body,
+ * bounded by the model output rather than a local cap. A clean end flushes it
+ * before the guard below, because that buffer is model output where the
+ * filter's hold is only a tag fragment. A truncated stream withholds it
+ * instead: releasing it would show the raw block as answer text and mark the
+ * attempt as delivered content, which shuts transport replay. A buffer that
+ * does not resolve into a balanced block is reported as the same protocol leak
+ * the converter's final pass raises on a finished turn.
  *
  * A strip performed here is reported through the returned `sanitizedTagName`:
  * the in-loop path is the only other reader of the filter's own verdict, so
  * this route owes the same telemetry event.
  */
-function flushTrailingThinkingTag(
+function flushThinkingHolds(
   abortSignal: AbortSignal | undefined,
   context: RequestContext,
   finishSeen: boolean,
@@ -940,7 +942,7 @@ export class ContentGenerationPipeline {
      * another chunk.
      */
     const logFlushedTrailingTag = (
-      flushed: ReturnType<typeof flushTrailingThinkingTag>,
+      flushed: ReturnType<typeof flushThinkingHolds>,
     ): GenerateContentResponse | undefined => {
       if (flushed.sanitizedTagName) {
         logPendingProtocolTagSanitized(flushed.response, {
@@ -1127,7 +1129,7 @@ export class ContentGenerationPipeline {
       // prose first; above the Stage 2d parked-finish yield, so released text
       // cannot land after the `finishReason` chunk.
       const flushedTail = logFlushedTrailingTag(
-        flushTrailingThinkingTag(
+        flushThinkingHolds(
           request.config?.abortSignal,
           context,
           finishSeen,
@@ -1170,7 +1172,7 @@ export class ContentGenerationPipeline {
       }
 
       const flushedTail = logFlushedTrailingTag(
-        flushTrailingThinkingTag(
+        flushThinkingHolds(
           request.config?.abortSignal,
           context,
           finishSeen,

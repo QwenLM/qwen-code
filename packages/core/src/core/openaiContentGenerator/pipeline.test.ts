@@ -3962,6 +3962,81 @@ describe('ContentGenerationPipeline', () => {
         expect(visibleText(items)).toBe('');
       }));
 
+    it('rejects an unresolved leading prefix at a clean end', async () =>
+      withRealChunkConverter(async () => {
+        const { items, error } = await settle(
+          await streamFrom(streamOf(chunkOf({ content: '<thi' }))),
+        );
+
+        expect(error).toMatchObject({ type: 'PROTOCOL_TAG_LEAK' });
+        expect(visibleText(items)).toBe('');
+      }));
+
+    it('keeps a balanced block followed by an unclosed one visible', async () =>
+      withRealChunkConverter(async () => {
+        const content = '<thinking>a</thinking><thinking>b';
+        const { items, error } = await settle(
+          await streamFrom(streamOf(chunkOf({ content }))),
+        );
+
+        expect(error).toBeUndefined();
+        expect(visibleText(items)).toBe(content);
+      }));
+
+    it('withholds a buffered leading block on an aborted clean end', async () =>
+      withRealChunkConverter(async () => {
+        const abortController = new AbortController();
+        const mockStream = {
+          async *[Symbol.asyncIterator]() {
+            yield chunkOf({ content: '<thinking>\nsecret\n</thinking>' });
+            abortController.abort();
+          },
+        };
+
+        const { items, error } = await settle(
+          await streamFrom(mockStream, abortable(abortController.signal)),
+        );
+
+        expect(error).toBeUndefined();
+        expect(visibleText(items)).toBe('');
+      }));
+
+    it('demotes a leading block when the finish chunk carries tool calls', async () =>
+      withRealChunkConverter(async () => {
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({ content: '<thinking>hidden</thinking>' }),
+              chunkOf(
+                {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'read_file', arguments: '{}' },
+                    },
+                  ],
+                },
+                'tool_calls',
+              ),
+            ),
+          ),
+        );
+
+        expect(error).toBeUndefined();
+        const parts = items.flatMap(
+          (item) => item.candidates?.[0]?.content?.parts ?? [],
+        );
+        expect(parts).toEqual([
+          expect.objectContaining({ text: 'hidden', thought: true }),
+          expect.objectContaining({
+            functionCall: expect.objectContaining({ name: 'read_file' }),
+          }),
+        ]);
+        expect(visibleText(items)).toBe('');
+      }));
+
     it.each(['leak verdict', 'transport error'] as const)(
       'keeps a stranded filter tail out of a tagged-thinking turn (%s)',
       async (termination) =>
