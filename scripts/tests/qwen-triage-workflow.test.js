@@ -6015,6 +6015,146 @@ describe('qwen-triage verify hardening round 2', () => {
     }
   });
 
+  it('rewrites @-bearing filenames, embeds inside folds, and ignores backslash-escaped image openers', () => {
+    const script = step('Post verification report comment')
+      .match(/run: \|-\n([\s\S]*)$/)[1]
+      .replace(/^ {10}/gm, '');
+    const dir = mkdtempSync(join(tmpdir(), 'verify-inline-r2-'));
+    const work = join(dir, 'work');
+    const art = join(work, 'verify-results', 'pr7999-verify-1');
+    const out = join(dir, 'comment.md');
+    try {
+      mkdirSync(join(art, 'evidence'), { recursive: true });
+      mkdirSync(join(work, 'scripts'), { recursive: true });
+      cpSync(
+        'scripts/verify-pr-assets.mjs',
+        join(work, 'scripts/verify-pr-assets.mjs'),
+      );
+      cpSync(
+        'scripts/verify-pr-sanitize-report.mjs',
+        join(work, 'scripts/verify-pr-sanitize-report.mjs'),
+      );
+      writeFileSync(join(art, 'verdict.txt'), 'findings\n');
+      writeFileSync(
+        join(art, 'assertions.json'),
+        '{"pass":10,"fail":0,"total":10}',
+      );
+      const png = (name) =>
+        writeFileSync(
+          join(art, 'evidence', name),
+          Buffer.concat([
+            Buffer.from('89504e470d0a1a0a', 'hex'),
+            Buffer.alloc(128, 0x33),
+          ]),
+        );
+      png('shot@2x.png');
+      png('01-fold.png');
+      png('02-escaped.png');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env node',
+          "const fs = require('node:fs');",
+          'const args = process.argv.slice(2);',
+          "if (args.includes('--hostname')) {",
+          "  const method = args[args.indexOf('--method') + 1];",
+          "  const endpoint = args[args.indexOf('--method') + 2];",
+          "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
+          "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
+          "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
+          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'e'.repeat(40)}}));",
+          '  else process.exit(2);',
+          '} else {',
+          "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
+          "  if (args.includes('user')) console.log('qwen-code-ci-bot');",
+          "  else if (args.some(a => a.includes('comments')) && args.includes('GET')) console.log('[]');",
+          '}',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(art, 'report.md'),
+        [
+          'PR 7999 round 1 — **Verdict: findings**',
+          '',
+          '<details>',
+          '<summary>中文摘要</summary>',
+          '',
+          '![infold](evidence/01-fold.png)',
+          '',
+          '</details>',
+          '',
+          'Retina embed: ![shot](evidence/shot@2x.png) with @everyone in prose.',
+          '',
+          'Escaped literal: \\![lit](evidence/02-escaped.png)',
+          '',
+        ].join('\n'),
+      );
+      const res = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          GH_STUB_OUT: out,
+          GH_TOKEN: 'test',
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          RUNNER_TEMP: dir,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          GITHUB_RUN_ID: '90',
+          GITHUB_RUN_ATTEMPT: '1',
+          PR_NUMBER: '7999',
+          RUN_URL: 'https://github.com/QwenLM/qwen-code/actions/runs/90',
+          VERIFY_RESULT: 'success',
+          VERDICT: 'pass',
+          AGENT_VERDICT: 'findings',
+          FLAKE_VERDICT: 'pass',
+          SKIP_REASON: '',
+          PREPARE_FAILURE_PHASE: '',
+          VERIFY_PR_CHECK: join(
+            process.cwd(),
+            'scripts',
+            'verify-pr-check.mjs',
+          ),
+          QWEN_VERIFY_ASSETS_REPO: 'qwen-code-review-bot/qwen-code',
+          QWEN_VERIFY_ASSETS_BRANCH: 'pr-assets',
+        },
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const body = readFileSync(out, 'utf8');
+      const base =
+        'https://raw.githubusercontent.com/qwen-code-review-bot/qwen-code/' +
+        'e'.repeat(40) +
+        '/pr-assets/verify/pr7999-90-1';
+
+      // R2-2 (1): @-bearing filename is rewritten cleanly while prose @everyone
+      // stays defused, and shot2x.png is NOT duplicated in the bottom gallery.
+      expect(body).toContain(`![shot](${base}/shot2x.png)`);
+      expect(body.split(`${base}/shot2x.png`)).toHaveLength(2);
+      expect(body).toContain('@&#8203;everyone');
+      expect(body).not.toContain('@everyone');
+      expect(body).not.toContain('evidence/shot@');
+
+      // R2-2 (2): explicit embed inside <details> is rewritten in place (no
+      // dead relative link left in the fold) and appears exactly once.
+      expect(body).toContain(`![infold](${base}/01-fold.png)`);
+      expect(body.split(`${base}/01-fold.png`)).toHaveLength(2);
+      expect(body).not.toContain('evidence/01-fold.png');
+
+      // R2-2 (3): backslash-escaped `\![` is NOT rewritten as an image opener,
+      // and 02-escaped.png falls through to the bottom gallery.
+      expect(body).toContain('\\![lit](evidence/02-escaped.png)');
+      const galleryAt = body.indexOf('### Evidence images');
+      expect(galleryAt).toBeGreaterThan(-1);
+      const gallery = body.slice(galleryAt);
+      expect(gallery).toContain(`![02-escaped](${base}/02-escaped.png)`);
+      expect(gallery).not.toContain('shot2x.png');
+      expect(gallery).not.toContain('01-fold.png');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('uses shared verify-pr coordinates without OSS credentials', () => {
     const publish = stepIn(
       'publish-verify',
@@ -9805,7 +9945,49 @@ describe('qwen-triage verify publish fidelity', () => {
           '<summary>Verification report</summary>',
         );
         expect(recovered.split('<summary>中文 — ').length - 1).toBe(1);
+        const sep = recovered.indexOf('\n---\n');
+        const closeAt = recovered.indexOf('</details>');
+        expect(sep).toBeGreaterThan(-1);
+        expect(closeAt).toBeGreaterThan(-1);
+        expect(closeAt).toBeLessThan(sep);
         expect(recovered).toContain('\n---\n\n## real report');
+      }
+      // R2-4: pin each recovered branch's distinct Chinese summary & lead so
+      // swapping any two recovered messages turns the suite red.
+      for (const [body, summary, lead] of [
+        [
+          infra,
+          '中文 — 判定：⚠️ 未完成 · 基础设施故障（但本轮已产出报告）',
+          '验证作业未完成（检出、runner、初始化错误，或 agent 步在 runner 侧判失败），但本轮已上传报告。',
+        ],
+        [
+          cancelled,
+          '中文 — 判定：⚠️ 未完成 · 已取消（但本轮已产出报告）',
+          '验证作业被取消，但本轮此前已上传报告。',
+        ],
+        [
+          flakyCancelled,
+          '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业被取消',
+          '作业被取消，但确定性抖动门已观测到轮间分歧',
+        ],
+        [
+          flakyFailed,
+          '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败',
+          '验证作业未完成，但确定性抖动门已观测到轮间分歧',
+        ],
+        [
+          flakyPartial,
+          '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；产物未完整取回（但磁盘上仍有报告）',
+          '结果产物未能完整取回用于发布，但本轮在磁盘上留下了报告。',
+        ],
+        [
+          partial,
+          '中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）',
+          '验证已执行，但结果产物未能完整取回用于发布。',
+        ],
+      ]) {
+        expect(body).toContain(`<summary>${summary}</summary>`);
+        expect(body).toContain(lead);
       }
 
       // Positive control: with no artifact OR an empty 0-byte report.md
@@ -10014,6 +10196,8 @@ describe('qwen-triage verify publish fidelity', () => {
         'prA-verify-1',
         'report.md',
       );
+      const reportWithZh =
+        '<details>\n<summary>中文摘要</summary>\n\n摘要正文\n\n</details>\n\n## real report\n';
       ARMS.forEach(([env, en, zh, assertions], i) => {
         writeFileSync(
           join(
@@ -10025,12 +10209,22 @@ describe('qwen-triage verify publish fidelity', () => {
           ),
           assertions ?? '{"pass":10,"fail":0,"total":10}',
         );
-        const body = render(dir, { NAME: `hl${i}`, AGENT_VERDICT: '', ...env });
+        if (env.AGENT_VERDICT) {
+          writeFileSync(reportPath, reportWithZh);
+        } else {
+          writeFileSync(reportPath, '## real report\n');
+        }
+        const body = render(dir, {
+          NAME: `hl${i}`,
+          AGENT_VERDICT: '',
+          FLAKE_VERDICT: 'pass',
+          ...env,
+        });
         expect(body).toContain(`**Sandboxed verification: ${en}**`);
         expect(body).not.toContain('<summary>Verification report</summary>');
         if (env.AGENT_VERDICT) {
-          // Agreeing trusted unfolded report omits the outer Chinese fold so
-          // report.md's own 中文摘要 is not duplicated.
+          // Agreeing trusted unfolded report with 中文摘要 and clean gate
+          // omits the outer Chinese fold so report.md's own fold is sole.
           expect(body).not.toContain(
             '<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a',
           );
@@ -10042,6 +10236,7 @@ describe('qwen-triage verify publish fidelity', () => {
             const degraded = render(dir, {
               NAME: `hl-deg-${i}`,
               AGENT_VERDICT: '',
+              FLAKE_VERDICT: 'pass',
               ...env,
             });
             expect(degraded).toContain(
@@ -10051,18 +10246,21 @@ describe('qwen-triage verify publish fidelity', () => {
             writeFileSync(reportPath, '## real report\n');
           }
         } else {
-          // Process-outcome arms carry ⚠️ (never ✅/❌) and keep the CI
-          // Chinese fold both with partial report.md and without report.md.
+          // Process-outcome arms carry ⚠️ (never ✅/❌) on their verdict
+          // headline and keep the CI Chinese fold both with partial report.md
+          // and without report.md.
           expect(body).toContain(
             `<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a${zh}</summary>`,
           );
-          const head = body.slice(0, body.indexOf('<details>'));
-          expect(head).toContain('\u26a0\ufe0f');
-          expect(head).not.toContain('\u2705');
-          expect(head).not.toContain('\u274c');
+          const hlStart = body.indexOf('**Sandboxed verification:');
+          const headline = body.slice(hlStart, body.indexOf('\n', hlStart));
+          expect(headline).toContain('\u26a0\ufe0f');
+          expect(headline).not.toContain('\u2705');
+          expect(headline).not.toContain('\u274c');
           const reportless = render(dir, {
             NAME: `hl-nr-${i}`,
             AGENT_VERDICT: '',
+            FLAKE_VERDICT: 'pass',
             NO_REPORT: '1',
             ...env,
           });
@@ -10583,21 +10781,38 @@ describe('qwen-triage verify publish fidelity', () => {
   });
 
   it.each([
-    ['pass', { VERDICT: 'pass', AGENT_VERDICT: 'merge-ready' }],
-    ['timeout', { VERDICT: 'timeout', AGENT_VERDICT: '' }],
+    [
+      'pass',
+      { VERDICT: 'pass', AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'pass' },
+    ],
+    [
+      'timeout',
+      { VERDICT: 'timeout', AGENT_VERDICT: '', FLAKE_VERDICT: 'pass' },
+    ],
   ])(
     'unfolds report.md without duplicate outer folds when agreeing, and keeps CI Chinese fold on overrides/incomplete/reportless (%s)',
     (_label, env) => {
       const dir = fixture();
+      const reportPath = join(
+        dir,
+        'work',
+        'verify-results',
+        'prA-verify-1',
+        'report.md',
+      );
+      const reportWithZh =
+        '<details>\n<summary>中文摘要</summary>\n\n测试摘要\n\n</details>\n\n## real report\n';
       try {
+        writeFileSync(reportPath, reportWithZh);
         const body = render(dir, { NAME: `fold-${_label}`, ...env });
         expect(body).not.toContain('<summary>Verification report</summary>');
         const sep = body.indexOf('\n---\n');
         expect(sep).toBeGreaterThan(-1);
         expect(body.indexOf('## real report')).toBeGreaterThan(sep);
         if (_label === 'pass') {
-          // Agreeing trusted unfolded report: ZERO outer Chinese text above ---
-          // (R1-16) and explicit presence checks before ordering (R1-7).
+          // Agreeing trusted unfolded report (with 中文摘要 and clean gate):
+          // ZERO outer Chinese text above --- (R1-16, R2-1) and explicit
+          // presence checks before ordering (R1-7).
           const head = body.slice(0, sep);
           const scopeAt = body.indexOf('Ran the PR in an isolated');
           const assertAt = body.indexOf('Scripted assertions:');
@@ -10617,20 +10832,64 @@ describe('qwen-triage verify publish fidelity', () => {
             expect(head).not.toContain(forbidden);
           }
 
-          // R1-1: flaky demotion on a report-present merge-ready round MUST
-          // keep the CI-authored Chinese demotion fold above --- so a Chinese
-          // reader sees 不通过 rather than only the agent's stale 可合入.
+          // R1-1 + R2-3: flaky demotion on a report-present merge-ready round
+          // MUST keep the CI-authored Chinese demotion fold ABOVE `---`.
           const flakyBody = render(dir, {
             NAME: 'fold-pass-flaky',
             VERDICT: 'pass',
             AGENT_VERDICT: 'merge-ready',
             FLAKE_VERDICT: 'flaky',
           });
-          expect(flakyBody).toContain(
+          const flakySep = flakyBody.indexOf('\n---\n');
+          const flakyZh = flakyBody.indexOf(
             '<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）</summary>',
           );
+          const flakyZhEnd = flakyBody.indexOf('</details>');
+          expect(flakySep).toBeGreaterThan(-1);
+          expect(flakyZh).toBeGreaterThan(-1);
+          expect(flakyZhEnd).toBeGreaterThan(flakyZh);
+          expect(flakyZhEnd).toBeLessThan(flakySep);
           expect(flakyBody).toContain('本次运行按不通过报告');
-          expect(flakyBody).toContain('\n---\n\n## real report');
+          expect(flakyBody.indexOf('## real report')).toBeGreaterThan(flakySep);
+
+          // R2-1 + F1: a trusted unfolded report with NO live prose 中文摘要
+          // (either absent or only inside a fenced code block) MUST keep the
+          // outer CI Chinese fold above `---`.
+          for (const [tag, content] of [
+            ['no-zh', '## real report\n'],
+            [
+              'fenced-zh',
+              '## real report\n\n```html\n<details>\n<summary>中文摘要</summary>\n</details>\n```\n',
+            ],
+          ]) {
+            writeFileSync(reportPath, content);
+            const noZhBody = render(dir, {
+              NAME: `fold-pass-${tag}`,
+              ...env,
+            });
+            const noZhSep = noZhBody.indexOf('\n---\n');
+            const noZhSummary = noZhBody.indexOf('<summary>中文 — 判定：');
+            expect(noZhSep).toBeGreaterThan(-1);
+            expect(noZhSummary).toBeGreaterThan(-1);
+            expect(noZhSummary).toBeLessThan(noZhSep);
+          }
+          writeFileSync(reportPath, reportWithZh);
+
+          // R2-1: non-clean gate verdicts (error / consistent-fail / timeout)
+          // MUST keep the CI Chinese fold with `抖动门：⚠️ …` above `---`.
+          for (const gateState of ['error', 'consistent-fail', 'timeout']) {
+            const gateBody = render(dir, {
+              NAME: `fold-pass-gate-${gateState}`,
+              VERDICT: 'pass',
+              AGENT_VERDICT: 'merge-ready',
+              FLAKE_VERDICT: gateState,
+            });
+            const gateSep = gateBody.indexOf('\n---\n');
+            const gateZh = gateBody.indexOf(`抖动门：⚠️ ${gateState}`);
+            expect(gateSep).toBeGreaterThan(-1);
+            expect(gateZh).toBeGreaterThan(-1);
+            expect(gateZh).toBeLessThan(gateSep);
+          }
         } else {
           // Incomplete/timeout run keeps the CI-authored Chinese fold above ---
           // (R1-1) so Chinese readers see 未完成 alongside partial evidence.
@@ -10692,13 +10951,6 @@ describe('qwen-triage verify publish fidelity', () => {
         // branch (with Chinese fold + missing-report note and no substantive
         // marker or dangling ---).
         if (_label === 'pass') {
-          const reportPath = join(
-            dir,
-            'work',
-            'verify-results',
-            'prA-verify-1',
-            'report.md',
-          );
           for (const [tag, content] of [
             ['empty', ''],
             ['blank', '   \n\t\n'],
@@ -10726,10 +10978,15 @@ describe('qwen-triage verify publish fidelity', () => {
   it('renders the assertion count in both languages on reportless notices and once in English above report.md', () => {
     const dir = fixture();
     try {
+      writeFileSync(
+        join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'),
+        '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n',
+      );
       const body = render(dir, {
         NAME: 'assert-with-report',
         VERDICT: 'pass',
         AGENT_VERDICT: 'merge-ready',
+        FLAKE_VERDICT: 'pass',
       });
       expect(body).toContain(
         'Scripted assertions: 10 passed · 0 failed · 10 total',
@@ -10741,6 +10998,7 @@ describe('qwen-triage verify publish fidelity', () => {
       const reportless = render(dir, {
         NAME: 'assertzh',
         VERDICT: 'pass',
+        FLAKE_VERDICT: 'pass',
         NO_REPORT: '1',
       });
       expect(reportless).toContain(
@@ -10760,6 +11018,7 @@ describe('qwen-triage verify publish fidelity', () => {
           NAME: extra.NO_REPORT ? 'assertbad-nr' : 'assertbad-rep',
           VERDICT: 'pass',
           AGENT_VERDICT: 'merge-ready',
+          FLAKE_VERDICT: 'pass',
           ...extra,
         });
         expect(bad).not.toContain('Scripted assertions:');
@@ -10782,16 +11041,27 @@ describe('qwen-triage verify publish fidelity', () => {
       'prA-verify-1',
       'assertions.json',
     );
+    const reportPath = join(
+      dir,
+      'work',
+      'verify-results',
+      'prA-verify-1',
+      'report.md',
+    );
+    const reportWithZh =
+      '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n';
     const counts = { pass: 10, fail: 0, total: 10 };
     const publishWith = (name, assertions, extra = {}) => {
       writeFileSync(file, JSON.stringify(assertions));
       return render(dir, {
         NAME: name,
         AGENT_VERDICT: 'merge-ready',
+        FLAKE_VERDICT: 'pass',
         ...extra,
       });
     };
     try {
+      writeFileSync(reportPath, reportWithZh);
       const body = publishWith('gates', {
         ...counts,
         gates: [
@@ -10829,13 +11099,6 @@ describe('qwen-triage verify publish fidelity', () => {
       );
       // On degraded fallback (trusted verdict, report did not render unfolded),
       // the Chinese advisory sits inside the restored Chinese fold.
-      const reportPath = join(
-        dir,
-        'work',
-        'verify-results',
-        'prA-verify-1',
-        'report.md',
-      );
       writeFileSync(reportPath, '## real report\n\n```bash\nunclosed\n');
       try {
         const degradedGates = publishWith('gates-deg', {
@@ -10849,7 +11112,7 @@ describe('qwen-triage verify publish fidelity', () => {
           degradedGates.indexOf('<details>'),
         );
       } finally {
-        writeFileSync(reportPath, '## real report\n');
+        writeFileSync(reportPath, reportWithZh);
       }
       // Without report.md, the Chinese gate totals sit inside the notice fold.
       const reportlessGates = publishWith(

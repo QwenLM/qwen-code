@@ -6679,10 +6679,13 @@ jobs:
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
-            local san_file placed_tmp=''
+            local san_file placed_tmp='' zh_tmp=''
             san_file="$(mktemp)"
             if [ -n "$placed_out" ]; then
               placed_tmp="$(mktemp)"
+            fi
+            if [ -n "$status_out" ]; then
+              zh_tmp="$(mktemp)"
             fi
             # Node is present on every runner that runs this job (emit_block
             # already shells out to it for the UTF-8-safe cut). The sanitizer
@@ -6690,14 +6693,14 @@ jobs:
             # the trusted base ref) to keep qwen-triage.yml under the size gate.
             local node_status=0
             node "${VERIFY_REPORT_SANITIZER:-scripts/verify-pr-sanitize-report.mjs}" \
-              "$file" "$manifest" "$placed_tmp" > "$san_file" || node_status=$?
+              "$file" "$manifest" "$placed_tmp" "$zh_tmp" > "$san_file" || node_status=$?
             if [ "$node_status" -ne 0 ]; then
               if [ "$node_status" -eq 3 ]; then
                 echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
               else
                 echo "::warning::emit_report fell back to escaped embedding (sanitize failed) for $file" >&2
               fi
-              rm -f "$san_file" "$placed_tmp"
+              rm -f "$san_file" "$placed_tmp" "$zh_tmp"
               if [ -n "$status_out" ]; then
                 printf 'fallback\n' > "$status_out"
               fi
@@ -6710,7 +6713,7 @@ jobs:
             # evidence links, appended closers — under $max.
             if [ "$(wc -c < "$san_file")" -gt "$max" ]; then
               echo "::warning::emit_report fell back to escaped embedding (sanitized output exceeds size cap) for $file" >&2
-              rm -f "$san_file" "$placed_tmp"
+              rm -f "$san_file" "$placed_tmp" "$zh_tmp"
               if [ -n "$status_out" ]; then
                 printf 'fallback\n' > "$status_out"
               fi
@@ -6721,8 +6724,13 @@ jobs:
               mv "$placed_tmp" "$placed_out"
             fi
             if [ -n "$status_out" ]; then
-              printf 'rendered\n' > "$status_out"
+              if [ -n "$zh_tmp" ] && [ "$(cat "$zh_tmp" 2>/dev/null || true)" = '1' ]; then
+                printf 'rendered-zh\n' > "$status_out"
+              else
+                printf 'rendered\n' > "$status_out"
+              fi
             fi
+            rm -f "$zh_tmp"
             cat "$san_file"
             rm -f "$san_file"
             printf '\n'
@@ -6991,9 +6999,9 @@ jobs:
             rec_out="$(mktemp)"
             rec_status_file="$(mktemp)"
             emit_report "$ROUND_REPORT" 45000 '' '' "$rec_status_file" > "$rec_out"
-            if [ "$(cat "$rec_status_file" 2>/dev/null || true)" = 'rendered' ]; then
-              rec_rendered=true
-            fi
+            case "$(cat "$rec_status_file" 2>/dev/null || true)" in
+              rendered|rendered-zh) rec_rendered=true ;;
+            esac
             rm -f "$rec_status_file"
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
@@ -7478,30 +7486,34 @@ jobs:
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
             # Render report.md ahead of assembling the header so we know
-            # whether it actually rendered unfolded or degraded to emit_block.
+            # whether it actually rendered unfolded (and shipped a live prose
+            # 中文摘要) or degraded to emit_block.
             REPORT_OUT=''
             REPORT_RENDERED=false
+            REPORT_HAS_ZH=false
             EVIDENCE_PLACED=''
             if [ -n "$REPORT" ]; then
               REPORT_OUT="$(mktemp)"
               EVIDENCE_PLACED="$(mktemp)"
               REPORT_STATUS_FILE="$(mktemp)"
               emit_report "$REPORT" 45000 "$EVIDENCE_MANIFEST" "$EVIDENCE_PLACED" "$REPORT_STATUS_FILE" > "$REPORT_OUT"
-              if [ "$(cat "$REPORT_STATUS_FILE" 2>/dev/null || true)" = 'rendered' ]; then
-                REPORT_RENDERED=true
-              fi
+              case "$(cat "$REPORT_STATUS_FILE" 2>/dev/null || true)" in
+                rendered-zh) REPORT_RENDERED=true; REPORT_HAS_ZH=true ;;
+                rendered) REPORT_RENDERED=true ;;
+              esac
               rm -f "$REPORT_STATUS_FILE"
             fi
             # Omit the outer Chinese <details> fold ONLY when report.md
-            # rendered unfolded AND the publisher trusted the agent verdict
-            # without flakiness-gate demotion — then report.md's own collapsed
-            # 中文摘要 agrees with the CI verdict and avoids duplicate folds.
-            # On any CI-side override/distrust/flaky demotion, degraded
-            # fallback, or missing report, keep the CI-authored Chinese fold
-            # so a Chinese reader sees the authoritative verdict and caveats.
+            # rendered unfolded WITH a live prose 中文摘要, the publisher
+            # trusted the agent verdict, AND the flakiness gate finished clean
+            # (pass or n/a). Otherwise keep the CI-authored Chinese fold so a
+            # Chinese reader sees the authoritative verdict, gate caveats
+            # (flaky/consistent-fail/timeout/error), or fallback summary.
             SHOW_OUTER_ZH=true
-            if [ "$REPORT_RENDERED" = true ] && [ "$TRUST_AGENT_VERDICT" = true ] && [ "${FLAKE_VERDICT:-}" != 'flaky' ]; then
-              SHOW_OUTER_ZH=false
+            if [ "$REPORT_HAS_ZH" = true ] && [ "$TRUST_AGENT_VERDICT" = true ]; then
+              case "${FLAKE_VERDICT:-}" in
+                pass|n/a) SHOW_OUTER_ZH=false ;;
+              esac
             fi
             {
           # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.

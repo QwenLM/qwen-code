@@ -3119,15 +3119,15 @@ workflow globs). It must contain:
 
   The publish job hosts what you produce in the external assets repo, inlines
   each image right after its first body reference in `report.md` (either a
-  filename mention in English body prose outside `<details>`/code blocks such
-  as `` `01-ab.png` `` or `01-ab.png.`, or an explicit relative embed like
-  `![](evidence/01-ab.png)`), and appends any unreferenced ones — including
-  images cited only inside the `中文摘要` fold or code blocks — below the
-  report, capped at **8 images, 2 MB each**; anything beyond stays in the run
-  artifacts. Name each file as a kebab-case caption that binds image to claim
-  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
-  filename becomes the published caption — and reference it from report.md
-  prose by that name. Before/after
+  filename mention in English body prose outside `<details>` or code blocks
+  such as `01-ab.png` or `01-ab.png.`, or an explicit relative Markdown image
+  embed targeting `evidence/01-ab.png`), and appends any unreferenced ones —
+  including prose-only mentions inside the `中文摘要` fold or code blocks —
+  below the report, capped at **8 images, 2 MB each**; anything beyond stays
+  in the run artifacts. Name each file as a kebab-case caption that binds
+  image to claim (`01-bundle-ab-base-vs-head.png`,
+  `02-repaint-after-sigcont.png`) — the filename becomes the published
+  caption — and reference it from report.md prose by that name. Before/after
   pairs beat single "after" shots; a screenshot that does not name what to
   look at proves nothing.
 

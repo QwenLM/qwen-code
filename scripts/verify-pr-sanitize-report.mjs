@@ -11,6 +11,10 @@ function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function unescapeCommonMark(s) {
+  return s.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+}
+
 function parseManifest(manifestText) {
   const hosted = [];
   for (const row of manifestText.split('\n')) {
@@ -21,21 +25,29 @@ function parseManifest(manifestText) {
     const url = cols[1];
     const rel = (cols[2] || `evidence/${name}`).replace(/^(?:\.\/)+/, '');
     const ambiguous = cols[3] === '1';
-    const escName = escapeRegex(name);
-    const escRel = escapeRegex(rel);
-    const allowBare = !ambiguous && rel === `evidence/${name}`;
+    const origBase = rel.includes('/')
+      ? rel.slice(rel.lastIndexOf('/') + 1)
+      : rel;
+    const allowBare = !ambiguous && rel === `evidence/${origBase}`;
+    // Prose lines passed through escProse replace `@` with `@&#8203;`, while
+    // inline code spans keep raw `@`. Match either spelling in Pass 2.
+    const toProsePattern = (raw) =>
+      escapeRegex(raw).replaceAll('@', '@(?:&#8203;)?');
+    const relPat = toProsePattern(rel);
+    const barePat = toProsePattern(origBase);
     hosted.push({
       name,
+      origBase,
       alt: name.replace(/\.png$/i, ''),
       url,
       rel,
       allowBare,
       relRefRe: new RegExp(
-        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${escRel}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${relPat}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
       ),
       bareRefRe: allowBare
         ? new RegExp(
-            `(?<![A-Za-z0-9._/-])${escName}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+            `(?<![A-Za-z0-9._/-])${barePat}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
           )
         : null,
     });
@@ -47,13 +59,13 @@ function matchHostedTarget(hosted, rawDest) {
   let d = rawDest.trim();
   if (!d) return null;
   if (d.startsWith('<') && d.endsWith('>')) d = d.slice(1, -1).trim();
-  else if (d.startsWith('&lt;') && d.endsWith('>')) d = d.slice(4, -1).trim();
+  d = unescapeCommonMark(d);
   if (!d || /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(d)) return null;
   d = d.replace(/^(?:\.\/)+/, '');
   if (!d || d.split('/').includes('..')) return null;
   for (const img of hosted) {
     if (d === img.rel) return img;
-    if (img.allowBare && d === img.name) return img;
+    if (img.allowBare && (d === img.origBase || d === img.name)) return img;
   }
   return null;
 }
@@ -63,10 +75,14 @@ function parseLinkTarget(s, openIdx) {
   while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p += 1;
   if (p >= s.length) return null;
   let dest = '';
-  if (s[p] === '<' || s.startsWith('&lt;', p)) {
+  if (s[p] === '<') {
     const start = p;
-    p += s[p] === '<' ? 1 : 4;
-    while (p < s.length && s[p] !== '>' && s[p] !== '\n') p += 1;
+    p += 1;
+    while (p < s.length && s[p] !== '>' && s[p] !== '\n') {
+      if (s[p] === '\\' && p + 1 < s.length) p += 2;
+      else if (s[p] === '<') return null;
+      else p += 1;
+    }
     if (p >= s.length || s[p] !== '>') return null;
     dest = s.slice(start, p + 1);
     p += 1;
@@ -75,6 +91,10 @@ function parseLinkTarget(s, openIdx) {
     let parens = 0;
     while (p < s.length && s[p] !== '\n') {
       const ch = s[p];
+      if (ch === '\\' && p + 1 < s.length) {
+        p += 2;
+        continue;
+      }
       if (ch === ' ' || ch === '\t') break;
       if (ch === '(') {
         parens += 1;
@@ -100,7 +120,7 @@ function parseLinkTarget(s, openIdx) {
     const tStart = p;
     p += 1;
     while (p < s.length && s[p] !== endCh && s[p] !== '\n') {
-      if (s[p] === '\\') p += 2;
+      if (s[p] === '\\' && p + 1 < s.length) p += 2;
       else p += 1;
     }
     if (p >= s.length || s[p] !== endCh) return null;
@@ -143,6 +163,8 @@ function escCode(s) {
   return s.replace(/<!--/g, '&lt;!\\-\\-');
 }
 
+const LIVE_ZH_SUMMARY_RE = /<summary>[^<\n]*中文摘要[^<\n]*<\/summary>/;
+
 export function sanitizeVerifyReport(rawText, manifestText = '') {
   // eslint-disable-next-line no-control-regex
   const text = rawText.replace(/[\u0000\u0001]/g, '');
@@ -156,6 +178,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   let depth = 0;
   let inHtml = false;
   let unmatched = false;
+  let hasZhSummary = false;
 
   const balance = (s) =>
     s.replace(/<\/?details>/g, (t) => {
@@ -170,47 +193,94 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       return '';
     });
 
-  const rewriteRelImgs = (seg) => {
+  const renderProseText = (raw, allowZh = true) => {
+    const out = balance(escProse(raw));
+    if (allowZh && depth > 0 && LIVE_ZH_SUMMARY_RE.test(out)) {
+      hasZhSummary = true;
+    }
+    return out;
+  };
+
+  // Parse CommonMark inline image constructs on the RAW prose buffer BEFORE
+  // escProse runs, so `@` in filenames (e.g. `shot@2x.png`) and `<angle>`
+  // destinations are never mangled by the prose neutralizer, while every
+  // non-URL text run (prose, alt text, title) still goes through escProse.
+  const sanitizeAndRewriteProse = (rawBuf, allowImgRewrite) => {
+    if (!allowImgRewrite || hosted.length === 0) {
+      return renderProseText(rawBuf, allowImgRewrite);
+    }
     let res = '';
     let idx = 0;
-    while (idx < seg.length) {
-      const hit = seg.indexOf('![', idx);
-      if (hit === -1) {
-        res += seg.slice(idx);
-        break;
+    let plainStart = 0;
+    while (idx < rawBuf.length) {
+      const hit = rawBuf.indexOf('![', idx);
+      if (hit === -1) break;
+      // Backslash-escaped `\![` is literal text, not an image opener.
+      let bs = 0;
+      let b = hit - 1;
+      while (b >= 0 && rawBuf[b] === '\\') {
+        bs += 1;
+        b -= 1;
       }
-      res += seg.slice(idx, hit);
+      if (bs % 2 === 1) {
+        idx = hit + 2;
+        continue;
+      }
+      // Scan balanced label brackets `[...]` per CommonMark.
       let cb = hit + 2;
-      while (cb < seg.length && seg[cb] !== ']' && seg[cb] !== '\n') {
-        if (seg[cb] === '\\') cb += 2;
-        else cb += 1;
-      }
-      if (cb >= seg.length || seg[cb] !== ']') {
-        res += seg.slice(hit);
-        break;
-      }
-      const altText = seg.slice(hit + 2, cb);
-      if (seg[cb + 1] === '(') {
-        const parsed = parseLinkTarget(seg, cb + 1);
-        const img = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
-        if (img) {
-          res += `${seg.slice(hit, cb + 2)}${img.url}${parsed.titlePart})`;
-          if (!linePlaced.includes(img.name)) linePlaced.push(img.name);
-          idx = parsed.closeIdx + 1;
+      let brackets = 1;
+      while (cb < rawBuf.length && rawBuf[cb] !== '\n' && brackets > 0) {
+        if (rawBuf[cb] === '\\' && cb + 1 < rawBuf.length) {
+          cb += 2;
           continue;
         }
-      } else if (seg[cb + 1] === '[') {
+        if (rawBuf[cb] === '[') brackets += 1;
+        else if (rawBuf[cb] === ']') brackets -= 1;
+        if (brackets > 0) cb += 1;
+      }
+      if (brackets !== 0 || cb >= rawBuf.length || rawBuf[cb] !== ']') {
+        idx = hit + 2;
+        continue;
+      }
+      const altRaw = rawBuf.slice(hit + 2, cb);
+      if (rawBuf[cb + 1] === '(') {
+        const parsed = parseLinkTarget(rawBuf, cb + 1);
+        const img = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
+        if (img) {
+          if (hit > plainStart) {
+            res += renderProseText(rawBuf.slice(plainStart, hit));
+          }
+          const safeAlt = renderProseText(altRaw);
+          const safeTitle = parsed.titlePart
+            ? renderProseText(parsed.titlePart)
+            : '';
+          res += `![${safeAlt}](${img.url}${safeTitle})`;
+          if (!linePlaced.includes(img.name)) linePlaced.push(img.name);
+          idx = parsed.closeIdx + 1;
+          plainStart = idx;
+          continue;
+        }
+      } else if (rawBuf[cb + 1] === '[') {
         let rb = cb + 2;
-        while (rb < seg.length && seg[rb] !== ']' && seg[rb] !== '\n') rb += 1;
-        if (rb < seg.length && seg[rb] === ']') {
-          const lbl = (seg.slice(cb + 2, rb) || altText).trim().toLowerCase();
+        while (
+          rb < rawBuf.length &&
+          rawBuf[rb] !== ']' &&
+          rawBuf[rb] !== '\n'
+        ) {
+          if (rawBuf[rb] === '\\' && rb + 1 < rawBuf.length) rb += 2;
+          else rb += 1;
+        }
+        if (rb < rawBuf.length && rawBuf[rb] === ']') {
+          const lbl = (rawBuf.slice(cb + 2, rb) || altRaw).trim().toLowerCase();
           if (lbl) lineImgLabels.push(lbl);
         }
-      } else if (altText.trim()) {
-        lineImgLabels.push(altText.trim().toLowerCase());
+      } else if (altRaw.trim()) {
+        lineImgLabels.push(altRaw.trim().toLowerCase());
       }
-      res += seg.slice(hit, cb + 1);
-      idx = cb + 1;
+      idx = hit + 2;
+    }
+    if (plainStart < rawBuf.length) {
+      res += renderProseText(rawBuf.slice(plainStart));
     }
     return res;
   };
@@ -221,18 +291,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     let i = 0;
     const flush = () => {
       if (!buf) return;
-      const depthBeforeSeg = depth;
-      let seg = balance(escProse(buf));
-      if (
-        allowImgRewrite &&
-        hosted.length > 0 &&
-        depthBeforeSeg === 0 &&
-        depth === 0 &&
-        !inHtml
-      ) {
-        seg = rewriteRelImgs(seg);
-      }
-      out += seg;
+      out += sanitizeAndRewriteProse(buf, allowImgRewrite);
       buf = '';
     };
     while (i < line.length) {
@@ -292,8 +351,10 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   };
 
   // Pass 1: sanitize every line and rewrite explicit relative image embeds
-  // (inline and reference-style) before prose-mention auto-inlining runs, so
-  // mention-before-embed never duplicates.
+  // (inline and reference-style, including inside <details> folds once a blank
+  // line ends the HTML block) before prose-mention auto-inlining runs, so
+  // mention-before-embed never duplicates and folds never keep dead relative
+  // image links.
   const lines = text.split('\n');
   const pass1 = [];
   let inFence = false;
@@ -325,9 +386,38 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       }
       const wasHtml = inHtml;
       const depthBefore = depth;
+      const hasZhBefore = hasZhSummary;
+      // Match reference-style link definitions on the RAW line before escProse
+      // can alter `@` or `<...>` in the destination.
+      let isRefDef = false;
       let rendered;
-      if (inHtml || spanUnknown) {
-        rendered = balance(escProse(line));
+      const rawRefMatch =
+        !blank && hosted.length > 0 && !wasHtml && !indented && !spanUnknown
+          ? line.match(
+              /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]+>|[^\s]+)([ \t]+.*)?$/,
+            )
+          : null;
+      if (rawRefMatch) {
+        isRefDef = true;
+        const label = rawRefMatch[2].trim().toLowerCase();
+        const img = !seenRefLabels.has(label)
+          ? matchHostedTarget(hosted, rawRefMatch[3])
+          : null;
+        if (!seenRefLabels.has(label)) {
+          seenRefLabels.add(label);
+        }
+        if (img) {
+          const safePrefix = renderProseText(rawRefMatch[1]);
+          const safeTail = rawRefMatch[4]
+            ? renderProseText(rawRefMatch[4])
+            : '';
+          rendered = `${safePrefix}${img.url}${safeTail}`;
+          refDefs.push({ label, img });
+        } else {
+          rendered = renderProseText(line);
+        }
+      } else if (inHtml || spanUnknown) {
+        rendered = renderProseText(line, !indented);
       } else {
         unmatched = false;
         linePlaced = [];
@@ -336,7 +426,8 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
         if (unmatched) {
           spanUnknown = true;
           depth = depthBefore;
-          rendered = balance(escProse(line));
+          hasZhSummary = hasZhBefore;
+          rendered = renderProseText(line, !indented);
         } else {
           for (const n of linePlaced) placed.add(n);
           for (const l of lineImgLabels) usedImgLabels.add(l);
@@ -348,37 +439,6 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
         /^ {0,3}(?:-[ \t]*){3,}$/.test(line) ||
         /^\s*<\/?(details|summary)\b/.test(line) ||
         depth > depthBefore;
-      let isRefDef = false;
-      if (
-        !blank &&
-        hosted.length > 0 &&
-        !wasHtml &&
-        !inHtml &&
-        !indented &&
-        depthBefore === 0 &&
-        depth === 0
-      ) {
-        const rm = rendered.match(
-          /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(&lt;[^>\n]+>|[^\s]+)([ \t]+.*)?$/,
-        );
-        if (rm) {
-          isRefDef = true;
-          const label = rm[2].trim().toLowerCase();
-          if (!seenRefLabels.has(label)) {
-            seenRefLabels.add(label);
-            const img = matchHostedTarget(hosted, rm[3]);
-            if (img) {
-              refDefs.push({
-                idx: pass1.length,
-                prefix: rm[1],
-                label,
-                img,
-                tail: rm[4] || '',
-              });
-            }
-          }
-        }
-      }
       pass1.push({
         text: rendered,
         isBlank: blank,
@@ -409,12 +469,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   if (inFence) return { ok: false, reason: 'open-fence' };
 
   for (const rd of refDefs) {
-    pass1[rd.idx].text = `${rd.prefix}${rd.img.url}${rd.tail}`;
     if (usedImgLabels.has(rd.label)) placed.add(rd.img.name);
   }
 
   // Pass 2: insert unplaced hosted images right after the first eligible prose
-  // paragraph/table that references them.
+  // paragraph/table (outside folds, HTML blocks, fences, and indented code)
+  // that references them.
   const out = [];
   const pending = [];
   for (const item of pass1) {
@@ -431,10 +491,9 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     }
     out.push(item.text);
     if (item.eligible && hosted.length > 0) {
-      const refText = item.text.replace(
-        /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g,
-        '',
-      );
+      const refText = item.text
+        .replace(/(^|[^\\])(?:\\\\)*\\!\[[^\]\n]*\]\([^)\n]*\)/g, '$1')
+        .replace(/(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g, '');
       for (const img of hosted) {
         if (placed.has(img.name)) continue;
         if (
@@ -456,11 +515,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   } else if (result && !result.endsWith('\n')) {
     result += '\n';
   }
-  return { ok: true, output: result, placed: [...placed] };
+  return { ok: true, output: result, placed: [...placed], hasZhSummary };
 }
 
 function main() {
-  const [, , reportPath, manifestPath = '', placedPath = ''] = process.argv;
+  const [, , reportPath, manifestPath = '', placedPath = '', zhPath = ''] =
+    process.argv;
   if (!reportPath) process.exit(2);
   const raw = readFileSync(reportPath, 'utf8');
   const manifest =
@@ -474,6 +534,9 @@ function main() {
       placedPath,
       res.placed.join('\n') + (res.placed.length ? '\n' : ''),
     );
+  }
+  if (zhPath) {
+    writeFileSync(zhPath, res.hasZhSummary ? '1\n' : '0\n');
   }
   process.stdout.write(res.output);
 }
