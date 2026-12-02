@@ -356,6 +356,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - 在已持有和已释放的 Session 上发起 side query，以及在 query 执行期间 holder 释放 Session。
   - 在已持有和已释放的 Session 上做 client-files 注册，并确认存储的请求体中没有 token。
   - 停顿与排空的 holder（P5.0）；P5.4 之后，接替者以一个终态事件完成下一个 Turn，旧 writer 被拒绝。排空组中，没有预留在拒绝之后继续存在。停顿组中，认领之后没有尝试以 `harness_placement_released` 失败，也没有被认领的 Session 在收到 Turn 之前被挂起。
+- **滚动升级（#18982）。** 共享 Hosted fork 中的一个用例在 MySQL 8.4 上运行两个 Java 实例和三个 Harness 进程，并逐个替换 Harness 进程。两个版本相差一个 lifecycle profile；`-Dqwen.cli.previous-entry` 可改用更早的构建运行旧进程。两个实例最先收到的 poller 版本不同。混合窗口之前、之中和之后的首个 Turn 都能完成；旧 holder drain 后，它的 Session 以更高的 epoch 转到升级后的 Harness，旧 writer 被拒绝；两个 Java 实例都不重启。
 - **组合门槛（P5.6）。** 在发布候选上运行一次，使用上面的真实进程测试环境，每个用例使用新建的 MySQL 8.4 schema。它和 P3.0、P5.0 一样通过 `-Dqwen.p5.gate=true` 按需运行，因为共享的 Hosted fork 已没有预算容纳它。除 P5.1 到 P5.3 的用例外，它新增：
   - 首次放置的认领回复丢失。下一次 poll 无论到达哪个 Java 实例，都会再次拿到相同的 epoch 和截止时间；认领者只获取一次 writer；两个 Turn 各以一个终态事件结束；公共事件流在另一个实例上从第一个 Turn 的游标续传。
   - create 被扣住，直到认领者的预留过期。另一个 poller 认领下一个 epoch 并完成该 Turn；被扣住的 create 迟到送达后，在获取 writer 时以 `writer_credential_invalid` 被拒绝。

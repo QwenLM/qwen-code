@@ -1513,11 +1513,13 @@ describe('Hosted real-process gates', () => {
   // ceiling plus 60s for process/context cleanup), so it becomes 10964s until
   // CI measures it. The client-files relay joint fixture adds 204s (2x its
   // measured 101.6s for the registration-loop and turn cases), so it becomes
-  // 11168s until CI measures it. The largest ceiling (600s) plus
+  // 11168s until CI measures it. The rolling Harness upgrade case
+  // provisionally reserves 200s (141s measured on one macOS host), so it
+  // becomes 11368s until CI measures it. The largest ceiling (900s) plus
   // that healthy sum still fits the fork. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 11168;
+  const hostedForkHealthySeconds = 11368;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
