@@ -526,8 +526,12 @@ public class HarnessCoordinator {
     // A Turn's claim wait starts at the later of its acceptance and the
     // Session's current demand.
     private long claimWaitLeft(TurnRecord turn, HarnessClaimWait wait) {
+        return claimWaitLeft(turn, wait.demandAgeMillis());
+    }
+
+    private long claimWaitLeft(TurnRecord turn, long demandAgeMillis) {
         long now = clock.millis();
-        return Math.max(turn.createdAt(), now - wait.demandAgeMillis())
+        return Math.max(turn.createdAt(), now - demandAgeMillis)
                 + claimDeadline.toMillis() - now;
     }
 
@@ -1235,6 +1239,14 @@ public class HarnessCoordinator {
                 if (ready) {
                     return true;
                 }
+                Long demandAge = warming != null && warming.isDone() ? null
+                        : harness.unclaimedDemandAgeMillis(
+                                session.tenantId(), session.sessionId());
+                long claimLeft = demandAge == null ? Long.MAX_VALUE
+                        : claimWaitLeft(current, demandAge);
+                if (claimLeft <= 0) {
+                    throw new HarnessClaimWait(demandAge);
+                }
                 long remaining = preparationTimeout.toNanos()
                         - (System.nanoTime() - started);
                 if (remaining <= 0) {
@@ -1242,18 +1254,21 @@ public class HarnessCoordinator {
                             "runtime_preparation_timeout",
                             "Managed Runtime preparation timed out.", false);
                 }
+                long waitNanos = Math.min(remaining, TimeUnit.SECONDS.toNanos(1));
+                if (claimLeft < 1_000) {
+                    waitNanos = Math.min(waitNanos,
+                            TimeUnit.MILLISECONDS.toNanos(claimLeft));
+                }
                 if (warming == null) {
                     long delay = retryAt - System.nanoTime();
                     if (delay > 0) {
-                        TimeUnit.NANOSECONDS.sleep(Math.min(remaining,
-                                Math.min(delay, TimeUnit.SECONDS.toNanos(1))));
+                        TimeUnit.NANOSECONDS.sleep(Math.min(waitNanos, delay));
                         continue;
                     }
                     warming = warmRuntime(session, turn);
                 }
                 try {
-                    warming.get(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
-                            TimeUnit.NANOSECONDS);
+                    warming.get(waitNanos, TimeUnit.NANOSECONDS);
                     ready = true;
                 } catch (TimeoutException pending) {
                     // Recheck cancellation and the dispatch lease while waiting.
