@@ -58,6 +58,13 @@ class ManagedAcpStoreMySqlIT {
         String hash = control.connection().hash();
         seed.bindSession(hash, "s1", 0L, null, 0L);
 
+        // Concurrent retries with the same control RPC ID admit exactly one reservation; others get 409.
+        List<Object> controlReserves = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .reserveControlPending(hash, "99", "session/load", "s1", "ws", "."));
+        assertThat(controlReserves).filteredOn(ManagedAcpStore.ControlReservation.class::isInstance).hasSize(1);
+        assertThat(controlReserves).filteredOn(item -> item instanceof ManagedAgentException error
+                && error.getStatus() == 409).hasSize(THREADS - 1);
+
         // Concurrent initial GET /acp (without Last-Event-ID) admits exactly one writer; others get 409.
         List<Object> streamOpens = race(index -> new ManagedAcpStore(jdbc, mapper)
                 .openSessionStream(TENANT, connectionId, "s1", null, 0L));

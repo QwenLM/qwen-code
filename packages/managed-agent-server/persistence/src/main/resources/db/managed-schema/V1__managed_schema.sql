@@ -1629,6 +1629,7 @@ CREATE TABLE ma_acp_session_binding (
     prompt_turn_id VARCHAR(64) COMMENT 'Managed Turn identifier admitted for prompt_rpc_id_json, or NULL while admitting or rejected before admission.',
     prompt_key VARCHAR(64) COMMENT 'Idempotency key for submitTurn and cancelTurn of the current prompt.',
     prompt_state VARCHAR(16) NOT NULL DEFAULT 'IDLE' COMMENT 'Current prompt RPC state: IDLE, ADMITTING, TRACKING, ERROR, or DONE.',
+    prompt_admitted_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when prompt admission started, or NULL when idle.',
     prompt_error_code VARCHAR(128) COMMENT 'Safe error code when session/prompt failed before Turn admission.',
     prompt_error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when session/prompt failed before Turn admission.',
     prompt_error_message VARCHAR(512) COMMENT 'Safe error message when session/prompt failed before Turn admission.',

@@ -133,7 +133,8 @@ class ManagedAcpStoreTest {
         var control = store.openControlStream(tenant, id, null);
         String hash = control.connection().hash();
         store.bindSession(hash, "s1", 0L, null, 0L);
-        store.enqueueControlCompleted(hash, "2", "session/new", "s1", "ws", ".", "{\"sessionId\":\"s1\"}");
+        var reserved = store.reserveControlPending(hash, "2", "session/new", "s1", "ws", ".");
+        assertThat(store.completeControlRequest(reserved.id(), "s1", "{\"sessionId\":\"s1\"}")).isTrue();
 
         jdbc.update("UPDATE ma_acp_connection SET expires_at = 1 WHERE connection_hash = ?", hash);
         store.sweepExpired();
@@ -148,15 +149,43 @@ class ManagedAcpStoreTest {
         String id = store.createConnection(tenant, false);
         var control = store.openControlStream(tenant, id, null);
         String hash = control.connection().hash();
-        store.enqueueControlPending(hash, "2", "session/load", "s1", "ws", ".");
-        assertThatThrownBy(() -> store.enqueueControlPending(hash, "2", "session/load", "s1", "ws", "."))
+        var pending = store.reserveControlPending(hash, "2", "session/load", "s1", "ws", ".");
+        assertThatThrownBy(() -> store.reserveControlPending(hash, "2", "session/load", "s1", "ws", "."))
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting("code")
                 .isEqualTo("acp_request_pending");
-        assertThatThrownBy(() -> store.enqueueControlPending(hash, "3", "session/load", "s1", "ws", "."))
+        assertThatThrownBy(() -> store.reserveControlPending(hash, "3", "session/load", "s1", "ws", "."))
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting("code")
                 .isEqualTo("acp_busy");
+        // Even after completion, reusing the same control RPC ID on the same connection is rejected atomically.
+        assertThat(store.completeControlRequest(pending.id(), "s1", "{}")).isTrue();
+        assertThatThrownBy(() -> store.reserveControlPending(hash, "2", "session/load", "s1", "ws", "."))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_request_pending");
+
+        // Concurrent retries with the same new control RPC ID admit exactly one reservation.
+        CountDownLatch ctrlStart = new CountDownLatch(1);
+        CountDownLatch ctrlDone = new CountDownLatch(6);
+        List<Object> ctrlResults = Collections.synchronizedList(new ArrayList<>());
+        for (int index = 0; index < 6; index++) {
+            Thread.startVirtualThread(() -> {
+                try {
+                    ctrlStart.await();
+                    ctrlResults.add(store.reserveControlPending(hash, "9", "session/new", null, "ws", "."));
+                } catch (Throwable error) {
+                    ctrlResults.add(error);
+                } finally {
+                    ctrlDone.countDown();
+                }
+            });
+        }
+        ctrlStart.countDown();
+        assertThat(ctrlDone.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(ctrlResults).filteredOn(ManagedAcpStore.ControlReservation.class::isInstance).hasSize(1);
+        assertThat(ctrlResults).filteredOn(item -> item instanceof ManagedAgentException error
+                && error.getStatus() == 409).hasSize(5);
 
         store.bindSession(hash, "s1", 0L, null, 0L);
         store.openSessionStream(tenant, id, "s1", null, 0L);
@@ -188,5 +217,41 @@ class ManagedAcpStoreTest {
         for (long gen : gens) {
             assertThat(store.isSessionWriterActive(hash, "s1", gen)).isEqualTo(gen == winner);
         }
+    }
+
+    @Test
+    void admittingTimestampSurvivesLeaseRenewAndBindSessionGuardsLivePromptsAndFloor() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+        assertThat(store.bindSession(hash, "s1", 5L, null, 5L)).isTrue();
+        var stream = store.openSessionStream(tenant, id, "s1", null, 5L);
+
+        String promptKey = store.reservePrompt(hash, "s1", "3");
+        Long admittedAt = store.requireBinding(hash, "s1").promptAdmittedAt();
+        assertThat(admittedAt).isNotNull();
+
+        // Lease renewal and Last-Event-ID reconnect must not push prompt_admitted_at forward.
+        assertThat(store.renewSessionLease(hash, "s1", stream.generation())).isTrue();
+        var resumed = store.openSessionStream(tenant, id, "s1", 500L, 5L);
+        assertThat(resumed.binding().promptAdmittedAt()).isEqualTo(admittedAt);
+
+        // Concurrent bindSession must not overwrite a live ADMITTING prompt or set adopt_turn_id.
+        assertThat(store.bindSession(hash, "s1", 2L, "turn-old", 2L)).isFalse();
+        var guarded = store.requireBinding(hash, "s1");
+        assertThat(guarded.promptState()).isEqualTo("ADMITTING");
+        assertThat(guarded.adoptTurnId()).isNull();
+        assertThat(guarded.streamFloorSeq()).isEqualTo(5L);
+
+        // Once stale ADMITTING moves to ERROR, a late markPromptTracking loses CAS.
+        store.markPromptError(hash, "s1", promptKey, 500, "acp_request_failed", "timed out");
+        assertThat(store.markPromptTracking(hash, "s1", promptKey, "turn-late")).isFalse();
+        store.markPromptDone(hash, "s1", promptKey);
+
+        // Repeated session/load after DONE never rewinds stream_floor_seq backwards.
+        assertThat(store.bindSession(hash, "s1", 2L, null, 2L)).isTrue();
+        assertThat(store.requireBinding(hash, "s1").streamFloorSeq()).isEqualTo(5L);
+        assertThat(store.bindSession(hash, "s1", 8L, null, 8L)).isTrue();
+        assertThat(store.requireBinding(hash, "s1").streamFloorSeq()).isEqualTo(8L);
     }
 }

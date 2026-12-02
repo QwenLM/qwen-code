@@ -18,13 +18,16 @@ import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.io.BufferedReader;
@@ -39,8 +42,11 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -80,6 +86,7 @@ class ManagedAgentAcpIntegrationTest {
     private final List<PublicEvent> events = new CopyOnWriteArrayList<>();
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
+    @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
     @MockitoBean private ManagedAgentService sessions;
     @MockitoBean private ManagedActionService actions;
 
@@ -376,6 +383,178 @@ class ManagedAgentAcpIntegrationTest {
             close(connection);
         }
         verify(sessions, times(1)).cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN));
+    }
+
+    @Test
+    void recoversStaleAdmittingPromptEvenWithFreshGmtModifiedAndCancelsOrphanedLateTurn() throws Exception {
+        CountDownLatch slowSubmitEntered = new CountDownLatch(1);
+        CountDownLatch allowSlowSubmitReturn = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                slowSubmitEntered.countDown();
+                allowSlowSubmitReturn.await(10, TimeUnit.SECONDS);
+                return new CommandAdmission(SESSION, "turn-orphan", "running", false);
+            }
+            events.add(event(1, "turn-2", "item.output_text.delta", "m-2", Map.of("text", "Recovered"), false));
+            events.add(event(2, "turn-2", "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission(SESSION, "turn-2", "running", false);
+        });
+
+        String connection = initialize();
+        String hash = DigestUtils.sha256Hex(connection);
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                try (var submitter = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var slowPost = submitter.submit(() -> post(connection, SESSION, PROMPT, 202));
+                    assertThat(slowSubmitEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                    // Backdate ONLY prompt_admitted_at while keeping gmt_modified fresh (simulating lease renew).
+                    jdbc.update("UPDATE ma_acp_session_binding SET prompt_admitted_at = 1"
+                                    + " WHERE connection_hash = ? AND session_id = ?",
+                            hash, SESSION);
+                    JsonNode timedOut = next(output);
+                    assertThat(timedOut.path("id").asInt()).isEqualTo(3);
+                    assertThat(timedOut.at("/error/data/code").asText()).isEqualTo("acp_request_failed");
+                    allowSlowSubmitReturn.countDown();
+                    slowPost.get(5, TimeUnit.SECONDS);
+                }
+                // Next prompt succeeds immediately after ADMITTING timeout recovery.
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"After recovery"}]}}
+                        """, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Recovered");
+                JsonNode done = next(output);
+                assertThat(done.path("id").asInt()).isEqualTo(4);
+                assertThat(done.at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            allowSlowSubmitReturn.countDown();
+            close(connection);
+        }
+        verify(sessions, times(1)).cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("turn-orphan"));
+    }
+
+    @Test
+    void consecutivePromptErrorsStayWithinStrideAndDoNotSuppressNextEvent() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            int attempt = calls.incrementAndGet();
+            if (attempt <= 2) {
+                throw new ManagedAgentException(409, "turn_busy", "Busy " + attempt);
+            }
+            events.add(event(1, TURN, "item.output_text.delta", "m-1", Map.of("text", "Unblocked"), false));
+            events.add(event(2, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"err 1"}]}}
+                        """, 202);
+                SseFrame err1 = nextEvent(output);
+                assertThat(err1.id()).isEqualTo("66");
+                assertThat(err1.payload().path("id").asInt()).isEqualTo(10);
+
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":11,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"err 2"}]}}
+                        """, 202);
+                SseFrame err2 = nextEvent(output);
+                assertThat(err2.id()).isEqualTo("67");
+                assertThat(err2.payload().path("id").asInt()).isEqualTo(11);
+
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":12,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"ok 3"}]}}
+                        """, 202);
+                SseFrame delta = nextEvent(output);
+                assertThat(delta.id()).isEqualTo("100");
+                assertThat(delta.payload().at("/params/update/content/text").asText()).isEqualTo("Unblocked");
+                SseFrame terminal = nextEvent(output);
+                assertThat(terminal.id()).isEqualTo("200");
+                assertThat(terminal.payload().path("id").asInt()).isEqualTo(12);
+                assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void adoptedReconnectDoesNotSkipRemainingPendingApprovalAfterEarlierOneIsAnsweredExternally() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        JsonNode a2 = permissionNode("act-2", "call-2");
+        JsonNode a1 = permissionNode("act-1", "call-1");
+        JsonNode a0 = permissionNode("act-0", "call-0");
+        AtomicReference<List<JsonNode>> listed = new AtomicReference<>(List.of(a0, a1, a2));
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32))
+                .thenAnswer(ignored -> new WebShellPage<>(listed.get(), null, false));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-0", true)).thenReturn(a0);
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-0"), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(ignored -> {
+                    events.add(event(3, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+            String lastIdBeforeDrop;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                nextEvent(first); // a2 tool
+                nextEvent(first); // a2 perm (+3)
+                nextEvent(first); // a1 tool
+                lastIdBeforeDrop = nextEvent(first).id(); // a1 perm (+5)
+            }
+            // While disconnected, a2 was answered elsewhere, shifting [a1, a0] left.
+            listed.set(List.of(a0, a1));
+            try (BufferedReader resumed = stream(connection, SESSION, lastIdBeforeDrop)) {
+                boolean sawA0 = false;
+                for (int reads = 0; reads < 6 && !sawA0; reads++) {
+                    JsonNode frame = next(resumed);
+                    if ("session/request_permission".equals(frame.path("method").asText())
+                            && "permission-act-0".equals(frame.path("id").asText())) {
+                        sawA0 = true;
+                    }
+                }
+                assertThat(sawA0).isTrue();
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":"permission-act-0",
+                         "result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                        """, 202);
+                JsonNode settled = next(resumed);
+                assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                        .isEqualTo("completed");
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    private JsonNode permissionNode(String actionId, String callId) throws IOException {
+        return json.readTree("""
+                {"actionId":"%s","turnId":"turn-1","state":"requested","kind":"permission",
+                 "functionCallId":"%s","toolName":"run_shell_command","inputRevision":1,"policyRevision":"policy-1",
+                 "options":[{"id":"allow","label":"Allow"},{"id":"deny","label":"Deny"}]}
+                """.formatted(actionId, callId));
     }
 
     private void stubApproval() throws IOException {

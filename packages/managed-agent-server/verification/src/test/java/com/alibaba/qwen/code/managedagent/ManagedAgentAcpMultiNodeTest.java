@@ -12,8 +12,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -245,6 +249,102 @@ class ManagedAgentAcpMultiNodeTest {
         } finally {
             close(portA, connection);
         }
+    }
+
+    @Test
+    @Timeout(120)
+    void realDatabaseBackedReplicasStreamAndResumeEventsWithoutSharedMocks() throws Exception {
+        String realDb = "jdbc:h2:mem:acp-multi-real-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+        ServletWebServerApplicationContext realA = startRealReplica(realDb);
+        ServletWebServerApplicationContext realB = startRealReplica(realDb);
+        try {
+            int realPortA = realA.getWebServer().getPort();
+            int realPortB = realB.getWebServer().getPort();
+            JdbcTemplate jdbc = realA.getBean("managedJdbcTemplate", JdbcTemplate.class);
+            ManagedAgentStore storeB = realB.getBean(ManagedAgentStore.class);
+            WorkspaceTestStorage.register(jdbc, TENANT, "storage-0");
+            jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                            + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, ?, 1, 'storage-0',"
+                            + " 'ACP Real Multi Workspace', ?, ?, 'ACTIVE')",
+                    TENANT, "ws", WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
+            jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                            + " VALUES (?, ?, ?, 'OPERATOR')",
+                    TENANT, "ws", ACTOR.getBytes(StandardCharsets.UTF_8));
+
+            String connection = initialize(realPortA);
+            try (BufferedReader controlA = stream(realPortA, connection, null, null)) {
+                post(realPortB, connection, null, """
+                        {"jsonrpc":"2.0","id":2,"method":"session/new",
+                         "params":{"cwd":"/workspaces/ws","mcpServers":[]}}
+                        """, 202);
+                String sessionId = nextEvent(controlA).payload().at("/result/sessionId").asText();
+                assertThat(sessionId).isNotBlank();
+
+                // Persist a real Turn directly in shared SQL, then adopt it via cross-node session/load.
+                String turnId = "turn_real_" + UUID.randomUUID().toString().replace("-", "");
+                String digest = "sha256:" + "d".repeat(64);
+                jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                                + " payload_digest, status, gmt_create, gmt_modified)"
+                                + " VALUES (?, ?, ?, ?, '[]', ?, 'RUNNING', 1, 1)",
+                        TENANT, sessionId, turnId, "prompt-" + turnId, digest);
+
+                post(realPortB, connection, null, """
+                        {"jsonrpc":"2.0","id":3,"method":"session/load",
+                         "params":{"sessionId":"%s","cwd":"/workspaces/ws","mcpServers":[]}}
+                        """.formatted(sessionId), 202);
+                JsonNode loadReply = nextEvent(controlA).payload();
+                assertThat(loadReply.path("id").asInt()).isEqualTo(3);
+                assertThat(loadReply.at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+
+                String lastId;
+                try (BufferedReader sessionA = stream(realPortA, connection, sessionId, null)) {
+                    storeB.appendPublicEventIfAbsent(TENANT, sessionId, turnId, "item.output_text.delta",
+                            Map.of("itemId", "m-real", "text", "Via real SQL "), false, "real-multi:1");
+                    SseFrame delta1 = nextEvent(sessionA);
+                    assertThat(delta1.payload().at("/params/update/content/text").asText())
+                            .isEqualTo("Via real SQL ");
+                    lastId = delta1.id();
+                }
+
+                // Append second delta + terminal on Node B while disconnected, then resume on Node B!
+                storeB.appendPublicEventIfAbsent(TENANT, sessionId, turnId, "item.output_text.delta",
+                        Map.of("itemId", "m-real", "text", "and resumed"), false, "real-multi:2");
+                storeB.appendPublicEventIfAbsent(TENANT, sessionId, turnId, "turn.completed",
+                        Map.of("stopReason", "end_turn"), true, "real-multi:3");
+                try (BufferedReader sessionB = stream(realPortB, connection, sessionId, lastId)) {
+                    assertThat(nextEvent(sessionB).payload().at("/params/update/content/text").asText())
+                            .isEqualTo("and resumed");
+                    JsonNode settled = nextEvent(sessionB).payload();
+                    assertThat(settled.at("/params/update/sessionUpdate").asText()).isEqualTo("notice");
+                    assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                            .isEqualTo("completed");
+                }
+            } finally {
+                close(realPortB, connection);
+            }
+        } finally {
+            try {
+                realA.close();
+            } finally {
+                realB.close();
+            }
+        }
+    }
+
+    private ServletWebServerApplicationContext startRealReplica(String dbUrl) {
+        return (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .run("--server.address=127.0.0.1",
+                        "--server.port=0",
+                        "--spring.datasource.url=" + dbUrl,
+                        "--spring.datasource.driver-class-name=org.h2.Driver",
+                        "--spring.datasource.username=sa",
+                        "--spring.datasource.password=",
+                        "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
+                        "--qwen.managed-agent.harness.enabled=false",
+                        "--qwen.managed-agent.runtime-broker.enabled=false",
+                        "--qwen.managed-agent.events.poll-interval=25ms",
+                        "--qwen.managed-agent.events.heartbeat-interval=5s");
     }
 
     private ServletWebServerApplicationContext startReplica(String dbUrl) {
