@@ -6511,6 +6511,16 @@ export class DaemonClient {
     );
   }
 
+  async imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      '/workspace/image-models',
+      'GET /workspace/image-models',
+    );
+  }
+
   modelPreferences(): Promise<DaemonModelPreferences> {
     return this.jsonRequest(
       '/workspace/model-preferences',
@@ -6585,9 +6595,14 @@ export class DaemonClient {
     );
   }
 
-  async workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  async workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      '/workspace/voice',
+      options?.refreshModels
+        ? '/workspace/voice?refreshModels=true'
+        : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -9333,10 +9348,20 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
+  }
+
+  workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      '/voice',
+      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );
@@ -10805,11 +10830,12 @@ export class WorkspaceDaemonClient {
 
   reloadModelProviders(opts?: {
     clientId?: string;
+    refreshModels?: boolean;
   }): Promise<DaemonModelProviderRuntimeSyncResult> {
     return this.post(
       '/models/reload',
       'POST /workspaces/:workspace/models/reload',
-      {},
+      opts?.refreshModels === true ? { refreshModels: true } : {},
       opts?.clientId,
       35_000,
     );
