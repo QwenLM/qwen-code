@@ -42,8 +42,12 @@ import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
 import {
   claimPrWatchOwnershipSync,
+  isPrWatchTransitionSuppressed,
+  listPrWatchStateFilesSync,
+  PR_WATCH_SUPPRESS_ALL,
   prWatchFileKey,
   prWatchFilePath,
+  prWatchStateFileStem,
   readPrWatchStateSync,
   releaseOwnedPrWatchSync,
   writePrWatchStateSync,
@@ -144,10 +148,10 @@ export interface SessionPrRefreshOptions {
     /** The language the listing write persists its summaries in. */
     language?: BoundPromptLanguage;
     /**
-     * Suppress transition detection in listing writes on the first tick after a
-     * runtime watchDir switch, matching observation's `suppressTransitions`.
+     * State-file stems still holding a pre-switch baseline, shared with the
+     * observation so whichever producer refreshes a key first retires it.
      */
-    suppressTransitions?: boolean;
+    suppressTransitionFiles?: Set<string>;
     log?: (message: string) => void;
   };
 }
@@ -231,6 +235,7 @@ async function recordListedPrStates(
   const keys = new Set<string>();
   const rows: Array<{
     identity: PrWatchIdentity;
+    stem: string;
     state: 'open' | 'merged' | 'closed';
     events?: ReadonlySet<PrTransitionType>;
   }> = [];
@@ -247,13 +252,17 @@ async function recordListedPrStates(
     // delivers `pending` with no host check of its own — so writing a
     // transition for one would deliver an event the watch may not observe.
     if (!prWatch.allowedHosts.has(normalizeWatchHost(identity.host))) continue;
-    const events = prWatch.suppressTransitions
+    const stem = prWatchStateFileStem(identity);
+    const events = isPrWatchTransitionSuppressed(
+      prWatch.suppressTransitionFiles,
+      stem,
+    )
       ? new Set<PrTransitionType>()
       : (prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
         prWatch.events);
     // The watch snapshot has no 'draft' variant — a draft is still open.
     const state = pr.state === 'draft' ? 'open' : pr.state;
-    rows.push({ identity, state, events });
+    rows.push({ identity, stem, state, events });
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
@@ -264,7 +273,7 @@ async function recordListedPrStates(
   // Safe because the listing runs after the observation within a tick and
   // ticks never overlap, so it is always the newer observation of the two.
   const observedAt = new Date(now()).toISOString();
-  for (const { identity, state, events } of rows) {
+  for (const { identity, stem, state, events } of rows) {
     try {
       assertGenerationOpen();
       // This ladder mirrors the one in observeWorkspacePrBindings, which owns
@@ -339,6 +348,9 @@ async function recordListedPrStates(
               ? { pending: detection.state.pending }
               : {}),
           });
+          // This write is the key's first post-switch refresh, so it retires
+          // the suppression the observation would otherwise still apply.
+          prWatch.suppressTransitionFiles?.delete(stem);
         },
       );
     } catch (error) {
@@ -932,9 +944,11 @@ export function startSessionPrRefreshTimer(deps: {
   // daemon or touch a watch seam while no deps are provisioned.
   let activeWatchDir: string | undefined;
   let lastWatchDir: string | undefined;
-  // Directory waiting for its first claimed observation tick after a runtime
-  // switch so frozen baselines refresh without replaying gap transitions (R4-8).
-  let pendingSwitchSuppressDir: string | undefined;
+  // State-file stems that still hold a pre-switch baseline after a runtime
+  // watchDir switch. Suppression is per key, not per tick: a view cap, the
+  // shared deadline or a failed view can leave keys unrefreshed on the switch
+  // tick, and those keys must stay silent until their own first refresh.
+  let pendingSwitchFiles: Set<string> | undefined;
   let running = false;
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
@@ -987,18 +1001,37 @@ export function startSessionPrRefreshTimer(deps: {
               releaseOwnedPrWatchSync(activeWatchDir);
               activeWatchDir = undefined;
             }
-            pendingSwitchSuppressDir = watchDeps.watchDir;
+            // Every file already in the new directory carries a baseline this
+            // daemon did not observe, so each one owes a silent refresh. Files
+            // created after the switch baseline fresh and need no suppression.
+            try {
+              pendingSwitchFiles = new Set(
+                listPrWatchStateFilesSync(watchDeps.watchDir).map((name) =>
+                  name.slice(0, -'.json'.length),
+                ),
+              );
+              lastWatchDir = watchDeps.watchDir;
+            } catch (error) {
+              // An unreadable directory must neither crash the tick nor fall
+              // open: suppress every key and leave `lastWatchDir` unmoved so
+              // the next tick retries the enumeration.
+              pendingSwitchFiles = new Set([PR_WATCH_SUPPRESS_ALL]);
+              process.stderr.write(
+                `[serve] PR watch: failed to list ${watchDeps.watchDir} after a watch-dir switch; suppressing transitions until it can be listed: ${String(error)}\n`,
+              );
+            }
+          } else {
+            lastWatchDir = watchDeps.watchDir;
           }
-          lastWatchDir = watchDeps.watchDir;
-          const suppressTransitions =
-            pendingSwitchSuppressDir === watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
             allowedHosts: watchDeps.allowedHosts,
             eventsForHost: watchDeps.eventsForHost,
             ...(watchDeps.language ? { language: watchDeps.language } : {}),
-            ...(suppressTransitions ? { suppressTransitions: true } : {}),
+            ...(pendingSwitchFiles
+              ? { suppressTransitionFiles: pendingSwitchFiles }
+              : {}),
             // Without this the seam's `log` is a declared-and-read field with
             // no setter, and every listing-write refusal stays silent — the
             // claim's contract is that a blocked outcome is always logged.
@@ -1020,28 +1053,20 @@ export function startSessionPrRefreshTimer(deps: {
           ];
           watchTickCount += 1;
           try {
-            const tickResult = await runPrWatchObservationTick(
-              ordered,
-              watchDeps,
-              {
-                intervalMs,
-                sweepOffsets: githubSweepOffsets,
-                listedKeysByWorkspace,
-                viewFailures: prWatchViewFailures,
-                deadline: tickStart + intervalMs / 2,
-                coveragePartial,
-                ...(suppressTransitions ? { suppressTransitions: true } : {}),
-                onClaimed: () => {
-                  activeWatchDir = watchDeps.watchDir;
-                },
+            await runPrWatchObservationTick(ordered, watchDeps, {
+              intervalMs,
+              sweepOffsets: githubSweepOffsets,
+              listedKeysByWorkspace,
+              viewFailures: prWatchViewFailures,
+              deadline: tickStart + intervalMs / 2,
+              coveragePartial,
+              ...(pendingSwitchFiles
+                ? { suppressTransitionFiles: pendingSwitchFiles }
+                : {}),
+              onClaimed: () => {
+                activeWatchDir = watchDeps.watchDir;
               },
-            );
-            if (
-              tickResult.claimed &&
-              pendingSwitchSuppressDir === watchDeps.watchDir
-            ) {
-              pendingSwitchSuppressDir = undefined;
-            }
+            });
           } catch (error) {
             if (error instanceof DaemonDrainingError) return;
             // A failed observation tick must not starve the state refresh,

@@ -146,15 +146,40 @@ export function prWatchFileKey(identity: PrWatchIdentity): string {
   return `${identity.host}/${identity.repo}#${identity.number}`.toLowerCase();
 }
 
+/**
+ * Member that makes a suppression set cover every key. Used when the watch
+ * directory could not be enumerated at switch time: the pre-switch baselines
+ * are unknown, so every refresh must stay silent until a later tick lists them.
+ */
+export const PR_WATCH_SUPPRESS_ALL = '*';
+
+/** Whether a state-file stem still owes its first silent post-switch refresh. */
+export function isPrWatchTransitionSuppressed(
+  stems: ReadonlySet<string> | undefined,
+  stem: string,
+): boolean {
+  return (
+    stems !== undefined && (stems.has(PR_WATCH_SUPPRESS_ALL) || stems.has(stem))
+  );
+}
+
+/**
+ * The 40-hex stem of an identity's state file, matching the names
+ * {@link listPrWatchStateFilesSync} returns minus the `.json` suffix. Callers
+ * that track a set of on-disk files across ticks key it by this stem.
+ */
+export function prWatchStateFileStem(identity: PrWatchIdentity): string {
+  return createHash('sha256')
+    .update(prWatchFileKey(identity))
+    .digest('hex')
+    .slice(0, 40);
+}
+
 export function prWatchFilePath(
   watchDir: string,
   identity: PrWatchIdentity,
 ): string {
-  const digest = createHash('sha256')
-    .update(prWatchFileKey(identity))
-    .digest('hex')
-    .slice(0, 40);
-  return path.join(watchDir, `${digest}.json`);
+  return path.join(watchDir, `${prWatchStateFileStem(identity)}.json`);
 }
 
 export function prWatchOwnerPath(watchDir: string): string {

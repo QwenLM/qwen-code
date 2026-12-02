@@ -25,7 +25,9 @@ import {
   listPrWatchStateFilesSync,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_PENDING_CAP,
+  isPrWatchTransitionSuppressed,
   prWatchFileKey,
+  prWatchStateFileStem,
   prWatchFilePath,
   readPrWatchStateSync,
   writePrWatchStateSync,
@@ -466,10 +468,13 @@ export interface ObserveWorkspacePrBindingsOptions {
   /** PR keys already viewed this tick, for cross-workspace dedup. */
   viewedThisTick?: Set<string>;
   /**
-   * Suppress transition detection while still refreshing persisted baselines
-   * (used on the first tick after this daemon switches watch directories).
+   * State-file stems whose persisted baseline predates this daemon's switch
+   * into the current watch directory. A listed stem refreshes silently and is
+   * removed here, so suppression follows each key until its own first
+   * post-switch refresh rather than expiring after one tick — a view cap,
+   * deadline or failed view can leave keys unrefreshed on the switch tick.
    */
-  suppressTransitions?: boolean;
+  suppressTransitionFiles?: Set<string>;
 }
 
 export interface ObserveWorkspacePrBindingsResult {
@@ -705,12 +710,17 @@ export async function observeWorkspacePrBindings(
         ) {
           return;
         }
+        const stem = prWatchStateFileStem(target.identity);
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          stem,
+        );
         const detection = detectPrTransitions(
           target.identity,
           previous,
           observationFromView(result.view, latestComment),
           detectedAt,
-          options.suppressTransitions ? new Set() : target.events,
+          suppressed ? new Set() : target.events,
           deps.language,
         );
         if (
@@ -722,6 +732,9 @@ export async function observeWorkspacePrBindings(
           );
         }
         writePrWatchStateSync(deps.watchDir, target.identity, detection.state);
+        // Only a persisted refresh retires the key: a failed or skipped view
+        // leaves it suppressed for the next tick.
+        options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
       });
@@ -784,11 +797,12 @@ export interface PrWatchObservationTickOptions {
    */
   coveragePartial?: boolean;
   /**
-   * True on the first tick after this daemon switches watch directories so
-   * stale baselines in the newly selected directory are refreshed silently
-   * without replaying changes that occurred while the directory was inactive.
+   * State-file stems still holding a pre-switch baseline in the newly selected
+   * watch directory. Each stem is refreshed silently and removed on its own
+   * first post-switch write, so changes from the gap are never replayed even
+   * when a cap, deadline or failed view defers a key to a later tick.
    */
-  suppressTransitions?: boolean;
+  suppressTransitionFiles?: Set<string>;
   /**
    * Invoked synchronously once ownership of `deps.watchDir` is claimed (before
    * any async view runs), so callers know this process owns the directory
@@ -876,7 +890,9 @@ export async function runPrWatchObservationTick(
         deadline,
         viewedThisTick,
         listedKeys: options.listedKeysByWorkspace?.get(runtime.workspaceCwd),
-        ...(options.suppressTransitions ? { suppressTransitions: true } : {}),
+        ...(options.suppressTransitionFiles
+          ? { suppressTransitionFiles: options.suppressTransitionFiles }
+          : {}),
       },
     );
     options.sweepOffsets.set(
