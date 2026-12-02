@@ -161,6 +161,13 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Releases process-local placement state for a durably terminal binding;
+     * never stops a worker or modifies durable state.
+     */
+    public default void forgetPlacement(RuntimeBindingRecord binding) {
+    }
+
+    /**
      * Cheap local check whether the resource behind a lease is still
      * usable. The default has no resource that can die.
      */

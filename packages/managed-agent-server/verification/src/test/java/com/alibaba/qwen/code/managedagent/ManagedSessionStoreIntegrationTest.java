@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
@@ -42,6 +43,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -618,6 +620,71 @@ class ManagedSessionStoreIntegrationTest {
         mvc.perform(get(base + "/resources/captured-segment").header(TenantContextFilter.HEADER, TENANT)
                 .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_B).param("workspaceId", WORKSPACE))
                 .andExpect(status().isOk()).andExpect(content().bytes(bytes));
+    }
+
+    @Test
+    void readsInlineMessagesInBatchOrderAndPreservesWriterScope() throws Exception {
+        String session = "message-batch-" + UUID.randomUUID();
+        String base = historySession(session);
+        byte[] body = "{\"message\":\"你好\"}".getBytes(StandardCharsets.UTF_8);
+        for (String id : List.of("message-a", "message-b")) {
+            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                    + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                    + " VALUES (?, ?, ?, ?, 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                    TENANT, WORKSPACE, session, id, body.length, sha256(body), body);
+        }
+        var request = objectMapper.createObjectNode().put("workspaceId", WORKSPACE);
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        var batch = post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .contentType(MediaType.APPLICATION_JSON);
+        mvc.perform(batch.header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).content(request.toString()))
+                .andExpect(status().isOk()).andExpect(header().stringValues(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$[0].resourceId").value("message-b"))
+                .andExpect(jsonPath("$[0].bytes").value(Base64.getEncoder().encodeToString(body)))
+                .andExpect(jsonPath("$[1].resourceId").value("message-a"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?"
+                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NOT NULL",
+                Long.class, session)).isEqualTo(2);
+
+        mvc.perform(post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_B)
+                .contentType(MediaType.APPLICATION_JSON).content(request.toString()))
+                .andExpect(status().is4xxClientError());
+        mvc.perform(batch.content(request.deepCopy().put("workspaceId", "foreign-workspace").toString()))
+                .andExpect(status().isNotFound());
+        request.putArray("resourceIds").add("message-a").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isBadRequest());
+        var tooMany = request.putArray("resourceIds");
+        var tooManyIds = new ArrayList<String>(ManagedSessionStoreModels.MAX_MESSAGE_READ_BATCH + 1);
+        for (int i = 0; i <= ManagedSessionStoreModels.MAX_MESSAGE_READ_BATCH; i++) {
+            String id = "message-" + i;
+            tooMany.add(id);
+            tooManyIds.add(id);
+        }
+        mvc.perform(batch.content(request.toString())).andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> sessionStore.readOwnerMessageBatch(TENANT, WORKSPACE, session, tooManyIds, TOKEN_A))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getStatus())
+                .isEqualTo(400);
+        request.putArray("resourceIds").add("message-a").add("missing");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND));
+        request.putArray("resourceIds").add("message-a").add("resource-context");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
+        byte[] oversize = new byte[ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES + 1];
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                + " VALUES (?, ?, ?, 'message-oversize', 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                TENANT, WORKSPACE, session, oversize.length, sha256(oversize), oversize);
+        request.putArray("resourceIds").add("message-a").add("message-oversize");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
+        jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE session_id = ? AND resource_id = ?",
+                new byte[] {0}, session, "message-a");
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error.code").value("managed_session_resource_corrupt"));
     }
 
     @Test

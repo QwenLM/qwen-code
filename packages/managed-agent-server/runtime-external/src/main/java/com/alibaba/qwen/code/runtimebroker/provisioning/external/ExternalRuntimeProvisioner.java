@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
@@ -25,15 +26,18 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Session-exclusive scratch workers placed by an operator-run HTTP provider.
@@ -60,20 +64,29 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private final ExternalRuntimeClient client;
     private final String providerId;
     private final Duration startupTimeout;
+    private final RuntimeBindingRepository bindings;
     protected final HttpRuntimeTransport transport = new HttpRuntimeTransport();
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("runtime-external-", 0).factory());
-    // Both maps are guarded by the placements monitor.
+    private final ReentrantLock reclaimLock = new ReentrantLock();
+    // Both maps and reclaimEpoch are guarded by the placements monitor.
     private final Map<RuntimeProvisionSeed, Placement> placements = new HashMap<>();
     private final Map<List<Object>, Placement> placementsByLease = new HashMap<>();
+    private long reclaimEpoch;
 
     public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout) {
+        this(client, providerId, startupTimeout, null);
+    }
+
+    public ExternalRuntimeProvisioner(ExternalRuntimeClient client, String providerId, Duration startupTimeout,
+            RuntimeBindingRepository bindings) {
         if (client == null || startupTimeout == null || startupTimeout.isNegative() || startupTimeout.isZero()) {
             throw new IllegalArgumentException("Client and positive startup timeout are required");
         }
         this.client = client;
         this.providerId = BrokerValues.requireId(providerId, "providerId");
         this.startupTimeout = startupTimeout;
+        this.bindings = bindings;
     }
 
     @Override
@@ -327,6 +340,24 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive() || binding.getProvisionSeed() == null
+                || !kind().equals(binding.getRequest().getProvisionerKind())) {
+            return;
+        }
+        forgetPlacement(binding.getRequest(), binding.getProvisionSeed());
+    }
+
+    protected final void forgetPlacement(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        if (request == null || seed == null) {
+            return;
+        }
+        synchronized (placements) {
+            forgetPlacementLocked(request, seed);
+        }
+    }
+
+    @Override
     public void close() {
         executor.shutdownNow();
         synchronized (placements) {
@@ -422,32 +453,99 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
 
     private Placement admitPlacement(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, boolean retain) {
+        long seenEpoch;
         synchronized (placements) {
-            if (executor.isShutdown()) {
-                throw unavailable();
+            Placement admitted = tryAdmitPlacementLocked(request, seed, handle, retain);
+            if (admitted != null) {
+                return admitted;
             }
-            Placement saved = placements.get(seed);
-            if (saved != null) {
-                if (!saved.request().equals(request) || (saved.handle() != null && handle != null
-                        && !saved.handle().equals(handle))) {
-                    throw conflict();
-                }
-                return saved;
+            if (bindings == null) {
+                throw capacityExhausted();
             }
-            if (placementsByLease.containsKey(ownershipKey(seed))) {
+            seenEpoch = reclaimEpoch;
+        }
+        reclaimRetiredPlacements(seenEpoch);
+        synchronized (placements) {
+            Placement admitted = tryAdmitPlacementLocked(request, seed, handle, retain);
+            if (admitted != null) {
+                return admitted;
+            }
+            throw capacityExhausted();
+        }
+    }
+
+    private Placement tryAdmitPlacementLocked(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, boolean retain) {
+        if (executor.isShutdown()) {
+            throw unavailable();
+        }
+        Placement saved = placements.get(seed);
+        if (saved != null) {
+            if (!saved.request().equals(request) || (saved.handle() != null && handle != null
+                    && !saved.handle().equals(handle))) {
                 throw conflict();
             }
-            if (placements.size() >= MAX_PLACEMENTS) {
-                throw new RuntimeBrokerException(503, "runtime_external_capacity",
-                        "External Runtime placement capacity is exhausted.", true);
-            }
-            Placement pending = new Placement(request, seed, handle, null);
-            if (retain) {
-                placements.put(seed, pending);
-                placementsByLease.put(ownershipKey(seed), pending);
-            }
-            return pending;
+            return saved;
         }
+        if (placementsByLease.containsKey(ownershipKey(seed))) {
+            throw conflict();
+        }
+        if (placements.size() >= MAX_PLACEMENTS) {
+            return null;
+        }
+        Placement pending = new Placement(request, seed, handle, null);
+        if (retain) {
+            placements.put(seed, pending);
+            placementsByLease.put(ownershipKey(seed), pending);
+        }
+        return pending;
+    }
+
+    private void reclaimRetiredPlacements(long seenEpoch) {
+        reclaimLock.lock();
+        try {
+            List<Placement> snapshot;
+            synchronized (placements) {
+                if (executor.isShutdown() || reclaimEpoch != seenEpoch
+                        || placements.size() < MAX_PLACEMENTS) {
+                    return;
+                }
+                snapshot = List.copyOf(placements.values());
+            }
+            Map<String, String> active;
+            try {
+                Set<String> bindingIds = new LinkedHashSet<>(snapshot.size());
+                for (Placement placement : snapshot) {
+                    bindingIds.add(placement.seed().getProvisionalRuntimeId());
+                }
+                active = bindings.findActiveProvisionRequests(bindingIds);
+            } catch (RuntimeException ignored) {
+                // Keep every retained placement on a transient catalog read error.
+                synchronized (placements) {
+                    reclaimEpoch++;
+                }
+                return;
+            }
+            synchronized (placements) {
+                if (active != null) {
+                    for (Placement placement : snapshot) {
+                        RuntimeProvisionSeed seed = placement.seed();
+                        if (!seed.getProvisionRequestId().equals(
+                                active.get(seed.getProvisionalRuntimeId()))) {
+                            forgetPlacementLocked(placement.request(), seed);
+                        }
+                    }
+                }
+                reclaimEpoch++;
+            }
+        } finally {
+            reclaimLock.unlock();
+        }
+    }
+
+    private static RuntimeBrokerException capacityExhausted() {
+        return new RuntimeBrokerException(503, "runtime_external_capacity",
+                "External Runtime placement capacity is exhausted.", true);
     }
 
     private void savePlacement(Placement value) {
@@ -473,6 +571,14 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 placements.remove(observed.seed());
                 placementsByLease.remove(ownershipKey(observed.seed()));
             }
+        }
+    }
+
+    private void forgetPlacementLocked(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        Placement current = placements.get(seed);
+        if (current != null && current.request().equals(request)) {
+            placements.remove(seed);
+            placementsByLease.remove(ownershipKey(seed));
         }
     }
 
