@@ -571,6 +571,11 @@ public class HarnessPoolConnector implements HarnessConnector {
         return pullOnly;
     }
 
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        return !closed && pullOnly ? placements.unclaimedDemandAgeMillis(tenant, session) : null;
+    }
+
     /**
      * Whether a new Session waits for a claim: only while a poller that could take it last polled this instance
      * with a free slot, since otherwise the wait would only add the fallback window.
