@@ -55,6 +55,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 @Qualifier("managedAgentTransactionManager")
@@ -366,6 +367,15 @@ public class ManagedSessionStoreController {
                         Integer.toString(resource.schemaVersion()))
                 .header("X-Qwen-Resource-Digest", resource.digest())
                 .body(resource.bytes());
+    }
+
+    @PostMapping("/resources:read-batch")
+    public List<StoredResource> readMessageBatch(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody ManagedSessionStoreModels.ReadMessageBatchRequest request) {
+        return store.readOwnerMessageBatch(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.resourceIds(), writerToken);
     }
 
     @PostMapping("/resources:allocate")

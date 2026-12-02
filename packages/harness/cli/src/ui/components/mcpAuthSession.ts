@@ -167,7 +167,7 @@ export async function startMcpAuth(
   if (inFlight.has(serverName)) return;
   inFlight.add(serverName);
   clearMcpAuthSession(serverName);
-  const manager = config.getMcpClientManager();
+  const manager = config.getSessionMcpManager();
   const lifecycle = { unsubscribe: () => {} };
   lifecycles.set(serverName, lifecycle);
   const isCurrent = () => lifecycles.get(serverName) === lifecycle;

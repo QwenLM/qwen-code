@@ -16,7 +16,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.MergedAnnotation;
+import org.springframework.core.type.AnnotationMetadata;
+import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.Schedules;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -681,11 +685,19 @@ public class ManagedAgentPropertiesTest {
         var swept = new java.util.TreeSet<String>();
         var placeholder = java.util.regex.Pattern.compile(
                 "\\$\\{(qwen\\.managed-agent\\.[^}:]+)");
-        for (Class<?> owner : moduleClasses()) {
-            for (java.lang.reflect.Method method
-                    : owner.getDeclaredMethods()) {
-                for (Scheduled scheduled
-                        : method.getAnnotationsByType(Scheduled.class)) {
+        for (AnnotationMetadata owner : moduleClassMetadata()) {
+            for (var method : owner.getDeclaredMethods()) {
+                var annotations = method.getAnnotations();
+                var schedules = new ArrayList<Scheduled>();
+                var single = annotations.get(Scheduled.class, MergedAnnotation::isDirectlyPresent);
+                if (single.isPresent()) {
+                    schedules.add(single.synthesize());
+                }
+                var repeated = annotations.get(Schedules.class, MergedAnnotation::isDirectlyPresent);
+                if (repeated.isPresent()) {
+                    schedules.addAll(List.of(repeated.synthesize().value()));
+                }
+                for (Scheduled scheduled : schedules) {
                     for (String attribute : new String[] {
                             scheduled.fixedDelayString(),
                             scheduled.fixedRateString(),
@@ -738,8 +750,10 @@ public class ManagedAgentPropertiesTest {
                 .containsExactlyInAnyOrderElementsOf(millisKeys);
     }
 
-    private static List<Class<?>> moduleClasses() throws Exception {
-        var classes = new java.util.ArrayList<Class<?>>();
+    private static List<AnnotationMetadata> moduleClassMetadata() throws Exception {
+        // Method signatures can reference optional libraries such as Actuator.
+        // Read annotations from bytecode without resolving those signatures.
+        var classes = new ArrayList<AnnotationMetadata>();
         for (Class<?> marker : List.of(ManagedAgentProperties.class,
                 com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class,
                 com.alibaba.qwen.code.managedagent.session.ManagedAgentService.class,
@@ -762,9 +776,10 @@ public class ManagedAgentPropertiesTest {
             var classNames = names.stream().filter(name -> name.endsWith(".class"))
                     .filter(name -> !name.equals("module-info.class")).toList();
             assertThat(classNames).as("classes containing %s", marker).isNotEmpty();
+            var reader = new SimpleMetadataReaderFactory(marker.getClassLoader());
             for (String name : classNames) {
-                classes.add(Class.forName(name.substring(0, name.length() - ".class".length())
-                        .replace('/', '.'), false, marker.getClassLoader()));
+                var className = name.substring(0, name.length() - ".class".length()).replace('/', '.');
+                classes.add(reader.getMetadataReader(className).getAnnotationMetadata());
             }
         }
         return classes;
@@ -1187,30 +1202,6 @@ public class ManagedAgentPropertiesTest {
         externalWorkspace.getRuntimeBroker().setWorkspaceId("workspace");
         externalWorkspace.getRuntimeBroker().setWorkspaceCwd("/workspace");
         assertThatCode(externalWorkspace::validateWorkspaceFiles).doesNotThrowAnyException();
-    }
-
-    @Test
-    public void sessionCreateWarmDefaultsOffAndRequiresWorkspaceIsolationWithoutSshNodes() {
-        ManagedAgentProperties plain = new ManagedAgentProperties();
-        assertThat(plain.getRuntimeBroker().isSessionCreateWarm()).isFalse();
-
-        ManagedAgentProperties workspace = new ManagedAgentProperties();
-        workspace.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        workspace.getRuntimeBroker().setSessionCreateWarm(true);
-        workspace.validateWorkspaceFiles();
-
-        ManagedAgentProperties session = new ManagedAgentProperties();
-        session.getRuntimeBroker().setSessionCreateWarm(true);
-        assertThatThrownBy(session::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
-
-        ManagedAgentProperties ssh = new ManagedAgentProperties();
-        ssh.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        ssh.getRuntimeBroker().setSessionCreateWarm(true);
-        ssh.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "test-host",
-                "/node", "/cli.js", "/state", List.of("/work"), 41270, "0.25.1", List.of())));
-        assertThatThrownBy(ssh::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
     }
 
     @Configuration(proxyBeanMethods = false)

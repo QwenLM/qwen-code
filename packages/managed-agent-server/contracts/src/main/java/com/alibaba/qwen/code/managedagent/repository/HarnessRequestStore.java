@@ -7,7 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Exchanges for the holder of a pull-held Session, received and answered through its own work poll. */
+/**
+ * Exchanges for the holder of a pull-held Session, received and answered through its own work poll. An unaddressed
+ * item carries Session-free work: it has no Session, epoch 0, and no holder until a capable poller receives it.
+ */
 public interface HarnessRequestStore {
     public enum State {
         PENDING, DELIVERED, ANSWERED, EXPIRED
@@ -19,6 +22,7 @@ public interface HarnessRequestStore {
     public record Reply(int status, Map<String, String> headers, byte[] body) {
     }
 
+    /** {@code sessionId} is null for an unaddressed item. */
     public record Request(String tenantId, String sessionId, String requestId, long placementEpoch, long deadline,
             Exchange exchange) {
     }
@@ -33,13 +37,25 @@ public interface HarnessRequestStore {
     /** Queues an exchange for the expected placement's holder until a database-time deadline. */
     public Request enqueue(Placement expected, String requestId, Exchange exchange, long timeoutMillis);
 
+    /** Queues Session-free work that any capable poller may receive, until a database-time deadline. */
+    public Request enqueueUnaddressed(String tenantId, String requestId, Exchange exchange, long timeoutMillis);
+
     /**
      * Hands a holder boot its pending items within their deadline, oldest first, each to one poll only. Bodies
      * stay within {@code maxBodyBytes}, except that the first item is always handed over.
      */
     public List<Request> deliver(String bootId, int limit, long maxBodyBytes);
 
-    /** Returns delivered items that never left in a poll reply, so the boot's next poll receives them. */
+    /** Hands a poller boot up to {@code limit} pending unaddressed items within their deadline, oldest first. */
+    public List<Request> deliverUnaddressed(String bootId, int limit);
+
+    /** Whether an unaddressed item waits for a poller. */
+    public boolean hasPendingUnaddressed();
+
+    /**
+     * Returns delivered items that never left in a poll reply: the boot's next poll receives its own, and any capable
+     * poller an unaddressed one.
+     */
     public void undeliver(String bootId, List<Request> requests);
 
     /** Records the holder boot's first reply to a delivered item within its deadline. */

@@ -138,7 +138,10 @@ import {
   mountWorkspaceAgentsRoutes,
   mountWorkspaceQualifiedAgentsRoutes,
 } from './workspace-agents.js';
-import { mountWorkspaceGenerationRoutes } from './workspace-generation.js';
+import {
+  getActiveWorkspaceGenerationRuntime,
+  mountWorkspaceGenerationRoutes,
+} from './workspace-generation.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import { createHealthRoutes } from './routes/health.js';
@@ -1322,12 +1325,17 @@ export function createServeApp(
       currentSessionSchedulingAvailable:
         deps.manageScheduledTaskSessions === true &&
         deps.currentSessionSchedulingAvailable === true,
-      workspaceGenerationAvailable: () => {
-        const entry = workspaceRegistry.primaryEntry;
-        const runtime =
-          entry.state === 'active' ? entry.current?.runtime : undefined;
-        return runtime?.bridge.generateWorkspaceContent !== undefined;
-      },
+      workspaceGenerationAvailable: () =>
+        getActiveWorkspaceGenerationRuntime(workspaceRegistry.primaryEntry)
+          ?.bridge.generateWorkspaceContent !== undefined,
+      workspaceGenerationOptionsAvailable: () =>
+        workspaceRegistry.listEntries().some((entry) => {
+          const runtime = getActiveWorkspaceGenerationRuntime(entry);
+          return (
+            runtime?.trusted === true &&
+            runtime.bridge.generateWorkspaceContent !== undefined
+          );
+        }),
       // Registry injection supplies the primary workspace service through the
       // runtime, so it has the same reload surface as legacy deps.workspace.
       reloadAvailable:
@@ -2783,11 +2791,12 @@ export function createServeApp(
       broker,
       { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
     );
-    stopHostedPackagePreparation = registerHostedPackagePreparation(
+    const preparation = registerHostedPackagePreparation(
       app,
       hostedHarness,
       ordinary,
     );
+    stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
     const { instanceId } = hostedHarness;
@@ -2799,6 +2808,7 @@ export function createServeApp(
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
+        preparationSlots: preparation.freeSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
       });
@@ -3366,7 +3376,7 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
   mountWorkspaceGenerationRoutes(app, {
-    bridge: primaryBridge,
+    workspaceRegistry,
     mutate,
     parseClientId: parseClientIdHeader,
     safeBody,
@@ -3731,6 +3741,7 @@ export function createServeApp(
   });
   if (deps.persistSettings) {
     registerWorkspaceModelsRoutes(app, {
+      workspaceRegistry,
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       baseEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,

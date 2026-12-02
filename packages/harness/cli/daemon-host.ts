@@ -42,7 +42,7 @@ export {
 } from './src/thread-manager/sessionIdArgs.js';
 export { ThreadSessionAlreadyOpenError } from './src/thread-manager/sessionAlreadyOpenError.js';
 export { ThreadCapabilityError } from './src/thread-manager/thread-session/contract/handlerContract.js';
-export { SessionPhaseLog } from './src/thread-manager/thread-session/phase-log/sessionPhaseLog.js';
+export { SessionPhaseLog } from './src/thread-manager/thread-session/telemetry/sessionPhaseLog.js';
 export type { SessionEndCloseoutView } from './src/thread-manager/thread-session/host/sessionEndCloseout.js';
 export type { McpControlResult } from './src/thread-manager/mcp/sessionControl.js';
 export { DaemonMcpService } from './src/thread-manager/mcp/admin/daemonMcpService.js';
@@ -129,11 +129,13 @@ export async function loadDaemonPluginValidation() {
 }
 
 export {
+  exitAfterConfirmedCliCrash,
   gracefulExit,
   getExitCleanupTimeoutMs,
   registerExitCancellation,
   runExitCleanupWithTimeout,
 } from './src/utils/cleanup.js';
+export { flushStartupMetrics } from './src/core/startupLifecycle.js';
 export { logRouteEntered } from './src/startup/route/routeLogging.js';
 export { SdkServer, type SdkServerParams } from './src/sdk/sdkServer.js';
 
