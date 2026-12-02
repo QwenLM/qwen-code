@@ -84,7 +84,7 @@ Command hooks execute commands via child processes. Input JSON is passed through
 | `env`           | `Record<string, string>` | No       | Environment variables                       |
 | `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
 | `statusMessage` | `string`                 | No       | Status message displayed during execution   |
-| `onFailure`     | `"continue" \| "block"`  | No       | Block the action if the hook fails          |
+| `onFailure`     | `"continue" \| "block"`  | No       | Use the event's blocking behavior           |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -150,7 +150,7 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `name`           | `string`                 | No       | Hook name (for logging)                                   |
 | `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
 | `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
-| `onFailure`      | `"continue" \| "block"`  | No       | Block the action if the hook fails                        |
+| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                         |
 
 **Security Features:**
 
@@ -546,7 +546,7 @@ Hook output is returned via `stdout` (command) or HTTP response body (http) as J
 | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, used as summary instructions on `PreCompact`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
 | `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                                                                        |
-| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues, unless the hook sets [`onFailure: "block"`](#block-the-action-when-a-hook-fails).                                                                                                                                                                                                                                                                |
+| Other     | By default, execution continues and `stderr` is shown only in debug mode. With [`onFailure: "block"`](#block-the-action-when-a-hook-fails), the effect depends on the event.                                                                                                                                                                                                                                                 |
 
 Adding plain text to the model context applies only to a command hook's `stdout`. An HTTP hook's response body is read as JSON only when its `Content-Type` is `application/json`; any other non-empty body becomes a `systemMessage` on every event. An HTTP hook that adds context must return JSON with `hookSpecificOutput.additionalContext`.
 
@@ -689,6 +689,8 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `reason`: reason for the decision
 - `hookSpecificOutput.additionalContext`: additional information to be included
 - `continue: false`: the tool's result is kept, and the turn ends after the batch. Together with `decision: "block"` or `"deny"`, the result is instead replaced by an error carrying `stopReason`, and the turn goes on.
+
+A failed hook with `"onFailure": "block"` supplies a deny decision and a reason. The setting on its own leaves the successful tool result in place. Replacing the result requires both a blocking decision and `continue: false`.
 
 **Example Output**:
 
@@ -1746,7 +1748,7 @@ fi
 
 ### Block the action when a hook fails
 
-When a command or HTTP hook fails, the action goes ahead, so a policy hook with a wrong path or a crashing script lets everything through. To block the action instead, set `"onFailure": "block"` on the hook:
+By default, Qwen Code continues when a command or HTTP hook fails. With `"onFailure": "block"`, the effect of a failure depends on the event. This example denies a shell command if its `PreToolUse` hook fails:
 
 ```json
 {
@@ -1780,7 +1782,7 @@ Each of these counts as a failure:
 
 Plain-text output, from a command's `stdout` or an HTTP response that is not `application/json`, is not a failure. Neither is a hook cancelled because the turn was interrupted.
 
-With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request.
+With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request. See [PostToolUse](#posttooluse) for the conditions that replace a successful tool result.
 
 For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 seconds for the batch to finish. At that deadline, a matching `"block"` hook that still needs to run or finish causes a denial, even if its own timeout is longer. A denial already returned by a matching `"block"` hook still applies if another hook is pending.
 
