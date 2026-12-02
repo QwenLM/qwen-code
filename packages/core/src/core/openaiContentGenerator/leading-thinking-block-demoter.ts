@@ -40,20 +40,24 @@ function findPartialTagStart(text: string, offset: number): number | null {
 }
 
 export class LeadingThinkingBlockDemoter {
+  /**
+   * Raw input kept only for a verbatim release. Parsing reads `pending`, never
+   * this array, so a cons-string flatten of the whole turn is paid once at
+   * settle rather than once per delta.
+   */
+  private rawSegments: string[] = [];
+  private rawLength = 0;
+  /** Unconsumed tail; bounded by a partial tag plus the current delta. */
   private pending = '';
   private decided = false;
   private unclosed = false;
   private demote = false;
   private hasAnswer = false;
-  private answerStart = 0;
-  private leadingWhitespace = '';
-  private thoughts: string[] = [];
-  private currentThought = '';
+  private leadingWhitespace: string[] = [];
+  private thoughts: string[][] = [];
+  private currentThought: string[] = [];
   private phase: Phase = 'leading';
-  private cursor = 0;
-  private blockEnd = 0;
   private depth = 0;
-  private tagScanOffset = 0;
 
   /**
    * Demotes a leading balanced block sequence only once a visible answer
@@ -69,12 +73,17 @@ export class LeadingThinkingBlockDemoter {
       return text ? [{ text }] : [];
     }
 
-    if (!this.pending && text) {
-      debugLogger.debug(
-        `leading thinking block: buffering (${text.length} chars)`,
-      );
+    if (text) {
+      this.rawSegments.push(text);
+      this.rawLength += text.length;
+      this.pending += text;
+      if (this.rawSegments.length === 1) {
+        debugLogger.debug(
+          `leading thinking block: buffering (${text.length} chars)`,
+        );
+      }
     }
-    this.pending += text;
+
     if (!this.advance(final, blockOnlyIsReasoning)) return [];
     return this.settle();
   }
@@ -99,7 +108,9 @@ export class LeadingThinkingBlockDemoter {
    * because the turn stopped being content-only.
    */
   release(): string {
-    const released = this.pending;
+    const released = this.rawSegments.join('');
+    this.rawSegments = [];
+    this.rawLength = 0;
     this.pending = '';
     this.decided = true;
     debugLogger.debug(
@@ -113,7 +124,9 @@ export class LeadingThinkingBlockDemoter {
    * delivered, but the debug log records how much was discarded.
    */
   discard(): number {
-    const discarded = this.pending.length;
+    const discarded = this.rawLength;
+    this.rawSegments = [];
+    this.rawLength = 0;
     this.pending = '';
     this.decided = true;
     debugLogger.debug(
@@ -128,13 +141,11 @@ export class LeadingThinkingBlockDemoter {
       if (this.phase === 'inBlock') {
         const result = this.scanBlock(final);
         if (result === 'complete') {
-          const thought = this.currentThought;
-          this.thoughts.push(thought);
-          this.currentThought = '';
+          this.thoughts.push(this.currentThought);
+          this.currentThought = [];
           this.phase = 'settled';
-          this.cursor = this.blockEnd;
           debugLogger.debug(
-            `leading thinking block: closed block ${this.thoughts.length} (${thought.length} chars)`,
+            `leading thinking block: closed block ${this.thoughts.length}`,
           );
           continue;
         }
@@ -144,7 +155,7 @@ export class LeadingThinkingBlockDemoter {
         return true;
       }
 
-      const pos = skipWhitespace(this.pending, this.cursor);
+      const pos = skipWhitespace(this.pending, 0);
       if (pos >= this.pending.length) {
         if (!final) return false;
         if (blockOnlyIsReasoning && this.thoughts.length > 0) {
@@ -162,14 +173,14 @@ export class LeadingThinkingBlockDemoter {
       );
       if (opening) {
         if (this.phase === 'leading') {
-          this.leadingWhitespace = this.pending.slice(0, pos);
+          this.leadingWhitespace.push(this.pending.slice(0, pos));
         } else {
-          this.appendSeparator(this.pending.slice(this.cursor, pos));
+          this.appendSeparator(this.pending.slice(0, pos));
         }
+        this.pending = this.pending.slice(pos + opening[0].length);
         this.phase = 'inBlock';
         this.depth = 1;
-        this.currentThought = '';
-        this.tagScanOffset = pos + opening[0].length;
+        this.currentThought = [];
         continue;
       }
 
@@ -200,7 +211,6 @@ export class LeadingThinkingBlockDemoter {
       }
 
       this.hasAnswer = true;
-      this.answerStart = this.blockEnd;
       this.demote = true;
       this.decided = true;
       return true;
@@ -208,74 +218,81 @@ export class LeadingThinkingBlockDemoter {
   }
 
   private scanBlock(final: boolean): 'complete' | 'need-more' | 'unclosed' {
-    THINKING_TAG_GLOBAL_PATTERN.lastIndex = this.tagScanOffset;
+    THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
+    let last = 0;
     for (;;) {
       const match = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
-      if (!match) {
-        const partialStart = findPartialTagStart(
-          this.pending,
-          this.tagScanOffset,
-        );
-        const end = partialStart ?? this.pending.length;
-        this.currentThought += this.pending.slice(this.tagScanOffset, end);
-        this.tagScanOffset = end;
-        return final ? 'unclosed' : 'need-more';
-      }
+      if (!match) break;
 
-      this.currentThought += this.pending.slice(
-        this.tagScanOffset,
-        match.index,
-      );
+      const body = this.pending.slice(last, match.index);
+      if (body) this.currentThought.push(body);
       const closing = match[0].startsWith('</');
       this.depth += closing ? -1 : 1;
-      this.tagScanOffset = match.index + match[0].length;
+      last = match.index + match[0].length;
       if (this.depth === 0) {
-        this.blockEnd = this.tagScanOffset;
+        this.pending = this.pending.slice(last);
         return 'complete';
       }
-      this.currentThought += match[0];
+      this.currentThought.push(match[0]);
     }
+
+    const partialStart = findPartialTagStart(this.pending, last);
+    const end = partialStart ?? this.pending.length;
+    if (end > last) {
+      this.currentThought.push(this.pending.slice(last, end));
+    }
+    this.pending =
+      partialStart === null ? '' : this.pending.slice(partialStart);
+    return final ? 'unclosed' : 'need-more';
   }
 
   private appendSeparator(separator: string): void {
     if (!separator) return;
     const last = this.thoughts.length - 1;
-    if (last >= 0) this.thoughts[last] += separator;
+    if (last >= 0) this.thoughts[last].push(separator);
   }
 
   private settle(): Part[] {
-    const released = this.pending;
-    this.pending = '';
-
     if (this.unclosed || !this.demote) {
+      const released = this.rawSegments.join('');
+      const length = this.rawLength;
+      this.rawSegments = [];
+      this.rawLength = 0;
+      this.pending = '';
       debugLogger.debug(
-        `leading thinking block: released ${released.length} chars verbatim` +
+        `leading thinking block: released ${length} chars verbatim` +
           (this.unclosed ? ' (unclosed)' : ''),
       );
       return released ? [{ text: released }] : [];
     }
 
     const parts: Part[] = [];
-    if (this.leadingWhitespace) {
-      parts.push({ text: this.leadingWhitespace });
-    }
+    const leading = this.leadingWhitespace.join('');
+    if (leading) parts.push({ text: leading });
+
     let thoughtChars = 0;
-    for (const thought of this.thoughts) {
-      if (thought.length > 0) {
+    for (const segments of this.thoughts) {
+      const thought = segments.join('');
+      if (thought) {
         thoughtChars += thought.length;
         parts.push({ text: thought, thought: true });
       }
     }
+    const blockCount = this.thoughts.length;
+
     let answerChars = 0;
-    if (this.hasAnswer) {
-      const answer = released.slice(this.answerStart);
-      if (answer) {
-        answerChars = answer.length;
-        parts.push({ text: answer });
-      }
+    if (this.hasAnswer && this.pending) {
+      answerChars = this.pending.length;
+      parts.push({ text: this.pending });
     }
+
+    this.rawSegments = [];
+    this.rawLength = 0;
+    this.pending = '';
+    this.leadingWhitespace = [];
+    this.thoughts = [];
     debugLogger.debug(
-      `leading thinking block: demoted ${this.thoughts.length} block(s), ` +
+      `leading thinking block: demoted ${blockCount} block(s), ` +
         `${thoughtChars} thought chars, ${answerChars} answer chars`,
     );
     return parts;
