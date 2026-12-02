@@ -71,7 +71,10 @@ vi.mock('./workspace-skills-status.js', () => ({
 
 const stopPackagePreparation = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./hosted-package-preparation.js', () => ({
-  registerHostedPackagePreparation: () => stopPackagePreparation,
+  registerHostedPackagePreparation: () => ({
+    close: stopPackagePreparation,
+    freeSlots: () => 0,
+  }),
 }));
 vi.mock('./hosted-harness-session.js', () => ({
   registerHostedHarnessSessionRoutes: () => ({ accepting: () => true }),

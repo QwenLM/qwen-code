@@ -16,8 +16,11 @@ import { CompressionStatus } from '../core/turn-events.js';
 import { runForkedAgent } from '../core/forkedAgent.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import { coreEvents } from '../utils/events.js';
-import { recordCompletedRequest, clearSessionCredits } from '../services/session-state-usage.js';
-
+import {
+  recordCompletedRequest,
+  clearSessionCredits,
+} from '../services/session-state-usage.js';
+import { createCompactionTelemetryCollector } from './compaction-observation.js';
 import {
   classifyClientError,
   ModelInferenceError,
@@ -25,6 +28,9 @@ import {
 import { ClientError } from '../client/clientError.js';
 import { EmptyAssistantCompletionError } from '../model-request/empty-assistant-completion.js';
 import { CustomProviderAccessError } from '../config/custom-provider-access.js';
+import { CustomProviderRegistry } from '../provider/custom/registry.js';
+import { buildResponsesStreamReq } from '../provider/transport/impl/responses-factory/request/responsesStreamReqFactory.js';
+import { RESULT_ERROR_CODES } from '../utils/resultErrorCode.js';
 import { createEmptyCompressionPipelineState } from './state-store.js';
 import { runForkCompact, runPartialForkCompact } from './fork-compact.js';
 import { makeAssistant, makeUser } from './test-helpers.js';
@@ -99,6 +105,20 @@ function createQuotaError(code: string | number = '112') {
   });
 }
 
+function createRequestTrace() {
+  let index = 0;
+  const onObservation = vi.fn();
+  const beginFork = vi.fn(() => ({ index: ++index, onObservation }));
+  const recordRecovery = vi.fn();
+  const trace = {
+    runId: 'compact-run-test',
+    beginFork,
+    recordRecovery,
+    snapshot: vi.fn(() => ({})),
+  } as unknown as NonNullable<CompressionStageContext['input']['requestTrace']>;
+  return { trace, beginFork, recordRecovery, onObservation };
+}
+
 function createTenMessageContext(): CompressionStageContext {
   const response = (
     marker: string,
@@ -134,6 +154,98 @@ function createTenMessageContext(): CompressionStageContext {
 }
 
 describe('fork compact requests', () => {
+  const gpt = 'gpt-6.2-sol';
+
+  it.each([
+    ['personal', 'full', gpt, undefined, undefined],
+    ['enterprise direct', 'partial', `openai/${gpt}`, 'client_direct', undefined],
+    ['enterprise proxy', 'full', gpt, 'server_proxy', 'none'],
+  ] as const)(
+    'preserves the parent Responses tools and applies the tool choice for %s BYOK in %s compaction',
+    async (_, mode, modelId, connectionMode, toolChoice) => {
+      const context = createContext();
+      if (!connectionMode) {
+        const registry = new CustomProviderRegistry();
+        registry.replace({
+          gateway: {
+            protocol: 'openai-responses',
+            baseUrl: 'https://models.example.com/v1',
+            apiKey: 'test-key',
+            model: modelId,
+          },
+        });
+        context.input.config.getCustomProviderRegistry = () => registry;
+      }
+      const key = connectionMode ? modelId : `gateway/${modelId}`;
+      const selection = testProviderModelResolution(key);
+      context.input.modelResolution = {
+        ...selection,
+        model: {
+          ...selection.model,
+          ...(connectionMode
+            ? {
+                connection: {
+                  model: modelId,
+                  format: 'openai-responses',
+                  connectionMode,
+                },
+              }
+            : { source: 'gateway' }),
+        },
+      };
+      const tools = [
+        {
+          name: 'Read',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' } },
+          },
+        },
+        { name: 'Grep', description: 'Search file contents' },
+      ];
+      context.input.tools = tools;
+      vi.mocked(runForkedAgent).mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>Continue the investigation.</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+      if (mode === 'full') {
+        await runForkCompact(context);
+      } else {
+        await runPartialForkCompact(context, {
+          direction: 'up_to',
+          pivotIndex: 1,
+        });
+      }
+
+      const request = vi.mocked(runForkedAgent).mock.lastCall![0];
+      const parentBody = buildResponsesStreamReq({
+        resolution: context.input.modelResolution,
+        prompt: { messages: [], tools },
+      });
+      const compactBody = buildResponsesStreamReq({
+        resolution: request.compactSelection!,
+        prompt: {
+          messages: [],
+          tools: request.toolRegistry?.getSchema(),
+          toolChoice: request.toolChoice,
+        },
+      });
+      expect(compactBody.tools).toEqual(parentBody.tools);
+      if (toolChoice === undefined) {
+        expect(compactBody).not.toHaveProperty('tool_choice');
+      } else {
+        expect(compactBody.tool_choice).toBe(toolChoice);
+      }
+      expect(request).toMatchObject({
+        executionDisabled: true,
+        maxTurns: 1,
+        skipCacheWrite: true,
+      });
+    },
+  );
+
   it.each(['full', 'partial'] as const)(
     'requests only a summary from the selected Qwen model for %s compaction',
     async (mode) => {
@@ -546,7 +658,9 @@ describe('fork compact requests', () => {
     };
     const cause = new ClientError('HTTP 403', {
       statusCode: 403,
-      responseBody: JSON.stringify({ error: { code: '122', message: 'Forbidden' } }),
+      responseBody: JSON.stringify({
+        error: { code: '122', message: 'Forbidden' },
+      }),
     });
     vi.mocked(runForkedAgent).mockRejectedValueOnce(
       new ModelInferenceError(cause.message, {
@@ -892,7 +1006,9 @@ describe('fork compact requests', () => {
       };
     });
 
+    const telemetry = createCompactionTelemetryCollector();
     const context = createContext();
+    context.input.onCompactRequestCompleted = telemetry.recordForkCompletion;
     context.input.onCompactUsage = onUsage;
     const result = await runForkCompact(context);
 
@@ -910,6 +1026,34 @@ describe('fork compact requests', () => {
     ]);
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result).not.toHaveProperty('modelTelemetry');
+    expect(telemetry.fields).toEqual({
+      compact_model_request_ids: [
+        'compact-request-failed',
+        'compact-request-1',
+      ],
+      compact_model_request_stats_json: {
+        total_count: 2,
+        billable_count: 2,
+        non_billable_count: 0,
+        unclassified_count: 0,
+      },
+      avg_ttft_ms: 200,
+      model_duration_ms: 500,
+      avg_model_duration_ms: 500,
+      thinking_tokens: 12,
+      finish_reason: 'end_turn',
+      compact_token_usage_json: {
+        input_tokens: 120,
+        output_tokens: 30,
+        cache_read_tokens: 80,
+        cache_write_tokens: 10,
+      },
+      compact_credits: 1.75,
+      compact_context_window_json: {},
+      prompt_cache_sharing_enabled: true,
+      compact_model: 'test-model',
+    });
   });
 
   it('exposes billed usage when compression fails without a boundary', async () => {
@@ -1031,6 +1175,8 @@ describe('fork compact requests', () => {
 
   it('links media removal and PTL truncation to their actual summary forks', async () => {
     const context = createContext();
+    const trace = createRequestTrace();
+    context.input.requestTrace = trace.trace;
     context.workingHistory = [
       {
         type: 'attachment',
@@ -1065,6 +1211,38 @@ describe('fork compact requests', () => {
     const result = await runForkCompact(context);
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(trace.beginFork).toHaveBeenCalledTimes(3);
+    expect(
+      vi
+        .mocked(runForkedAgent)
+        .mock.calls.map(([params]) => params.onObservation),
+    ).toEqual([trace.onObservation, trace.onObservation, trace.onObservation]);
+    expect(trace.recordRecovery.mock.calls.map(([data]) => data)).toEqual([
+      expect.objectContaining({
+        recovery_type: 'media',
+        from_fork_index: 1,
+        next_fork_index: 2,
+        failure_reason: 'media_too_large',
+        error_code: String(RESULT_ERROR_CODES.inputContentTooLong),
+        status_code: 413,
+        from_mode: 'inline_media',
+        to_mode: 'inline_media_removed',
+        planned_delay_ms: 0,
+        delay_source: 'none',
+        action_duration_ms: expect.any(Number),
+      }),
+      expect.objectContaining({
+        recovery_type: 'ptl',
+        from_fork_index: 2,
+        next_fork_index: 3,
+        failure_reason: 'prompt_too_long',
+        outcome: 'ready',
+        will_retry: true,
+        dropped_messages: expect.any(Number),
+        planned_delay_ms: 0,
+        delay_source: 'none',
+      }),
+    ]);
     const contexts = vi
       .mocked(runForkedAgent)
       .mock.calls.map(([params]) => JSON.stringify(params.forkContextMessages));
@@ -1075,8 +1253,10 @@ describe('fork compact requests', () => {
     expect(context.workingHistory).toEqual(original);
   });
 
-  it('stops media recovery on a non-recoverable error', async () => {
+  it('records a stopped media recovery without declaring a next fork', async () => {
     const context = createContext();
+    const trace = createRequestTrace();
+    context.input.requestTrace = trace.trace;
     context.workingHistory = [
       {
         type: 'attachment',
@@ -1097,7 +1277,41 @@ describe('fork compact requests', () => {
     const result = await runForkCompact(context);
     expect(result.info.failureReason).toBe('quota_exhausted');
     expect(runForkedAgent).toHaveBeenCalledTimes(1);
+    expect(trace.recordRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'stopped',
+        will_retry: false,
+        from_fork_index: 1,
+        stop_reason: 'non_recoverable_media_error',
+        failure_reason: 'quota_exhausted',
+      }),
+    );
+    expect(trace.recordRecovery.mock.calls[0]?.[0]).not.toHaveProperty(
+      'next_fork_index',
+    );
   });
+
+  it.each(['beginFork', 'recordRecovery'] as const)(
+    'keeps summary recovery unchanged when tracing %s throws',
+    async (method) => {
+      const context = createContext();
+      const trace = createRequestTrace();
+      trace[method].mockImplementation(() => {
+        throw new Error('trace failed');
+      });
+      context.input.requestTrace = trace.trace;
+      vi.mocked(runForkedAgent)
+        .mockRejectedValueOnce(ptlError('Prompt is too long'))
+        .mockResolvedValueOnce({
+          messages: [],
+          totalUsage: cloneUsage(),
+          textContent: '<summary>usable summary</summary>',
+        });
+      const result = await runForkCompact(context);
+      expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(runForkedAgent).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('returns media-too-large from the existing request classifier', async () => {
     vi.mocked(runForkedAgent).mockRejectedValueOnce(
@@ -1353,11 +1567,15 @@ describe('fork compact requests', () => {
   });
 
   it('accepts a paired full-fork summary', async () => {
-    vi.mocked(runForkedAgent).mockImplementationOnce(async () => ({
-      messages: [],
-      totalUsage: { input_tokens: 0, output_tokens: 0 },
-      textContent: '<analysis>ok</analysis><summary>usable summary</summary>',
-    }) as unknown as Awaited<ReturnType<typeof runForkedAgent>>);
+    vi.mocked(runForkedAgent).mockImplementationOnce(
+      async () =>
+        ({
+          messages: [],
+          totalUsage: { input_tokens: 0, output_tokens: 0 },
+          textContent:
+            '<analysis>ok</analysis><summary>usable summary</summary>',
+        }) as unknown as Awaited<ReturnType<typeof runForkedAgent>>,
+    );
 
     const result = await runForkCompact(createContext());
 
@@ -1368,11 +1586,14 @@ describe('fork compact requests', () => {
   });
 
   it('classifies empty fork output as an empty summary', async () => {
-    vi.mocked(runForkedAgent).mockImplementationOnce(async () => ({
-      messages: [],
-      totalUsage: { input_tokens: 0, output_tokens: 0 },
-      textContent: '',
-    }) as unknown as Awaited<ReturnType<typeof runForkedAgent>>);
+    vi.mocked(runForkedAgent).mockImplementationOnce(
+      async () =>
+        ({
+          messages: [],
+          totalUsage: { input_tokens: 0, output_tokens: 0 },
+          textContent: '',
+        }) as unknown as Awaited<ReturnType<typeof runForkedAgent>>,
+    );
 
     const result = await runForkCompact(createContext());
 
