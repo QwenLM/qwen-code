@@ -1034,6 +1034,26 @@ describe('OpenAIContentConverter', () => {
       expect(partsOf(closing)).toEqual([{ text }]);
     });
 
+    it('holds a long confirmed opening tag when the demoter is inactive', () => {
+      const stream = contentOnlyStream();
+      // Simulate a prior reasoning tag: this disables the content-only
+      // demoter without setting hasStructuredReasoningContent, so the
+      // converter's own confirmed-opening hold is the code path under test.
+      stream.hasThinkingTagInReasoning = true;
+      const openingText = `<thinking>${'x'.repeat(200)}`;
+      const text = `${openingText}</thinking>`;
+
+      const opening = send(stream, { content: openingText });
+
+      expect(partsOf(opening)).toEqual([]);
+      expect(stream.pendingThinkingTagCandidate).toEqual({
+        text: openingText,
+      });
+
+      const closing = send(stream, { content: '</thinking>' }, 'stop');
+      expect(partsOf(closing)).toEqual([{ text }]);
+    });
+
     it.each([
       [
         // Control for the #6666 leak: without contentOnlyThinkingTagLeaks the
