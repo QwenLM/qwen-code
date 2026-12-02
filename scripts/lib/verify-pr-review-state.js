@@ -137,6 +137,52 @@ export function reviewState(pages) {
   };
 }
 
+export const PUBLISH_PR_METADATA_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 100) {
+        nodes {
+          commit {
+            oid
+          }
+        }
+      }
+      files(first: 100) {
+        nodes {
+          path
+        }
+      }
+    }
+  }
+}
+`;
+
+const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
+  /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe|vm-runner|vm-local)\./i;
+const FIDELITY_TRIGGER_PATH_RE =
+  /(?:^|\/)[^/]*(?:repack|unpack|extract|archive|tar(?:ball)?|cpio|initrd|initramfs|squashfs|rootfs|ext[234]|mkfs|disk[-_]?image|vm[-_]?image|vm[-_]?host|vm[-_]?disk|image[-_]?build|fs[-_]?image|overlayfs)[^/]*\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
+
+/**
+ * Host-verifiable path-based detector for extract-repack / archive / image-
+ * derivation production files. Operates solely on trusted changed-path lists
+ * (`git diff --raw --no-renames -z` on host prepare, or GitHub GraphQL PR
+ * `files` on the CI publish lane) so `.gitattributes -diff`/`binary` and
+ * arbitrary tool choices (e.g. a `tar`-based repacker) cannot bypass it.
+ */
+export function detectFidelityTriggerPaths(changedPaths) {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return [];
+  const triggered = new Set();
+  for (const rawPath of changedPaths) {
+    const p = String(rawPath).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!p || FIDELITY_TRIGGER_NON_PROD_PATH_RE.test(p)) continue;
+    if (FIDELITY_TRIGGER_PATH_RE.test(p)) {
+      triggered.add(p);
+    }
+  }
+  return [...triggered].sort();
+}
+
 /**
  * Fetches live PR review state via `gh` and writes digest-bound host snapshots
  * (`pr.json`, `pr.sha256`, and on success `review-threads.json` +
@@ -177,11 +223,66 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
   } catch {
     reviewSha256 = null;
   }
-  const ctxText = `${JSON.stringify({ repo, pr, headRefOid: headOid, reviewSha256 }, null, 2)}\n`;
+  // Enrich the host-held publish context with the PR's real commits (R8-2)
+  // and path-based fidelityTriggerPaths (R10-6 / R6-1) BEFORE computing
+  // pr.sha256 so the digest cryptographically binds all enriched fields.
+  let commits = undefined;
+  let fidelityTriggerPaths = undefined;
+  if (reviewSha256 !== null) {
+    try {
+      const metaRaw = execFileSync(
+        'gh',
+        [
+          'api',
+          'graphql',
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `name=${name}`,
+          '-F',
+          `number=${pr}`,
+          '-f',
+          `query=${PUBLISH_PR_METADATA_QUERY}`,
+        ],
+        { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      );
+      const parsedMeta = JSON.parse(metaRaw);
+      const rootMeta = Array.isArray(parsedMeta) ? parsedMeta[0] : parsedMeta;
+      const prMeta = rootMeta?.data?.repository?.pullRequest;
+      if (prMeta && typeof prMeta === 'object') {
+        if (Array.isArray(prMeta.commits?.nodes)) {
+          commits = prMeta.commits.nodes
+            .map((n) => n?.commit?.oid)
+            .filter(
+              (oid) => typeof oid === 'string' && /^[0-9a-f]{7,40}$/i.test(oid),
+            )
+            .map((oid) => ({ oid: oid.toLowerCase() }));
+        }
+        if (Array.isArray(prMeta.files?.nodes)) {
+          fidelityTriggerPaths = detectFidelityTriggerPaths(
+            prMeta.files.nodes
+              .map((n) => n?.path)
+              .filter((p) => typeof p === 'string'),
+          );
+        }
+      }
+    } catch {
+      fidelityTriggerPaths = null;
+    }
+  }
+  const ctxObj = {
+    repo,
+    pr,
+    headRefOid: headOid,
+    reviewSha256,
+    ...(commits !== undefined ? { commits } : {}),
+    ...(fidelityTriggerPaths !== undefined ? { fidelityTriggerPaths } : {}),
+  };
+  const ctxText = `${JSON.stringify(ctxObj, null, 2)}\n`;
   const ctxSha = createHash('sha256').update(ctxText, 'utf8').digest('hex');
   writeFileSync(`${outDir}/pr.json`, ctxText);
   writeFileSync(`${outDir}/pr.sha256`, `${ctxSha}\n`);
-  return { ctxSha, reviewSha256 };
+  return { ctxSha, reviewSha256, commits, fidelityTriggerPaths };
 }
 
 // Only refusal lines that genuinely arise when a PR gains new review items or

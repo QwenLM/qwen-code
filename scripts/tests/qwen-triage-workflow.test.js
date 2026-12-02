@@ -9106,16 +9106,28 @@ describe('qwen-triage verify publish fidelity', () => {
         },
       ]);
 
-    const runCase = ({ graphqlBody, graphqlExit = 0, report, assertions }) => {
+    const runCase = ({
+      graphqlBody,
+      metaBody = null,
+      graphqlExit = 0,
+      report,
+      assertions,
+      extraEnv = {},
+    }) => {
       const dir = fixture();
       try {
         const gqlPath = join(dir, 'gql.json');
+        const metaPath = join(dir, 'meta.json');
         writeFileSync(gqlPath, graphqlBody);
+        if (metaBody !== null) writeFileSync(metaPath, metaBody);
         writeFileSync(
           join(dir, 'gh'),
           [
             '#!/usr/bin/env bash',
             'if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then',
+            metaBody !== null
+              ? `  case "$*" in *files\\(first:* ) cat "${metaPath}"; exit ${graphqlExit} ;; esac`
+              : ':',
             `  cat "${gqlPath}"`,
             `  exit ${graphqlExit}`,
             'fi',
@@ -9143,6 +9155,7 @@ describe('qwen-triage verify publish fidelity', () => {
           VERIFY_HEAD_OID: HEAD40,
           VERIFY_PR_CHECK: '',
           VERIFY_PR_REVIEW_STATE: '',
+          ...extraEnv,
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -9272,6 +9285,113 @@ describe('qwen-triage verify publish fidelity', () => {
     });
     expect(covered.body).toContain('merge-ready (agent verdict)');
     expect(covered.body).not.toContain('was not trusted');
+
+    // 6. R10-5 / Verify F1: when trusted VERIFY_CONTAINER_UID=0 is passed on
+    //    the CI publish lane, merge-ready without root-only metadata disclosure
+    //    must be refused (never silently publishing merge-ready).
+    const rootUidRefused = runCase({
+      graphqlBody: makeReviewPages(),
+      extraEnv: { VERIFY_CONTAINER_UID: '0' },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(rootUidRefused.body).not.toContain('merge-ready (agent verdict)');
+    expect(rootUidRefused.body).toContain('fail the consistency check');
+
+    // 7. R10-6 / Verify F3: when the PR's changed files include an archive/
+    //    repack production path (`scripts/tar-repacker.mjs`), the publish
+    //    helper enriches pr.json BEFORE computing pr.sha256 and refuses
+    //    transform="none".
+    const triggerRefused = runCase({
+      graphqlBody: makeReviewPages(),
+      metaBody: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              commits: { nodes: [{ commit: { oid: HEAD40 } }] },
+              files: { nodes: [{ path: 'scripts/tar-repacker.mjs' }] },
+            },
+          },
+        },
+      }),
+      extraEnv: { VERIFY_CONTAINER_UID: '1000' },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(triggerRefused.body).not.toContain('merge-ready (agent verdict)');
+    expect(triggerRefused.body).toContain('fail the consistency check');
+
+    // 8. Verify M21: execute the exact workflow `(sha256sum ... || shasum -a 256 ...)`
+    //    line with `sha256sum` hidden from PATH and a `shasum` shim on PATH
+    //    (proving macOS portability and killing removal of the shasum fallback).
+    const shaLineMatch = readFileSync(
+      '.github/workflows/qwen-triage.yml',
+      'utf8',
+    ).match(
+      /\(sha256sum "\$pub_ctx_dir\/pr\.json" 2>\/dev\/null \|\| shasum -a 256 "\$pub_ctx_dir\/pr\.json"\) \| awk '\{print \$1\}' > "\$pub_ctx_dir\/pr\.sha256"/,
+    );
+    expect(shaLineMatch).not.toBeNull();
+    const shaTmp = mkdtempSync(join(tmpdir(), 'qwen-triage-shasum-'));
+    try {
+      const binDir = join(shaTmp, 'bin');
+      mkdirSync(binDir);
+      const prJson = join(shaTmp, 'pr.json');
+      writeFileSync(prJson, '{"pr":1}\n');
+      const expectedHex = createHash('sha256')
+        .update('{"pr":1}\n')
+        .digest('hex');
+      // Provide awk + shasum shim ONLY (no sha256sum in binDir).
+      const awkPath = execFileSync('which', ['awk'], {
+        encoding: 'utf8',
+      }).trim();
+      symlinkSync(awkPath, join(binDir, 'awk'));
+      writeFileSync(
+        join(binDir, 'shasum'),
+        `#!/bin/sh\nprintf '%s  %s\\n' "${expectedHex}" "$3"\n`,
+        { mode: 0o755 },
+      );
+      const bashPath = execFileSync('which', ['bash'], {
+        encoding: 'utf8',
+      }).trim();
+      const shaRes = spawnSync(
+        bashPath,
+        ['-euo', 'pipefail', '-c', shaLineMatch[0]],
+        {
+          encoding: 'utf8',
+          env: { PATH: binDir, pub_ctx_dir: shaTmp },
+        },
+      );
+      expect(shaRes.status, shaRes.stderr).toBe(0);
+      expect(readFileSync(join(shaTmp, 'pr.sha256'), 'utf8').trim()).toBe(
+        expectedHex,
+      );
+    } finally {
+      rmSync(shaTmp, { recursive: true, force: true });
+    }
   });
 
   // The artifact tree is PR-writable: a boundary.json symlink planted there
@@ -16184,10 +16304,11 @@ describe('qwen-triage workflow-command containment', () => {
       const liveSha = 'b'.repeat(64);
       const livePath = join(dir, 'live.sha256');
       writeFileSync(livePath, `${liveSha}\n`);
-      // Plant a forged PR-writable context.json inside roundDir: must NEVER be trusted.
+      // Plant a forged PR-writable context.json inside roundDir carrying a
+      // valid 64-hex reviewSha256: must NEVER be trusted (deferred 16188).
       writeFileSync(
         join(dir, 'context.json'),
-        JSON.stringify({ reviewSha256: 'forged-not-even-hex' }),
+        JSON.stringify({ reviewSha256: 'c'.repeat(64) }),
       );
       const reviewOnlyLog = join(dir, 'review-only.log');
       writeFileSync(

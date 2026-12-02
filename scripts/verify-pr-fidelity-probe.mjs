@@ -16,19 +16,23 @@
  *     --source <dir> --target <dir> --head <40-hex> --out <fidelity-probe.json>
  */
 
+import { spawnSync } from 'node:child_process';
 import {
   closeSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readlinkSync,
   readSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
 
@@ -51,7 +55,7 @@ function classifyStatType(st) {
   return 'other';
 }
 
-function hashRegularFileNoFollow(filePath) {
+export function hashRegularFileNoFollow(filePath) {
   const flags =
     fsConstants.O_RDONLY |
     (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0) |
@@ -71,6 +75,83 @@ function hashRegularFileNoFollow(filePath) {
     return hash.digest('hex');
   } finally {
     closeSync(fd);
+  }
+}
+
+const PYTHON_READ_XATTRS_SCRIPT = [
+  'import base64, errno, json, os, stat, sys',
+  'req = json.load(sys.stdin)',
+  'root = req["root"]',
+  'if not hasattr(os, "listxattr") or not hasattr(os, "getxattr"):',
+  '  print(json.dumps({"supported": False, "byRel": {}}))',
+  '  sys.exit(0)',
+  'supported = True',
+  'by_rel = {}',
+  'for rel in req["rels"]:',
+  '  full = os.path.join(root, rel)',
+  '  try:',
+  '    st = os.lstat(full)',
+  '    names = os.listxattr(full, follow_symlinks=False)',
+  '  except OSError as e:',
+  '    if e.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):',
+  '      try:',
+  '        mode = os.lstat(full).st_mode',
+  '        if stat.S_ISREG(mode) or stat.S_ISDIR(mode):',
+  '          supported = False',
+  '          break',
+  '      except OSError:',
+  '        pass',
+  '    by_rel[rel] = {}',
+  '    continue',
+  '  attrs = {}',
+  '  for name in sorted(names):',
+  '    try:',
+  '      val = os.getxattr(full, name, follow_symlinks=False)',
+  '      attrs[name] = base64.b64encode(val).decode("ascii")',
+  '    except OSError:',
+  '      pass',
+  '  by_rel[rel] = attrs',
+  'print(json.dumps({"supported": supported, "byRel": by_rel}))',
+].join('\n');
+
+function readTreeXattrs(rootDir, entries) {
+  const rels = [...entries.keys()].sort();
+  if (rels.length === 0) return { supported: true, byRel: {} };
+  for (const py of ['python3', 'python']) {
+    const res = spawnSync(py, ['-c', PYTHON_READ_XATTRS_SCRIPT], {
+      input: JSON.stringify({ root: rootDir, rels }),
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    if (res.error || res.status !== 0) continue;
+    try {
+      const parsed = JSON.parse(res.stdout);
+      if (
+        parsed &&
+        typeof parsed.supported === 'boolean' &&
+        parsed.byRel &&
+        typeof parsed.byRel === 'object'
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to unsupported.
+    }
+  }
+  return { supported: false, byRel: {} };
+}
+
+function probeFifoCapability() {
+  const probeDir = mkdtempSync(join(tmpdir(), 'verify-fifo-cap-'));
+  try {
+    const res = spawnSync('mkfifo', [join(probeDir, 'cap.fifo')], {
+      stdio: 'ignore',
+    });
+    return !res.error && res.status === 0;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
   }
 }
 
@@ -174,6 +255,9 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
 
   const srcEntries = walkTree(sourceRealpath);
   const dstEntries = walkTree(targetRealpath);
+  const srcXattrs = readTreeXattrs(sourceRealpath, srcEntries);
+  const dstXattrs = readTreeXattrs(targetRealpath, dstEntries);
+  const fifoSupported = probeFifoCapability();
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   const normalizedHead = headRefOid.trim().toLowerCase();
 
@@ -187,7 +271,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   }
   const axisLogicalBytes = Math.max(1, totalRegularBytes);
 
-  // 1. file-type axis
+  // 1. file-type axis (requires FIFO when mkfifo is supported, plus symlink)
   const fileTypeMismatches = [];
   const nonRegularTypesObserved = new Set();
   const allPaths = new Set([...srcEntries.keys(), ...dstEntries.keys()]);
@@ -212,20 +296,34 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     }
   }
   const nonRegularTypesList = [...nonRegularTypesObserved].sort();
+  const missingRequiredTypes = [];
+  if (!nonRegularTypesObserved.has('symlink')) {
+    missingRequiredTypes.push('symlink');
+  }
+  if (fifoSupported && !nonRegularTypesObserved.has('fifo')) {
+    missingRequiredTypes.push('fifo');
+  }
   const fileTypeAxis = {
-    passed: fileTypeMismatches.length === 0 && nonRegularTypesList.length >= 1,
+    passed:
+      fileTypeMismatches.length === 0 &&
+      nonRegularTypesList.length >= 1 &&
+      missingRequiredTypes.length === 0,
     logicalBytes: axisLogicalBytes,
     entriesChecked: allPaths.size,
+    fifoSupported,
     nonRegularTypesObserved: nonRegularTypesList,
+    missingRequiredTypes,
     mismatches: fileTypeMismatches.length,
     mismatchDetails: fileTypeMismatches.slice(0, 20),
   };
 
-  // 2. inode-topology axis (hardlink equivalence classes)
+  // 2. inode-topology axis (bidirectional hardlink equivalence classes)
   const srcGroups = hardlinkGroups(srcEntries);
   const dstGroups = hardlinkGroups(dstEntries);
+  const srcGroupSet = new Set(srcGroups.map((g) => g.join('\0')));
   const dstGroupSet = new Set(dstGroups.map((g) => g.join('\0')));
   let preservedGroups = 0;
+  let unexpectedGroups = 0;
   const topologyMismatches = [];
   for (const grp of srcGroups) {
     if (dstGroupSet.has(grp.join('\0'))) {
@@ -234,19 +332,29 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       topologyMismatches.push(`hardlink-split:${grp.join(',')}`);
     }
   }
+  for (const grp of dstGroups) {
+    if (!srcGroupSet.has(grp.join('\0'))) {
+      unexpectedGroups += 1;
+      topologyMismatches.push(`hardlink-merged:${grp.join(',')}`);
+    }
+  }
   const inodeTopologyAxis = {
     passed:
       srcGroups.length >= 1 &&
       preservedGroups === srcGroups.length &&
+      unexpectedGroups === 0 &&
       topologyMismatches.length === 0,
     logicalBytes: axisLogicalBytes,
     hardlinkGroupsExpected: srcGroups.length,
     hardlinkGroupsPreserved: preservedGroups,
+    hardlinkGroupsUnexpected: unexpectedGroups,
     mismatches: topologyMismatches.length,
     mismatchDetails: topologyMismatches.slice(0, 20),
   };
 
-  // 3. metadata axis (mode/uid/gid)
+  // 3. metadata axis (mode/uid/gid + extended attributes)
+  const xattrsSupported = srcXattrs.supported && dstXattrs.supported;
+  let xattrsObservedCount = 0;
   const metadataMismatches = [];
   for (const [rel, s] of srcEntries) {
     const d = dstEntries.get(rel);
@@ -264,11 +372,33 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
         `owner:${rel}:${s.uid}:${s.gid}->${d.uid}:${d.gid}`,
       );
     }
+    if (xattrsSupported) {
+      const sAttrs = srcXattrs.byRel[rel] ?? {};
+      const dAttrs = dstXattrs.byRel[rel] ?? {};
+      const attrKeys = new Set([
+        ...Object.keys(sAttrs),
+        ...Object.keys(dAttrs),
+      ]);
+      for (const key of [...attrKeys].sort()) {
+        if (Object.prototype.hasOwnProperty.call(sAttrs, key)) {
+          xattrsObservedCount += 1;
+        }
+        if (sAttrs[key] !== dAttrs[key]) {
+          metadataMismatches.push(`xattr:${rel}:${key}`);
+        }
+      }
+    }
   }
   const metadataAxis = {
-    passed: metadataMismatches.length === 0 && srcEntries.size > 0,
+    passed:
+      metadataMismatches.length === 0 &&
+      srcEntries.size > 0 &&
+      xattrsSupported &&
+      xattrsObservedCount >= 1,
     logicalBytes: axisLogicalBytes,
     entriesChecked: srcEntries.size,
+    xattrsSupported,
+    xattrsObservedCount,
     mismatches: metadataMismatches.length,
     mismatchDetails: metadataMismatches.slice(0, 20),
   };
@@ -298,7 +428,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     mismatchDetails: contentMismatches.slice(0, 20),
   };
 
-  // 5. sparse-layout axis (real blocks * 512 < size)
+  // 5. sparse-layout axis (includes fully sparse st_blocks === 0, st_size > 0)
   let sparseFilesChecked = 0;
   let sparseLogicalBytes = 0;
   let sparseAllocatedBytes = 0;
@@ -306,7 +436,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   for (const [rel, s] of srcEntries) {
     if (s.type !== 'regular' || s.size <= 0 || s.blocks === null) continue;
     const srcAlloc = s.blocks * 512;
-    if (srcAlloc > 0 && srcAlloc < s.size) {
+    if (srcAlloc >= 0 && srcAlloc < s.size) {
       sparseFilesChecked += 1;
       sparseLogicalBytes += s.size;
       const d = dstEntries.get(rel);
@@ -316,7 +446,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       }
       const dstAlloc = d.blocks * 512;
       sparseAllocatedBytes += dstAlloc;
-      if (d.size !== s.size || dstAlloc <= 0 || dstAlloc >= d.size) {
+      if (d.size !== s.size || dstAlloc < 0 || dstAlloc >= d.size) {
         sparseMismatches.push(`materialized:${rel}:${dstAlloc}/${d.size}`);
       }
     }
@@ -325,7 +455,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     passed:
       sparseFilesChecked >= 1 &&
       sparseMismatches.length === 0 &&
-      sparseAllocatedBytes > 0 &&
+      sparseAllocatedBytes >= 0 &&
       sparseAllocatedBytes < sparseLogicalBytes,
     logicalBytes: sparseLogicalBytes,
     allocatedBytes: sparseAllocatedBytes,

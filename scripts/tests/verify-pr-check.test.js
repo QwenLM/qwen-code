@@ -12096,10 +12096,14 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
         },
       ],
     });
-    const withReason = (reason) =>
+    const withReason = (
+      reason,
+      prCommitOids = ['deadbeef1234567890abcdef1234567890abcdef'],
+    ) =>
       checkArtifacts({
         hasHostContext: true,
         expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
+        prCommitOids,
         files: passingFiles({
           assertions: JSON.stringify({
             pass: 4,
@@ -12122,6 +12126,11 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       );
     }
     expect(withReason('resolved in commit deadbeef1').errors).toEqual([]);
+    // R8-2: with hasHostContext=true and no prCommitOids, any unrelated hex
+    // string must fail closed.
+    expect(
+      withReason('still reproduces; commit 1a2b3c4d', null).errors.join('\n'),
+    ).toMatch(/carries no PR commits list/);
   });
 });
 
@@ -12744,7 +12753,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
             passed: true,
             logicalBytes,
             entriesChecked: 4,
+            fifoSupported: true,
             nonRegularTypesObserved: ['fifo', 'symlink'],
+            missingRequiredTypes: [],
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -12753,6 +12764,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             logicalBytes,
             hardlinkGroupsExpected: 1,
             hardlinkGroupsPreserved: 1,
+            hardlinkGroupsUnexpected: 0,
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -12760,6 +12772,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
             passed: true,
             logicalBytes,
             entriesChecked: 4,
+            xattrsSupported: true,
+            xattrsObservedCount: 1,
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -12803,10 +12817,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       checkArtifacts({
         ...CLEAN,
+        expectedHead: HEAD_OID,
+        fidelityProbeText: mkProbe(),
         publishLane: true,
         files: files({
           report,
-          fidelityProbe: mkProbe(),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12821,9 +12836,10 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       checkArtifacts({
         ...CLEAN,
+        expectedHead: HEAD_OID,
+        fidelityProbeText: mkProbe(),
         files: files({
           report,
-          fidelityProbe: mkProbe(),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12841,10 +12857,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       checkArtifacts({
         ...CLEAN,
+        expectedHead: HEAD_OID,
+        fidelityProbeText: mkProbe(),
         publishLane: true,
         files: files({
           report: oracleReport,
-          fidelityProbe: mkProbe(),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12857,10 +12874,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       checkArtifacts({
         ...CLEAN,
+        expectedHead: HEAD_OID,
+        fidelityProbeText: mkProbe(),
         publishLane: true,
         files: files({
           report: oracleReport,
-          fidelityProbe: mkProbe(),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -12876,10 +12894,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
     const withTransform = (transform, measuredAxes = axes) =>
       checkArtifacts({
         ...CLEAN,
+        expectedHead: HEAD_OID,
+        fidelityProbeText: mkProbe(),
         publishLane: true,
         files: files({
           report,
-          fidelityProbe: mkProbe(),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -14224,7 +14243,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
             passed: true,
             logicalBytes: 64,
             entriesChecked: 4,
+            fifoSupported: true,
             nonRegularTypesObserved: ['fifo', 'symlink'],
+            missingRequiredTypes: [],
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -14233,6 +14254,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
             logicalBytes: 64,
             hardlinkGroupsExpected: 1,
             hardlinkGroupsPreserved: 1,
+            hardlinkGroupsUnexpected: 0,
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -14240,6 +14262,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
             passed: true,
             logicalBytes: 64,
             entriesChecked: 4,
+            xattrsSupported: true,
+            xattrsObservedCount: 1,
             mismatches: 0,
             mismatchDetails: [],
           },
@@ -14271,9 +14295,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       checkArtifacts({
         ...CLEAN_R9,
+        fidelityProbeText: mkProbeR9(HEAD_R9),
         files: files({
           report: erReport,
-          fidelityProbe: mkProbeR9(HEAD_R9),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -14285,6 +14309,23 @@ describe('review 6111651489 (round 5) witnesses', () => {
         evidence: ['01.png'],
       }).errors,
     ).toEqual([]);
+    // Verify F4 / M2: valid five-axis extract-repack with NO host probe fails closed.
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: erReport,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'extract-repack',
+            fidelityAxes: mkAxes(HEAD_R9),
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/requires a host-bound --fidelity-probe/);
     expect(
       checkArtifacts({
         ...CLEAN_R9,
@@ -14661,13 +14702,13 @@ describe('review 6111651489 (round 5) witnesses', () => {
       ),
     ).toHaveLength(1);
     // M7 & Minor 4: uppercase measuredAt matches lowercase head, `dec2026` filtered
-    // (U1 M6b: `dec2026` placed BEFORE the real head OID so removing the filter is killed)
+    // on non-host-context local checks; with host context, missing expectedHead refuses.
     expect(
       checkArtifacts({
         ...CLEAN_R9,
+        fidelityProbeText: mkProbeR9(HEAD_R9),
         files: files({
           report: erReport,
-          fidelityProbe: mkProbeR9(HEAD_R9),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -14681,13 +14722,20 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ).toEqual([]);
     expect(
       checkArtifacts({
-        hasHostContext: true,
-        publishLane: true,
+        hasHostContext: false,
+        publishLane: false,
         expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
         reviewThreadsText: CLEAN_REV,
+        fidelityProbeText: mkProbeR9(HEAD_R9),
         files: files({
+          boundaryGate: JSON.stringify({
+            gate: 'require-isolation',
+            passed: true,
+            observed: ['/.dockerenv'],
+            credentialFree: true,
+            signals: ['/.dockerenv'],
+          }),
           report: `Verdict: merge-ready · dec2026 · 4 passed · 0 failed · 4 total · ${HEAD_R9.slice(0, 8)} (base ${BASE_R9.slice(0, 8)})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
-          fidelityProbe: mkProbeR9(HEAD_R9),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -14701,13 +14749,20 @@ describe('review 6111651489 (round 5) witnesses', () => {
     ).toEqual([]);
     expect(
       checkArtifacts({
-        hasHostContext: true,
-        publishLane: true,
+        hasHostContext: false,
+        publishLane: false,
         expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
         reviewThreadsText: CLEAN_REV,
+        fidelityProbeText: mkProbeR9(HEAD_R9),
         files: files({
+          boundaryGate: JSON.stringify({
+            gate: 'require-isolation',
+            passed: true,
+            observed: ['/.dockerenv'],
+            credentialFree: true,
+            signals: ['/.dockerenv'],
+          }),
           report: `Verdict: merge-ready · dec2026 · 4 passed · 0 failed · 4 total · ${HEAD_R9.slice(0, 8)} (base ${BASE_R9.slice(0, 8)})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
-          fidelityProbe: mkProbeR9(HEAD_R9),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -15035,6 +15090,10 @@ describe('review 6111651489 (round 5) witnesses', () => {
         symlinkSync('regular.txt', join(dir, 'sym.txt'));
         if (process.platform !== 'win32') {
           execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
+          execFileSync('python3', [
+            '-c',
+            `import os; os.setxattr(${JSON.stringify(join(dir, 'regular.txt'))}, 'user.source_revision', b'build-42')`,
+          ]);
         }
         const sparsePath = join(dir, 'sparse.bin');
         if (materializeSparse) {
@@ -15058,12 +15117,13 @@ describe('review 6111651489 (round 5) witnesses', () => {
       });
       const realAxes = buildAssertionsFidelityAxes(realProbe);
       expect(realProbe.axes['sparse-layout'].passed).toBe(true);
+      expect(realProbe.axes.metadata.passed).toBe(true);
       expect(
         checkArtifacts({
           ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(realProbe),
           files: files({
             report: erReport,
-            fidelityProbe: JSON.stringify(realProbe),
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
@@ -15076,6 +15136,59 @@ describe('review 6111651489 (round 5) witnesses', () => {
         }).errors,
       ).toEqual([]);
 
+      // Verify M16: probe/assertions logicalBytes disagreement fails closed.
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(realProbe),
+          files: files({
+            report: erReport,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              fidelityAxes: realAxes.map((ax) =>
+                ax.axis === 'content'
+                  ? { ...ax, logicalBytes: ax.logicalBytes + 1 }
+                  : ax,
+              ),
+            }),
+          }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+      ).toMatch(/logicalBytes.*disagrees/);
+
+      // Verify M4: checker-side same-directory probe refusal (valid manifestSha256).
+      const sameDirPayload = {
+        ...realProbe,
+        targetRealpath: realProbe.sourceRealpath,
+      };
+      delete sameDirPayload.manifestSha256;
+      const sameDirProbe = JSON.stringify({
+        ...sameDirPayload,
+        manifestSha256: createHash('sha256')
+          .update(JSON.stringify(sameDirPayload), 'utf8')
+          .digest('hex'),
+      });
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityProbeText: sameDirProbe,
+          files: files({
+            report: erReport,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              fidelityAxes: realAxes,
+            }),
+          }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+      ).toMatch(/sourceRealpath and targetRealpath must be distinct/);
+
       // Same-directory probe is refused mechanically.
       expect(() =>
         measureFidelityTrees({
@@ -15084,6 +15197,26 @@ describe('review 6111651489 (round 5) witnesses', () => {
           headRefOid: HEAD_R9,
         }),
       ).toThrow(/distinct non-overlapping directories/);
+
+      // Verify N5 & N6: calling hashRegularFileNoFollow on a real FIFO must
+      // return non-blocking (O_NONBLOCK) and refuse non-regular files via
+      // fstatSync(fd).isFile() within 2s (without O_NONBLOCK open(2) hangs).
+      if (process.platform !== 'win32') {
+        const fifoProbeRes = spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { hashRegularFileNoFollow } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), '../verify-pr-fidelity-probe.mjs'))}; try { hashRegularFileNoFollow(${JSON.stringify(join(srcDir, 'pipe.fifo'))}); process.exit(2); } catch (e) { console.log(e.message); process.exit(0); }`,
+          ],
+          { encoding: 'utf8', timeout: 2500 },
+        );
+        expect(fifoProbeRes.signal).toBeNull();
+        expect(fifoProbeRes.status, fifoProbeRes.stderr).toBe(0);
+        expect(fifoProbeRes.stdout).toMatch(
+          /refusing to hash non-regular file/,
+        );
+      }
 
       // A repacker that splits hardlinks & materializes sparse files fails
       // binding and explicitly names BOTH failing axes.
@@ -15096,9 +15229,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
       });
       const brokenErrors = checkArtifacts({
         ...CLEAN_R9,
+        fidelityProbeText: JSON.stringify(brokenProbe),
         files: files({
           report: erReport,
-          fidelityProbe: JSON.stringify(brokenProbe),
           assertions: JSON.stringify({
             pass: 4,
             fail: 0,
@@ -15112,14 +15245,84 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expect(brokenErrors).toMatch(/binding failed for axis "inode-topology"/);
       expect(brokenErrors).toMatch(/binding failed for axis "sparse-layout"/);
 
+      // R10-1..4: xattr loss, symlink-only (no FIFO), fully sparse truncate
+      // materialized, and bidirectional hardlink merge all fail.
+      const xattrLossDst = join(probeTmp, 'xattr-loss-dst');
+      makeCorpus(xattrLossDst);
+      execFileSync('python3', [
+        '-c',
+        `import os; os.removexattr(${JSON.stringify(join(xattrLossDst, 'regular.txt'))}, 'user.source_revision')`,
+      ]);
+      expect(
+        measureFidelityTrees({
+          sourceDir: srcDir,
+          targetDir: xattrLossDst,
+          headRefOid: HEAD_R9,
+        }).axes.metadata.passed,
+      ).toBe(false);
+
+      const symOnlySrc = join(probeTmp, 'sym-only-src');
+      const symOnlyDst = join(probeTmp, 'sym-only-dst');
+      makeCorpus(symOnlySrc);
+      makeCorpus(symOnlyDst);
+      unlinkSync(join(symOnlySrc, 'pipe.fifo'));
+      unlinkSync(join(symOnlyDst, 'pipe.fifo'));
+      expect(
+        measureFidelityTrees({
+          sourceDir: symOnlySrc,
+          targetDir: symOnlyDst,
+          headRefOid: HEAD_R9,
+        }).axes['file-type'].passed,
+      ).toBe(false);
+
+      const truncSrc = join(probeTmp, 'trunc-src');
+      const truncDst = join(probeTmp, 'trunc-dst');
+      makeCorpus(truncSrc);
+      makeCorpus(truncDst);
+      writeFileSync(join(truncSrc, 'zero-hole.bin'), '');
+      truncateSync(join(truncSrc, 'zero-hole.bin'), 131072);
+      writeFileSync(join(truncDst, 'zero-hole.bin'), Buffer.alloc(131072, 0));
+      expect(
+        measureFidelityTrees({
+          sourceDir: truncSrc,
+          targetDir: truncDst,
+          headRefOid: HEAD_R9,
+        }).axes['sparse-layout'].passed,
+      ).toBe(false);
+
+      // R10-4: two distinct non-hardlinked source files merged into one
+      // target inode (leaving existing source hardlink group intact) must fail
+      // the bidirectional reverse check.
+      const mergeSrc = join(probeTmp, 'merge-src');
+      const mergeDst = join(probeTmp, 'merge-dst');
+      makeCorpus(mergeSrc);
+      makeCorpus(mergeDst);
+      writeFileSync(join(mergeSrc, 'extra1.txt'), 'distinct-content\n', {
+        mode: 0o644,
+      });
+      writeFileSync(join(mergeSrc, 'extra2.txt'), 'distinct-content\n', {
+        mode: 0o644,
+      });
+      writeFileSync(join(mergeDst, 'extra1.txt'), 'distinct-content\n', {
+        mode: 0o644,
+      });
+      linkSync(join(mergeDst, 'extra1.txt'), join(mergeDst, 'extra2.txt'));
+      expect(
+        measureFidelityTrees({
+          sourceDir: mergeSrc,
+          targetDir: mergeDst,
+          headRefOid: HEAD_R9,
+        }).axes['inode-topology'].passed,
+      ).toBe(false);
+
       // Tampering manifestSha256 or boundary-gate uid mismatch (including uid:null) fails closed.
       const tampered = { ...realProbe, uid: 0 };
       expect(
         checkArtifacts({
           ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(tampered),
           files: files({
             report: erReport,
-            fidelityProbe: JSON.stringify(tampered),
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
@@ -15142,6 +15345,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       expect(
         checkArtifacts({
           ...CLEAN_R9,
+          fidelityProbeText: nullUidProbe,
           files: files({
             report: erReport,
             boundaryGate: JSON.stringify({
@@ -15149,7 +15353,6 @@ describe('review 6111651489 (round 5) witnesses', () => {
               passed: true,
               uid: 1000,
             }),
-            fidelityProbe: nullUidProbe,
             assertions: JSON.stringify({
               pass: 4,
               fail: 0,
@@ -15260,12 +15463,13 @@ describe('review 6111651489 (round 5) witnesses', () => {
         );
         expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
 
-        // Planting fidelity-probe.json inside cliRoundDir while --fidelity-probe is active fails closed.
+        // Planting fidelity-probe.json inside cliRoundDir fails closed EVEN
+        // when --fidelity-probe is NOT passed on the CLI (R8-1 / Verify F2).
         writeFileSync(
           join(cliRoundDir, 'fidelity-probe.json'),
           readFileSync(hostProbePath, 'utf8'),
         );
-        const plantedCli = spawnSync(
+        const plantedNoFlagCli = spawnSync(
           process.execPath,
           [
             checkBin,
@@ -15276,6 +15480,35 @@ describe('review 6111651489 (round 5) witnesses', () => {
             hostRevPath,
             '--review-threads-sha256',
             hostRevSha,
+            cliRoundDir,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(plantedNoFlagCli.status).toBe(1);
+        expect(plantedNoFlagCli.stdout + plantedNoFlagCli.stderr).toMatch(
+          /must not reside inside the PR-writable artifact directory/,
+        );
+
+        // --help lists --fidelity-probe and --fidelity-probe-sha256 (deferred 555).
+        const helpCli = spawnSync(process.execPath, [checkBin, '--help'], {
+          encoding: 'utf8',
+        });
+        expect(helpCli.status).toBe(0);
+        expect(helpCli.stdout).toContain('--fidelity-probe');
+        expect(helpCli.stdout).toContain('--fidelity-probe-sha256');
+
+        // Deferred 9151: no spurious "no --review-threads-sha256 binding" warning
+        // when host --context already binds reviewSha256.
+        unlinkSync(join(cliRoundDir, 'fidelity-probe.json'));
+        const boundViaCtxCli = spawnSync(
+          process.execPath,
+          [
+            checkBin,
+            '--publish-lane',
+            '--context',
+            hostCtxPath,
+            '--review-threads',
+            hostRevPath,
             '--fidelity-probe',
             hostProbePath,
             '--fidelity-probe-sha256',
@@ -15284,9 +15517,9 @@ describe('review 6111651489 (round 5) witnesses', () => {
           ],
           { encoding: 'utf8' },
         );
-        expect(plantedCli.status).toBe(1);
-        expect(plantedCli.stdout + plantedCli.stderr).toMatch(
-          /must not reside inside the PR-writable artifact directory/,
+        expect(boundViaCtxCli.status, boundViaCtxCli.stdout).toBe(0);
+        expect(boundViaCtxCli.stdout + boundViaCtxCli.stderr).not.toContain(
+          'has no --review-threads-sha256 binding',
         );
 
         // Flag-swallow refusal (`--fidelity-probe --publish-lane` -> exit 2).
@@ -15303,5 +15536,156 @@ describe('review 6111651489 (round 5) witnesses', () => {
     } finally {
       rmSync(probeTmp, { recursive: true, force: true });
     }
+
+    // Round-10 + Verify-9 permanent regressions (F6, R1-1b/e/g, R1-5, R1-4/F7/F8, N4, M12, R6-1 null)
+    expect(
+      extractBlockingFindings('All clear — no P1 fix landed'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('All clear, no P1 blocker was fixed'),
+    ).toHaveLength(1);
+    expect(extractBlockingFindings('Clean — no P1 fix landed')).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '| Severity | Detail |\n|---|---|\n| [Critical](https://example.com/a_(b)) | auth bypass |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        'Intro <!-- inline start\n## Blockers\n- [P1] visible after heading\nlater -->',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            url: A,
+            author: 'maint',
+            association: 'MEMBER',
+            body: 'Verdict: merge-ready\n\n> | Severity | Detail |\n> |---|---|\n> | P1 | quoted table bug |\n\n_— m via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
+          },
+        ],
+      }).items,
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '**[P1] R1-1:** `auth.ts` `parseHeader` bypasses check\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `auth.ts` `verifyToken` leaks key\n\n</details>',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '**[P1] R1-1:** use `<details>` carefully in `auth.ts`\n\n<details>\n<summary>中文说明</summary>\n\n**[P1] R1-1:** 在 `auth.ts` 中谨慎使用 `<details>`\n\n</details>',
+      ),
+    ).toHaveLength(1);
+    // R1-4 + F7 + F8 + N4
+    for (const badSingle of [
+      `Not verified ${A}.`,
+      `Verified ${B} and mentioned ${A}.`,
+      `${A}: will check later.`,
+      `${A}: assumed fixed.`,
+      `${A}: looks resolved.`,
+      `Regarding ${A}. The build ran clean.`,
+      `[verified](${A})`,
+      `[fixed](${A})`,
+      `- Will verify all blockers:\n  - ${A}`,
+    ]) {
+      expect(
+        reportMentionsReviewFinding(badSingle, A, 1, 1, { knownUrls: [A, B] }),
+        badSingle,
+      ).toBe(false);
+    }
+    expect(
+      reportMentionsReviewFinding(`- Verified at HEAD:\n  - ${A}`, A, 1, 1),
+    ).toBe(true);
+    for (const badMulti of [
+      `Regarding ${A}, finding 1.`,
+      `Not applicable: ${A} finding 1.`,
+      `TODO: ${A} finding 1.`,
+      `${A} finding 1: will check later.`,
+      `${A} finding 1: assumed fixed.`,
+      `Regarding ${A}, finding 1. The build ran clean.`,
+    ]) {
+      expect(
+        reportMentionsReviewFinding(badMulti, A, 1, 2, { knownUrls: [A, B] }),
+        badMulti,
+      ).toBe(false);
+    }
+    // End-to-end F7 & F8 through checkArtifacts
+    const twoFindingSnap = rev({
+      issueComments: [
+        {
+          author: 'maint',
+          association: 'MEMBER',
+          url: A,
+          body: '- [P1] Bug one in auth.ts\n- [P1] Bug two in parser.ts',
+        },
+      ],
+    });
+    const twoFindingSha = createHash('sha256')
+      .update(twoFindingSnap)
+      .digest('hex');
+    expect(
+      checkArtifacts({
+        hasHostContext: true,
+        publishLane: true,
+        expectedBase: BASE_R9,
+        expectedHead: HEAD_R9,
+        expectedReviewSha256: twoFindingSha,
+        reviewThreadsText: twoFindingSnap,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nRegarding ${A}, finding 1. The build ran clean.\nRegarding ${A}, finding 2.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+            reviewCoverage: [
+              { url: A, finding: 1, status: 'not-reproduced', evidence: 'e1' },
+              { url: A, finding: 2, status: 'not-reproduced', evidence: 'e2' },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/does not reference verified blocking/);
+
+    // Verify M12: folded `<details>` declaring a different transform is ignored
+    // (removing `<details>` strip flips this to `conflicting`).
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\n<details>\n<summary>note</summary>\n\n**Transform.** extract-repack.\n\n</details>\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
+
+    // R6-1: fidelityTriggerPaths === null (git diff failure) fails closed on transform="none".
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        fidelityTriggerPaths: null,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/fidelityTriggerPaths=null/);
   });
 });

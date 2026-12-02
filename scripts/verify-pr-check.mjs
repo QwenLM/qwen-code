@@ -411,7 +411,7 @@ const BLOCKING_SECTION_HEADING_RE = new RegExp(
   'iu',
 );
 const EMPTY_BLOCKING_PARAGRAPH_RE =
-  /^\s*(?:>\s*)*(?:(?:all\s+clear|clean)(?:[,;—–:\s-]+(?:nothing|none|zero|no\b)[^\n]*)?|(?:none|nothing|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|for\s+this\s+head|at\s+the\s+verified\s+head|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?|无(?:新增|开放|未解决)?阻塞(?:项|问题)?|未发现(?:阻塞|严重)?(?:问题|缺陷)|没有(?:阻塞|严重)?(?:问题|缺陷)|全部清零)\s*[.!?。！]?\s*$/i;
+  /^\s*(?:>\s*)*(?:(?:all\s+clear|clean)(?:[,;—–:\s-]+(?:(?:nothing|none|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?))?|(?:none|nothing|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|for\s+this\s+head|at\s+the\s+verified\s+head|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?|无(?:新增|开放|未解决)?阻塞(?:项|问题)?|未发现(?:阻塞|严重)?(?:问题|缺陷)|没有(?:阻塞|严重)?(?:问题|缺陷)|全部清零)\s*[.!?。！]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别|严重性)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const LEADING_SEVERITY_KV_NO_COLON_RE = new RegExp(
@@ -504,7 +504,7 @@ const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|sk
 const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
 const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)(?:\s*[:：—–-]|\b))[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
@@ -552,7 +552,7 @@ const HEADING_TITLE_MAX = 120;
 const FOOTER =
   /^_— .+ via Qwen Code \/verify-pr \(v[^;]+; skill [0-9a-f]{12}\)_$/;
 
-const HELP = `Usage: node scripts/verify-pr-check.mjs [--context <snapshot>] [--context-root <pr-clone>] [--context-sha256 <digest>] [--execution-record <record>] [--execution-record-sha256 <digest>] [--guard <verdict>] [--guard-sha256 <digest>] [--guard-max-age-sec <sec>] [--require-guard] [--review-threads <snapshot>] [--review-threads-sha256 <digest>] [--publish-lane] <artifact-dir>
+const HELP = `Usage: node scripts/verify-pr-check.mjs [--context <snapshot>] [--context-root <pr-clone>] [--context-sha256 <digest>] [--execution-record <record>] [--execution-record-sha256 <digest>] [--guard <verdict>] [--guard-sha256 <digest>] [--guard-max-age-sec <sec>] [--require-guard] [--review-threads <snapshot>] [--review-threads-sha256 <digest>] [--fidelity-probe <probe>] [--fidelity-probe-sha256 <digest>] [--publish-lane] <artifact-dir>
 
 Checks a local round against the rules the CI publisher enforces:
 
@@ -2404,7 +2404,7 @@ function normalizeTableCellToken(cell) {
     const prev = text;
     text = text
       .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)\s*/u, '')
-      .replace(/^\[([^\]]+)\]\([^)]*\)$/, '$1')
+      .replace(/^\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))*\)$/, '$1')
       .replace(/^\*\*(.*)\*\*$/, '$1')
       .replace(/^__(.*)__$/, '$1')
       .replace(/^\*(.*)\*$/, '$1')
@@ -2451,16 +2451,28 @@ function scanMarkdownVisibility(body) {
 
   const hasNonFencedInlineCloser = (startLine, startCol) => {
     if (rawLines[startLine].indexOf('-->', startCol) !== -1) return true;
+    const startQuoted = /^\s*>/.test(rawLines[startLine]);
     let fChar = null;
     let fLen = 0;
     let fQuoted = false;
     for (let j = startLine + 1; j < rawLines.length; j++) {
       const l = rawLines[j];
-      // An INLINE comment cannot cross a paragraph boundary: a blank line ends
-      // the paragraph, so a later `-->` belongs to a different block and must
-      // not hide the paragraphs in between.
-      if (fChar === null && l.replace(/^\s*(?:>\s*)+/, '').trim() === '') {
-        return false;
+      const unq = l.replace(/^\s*(?:>\s*)+/, '');
+      // An INLINE comment cannot cross a CommonMark paragraph interruption:
+      // blank line, ATX heading, thematic break, list item, blockquote start,
+      // fenced code block, or GFM table separator all terminate the paragraph.
+      if (fChar === null) {
+        if (unq.trim() === '') return false;
+        if (!startQuoted && /^\s*>/.test(l)) return false;
+        if (
+          /^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|(?:[-*+]\s+|\d+[.)]\s+))/.test(
+            unq,
+          )
+        ) {
+          return false;
+        }
+        const cells = splitMarkdownTableRow(l);
+        if (cells && isMarkdownTableSeparator(l, cells.length)) return false;
       }
       if (fChar !== null && fQuoted && !/^\s*>/.test(l)) {
         fChar = null;
@@ -2472,10 +2484,7 @@ function scanMarkdownVisibility(body) {
         const rest = l.slice(fm[0].length);
         if (fChar === null) {
           if (fm[2][0] !== '`' || !rest.includes('`')) {
-            fChar = fm[2][0];
-            fLen = fm[2].length;
-            fQuoted = fm[1].includes('>');
-            continue;
+            return false;
           }
         } else if (
           fm[2][0] === fChar &&
@@ -2772,8 +2781,9 @@ function scanMarkdownVisibility(body) {
 }
 
 function countDetailsTagDelta(unquotedLine) {
-  const opens = (unquotedLine.match(/<details\b[^>]*>/gi) ?? []).length;
-  const closes = (unquotedLine.match(/<\/details>/gi) ?? []).length;
+  const visible = stripInlineCodeSpans(unquotedLine);
+  const opens = (visible.match(/<details\b[^>]*>/gi) ?? []).length;
+  const closes = (visible.match(/<\/details>/gi) ?? []).length;
   return { opens, closes };
 }
 
@@ -3182,27 +3192,6 @@ function startsIndependentBlockingLineAt(
 ) {
   const rawLine = lines[idx];
   if (!isStandaloneBlockingLine(rawLine)) return false;
-  // A repro/step bullet that only mentions `[P1]` mid-sentence as UI text
-  // (`  - Repro: click the [P1] filter`) belongs to its parent. A severity tag
-  // directly after the colon (`Repro: [P1] R2-2: …`), a finding id, or a
-  // non-repro prefix such as `Observed: [P1] R2-2: …` still opens a finding.
-  const reproPrefix = REPRO_STEP_LINE_RE.exec(rawLine);
-  if (reproPrefix) {
-    const afterRepro = rawLine.slice(reproPrefix[0].length);
-    const leadsWithTag =
-      LEADING_BACKTICK_BRACKET_TAG_RE.test(afterRepro) ||
-      LEADING_FORMATTED_BLOCKING_TAG_RE.test(afterRepro) ||
-      LINE_LEADING_BLOCKING_TAG_RE.test(afterRepro) ||
-      /^\s*(?:\*\*|__|`)?(?:\[|【|［)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】|］)/i.test(
-        afterRepro,
-      ) ||
-      /^\s*(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]/i.test(
-        afterRepro,
-      );
-    if (!leadsWithTag && currentStatement(afterRepro).id === null) {
-      return false;
-    }
-  }
   // A bare severity annotation (`  - Severity: P1`, `  优先级：P1`, `  P1:`)
   // with no text on its line AND no deeper continuation line belongs to its
   // parent; if followed by a deeper continuation (`  - [P1]\n    R2-2: …`),
@@ -3403,15 +3392,27 @@ function extractBlockingFindingsFromSection(
     }
     // 1. Markdown table: detect severity cells (any header) and per-row tags.
     if (startsMarkdownTableAt(i)) {
-      const rawHeaderCells = lines[i].split('|').map((cell) => cell.trim());
+      const strippedHeaderLine = lines[i].replace(/^\s*(?:>\s*)+/, '').trim();
+      const rawHeaderCells = strippedHeaderLine
+        .split('|')
+        .map((cell) => cell.trim());
+      if (strippedHeaderLine.startsWith('|') && rawHeaderCells[0] === '') {
+        rawHeaderCells.shift();
+      }
+      if (
+        strippedHeaderLine.endsWith('|') &&
+        rawHeaderCells[rawHeaderCells.length - 1] === ''
+      ) {
+        rawHeaderCells.pop();
+      }
       const malformedSeverityRow =
         !isMarkdownTableSeparator(
           lines[i + 1] ?? '',
           rawHeaderCells.filter((cell) => cell !== '').length,
         ) &&
-        rawHeaderCells.length > 2 &&
+        rawHeaderCells.length >= 2 &&
         rawHeaderCells.some((cell) =>
-          STANDALONE_BLOCKING_SEVERITY_RE.test(cell),
+          STANDALONE_BLOCKING_SEVERITY_RE.test(normalizeTableCellToken(cell)),
         );
       const headerCells = malformedSeverityRow
         ? rawHeaderCells
@@ -4351,7 +4352,7 @@ const FINDING_ID_IN_TEXT_RE = new RegExp(
   'i',
 );
 const INLINE_REF_HEAD_RE = new RegExp(
-  String.raw`(^|[.。;；,，:：—–\n]|\s-\s)\s*(?:\*\*|__|\*)?${REF_MARKER_SOURCE}[\s:：,，]*(?:\*\*|__|\*)?\s*(?:\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:[\s,，、;；/&]+(?:(?:and|和|与)\s*)?(?:\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?)*`,
+  String.raw`(^|[.。;；,，:：—–\n]|\s-\s)\s*(?:\*\*|__|\*)?${REF_MARKER_SOURCE}[\s:：,，]*(?:\*\*|__|\*)?\s*(?:\*\*|__|${'`'}|\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:\*\*|__|${'`'})?(?:[\s,，、;；/&]+(?:(?:and|和|与)\s*)?(?:\*\*|__|${'`'}|\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:\*\*|__|${'`'})?)*`,
   'i',
 );
 const LISTED_ID_ITEM_SOURCE = String.raw`(?:(?:and|和|与)\s*)?(?:\*\*|__|${'`'}|\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:\*\*|__|${'`'})?`;
@@ -4960,6 +4961,23 @@ function findingsExplicitlyConflict(a, b) {
   ) {
     return true;
   }
+  // Even when two rows mention the same file path, if BOTH name non-file
+  // technical subjects (e.g. different symbols/functions/flags) and share none
+  // of them, they describe two distinct defects on that file — never absorb
+  // the fold-only blocker as a translation of the main row.
+  const leftNonFile = new Set(
+    [...leftDesc].filter((tok) => !CODE_FILE_TOKEN_RE.test(tok)),
+  );
+  const rightNonFile = new Set(
+    [...rightDesc].filter((tok) => !CODE_FILE_TOKEN_RE.test(tok)),
+  );
+  if (
+    leftNonFile.size > 0 &&
+    rightNonFile.size > 0 &&
+    tokenOverlapCount(leftNonFile, rightNonFile) === 0
+  ) {
+    return true;
+  }
   if (
     a.listNumber !== null &&
     b.listNumber !== null &&
@@ -4978,15 +4996,18 @@ function findingsExplicitlyConflict(a, b) {
     const left = a.identityClaims[source];
     const right = b.identityClaims[source];
     if (!left || !right || left === right) continue;
-    // `idColumn` is synthesized as `explicit ?? generic`, so a fold that drops
-    // the `Finding ID` column compares a ledger id against a bare row ordinal.
-    // That is not a disagreement about identity: when both sides state the same
-    // `generic` ordinal, the synthesized slot must not invent a conflict.
+    // `idColumn` is synthesized as `explicit ?? generic`, so a fold that uses a
+    // bare serial `编号` column (1, 2) against an English `Finding ID` column
+    // (R1-1, R1-2) is not a disagreement about identity when one side is a bare
+    // row ordinal and neither side contradicts an explicit finding ID.
     if (
       source === 'idColumn' &&
-      a.identityClaims.generic &&
-      a.identityClaims.generic === b.identityClaims.generic &&
-      (TABLE_ROW_ORDINAL_RE.test(left) || TABLE_ROW_ORDINAL_RE.test(right))
+      (TABLE_ROW_ORDINAL_RE.test(left) || TABLE_ROW_ORDINAL_RE.test(right)) &&
+      ((a.identityClaims.generic &&
+        a.identityClaims.generic === b.identityClaims.generic) ||
+        (a.descriptionCells !== null &&
+          b.descriptionCells !== null &&
+          (!a.identityClaims.explicit || !b.identityClaims.explicit)))
     ) {
       continue;
     }
@@ -5345,15 +5366,17 @@ function isIgnoredTopLevelReviewComment(comment) {
           );
         },
       );
-      // Also detect active blocking table rows outside Previous findings.
+      // Also detect active blocking table rows (including blockquoted GFM
+      // tables AND carried-forward open blockers under Previous findings;
+      // resolved disposition rows like `fixed`/`not reproduced` still yield 0).
       let hasBlockingTableDefect = false;
       for (let idx = 0; idx < visLines.length; idx++) {
-        if (!tableMask[idx] || visFenced[idx] || prevStates[idx]) continue;
+        if (!tableMask[idx] || visFenced[idx]) continue;
         let end = idx;
         while (end + 1 < visLines.length && tableMask[end + 1]) end++;
         const tableChunk = visLines
           .slice(idx, end + 1)
-          .filter((l) => !/^\s*>/.test(l))
+          .map((l) => l.replace(/^\s*(?:>\s*)+/, ''))
           .join('\n');
         if (extractBlockingFindings(tableChunk).length > 0) {
           hasBlockingTableDefect = true;
@@ -5966,13 +5989,13 @@ function splitTopLevelCommasPreservingAnchors(
   return grouped;
 }
 
-const CLAUSE_PREDICATE_LOOKAHEAD_SOURCE = String.raw`(?=(?:(?:we|this\s+(?:report|round)|the\s+(?:report|round)|it)\s+)?(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b)`;
+const CLAUSE_PREDICATE_LOOKAHEAD_SOURCE = String.raw`(?=(?:(?:we|this\s+(?:report|round)|the\s+(?:report|round)|it)\s+)?(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|mentioned|noted|acknowledged|referenced|listed|cited|flagged|deferred|postponed|punted|held\s+off|regarding|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b)`;
 const COORDINATED_VERB_CONJUNCTION_RE = new RegExp(
   String.raw`(?:\s+(?:and|but|however|while|whereas|yet)\s+|\s*(?:—|–)\s*|\s+\/\s+|\s+(?=without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)\b))${CLAUSE_PREDICATE_LOOKAHEAD_SOURCE}|(?:\s*[,，]\s*|\s*)(?:但|但是|不过|然而|而|并且|且)(?=(?:本轮|本报告|报告|我们)?(?:未|没有|并未|不|跳过|忽略|略过|已验证|已核验|确认))`,
   'i',
 );
 const INTERVENING_PREDICATE_RE =
-  /\b(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b|(?:未|没有|并未|跳过|忽略|已验证|已核验|确认)/i;
+  /\b(?:(?:did|does|do|will|can)\s+not|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|won['\u2019]t|can['\u2019]t|cannot|never|without\s+(?:verifying|checking|testing|covering|addressing|restating|citing|mentioning|referencing|including)|not\s+(?:restate|cite|mention|reference|cover|address|verify|check|test|include|verified|checked|tested|covered|addressed)|verified|checked|tested|covered|addressed|confirmed|reproduced|mentioned|noted|acknowledged|referenced|listed|cited|flagged|deferred|postponed|punted|held\s+off|regarding|omits?|omitted|omitting|skips?|skipped|skipping|ignores?|ignored|ignoring|excludes?|excluded|leaves?\s+out|left\s+out|unverified)\b|(?:未|没有|并未|跳过|忽略|已验证|已核验|确认)/i;
 
 function splitParenthesizedAnchorClauses(segment, ownTokens, knownReviewIds) {
   // Split parenthesized sub-clauses that contain BOTH a review anchor and an
@@ -6415,18 +6438,30 @@ function scopedCitationBlockForLine(
 }
 
 const EVASIVE_CITATION_NEGATION_RE =
-  /\b(?:timed?\s*out|timeout|blocked\s+by|needs?\s+follow-?up|punt(?:ed|ing)?\s+on|held\s+off\s+on|left\b[^.;\n]{0,40}\bfor\s+later|no\s+time\s+to|ran\s+out\s+of\s+time|in\s+passing|untested|unverified|unchecked|unreviewed|unmeasured|out\s+of\s+scope)\b|超时|来不及|留待后续|暂缓|未实测|未测/i;
+  /\b(?:timed?\s*out|timeout|blocked\s+by|needs?\s+follow-?up|punt(?:ed|ing)?\s+on|held\s+off\s+on|left\b[^.;\n]{0,40}\bfor\s+later|no\s+time\s+to|ran\s+out\s+of\s+time|in\s+passing|untested|unverified|unchecked|unreviewed|unmeasured|out\s+of\s+scope|not\s+applicable|n\/a|todo|tbd|regarding|(?:will|going\s+to|plan(?:s|ning)?\s+to|intend(?:s|ing)?\s+to|should)\s+(?:re-?)?(?:check|verify|test|reproduce|fix|resolve|review|address|cover|audit|probe|inspect)|(?:assume(?:d|s|ing)?|probably|likely|looks?|seems?|appears?)\s+(?:to\s+be\s+)?(?:fixed|resolved|clean|ok|fine|pass(?:ed|ing)?|no\s+(?:defect|bug|issue)|not[- ]reproduc\w*))\b|超时|来不及|留待后续|暂缓|未实测|未测|稍后验证|待验证|不适用/i;
 
-// R1-4 fail-closed affirmative cue: a citation clause (or its enclosing parent
-// bullet/heading/table block) must carry explicit verification, measurement, or
-// resolution evidence rather than merely mentioning a URL in passing.
+// R1-4 / F8 fail-closed affirmative cue: a citation's OWN sentence (or table
+// row / non-hedged parent bullet header) must carry explicit verification,
+// measurement, or resolution evidence — never satisfied by link labels like
+// `[verified](url)`, negated words (`not verified`), future promises (`will
+// check`), speculative guesses (`assumed fixed`), or an unrelated later
+// sentence (`The build ran clean.`).
 const AFFIRMATIVE_CITATION_CUE_RE = new RegExp(
   [
-    String.raw`\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
+    String.raw`(?<!\b(?:not|never|will|should|probably|likely)\s+)\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
     String.raw`(?:已验证|验证|已核验|核验|已核实|核实|已确认|确认|已修复|修复|已解决|解决|已复核|复核|已实测|实测|已测试|测试|已覆盖|覆盖|已关闭|已处理|未复现|不再复现|没有再?复现|通过|正常|无缺陷|无回归|击杀|实证)`,
   ].join('|'),
   'i',
 );
+
+function stripNonCueMarkupForAffirmativeCheck(text) {
+  // Strip Markdown link labels (`[verified](url)`), bare URLs (`https://...`),
+  // and inline code spans so link text, repo names (`test-fix-ok`), or quoted
+  // symbols cannot forge an affirmative verification cue.
+  return stripInlineCodeSpans(text)
+    .replace(/\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)/g, ' ')
+    .replace(/https?:\/\/[^\s)>\]」》】]+/gi, ' ');
+}
 
 function isNegatedCitationClause(clause) {
   return (
@@ -6449,12 +6484,15 @@ function parentBulletTextForLine(lines, idx) {
       const prevIndent = lineIndentWidth(m[1]);
       if (prevIndent < curIndent) {
         curIndent = prevIndent;
-        parents.push(raw.slice(m[0].length).trim());
+        const pText = raw.slice(m[0].length).trim();
+        if (!isNegatedCitationClause(pText)) parents.push(pText);
       }
       continue;
     }
     const intro = raw.trim();
-    if (/[:：]\s*$/.test(intro)) parents.push(intro);
+    if (/[:：]\s*$/.test(intro) && !isNegatedCitationClause(intro)) {
+      parents.push(intro);
+    }
     break;
   }
   return parents.join('\n');
@@ -6540,7 +6578,7 @@ export function reportMentionsReviewFinding(
   url,
   finding = 1,
   findingCount = 1,
-  { knownUrls = null } = {},
+  { knownUrls = null, requireAffirmative = false } = {},
 ) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
   const { lines, fenced } = scanMarkdownVisibility(reportText);
@@ -6576,10 +6614,9 @@ export function reportMentionsReviewFinding(
       }
       // Also check follow-up sentences in the same non-table paragraph that
       // negate `it`/`this`/`that` without introducing another review anchor,
-      // and require an explicit affirmative verification/resolution cue in the
-      // surviving clause/block or enclosing parent bullet (defaulting to
-      // uncited for in-passing/evasive mentions like `Regarding <url>.`).
-      let positiveContext = positiveClause;
+      // while scoping the affirmative cue strictly to the anchor's OWN clause
+      // (plus any non-hedged enclosing parent bullet header) so an unrelated
+      // later sentence like `The build ran clean.` cannot credit `Regarding <url>.`.
       if (!tableMask[i]) {
         const block = scopedCitationBlockForLine(
           filteredLines,
@@ -6590,15 +6627,17 @@ export function reportMentionsReviewFinding(
         );
         const strippedBlock = stripNegatedCitationClauses(block);
         if (strippedBlock === '') continue;
-        positiveContext = `${strippedBlock}\n${parentBulletTextForLine(filteredLines, i)}`;
       }
-      // Strip URLs before checking affirmative cues so repository names like
-      // `test-repo` or `fix-auth` inside a bare URL cannot supply a false cue.
-      const positiveTextWithoutUrls = positiveContext.replace(
-        /https?:\/\/[^\s)>\]」》】]+/gi,
-        ' ',
-      );
-      if (!AFFIRMATIVE_CITATION_CUE_RE.test(positiveTextWithoutUrls)) continue;
+      const ownCueSource = tableMask[i]
+        ? positiveClause
+        : `${positiveClause}\n${parentBulletTextForLine(filteredLines, i)}`;
+      if (
+        !AFFIRMATIVE_CITATION_CUE_RE.test(
+          stripNonCueMarkupForAffirmativeCheck(ownCueSource),
+        )
+      ) {
+        continue;
+      }
       return true;
     }
     return false;
@@ -6613,6 +6652,13 @@ export function reportMentionsReviewFinding(
       continue;
     }
     if (listIntroNegatesBullet(filteredLines, i)) continue;
+    const ownClause = isolateClauseForReviewAnchor(
+      filteredLines[i],
+      tokens,
+      knownReviewIds,
+    );
+    const positiveOwnClause = stripNegatedCitationClauses(ownClause);
+    if (!textMentionsReviewTokens(positiveOwnClause, tokens)) continue;
     const block = scopedCitationBlockForLine(
       filteredLines,
       i,
@@ -6623,6 +6669,18 @@ export function reportMentionsReviewFinding(
     const positiveBlock = stripNegatedCitationClauses(block);
     const intervals = extractReferencedFindingIntervals(positiveBlock);
     if (intervals.some(([lo, hi]) => finding >= lo && finding <= hi)) {
+      if (requireAffirmative) {
+        const ownCueSource = tableMask[i]
+          ? positiveOwnClause
+          : `${positiveOwnClause}\n${parentBulletTextForLine(filteredLines, i)}`;
+        if (
+          !AFFIRMATIVE_CITATION_CUE_RE.test(
+            stripNonCueMarkupForAffirmativeCheck(ownCueSource),
+          )
+        ) {
+          continue;
+        }
+      }
       return true;
     }
   }
@@ -6638,6 +6696,7 @@ function checkReviewCoverage(
     commentText = null,
     knownUrls = null,
     prCommitOids = null,
+    hasHostContext = false,
   } = {},
 ) {
   const errors = [];
@@ -6805,27 +6864,32 @@ function checkReviewCoverage(
             const oid = (m[1] ?? m[2] ?? '').toLowerCase();
             if (oid) citedOids.push(oid);
           }
+          // R8-2: when running with a bound host --context (including CI
+          // publish-lane), fail closed if host PR commits are unavailable so
+          // an unrelated hex string cannot silently discharge the thread.
+          const hasHostCommitList =
+            Array.isArray(prCommitOids) && prCommitOids.length > 0;
           const hasValidCommitOid =
             citedOids.length > 0 &&
-            (!Array.isArray(prCommitOids) ||
-              prCommitOids.length === 0 ||
-              citedOids.some((cited) =>
-                prCommitOids.some((realOid) => sameCommit(realOid, cited)),
-              ));
+            (hasHostCommitList
+              ? citedOids.some((cited) =>
+                  prCommitOids.some((realOid) => sameCommit(realOid, cited)),
+                )
+              : !hasHostContext);
           const citedInReport = reportMentionsReviewFinding(
             reportText,
             item.url,
             finding,
             findingCount,
-            { knownUrls },
+            { knownUrls, requireAffirmative: true },
           );
           if (!hasValidCommitOid && !citedInReport) {
             const prHint =
-              citedOids.length > 0 &&
-              Array.isArray(prCommitOids) &&
-              prCommitOids.length > 0
+              citedOids.length > 0 && hasHostCommitList
                 ? ` (cited OID ${JSON.stringify(citedOids[0])} does not match any commit in host --context)`
-                : '';
+                : citedOids.length > 0 && hasHostContext
+                  ? ' (host --context carries no PR commits list to verify the cited OID)'
+                  : '';
             errors.push(
               `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID (commit <7-40 hex> or 40-hex SHA) in reason or a published citation in report.md${prHint}`,
             );
@@ -6841,7 +6905,7 @@ function checkReviewCoverage(
               item.url,
               finding,
               findingCount,
-              { knownUrls },
+              { knownUrls, requireAffirmative: true },
             )
           ) {
             errors.push(
@@ -6855,7 +6919,7 @@ function checkReviewCoverage(
               item.url,
               finding,
               findingCount,
-              { knownUrls },
+              { knownUrls, requireAffirmative: true },
             )
           ) {
             errors.push(
@@ -7061,7 +7125,7 @@ export function checkArtifacts({
   expectedReviewSha256 = undefined,
   hasHostContext = false,
   prCommitOids = null,
-  fidelityTriggerPaths = null,
+  fidelityTriggerPaths = undefined,
   fidelityProbeText = null,
 }) {
   const errors = [];
@@ -7449,6 +7513,7 @@ export function checkArtifacts({
           commentText: readableCommentText,
           knownUrls: reviewCheck.knownUrls,
           prCommitOids,
+          hasHostContext,
         },
       );
       errors.push(...coverageCheck.errors);
@@ -7460,6 +7525,7 @@ export function checkArtifacts({
       reportText: readableReportText,
       commentText: readableCommentText,
       prCommitOids,
+      hasHostContext,
     });
     errors.push(...coverageCheck.errors);
     warnings.push(...coverageCheck.warnings);
@@ -7767,7 +7833,11 @@ export function checkArtifacts({
       }
     }
     if (transform === 'none') {
-      if (
+      if (fidelityTriggerPaths === null) {
+        errors.push(
+          'host --context could not compute changed paths (fidelityTriggerPaths=null): merge-ready cannot certify transform="none" fail-closed — re-run prepare/publish metadata fetch',
+        );
+      } else if (
         Array.isArray(fidelityTriggerPaths) &&
         fidelityTriggerPaths.length > 0
       ) {
@@ -7817,7 +7887,16 @@ export function checkArtifacts({
           .filter((oid) => !/^(?:dec|feb)(?:19|20)\d\d$/.test(oid)),
       ),
     ];
-    const bindingHead = effectiveHead ?? reportLeadOids[0] ?? null;
+    // R8-1(c): when host --context is bound, never scrape the head OID from
+    // free-form report prose; require the host-held expectedHead.
+    const bindingHead = hasHostContext
+      ? effectiveHead
+      : (effectiveHead ?? reportLeadOids[0] ?? null);
+    if (hasHostContext && bindingHead === null) {
+      errors.push(
+        `merge-ready on a ${transform} round with host --context requires a verified headRefOid in --context to bind fidelityAxes and --fidelity-probe`,
+      );
+    }
     const missing = FIDELITY_AXES.filter((axis) => {
       const row = declaredAxes.get(axis);
       if (!row || row.measured !== true) return true;
@@ -7832,7 +7911,7 @@ export function checkArtifacts({
       return !(
         row.sparse === true &&
         Number.isSafeInteger(row.sparseBytes) &&
-        row.sparseBytes > 0 &&
+        row.sparseBytes >= 0 &&
         row.sparseBytes < row.logicalBytes
       );
     });
@@ -7882,22 +7961,15 @@ export function checkArtifacts({
     }
 
     // R8-1: Bind every declared axis in fidelityAxes to an independently
-    // measured fidelity-probe.json record (from --fidelity-probe or
-    // fidelity-probe.json produced by verify-pr-fidelity-probe.mjs). Shape-only
-    // declarations without a verified measurement record fail closed and name
-    // the exact failing axis.
+    // measured, host-held `--fidelity-probe` artifact (never a round-written
+    // file inside the PR-writable artifact directory). Shape-only declarations
+    // or a missing host probe fail closed and name the exact failing axis.
     const rawProbe =
-      fidelityProbeText !== null
-        ? fidelityProbeText
-        : typeof files.fidelityProbe === 'string'
-          ? files.fidelityProbe
-          : null;
+      typeof fidelityProbeText === 'string' ? fidelityProbeText : null;
     if (rawProbe === null || rawProbe.trim() === '') {
-      if (!unreadableKeys.has('fidelityProbe')) {
-        errors.push(
-          `merge-ready on a ${transform} round requires a verified fidelity-probe.json measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out fidelity-probe.json`,
-        );
-      }
+      errors.push(
+        `merge-ready on a ${transform} round requires a host-bound --fidelity-probe measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out <host-path>/fidelity-probe.json and pass --fidelity-probe + --fidelity-probe-sha256`,
+      );
     } else {
       let parsedProbe = null;
       try {
@@ -8011,28 +8083,47 @@ export function checkArtifacts({
               );
             }
             if (axis === 'file-type') {
+              const observedTypes = Array.isArray(pAxis.nonRegularTypesObserved)
+                ? pAxis.nonRegularTypesObserved
+                : [];
+              const missingTypes = Array.isArray(pAxis.missingRequiredTypes)
+                ? pAxis.missingRequiredTypes
+                : [];
               if (
-                !Array.isArray(pAxis.nonRegularTypesObserved) ||
-                pAxis.nonRegularTypesObserved.length < 1
+                observedTypes.length < 1 ||
+                !observedTypes.includes('symlink') ||
+                (pAxis.fifoSupported !== false &&
+                  !observedTypes.includes('fifo')) ||
+                missingTypes.length > 0
               ) {
                 errors.push(
-                  'fidelity-probe.json binding failed for axis "file-type": probe must observe at least one non-regular file type (e.g. symlink or fifo)',
+                  'fidelity-probe.json binding failed for axis "file-type": probe must observe both symlink and fifo (when mkfifo is supported) rather than a symlink-only fixture',
                 );
               }
             } else if (axis === 'inode-topology') {
               if (
                 !Number.isSafeInteger(pAxis.hardlinkGroupsExpected) ||
                 pAxis.hardlinkGroupsExpected < 1 ||
-                pAxis.hardlinkGroupsPreserved !== pAxis.hardlinkGroupsExpected
+                pAxis.hardlinkGroupsPreserved !==
+                  pAxis.hardlinkGroupsExpected ||
+                pAxis.hardlinkGroupsUnexpected !== 0
               ) {
                 errors.push(
-                  'fidelity-probe.json binding failed for axis "inode-topology": probe must preserve at least one hardlink group',
+                  'fidelity-probe.json binding failed for axis "inode-topology": probe must bidirectionally preserve at least one hardlink group with zero unexpected merged groups',
                 );
               }
             } else if (axis === 'metadata') {
               if (parsedProbe.uid === 0 || boundaryGateUid === 0) {
                 errors.push(
                   'fidelity-probe.json binding failed for axis "metadata": probe ran as uid=0 (root), which cannot certify non-root ownership and permission preservation',
+                );
+              } else if (
+                pAxis.xattrsSupported !== true ||
+                !Number.isSafeInteger(pAxis.xattrsObservedCount) ||
+                pAxis.xattrsObservedCount < 1
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": probe must verify extended attributes (xattrsSupported=true and >=1 observed xattr)',
                 );
               }
             } else if (axis === 'content') {
@@ -8056,11 +8147,11 @@ export function checkArtifacts({
                 pAxis.sparseFilesChecked < 1 ||
                 !Number.isSafeInteger(pAxis.allocatedBytes) ||
                 !Number.isSafeInteger(pAxis.logicalBytes) ||
-                pAxis.allocatedBytes <= 0 ||
+                pAxis.allocatedBytes < 0 ||
                 pAxis.allocatedBytes >= pAxis.logicalBytes
               ) {
                 errors.push(
-                  'fidelity-probe.json binding failed for axis "sparse-layout": probe must measure real sparse allocation (0 < allocatedBytes < logicalBytes)',
+                  'fidelity-probe.json binding failed for axis "sparse-layout": probe must measure real sparse allocation (0 <= allocatedBytes < logicalBytes)',
                 );
               } else if (
                 declRow &&
@@ -8581,7 +8672,6 @@ function main(argv) {
     comment: readIfExists(join(canonicalDir, 'comment.md')),
     boundary: readIfExists(join(canonicalDir, 'boundary.json')),
     boundaryGate: readIfExists(join(canonicalDir, 'boundary-gate.json')),
-    fidelityProbe: readIfExists(join(canonicalDir, 'fidelity-probe.json')),
   };
   // An unreadable artifact is a refusal, not an absent one: a damaged
   // mutations.json must not silently drop its coverage check.
@@ -8593,7 +8683,6 @@ function main(argv) {
     comment: 'comment.md',
     boundary: 'boundary.json',
     boundaryGate: 'boundary-gate.json',
-    fidelityProbe: 'fidelity-probe.json',
   };
   const unreadableErrors = [];
   const unreadableKeys = new Set();
@@ -9147,7 +9236,12 @@ function main(argv) {
       reviewThreadsErrors.push(
         '--require-guard requires --review-threads-sha256 when --review-threads is passed',
       );
-    } else {
+    } else if (
+      !(
+        typeof expectedReviewSha256 === 'string' &&
+        actualReviewSha === expectedReviewSha256
+      )
+    ) {
       reviewThreadsWarning = `--review-threads ${reviewThreadsPath} has no --review-threads-sha256 binding; pass the host digest prepare printed to bind its bytes`;
     }
     if (!contextPath) {
@@ -9180,20 +9274,23 @@ function main(argv) {
   let fidelityProbeText = null;
   let fidelityProbeWarning = null;
   const fidelityProbeErrors = [];
-  if (fidelityProbePath) {
-    const plantedProbePath = join(canonicalDir, 'fidelity-probe.json');
-    try {
-      lstatSync(plantedProbePath);
+  // R8-1: Unconditionally refuse a planted `fidelity-probe.json` inside the
+  // PR-writable artifact directory (exact same host-trust boundary as
+  // `review-threads.json`), regardless of whether --fidelity-probe was passed.
+  const plantedProbePath = join(canonicalDir, 'fidelity-probe.json');
+  try {
+    lstatSync(plantedProbePath);
+    fidelityProbeErrors.push(
+      'fidelity-probe.json must not reside inside the PR-writable artifact directory; pass a host-held --fidelity-probe + --fidelity-probe-sha256 outside the artifact tree',
+    );
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
       fidelityProbeErrors.push(
-        'fidelity-probe.json must not reside inside the PR-writable artifact directory when host --fidelity-probe is provided',
+        `could not verify absence of planted fidelity-probe.json (${error?.code ?? 'error'})`,
       );
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        fidelityProbeErrors.push(
-          `could not verify absence of planted fidelity-probe.json (${error?.code ?? 'error'})`,
-        );
-      }
     }
+  }
+  if (fidelityProbePath) {
     let realProbe;
     try {
       realProbe = realPath(fidelityProbePath);
@@ -9252,6 +9349,10 @@ function main(argv) {
         );
         return 1;
       }
+    } else if (requireGuard || publishLane) {
+      fidelityProbeErrors.push(
+        '--fidelity-probe requires --fidelity-probe-sha256 when --require-guard or --publish-lane is active',
+      );
     } else {
       fidelityProbeWarning = `--fidelity-probe ${fidelityProbePath} has no --fidelity-probe-sha256 binding; pass the digest fidelity-probe printed to bind its bytes`;
     }
@@ -9259,7 +9360,7 @@ function main(argv) {
   }
 
   let prCommitOids = null;
-  let fidelityTriggerPaths = null;
+  let fidelityTriggerPaths = undefined;
   if (isPlainObject(trustedSnapshot)) {
     const oids = new Set();
     if (Array.isArray(trustedSnapshot.commits)) {
@@ -9277,11 +9378,13 @@ function main(argv) {
       if (expectedHead) oids.add(expectedHead.toLowerCase());
       prCommitOids = [...oids];
     }
-    if (Array.isArray(trustedSnapshot.fidelityTriggerPaths)) {
+    if (trustedSnapshot.fidelityTriggerPaths === null) {
+      fidelityTriggerPaths = null;
+    } else if (Array.isArray(trustedSnapshot.fidelityTriggerPaths)) {
       const validPaths = trustedSnapshot.fidelityTriggerPaths.filter(
         (p) => typeof p === 'string' && p.trim() !== '',
       );
-      if (validPaths.length > 0) fidelityTriggerPaths = validPaths;
+      fidelityTriggerPaths = validPaths;
     }
   }
 

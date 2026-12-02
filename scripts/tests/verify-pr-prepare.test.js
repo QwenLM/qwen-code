@@ -6123,38 +6123,30 @@ describe('trust classification and mandatory escalation (§4)', () => {
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
     });
 
-    it('detectFidelityTriggerPaths detects production extract-repack/image-derivation diffs and records them in host context.json', () => {
-      const diff = [
-        'diff --git a/scripts/vm-rootfs.mjs b/scripts/vm-rootfs.mjs',
-        '+++ b/scripts/vm-rootfs.mjs',
-        '+execFileSync("debugfs", ["-R", "rdump / out", img]);',
-        'diff --git a/docs/design/verify-pr.md b/docs/design/verify-pr.md',
-        '+++ b/docs/design/verify-pr.md',
-        '+debugfs rdump mkfs.ext4',
-        'diff --git a/scripts/tests/vm.test.js b/scripts/tests/vm.test.js',
-        '+++ b/scripts/tests/vm.test.js',
-        '+debugfs rdump',
-      ].join('\n');
+    it('detectFidelityTriggerPaths detects production extract-repack/tar/image paths without diff keywords and records them in host context.json', () => {
       expect(
-        detectFidelityTriggerPaths(
-          [
-            'scripts/vm-rootfs.mjs',
-            'docs/design/verify-pr.md',
-            'scripts/tests/vm.test.js',
-          ],
-          diff,
-        ),
-      ).toEqual(['scripts/vm-rootfs.mjs']);
+        detectFidelityTriggerPaths([
+          'scripts/tar-repacker.mjs',
+          'scripts/vm-rootfs.mjs',
+          'docs/design/verify-pr.md',
+          'scripts/tests/vm.test.js',
+          'scripts/verify-pr-check.mjs',
+        ]),
+      ).toEqual(['scripts/tar-repacker.mjs', 'scripts/vm-rootfs.mjs']);
 
-      // End-to-end prepare writes fidelityTriggerPaths into the digest-bound host snapshot.
+      // End-to-end prepare writes fidelityTriggerPaths into the digest-bound
+      // host snapshot even when `.gitattributes` marks the file `-diff`.
       const { dir, base } = makeRepo();
+      writeFileSync(join(dir, '.gitattributes'), '*.mjs -diff\n');
       writeFileSync(
-        join(dir, 'scripts-repack.mjs'),
-        'export const cmd = "mkfs.ext4 -d rootfs img.ext4";\n',
+        join(dir, 'tar-repacker.mjs'),
+        'export const mode = "tar";\n',
       );
-      execFileSync('git', ['-C', dir, 'add', 'scripts-repack.mjs'], {
-        env: gitEnv,
-      });
+      execFileSync(
+        'git',
+        ['-C', dir, 'add', '.gitattributes', 'tar-repacker.mjs'],
+        { env: gitEnv },
+      );
       execFileSync(
         'git',
         [
@@ -6166,7 +6158,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
           'user.email=t@e.com',
           'commit',
           '-m',
-          'add repack script',
+          'add tar repacker with -diff attribute',
         ],
         { env: gitEnv },
       );
@@ -6184,7 +6176,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       );
       expect(res.status, res.stderr).toBe(0);
       const written = JSON.parse(readFileSync(contextOut, 'utf8'));
-      expect(written.fidelityTriggerPaths).toEqual(['scripts-repack.mjs']);
+      expect(written.fidelityTriggerPaths).toEqual(['tar-repacker.mjs']);
     });
   });
 });

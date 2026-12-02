@@ -1934,8 +1934,9 @@ secondary claims. Budget by value:
    have emphasis/code wrappers stripped, and have `_` normalized to `-`;
    missing, conflicting, empty, non-string, unknown, or mismatched values
    refuse `merge-ready`. When host-held `context.json` records
-   `fidelityTriggerPaths` (computed by `prepare` from the PR git diff),
-   `"transform": "none"` is refused fail-closed. Under `"transform": "none"`
+   `fidelityTriggerPaths` (computed by host `prepare` or CI `publish-verify`
+   from the PR's changed paths, or `null` when changed paths could not be
+   computed), `"transform": "none"` is refused fail-closed. Under `"transform": "none"`
    on non-transform diffs, non-empty `fidelityAxes` is refused while prose
    mentions of extract-repack or image derivation emit an advisory warning
    (never refusing honest denials).
@@ -1944,20 +1945,28 @@ secondary claims. Budget by value:
    identifiers — `file-type`, `inode-topology`, `metadata`, `content`, and
    `sparse-layout` — each with `{ axis, measured: true, logicalBytes, measuredAt }`
    (or top-level `fidelityAxesHead`, a 7–40 hex commit OID matching the verified
-   head) where `logicalBytes > 0` comes from the actual fixture measurement,
-   **AND** a verified `fidelity-probe.json` measurement artifact (or host-held
-   `--fidelity-probe` + `--fidelity-probe-sha256`) produced by
-   `scripts/verify-pr-fidelity-probe.mjs` across two distinct non-overlapping
-   source/target directories whose `manifestSha256`, `headRefOid`, `uid`, and
-   per-axis observed results mechanically corroborate every declared axis.
-   `sparse-layout` additionally carries `{ sparse: true, sparseBytes }`: positive
-   and smaller than `logicalBytes` (for example 64 / 1936), measured on the
-   fixture itself. A non-array, empty, duplicate, or unknown `fidelityAxes`
-   entry, a missing/tampered/same-directory `fidelity-probe.json`, a stale/missing
-   head binding, a zero-hole input, `sparse: false`,
+   head from host `--context`) where `logicalBytes > 0` comes from the actual
+   fixture measurement, **AND** a host-held `--fidelity-probe` plus
+   `--fidelity-probe-sha256` artifact outside the PR-writable tree
+   (a `fidelity-probe.json` planted inside the artifact directory is refused
+   unconditionally) produced by `verify-pr-fidelity-probe.mjs` from the trusted
+   checkout across
+   two distinct non-overlapping source/target directories measuring `file-type`
+   (including both `symlink` and `fifo` when `mkfifo` is supported),
+   `inode-topology` (bidirectional hardlink equivalence classes), `metadata`
+   (mode/uid/gid plus extended attributes `xattrsSupported` true and
+   `xattrsObservedCount` at least 1), `content` (SHA-256 content manifests), and
+   `sparse-layout` (non-negative `allocatedBytes` strictly smaller than
+   `logicalBytes`, including fully sparse `st_blocks` = 0 files).
+   `sparse-layout` additionally carries `{ sparse: true, sparseBytes }`: non-negative
+   and smaller than `logicalBytes` (for example `0` on a fully sparse `truncate`
+   file or `4096` / `131072`), measured on the fixture itself. A non-array,
+   empty, duplicate, or unknown `fidelityAxes` entry, a missing/planted/tampered/
+   same-directory `--fidelity-probe`, a stale/missing head binding, `sparse: false`,
    another volume's sparseness, or a raw count of regular files fails closed
-   and names each failing axis. A
-   root-only container run (`uid: 0`) unconditionally requires
+   and names each failing axis. A root-only container run (`uid: 0`, propagated
+   from the CI verify container via `boundary-gate.json` as well as local
+   isolation runs) unconditionally requires
    `{ kind: "root-only", axis: "metadata", detail }` in `notCovered` (only
    root-affected axes `metadata`, `file-type`, and `inode-topology` are accepted;
    `content` and `sparse-layout` are refused, and an axis cannot be both
@@ -3491,19 +3500,21 @@ the report what the count holds.
    blocking maintainer top-level comment (including severity-column table rows
    and each distinct blocker inside a multi-finding comment) in
    `assertions.json` under `reviewCoverage` as an entry carrying `url`,
-   optional positive integer `finding` (required per finding whenever one
-   comment lists multiple distinct blockers), `status`, and `evidence` or
-   `reason`, where `status` is one of `reproduced`, `not-reproduced`,
-   `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
-   and `not-reproduced`; `reason` required for `not-measured` and
-   `no-defect-claimed`). On every open blocking item, including an author's
-   reply, `no-defect-claimed` is refused and a measurement attributed to another
-   finding is not a substitute: only that exact finding's `not-reproduced`
-   evidence and published citations at the verified head discharge it;
-   resolved maintainer blocking threads
-   not tied to a standing change request accept either `not-reproduced` or
-   `no-defect-claimed` with a resolving-commit OID in `reason` or a published
-   citation in `report.md`): `verify-pr-check.mjs` refuses `merge-ready`
+   optional positive integer `finding` (1-based index per extracted blocking
+   block or table row whenever one comment yields multiple blocking items),
+   `status`, and `evidence` or `reason`, where `status` is one of `reproduced`,
+   `not-reproduced`, `not-measured`, or `no-defect-claimed` (`evidence`
+   required for `reproduced` and `not-reproduced`; `reason` required for
+   `not-measured` and `no-defect-claimed`). On every open blocking item,
+   including an author's reply, `no-defect-claimed` is refused and a
+   measurement attributed to another finding is not a substitute: only that
+   exact finding's `not-reproduced` evidence and published affirmative
+   citations at the verified head discharge it; reply-free resolved maintainer
+   blocking threads not tied to a standing change request accept either
+   `not-reproduced` or `no-defect-claimed` with a resolving-commit OID matching
+   host `context.json` `commits` (or failing closed when host commits are
+   unavailable) in `reason` or a published citation in `report.md`):
+   `verify-pr-check.mjs` refuses `merge-ready`
    when any blocking finding is omitted, marked `reproduced` or `not-measured`,
    or lacks a matching URL/comment-ID reference — plus the explicit finding
    number (for example `finding 2` or `第 2 项`, or a compact combined list

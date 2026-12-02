@@ -10803,7 +10803,7 @@ describe('local container recipe pins', () => {
       '`prepare` binds the review snapshot via `reviewSha256` inside the host `pr.json` snapshot',
     );
     expect(flat).toContain(
-      'optional positive integer `finding` (required per finding whenever one comment lists multiple distinct blockers)',
+      'optional positive integer `finding` (1-based index per extracted blocking block or table row whenever one comment yields multiple blocking items)',
     );
     expect(flat).toContain(
       'in both `report.md` and `comment.md` (when present) when marked `not-reproduced`',

@@ -228,8 +228,9 @@
     断（单线程 `commentCount > comments.length` 或维护者 `reviewBodies` 填满 100
     条窗口）时拒绝 `merge-ready`；对于 100 条窗口软截断（`issueCommentCount > 100`
     或 `reviewCount > 100` 且维护者 `reviewBodies` 不足 100 条），告警并要求在
-    `Not covered` 小节（支持下属子标题）明确写出对象与 100 条上限，或在
-    `assertions.json` `notCovered` 写入 `{ kind, detail }` 后方可 `merge-ready`。
+    `assertions.json` `notCovered` 写入结构化 `{ kind, detail }` 条目后方可
+    `merge-ready`（同时在 _Not covered_ 小节补充人读说明；散文仅供阅读，永不满足
+    门禁）。
   - 将 `REVIEW_STATE_QUERY` 与 `reviewState` 抽离至零依赖模块
     `scripts/lib/verify-pr-review-state.js`（由 `scripts/verify-pr-prepare.mjs`
     复导，且已处于 CI `publish-verify` 既有 `scripts/lib/` 稀疏签出内，无任何
@@ -258,37 +259,47 @@
     `authorize` 已完成信任路由之后保留其 4 字段实时评审上下文。
   - 校验 `assertions.json` 中可选的 `reviewCoverage` 数组，每条条目结构为
     `{ url, finding?, status, evidence | reason }`，其中 `status` 必须为
-    `reproduced | not-reproduced | not-measured | no-defect-claimed` 之一：- 多发现评论强制要求逐项 `{ url, finding: 1..N }`；- 存在快照时允许对非阻塞已关闭线程诚实标注 `not-measured`（但仍无条件拒绝任意
-    `reproduced` 或对应真实阻塞项的 `not-measured`）；- `DISMISSED` 的维护者评审正文仅作快照上下文，**不算**阻塞项（维护者已撤回，
-    不欠 `reviewCoverage` 行）；`CHANGES_REQUESTED`/`COMMENTED`/`APPROVED` 仍阻塞。- 检测到 100 条窗口截断时，**只**承认 `assertions.json`
-    `notCovered: [{ kind, detail }]` 结构化条目；_Not covered_ 散文仅供阅读，
-    永不满足门禁。- 在 `--publish-lane` 上完全没有宿主 `--context`（任何评审覆盖规则都无法运
-    行），或在任意车道上 `assertions.json` `notCovered` 非数组、
-    `boundary-gate.json`（含 `ci-lane`）出现非整数 `uid`，或
-    `boundary-gate.json` 记 `uid: 0` 而无合法的逐轴
-    `{ kind: "root-only", axis, detail }`（仅接受受 root 影响的规范轴，且必含
-    `metadata`，允许 `file-type`/`inode-topology`，拒绝 `content` 与
-    `sparse-layout`；每条均须含非空说明，且同一轴不得同时在 `fidelityAxes` 标
-    `measured: true` 又在 `notCovered` 标 `kind: "root-only"`）时，均拒绝
-    `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
-    `sparse-layout` 的测量。
+    `reproduced | not-reproduced | not-measured | no-defect-claimed` 之一：
+    - 多发现评论强制要求逐项 `{ url, finding: 1..N }`；
+    - 存在快照时允许对非阻塞已关闭线程诚实标注 `not-measured`（但仍无条件拒绝
+      任意 `reproduced` 或对应真实阻塞项的 `not-measured`）；
+    - `DISMISSED` 的维护者评审正文仅作快照上下文，**不算**阻塞项（维护者已撤回，
+      不欠 `reviewCoverage` 行）；`CHANGES_REQUESTED`/`COMMENTED`/`APPROVED`
+      仍阻塞。
+    - 检测到 100 条窗口截断时，**只**承认 `assertions.json`
+      `notCovered: [{ kind, detail }]` 结构化条目；_Not covered_ 散文仅供阅读，
+      永不满足门禁。
+    - 在 `--publish-lane` 上完全没有宿主 `--context`（任何评审覆盖规则都无法运
+      行），或在任意车道上 `assertions.json` `notCovered` 非数组、
+      `boundary-gate.json`（含 `ci-lane`）出现非整数 `uid`，或
+      `boundary-gate.json` 记 `uid: 0` 而无合法的逐轴
+      `{ kind: "root-only", axis, detail }`（仅接受受 root 影响的规范轴，且必含
+      `metadata`，允许 `file-type`/`inode-topology`，拒绝 `content` 与
+      `sparse-layout`；每条均须含非空说明，且同一轴不得同时在 `fidelityAxes` 标
+      `measured: true` 又在 `notCovered` 标 `kind: "root-only"`）时，均拒绝
+      `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
+      `sparse-layout` 的测量。
     - 要求**每一轮 `merge-ready`** 同时通过 `assertions.json` 的机读 `transform`
       字段（`"none"`、`"extract-repack"` 或 `"full-differential-oracle"`，先
       trim、小写、去强调包装并把 `_` 归一为 `-`）与 `report.md` `Methodology` 节
       中对应的结构化 `**Transform.** <value>` 行显式声明变换协议并严格一致（忽略
       `<details>` 折叠译文）。当宿主 `context.json` 记录了 `fidelityTriggerPaths`
-      （由 `verify-pr-prepare.mjs` 基于 PR git diff 独立计算）时，拒绝
-      `transform === "none"`。缺失、冲突、空值、非字符串、未知值或两处不一致一律报
-      错。当非变换 PR 声明 `transform === "none"` 时，非空 `fidelityAxes` 仍报硬错，
-      散文提及则降级为告警。`extract-repack` 与 `full-differential-oracle` **均**
-      要求提供全部五个精确轴标识符（`file-type`、`inode-topology`、`metadata`、
-      `content`、`sparse-layout`）及大小写不敏感的已验证 head 绑定（过滤
-      `dec2026` 等月份词）、`sparse-layout` 真实稀疏字节
-      （`0 < sparseBytes < logicalBytes`），**并**绑定由
-      `scripts/verify-pr-fidelity-probe.mjs` 在两个互不重叠的独立目录上生成的
-      `fidelity-probe.json`（或宿主持有的 `--fidelity-probe` +
-      `--fidelity-probe-sha256`），机械校验 `manifestSha256`、`headRefOid`、`uid`
-      （与 `boundary-gate.json` 对账）及全部五轴实测结果，缺失或失败时点名具体轴。
+      （由 `verify-pr-prepare.mjs` 或 CI `publish-verify` 直接基于可信变更路径计
+      算，计算失败时记为 `null`）时，拒绝 `transform === "none"`。缺失、冲突、空
+      值、非字符串、未知值或两处不一致一律报错。当非变换 PR 声明
+      `transform === "none"` 时，非空 `fidelityAxes` 仍报硬错，散文提及则降级为
+      告警。`extract-repack` 与 `full-differential-oracle` **均**要求提供全部五
+      个精确轴标识符（`file-type`、`inode-topology`、`metadata`、`content`、
+      `sparse-layout`）及绑定宿主 `--context` `headRefOid` 的大小写不敏感 OID、
+      `sparse-layout` 真实稀疏字节（`0 <= sparseBytes < logicalBytes`，含
+      `st_blocks === 0` 的纯空洞文件），**并**提供位于 PR 可写产物目录之外的宿主
+      持有 `--fidelity-probe` + `--fidelity-probe-sha256`（产物目录内植入的
+      `fidelity-probe.json` 无条件拒绝），由 `scripts/verify-pr-fidelity-probe.mjs`
+      在互不重叠的独立目录上实测 `file-type`（支持 `mkfifo` 时必含 `symlink` 与
+      `fifo`）、`inode-topology`（双向硬链接等价类）、`metadata`（权限/属主 +
+      扩展属性 `xattrsSupported=true` 且 `xattrsObservedCount >= 1`，且 `uid` 与
+      包含 CI `container_uid` 的 `boundary-gate.json` 对账）、`content` 与
+      `sparse-layout`，缺失或失败时点名具体轴。
     - 围栏代码、HTML 注释、URL 和已闭合行内代码之外的可见 `P0`、`P1`、`P0s`、
       `P1s`、`Critical`、`Blocker(s)`、行首 `🔴` 缺陷标记与中文阻塞标签
       （`阻塞项：`、`严重缺陷：`、`关键漏洞：`）默认视为阻塞，仅命中封闭豁免集合
