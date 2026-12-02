@@ -1,5 +1,5 @@
 name: P5 Kubernetes OOM attribution
-run-name: P5 OOM attribution on 8bf7393041ad
+run-name: P5 8 GiB load on 8bf7393041ad
 on:
   push:
     branches: ['diag/p5-k8s-oom-8bf7393041ad*']
@@ -19,20 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: load-2gi
+          - label: load-8gi
             mode: load
-            memory_bytes: 2147483648
+            java_memory: 8Gi
+            memory_bytes: 8589934592
             nmt: 'false'
-          - label: load-4gi
-            mode: load
-            java_memory: 4Gi
-            memory_bytes: 4294967296
-            nmt: 'false'
-          - label: load-4gi-nmt
-            mode: load
-            java_memory: 4Gi
-            memory_bytes: 4294967296
-            nmt: 'true'
     env:
       P5_MODE: ${{ matrix.mode }}
       P5_JAVA_MEMORY: ${{ matrix.java_memory }}
