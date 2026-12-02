@@ -219,6 +219,7 @@ export class ModSession implements ICommandLoader {
   private adoptedAt = Date.now();
   private startedAt?: number;
   private recorder?: ChatRecordingService;
+  private endingSession = false;
   private context = { tokens: 0, window: 0 };
   private turn?: RunningTurn;
   // Prompts the Mods submitted, each waiting for the session to be idle.
@@ -1526,12 +1527,16 @@ export class ModSession implements ICommandLoader {
     const recorder = runOutsideAgentContext(() =>
       this.config.getSessionId() === this.sessionId
         ? this.config.getChatRecordingService()
-        : undefined,
+        : this.endingSession
+          ? this.recorder
+          : undefined,
     );
     // A session that has written no record yet has no transcript to load.
-    if (!recorder || recorder.getTranscriptCursor().recordId === null)
-      return [];
-    return transcriptRows(await recorder.readActiveTranscriptChain(), range);
+    const records =
+      recorder && recorder.getTranscriptCursor().recordId !== null
+        ? await recorder.readActiveTranscriptChain()
+        : [];
+    return transcriptRows(records, range);
   }
 
   private active(): boolean {
@@ -1545,6 +1550,7 @@ export class ModSession implements ICommandLoader {
 
   private async end(reason: 'clear' | 'resume' | 'other'): Promise<void> {
     if (!this.allowed() || !this.active()) return;
+    this.endingSession = true;
     try {
       await this.runtime?.end(
         this.sessionId,
@@ -1553,6 +1559,8 @@ export class ModSession implements ICommandLoader {
       );
     } catch (error) {
       logger.warn(`Mod session.end: ${String(error)}`);
+    } finally {
+      this.endingSession = false;
     }
   }
 

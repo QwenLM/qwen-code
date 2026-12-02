@@ -12,9 +12,9 @@ Mods read what the session has said so far through `$.session.messages()`: a dif
 
 Goals:
 
-- `$.session.messages()` answers the main conversation as rows in the contract shape, whole or cut by `last` or `after`, in every host that runs Mods, and passes through other plugins' hooks as an API event.
+- `$.session.messages()` reads recent rows of the main text conversation or follows a known cursor in every host that runs Mods. It passes through other plugins' hooks as an API event.
 - `$.session.identity()` answers how the session is authenticated, and passes through hooks the same way.
-- Neither reveals more of the person than a Mod can already read.
+- Transcript reads disclose conversation history, including messages from before the Mod was loaded.
 
 Non-goals:
 
@@ -41,14 +41,14 @@ These follow the 2.1.332 declarations.
 
 ## Qwen design decisions
 
-- **Rows come from the session's transcript.** Qwen Code already records each user prompt, assistant message and tool result with an id (`uuid`) and a parent, and reads the active chain back for resume and branching. A row is each record of that chain that the model's history is built from: a `user`, `assistant` or `tool_result` record with a message. A tool result record reads as a `user` row with `toolResults`, as the API carries tool results in user messages. Thinking parts are not text. System records (compaction, titles, snapshots) and UI lines are not messages.
-- **The whole transcript, compactions included.** A compaction in Qwen Code adds a summary record and keeps every earlier record in the file. Rows cover the transcript so far, as the person saw it, not the summary the model now reads, and `after` anchors on any row in it.
-- **Tool calls and results read as `tool.call` names them.** `tool_use_id` is the call id `tool.call` carries, `tool` is Qwen Code's tool name (`read_file`, `run_shell_command`, an MCP tool's name), and `input` is the arguments the model gave. A result's `text` is the output or error the model read.
+- **Rows come from the session's transcript.** Qwen Code records user prompts, assistant messages and tool results with an ID (`uuid`) and a parent, and reads the active chain back for resume and branching. Rows include `user`, `assistant` and `tool_result` records from the main text conversation. Tool results read as `user` rows with `toolResults`. Internal Code Mode results, thinking, system records (compaction, titles, snapshots) and UI lines are excluded.
+- **Compactions keep their earlier rows.** A compaction adds a summary record and keeps earlier records in the file. Reads can include those earlier rows from the main text conversation. Live Voice messages are excluded. A `session.end` hook for `/clear` or `/resume` can read the outgoing transcript.
+- **Tool calls use their recorded names.** `tool_use_id` carries the recorded call ID, `tool` is the model-facing name, and `input` is the arguments the model gave. A deferred tool can appear as `tool_call` in the transcript while its hook sees the resolved name. A result's `text` is the output or error the model read.
 - **A read fits in one host message.** Mod calls cross the worker boundary in messages of at most 256 KiB, and a long session's transcript does not fit. Each string in a row is cut to 8192 characters, ending in a note of how many characters were left out. A read then keeps the newest rows that fit; an `after` read keeps the oldest rows after its anchor that fit, so a follower skips nothing and reads the rest next time. A row that does not fit on its own, such as an assistant message with many parallel tool calls, has its strings cut to 1024 and then 128 characters, and at the last keeps only its role and the start of its text, so every read that has a row answers at least one and a follower always moves on. The contract already says 4096 rows may have more behind them; Qwen Code applies the same rule to size.
 - **`as: "api"` is refused, and `agentId` answers `{ deny }`.** The call with `as` throws `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.` once no hook has answered it, so a hook can still answer it. An `agentId` answers `{ deny: "Qwen Code reads no conversation of agent <id>." }`.
 - **Identity says how, not who.** `kind` follows the session's authentication: `api-key` for an OpenAI-compatible, Anthropic or Gemini key, `vertex` for Vertex AI, `qwen-oauth` and `qwen-subscription` for Qwen's own sign-ins, and `none` where no authentication is selected. `isVerified` is `false`, and no other field is present. `kind` says no more than `security.auth.selectedType`, which `$.settings.read` already returns. The account fields would hand a sandboxed plugin facts about the person that nothing in Qwen Code gives Mods today, and no Mod examined needs them.
-- **Messages add no new kind of disclosure.** A Mod already hears each prompt at `prompt.submit` and each tool's input and result at `tool.call`, as they happen; rows give the same text, including what came before the Mod loaded. They are not filtered: a tool's output can quote a credential, as it can at `tool.call`.
-- **No transcript, no rows.** A host that keeps no transcript (recording off) answers `[]`, as does a session that has not written its first record.
+- **User rows omit expanded file attachments.** A user row keeps the typed `@file` reference and omits the file text that Qwen attached to the model request. Assistant replies and ordinary tool results remain visible, including any file text they quote.
+- **An empty transcript has no valid cursor.** When recording is off or the session has no records yet, an unanchored read returns `[]`. A read with `after` returns `{ deny }`.
 
 ## Host interface
 
@@ -74,11 +74,11 @@ Observed with Qwen Code 0.28.7, the global CLI, with an isolated `HOME` and a Mo
   - a host without reads refuses `session.messages` and does not list it;
   - a read as large as the host fits reaches the Mod through a hook on the real worker;
   - the CLI host's rows: roles, text, tool uses paired with their results, errors, thinking left out, system records skipped, `uuid` only on ranged reads, `last` and `after`, the size cut, and a row too large on its own;
-  - identity kinds by authentication type, and `[]` before the session's first record.
+  - identity kinds by authentication type, and before the session's first record, `[]` for an unanchored read and `{ deny }` for an unknown cursor.
 - An integration test (`integration-tests/cli/mods-session-messages.test.ts`) installs a Mod fixture on the built CLI and runs a prompt whose turn makes a tool call. Its `turn.complete` hook reads the rows and the identity; the test checks the user row, the assistant row with the tool use and its result, the identity, and a ranged read. The ACP Mods test has each of two sessions in one process read its own prompts.
 
 ## Risks and open questions
 
 - Rows read the transcript file each call. A Mod that reads on every `turn.complete` in a long session pays for parsing it each time; `last` does not reduce that cost, only the reply.
-- The size cut changes what an unranged read means in a long session: fewer than 4096 rows, and long strings cut. A Mod that needs everything has to page with `after`.
+- A first read may return fewer than 4096 rows and cuts long strings. A Mod can page forward from a known UUID. `after` cannot recover rows older than the oldest UUID returned by the initial read.
 - `as: "api"`, `agentId`, `result` and `meta` remain open until a Mod needs them.

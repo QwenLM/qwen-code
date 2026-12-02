@@ -663,11 +663,13 @@ export function register(on) {
 ```
 
 - A row is `{role, text, toolUses}`. `text` joins the message's text, without
-  thinking. `toolUses` lists an assistant message's tool calls as
+  thinking. A user row keeps typed `@file` references and omits the attachment
+  text Qwen reads from them. `toolUses` lists an assistant message's tool calls as
   `{tool_use_id, tool, input}`, adding `text` (what the model read) and
   `isError: true` once the transcript holds the result. A tool result reads as a
-  `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool ids
-  and names are the ones `tool.call` carries.
+  `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool names
+  are the model-facing names recorded in the transcript. A deferred tool can
+  appear as `tool_call` in the transcript while its hook sees the resolved name.
 - `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
   row with that `uuid`, oldest first. A read naming either adds `uuid` to each
   row. With neither, the newest 4096 rows.
@@ -675,16 +677,20 @@ export function register(on) {
   characters, ending in a note of what was left out, and only the newest rows
   that fit are kept, or with `after` the oldest after that row. A row too large
   on its own is cut harder, at the last to its role and the start of its text,
-  so a read that has rows always answers one. Page with `after` to read
-  everything.
-- The rows cover the whole transcript, including what came before a
-  compaction. With chat recording off, or before the session's first record,
-  they are `[]`.
+  so a read that has rows always answers one. Page forward with `after` from a
+  known UUID. An initial read of a long session may leave older rows that
+  cannot be reached using the returned UUIDs.
+- The rows come from the main text conversation, including what came before a
+  compaction. Live Voice messages are excluded, as are internal Code Mode tool
+  results. A `session.end` hook on `/clear` or `/resume` can read the outgoing
+  transcript. With chat recording off or before the first record, an unanchored
+  read returns `[]`.
 - A tool's result joins its call once the transcript records it, which is
   after `tool.call` hooks return: a `tool.call` hook reads its own call
   unanswered.
-- An `after` that names no row, and any `agentId`, answer `{deny}` as the
-  value: `Array.isArray` tells it from rows. `as: "api"` is refused.
+- An `after` that names no row returns `{deny}`, including when there are no
+  records. Any `agentId` also returns `{deny}`. `Array.isArray` distinguishes
+  these values from rows. `as: "api"` is refused.
 
 Hooks hear `session.messages` with the arguments and may change them, for
 example adding a `last`.

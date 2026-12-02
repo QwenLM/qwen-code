@@ -76,6 +76,7 @@ describe('Mod session ownership', () => {
   const setup = (
     overrides: Record<string, unknown> = {},
     terminal?: ModTerminalHost | ModAcpHost,
+    reads?: Omit<ModHostReads, 'messages'>,
   ) => {
     const extension = {
       id: 'id',
@@ -150,6 +151,9 @@ describe('Mod session ownership', () => {
     const session = new ModSession(
       config as unknown as Config,
       terminal ?? adapter,
+      undefined,
+      undefined,
+      reads,
     );
     sessions.push(session);
     return { config, adapter, runtime, session, extension };
@@ -222,6 +226,90 @@ describe('Mod session ownership', () => {
     });
     expect(generateText).toHaveBeenCalledOnce();
   });
+
+  const hostReads = {
+    env: () => undefined,
+    settings: () => ({ layers: [], merged: {} }),
+  };
+
+  it.each(['clear', 'resume'] as const)(
+    'reads the outgoing transcript in session.end during %s',
+    async (reason) => {
+      const makeRecorder = (uuid: string, text: string) => ({
+        getUserTurnCount: () => 1,
+        getTranscriptCursor: () => ({ recordId: uuid }),
+        readActiveTranscriptChain: async () => [
+          {
+            uuid,
+            type: 'user',
+            message: { role: 'user', parts: [{ text }] },
+          },
+        ],
+      });
+      const recorder = vi.fn(() => makeRecorder('old-row', 'old prompt'));
+      const { session, runtime, config } = setup(
+        {
+          getChatRecordingService: recorder,
+          getProjectRoot: () => '/workspace',
+          getModel: () => 'fixture',
+        },
+        undefined,
+        hostReads,
+      );
+      await session.initialize(new AbortController().signal);
+      const facts = mocks.create.mock.calls[0][7] as () => ModSessionFacts;
+      const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+      expect(facts().id).toBe('session-1');
+      let ending: Awaited<ReturnType<ModHostReads['messages']>> | undefined;
+      runtime.end.mockImplementationOnce(async () => {
+        ending = await reads.messages({ last: 1 });
+      });
+
+      config.getSessionId.mockReturnValue('session-2');
+      recorder.mockReturnValue(makeRecorder('new-row', 'new prompt'));
+      await session.syncSession(reason);
+
+      expect(runtime.end).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        reason,
+        expect.any(AbortSignal),
+      );
+      await expect(reads.messages({ last: 1 })).resolves.toEqual([
+        { role: 'user', text: 'new prompt', toolUses: [], uuid: 'new-row' },
+      ]);
+      expect(ending).toEqual([
+        { role: 'user', text: 'old prompt', toolUses: [], uuid: 'old-row' },
+      ]);
+    },
+  );
+
+  it.each(['fresh session', 'recording off'])(
+    'denies an unknown transcript cursor with %s',
+    async (state) => {
+      const readActiveTranscriptChain = vi.fn(async () => []);
+      const { session } = setup(
+        {
+          getChatRecordingService: () =>
+            state === 'fresh session'
+              ? {
+                  getTranscriptCursor: () => ({ recordId: null }),
+                  readActiveTranscriptChain,
+                }
+              : undefined,
+        },
+        undefined,
+        hostReads,
+      );
+      await session.initialize(new AbortController().signal);
+      const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+
+      await expect(reads.messages({})).resolves.toEqual([]);
+      await expect(reads.messages({ after: 'missing' })).resolves.toEqual({
+        deny: 'No row missing to read on from.',
+      });
+      expect(readActiveTranscriptChain).not.toHaveBeenCalled();
+    },
+  );
 
   it('serializes roots and refuses a queued call after group invalidation', async () => {
     const { session, runtime, extension } = setup();

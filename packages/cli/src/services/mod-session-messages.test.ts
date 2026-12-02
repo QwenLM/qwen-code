@@ -100,6 +100,72 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('keeps the outer Code Mode result and omits internal tool results', () => {
+    const records = [
+      record('u1', 'user', [{ text: 'Check the note.' }]),
+      record('a1', 'assistant', [
+        { text: 'I will check.' },
+        { functionCall: { id: 'outer', name: 'exec', args: {} } },
+      ]),
+      record(
+        'internal',
+        'tool_result',
+        [
+          {
+            functionResponse: {
+              id: 'nested',
+              name: 'read_file',
+              response: { output: 'full note' },
+            },
+          },
+        ],
+        'code_mode_tool_result',
+      ),
+      record('outer-result', 'tool_result', [
+        {
+          functionResponse: {
+            id: 'outer',
+            name: 'exec',
+            response: { output: 'note is present' },
+          },
+        },
+      ]),
+      record('a2', 'assistant', [{ text: 'The note is present.' }]),
+    ];
+
+    expect(transcriptRows(records, { last: 5 })).toEqual([
+      { role: 'user', text: 'Check the note.', toolUses: [], uuid: 'u1' },
+      {
+        role: 'assistant',
+        text: 'I will check.',
+        toolUses: [
+          {
+            tool_use_id: 'outer',
+            tool: 'exec',
+            input: {},
+            text: 'note is present',
+          },
+        ],
+        uuid: 'a1',
+      },
+      {
+        role: 'user',
+        text: '',
+        toolUses: [],
+        toolResults: [
+          { tool_use_id: 'outer', text: 'note is present', isError: false },
+        ],
+        uuid: 'outer-result',
+      },
+      {
+        role: 'assistant',
+        text: 'The note is present.',
+        toolUses: [],
+        uuid: 'a2',
+      },
+    ]);
+  });
+
   it('leaves a call unanswered until its result is recorded', () => {
     const rows = transcriptRows(transcript.slice(0, 3), {});
     expect(rows).toEqual([
@@ -110,6 +176,42 @@ describe('transcriptRows', () => {
           { tool_use_id: 'call-2', tool: 'read_file', input: { path: 'b' } },
         ],
       }),
+    ]);
+  });
+
+  it.each(['before', 'after'] as const)(
+    'omits a legacy @file expansion recorded %s the prompt text',
+    (position) => {
+      const prompt = [{ text: 'Check the note ' }, { text: '@note.txt' }];
+      const attachment = [
+        { text: '\n--- Content from referenced files ---' },
+        { text: '\nContent from note.txt:\n' },
+        { text: 'The picnic starts at noon.' },
+        { text: '\n--- End of content ---' },
+      ];
+      const parts =
+        position === 'before'
+          ? [...attachment, ...prompt]
+          : [...prompt, ...attachment];
+
+      expect(
+        transcriptRows([record('prompt', 'user', parts)], { last: 1 }),
+      ).toEqual([
+        {
+          role: 'user',
+          text: 'Check the note @note.txt',
+          toolUses: [],
+          uuid: 'prompt',
+        },
+      ]);
+    },
+  );
+
+  it('preserves a literal file heading outside an attachment block', () => {
+    const heading = '\n--- Content from referenced files ---';
+    const parts = [{ text: heading }, { text: '\nExample prompt' }];
+    expect(transcriptRows([record('prompt', 'user', parts)], {})).toEqual([
+      { role: 'user', text: heading + '\nExample prompt', toolUses: [] },
     ]);
   });
 

@@ -6,6 +6,11 @@
 
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
+import {
+  REFERENCED_FILES_HEADER,
+  REFERENCED_FILES_TERMINATOR,
+} from '@qwen-code/qwen-code-core/tools/readManyFiles.js';
 import {
   MOD_MAX_BYTES,
   type ModMessagesRange,
@@ -60,6 +65,19 @@ const textOf = (parts: Part[]) =>
     .map((part) => part.text)
     .join('');
 
+function userTextOf(parts: Part[]): string {
+  const start = parts.findIndex(
+    (part) => part.text === REFERENCED_FILES_HEADER,
+  );
+  if (start === -1) return textOf(parts);
+  // ACP can put the typed prompt after the attachment block.
+  const end = parts.findLastIndex(
+    (part) => part.text === REFERENCED_FILES_TERMINATOR,
+  );
+  if (end <= start) return textOf(parts);
+  return textOf([...parts.slice(0, start), ...parts.slice(end + 1)]);
+}
+
 // What the model read of a tool's answer: its output, or its error.
 function answer(response: Record<string, unknown> | undefined) {
   const error = response?.['error'];
@@ -86,13 +104,14 @@ export function transcriptRows(
     if (
       !['user', 'assistant', 'tool_result'].includes(record.type) ||
       !record.message ||
-      record.subtype === 'realtime_message'
+      record.subtype === 'realtime_message' ||
+      isInternalCodeModeToolResult(record)
     )
       continue;
     const parts = record.message.parts ?? [];
     const row: ModSessionMessage = {
       role: record.type === 'assistant' ? 'assistant' : 'user',
-      text: textOf(parts),
+      text: record.type === 'user' ? userTextOf(parts) : textOf(parts),
       toolUses: [],
       uuid: record.uuid,
     };

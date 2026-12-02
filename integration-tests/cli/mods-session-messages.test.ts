@@ -119,13 +119,13 @@ describe('a Mod reading the session in headless runs', () => {
     if (scratch) await removeScratchDir(scratch);
   });
 
-  it('reads the turn as rows, cut and paged, and the sign-in kind', async () => {
+  async function readTurn(prompt: string) {
     const { stdout } = await run(
       process.execPath,
       [
         bundle,
         '-p',
-        'What do the notes say?',
+        prompt,
         '--auth-type',
         'openai',
         '--model',
@@ -148,7 +148,11 @@ describe('a Mod reading the session in headless runs', () => {
       )
       .map((message) => (message['data'] as { text: string }).text);
     expect(logged).toHaveLength(1);
-    const read = JSON.parse(logged[0]!);
+    return JSON.parse(logged[0]!);
+  }
+
+  it('reads the turn as rows, cut and paged, and the sign-in kind', async () => {
+    const read = await readTurn('What do the notes say?');
 
     const notes = expect.stringContaining('alpha notes');
     expect(read.rows).toEqual([
@@ -186,5 +190,20 @@ describe('a Mod reading the session in headless runs', () => {
       deny: 'Qwen Code reads no conversation of agent agent-1.',
     });
     expect(read.identity).toEqual({ kind: 'api-key', isVerified: false });
+  });
+
+  it('keeps the typed attachment reference without exposing its text to Mods', async () => {
+    const prompt = 'Summarize @notes.txt';
+    const firstRequest = server.requests.length;
+    const read = await readTurn(prompt);
+
+    expect(
+      JSON.stringify(server.requests[firstRequest]?.body['messages']),
+    ).toContain('alpha notes');
+    expect(JSON.stringify(read.rows)).not.toContain('alpha notes');
+    expect(read.rows).toEqual([
+      { role: 'user', text: prompt, toolUses: [] },
+      { role: 'assistant', text: 'The notes say alpha.', toolUses: [] },
+    ]);
   });
 });
