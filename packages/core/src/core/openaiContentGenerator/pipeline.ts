@@ -1234,6 +1234,20 @@ export class ContentGenerationPipeline {
         error instanceof StreamLifetimeExceededError
       ) {
         const isLifetime = error instanceof StreamLifetimeExceededError;
+        const toolCallName =
+          !finishSeen && error instanceof StreamInactivityTimeoutError
+            ? context.toolCallParser?.getIncompleteToolCallName()
+            : undefined;
+        const timeoutError =
+          toolCallName !== undefined &&
+          error instanceof StreamInactivityTimeoutError
+            ? new StreamInactivityTimeoutError(
+                error.idleMs,
+                error.chunksReceived,
+                error.streamLifetimeMs,
+                toolCallName,
+              )
+            : error;
         debugLogger.warn(
           isLifetime
             ? 'OpenAI stream lifetime cap exceeded'
@@ -1249,9 +1263,13 @@ export class ContentGenerationPipeline {
                     .maxLifetimeMs,
                 }
               : { idleMs: (error as StreamInactivityTimeoutError).idleMs }),
+            ...(timeoutError instanceof StreamInactivityTimeoutError &&
+              timeoutError.openToolCallName !== undefined && {
+                openToolCallName: timeoutError.openToolCallName,
+              }),
           },
         );
-        throw redactProxyError(error);
+        throw redactProxyError(timeoutError);
       }
 
       if (
@@ -1486,6 +1504,10 @@ export class ContentGenerationPipeline {
       baseRequest.tools = await OpenAIContentConverter.convertLlmToolsToOpenAI(
         request.config.tools,
         this.contentGeneratorConfig.schemaCompliance ?? 'auto',
+        DashScopeOpenAICompatibleProvider.isDashScopeProvider({
+          ...this.contentGeneratorConfig,
+          baseUrl: this.client.baseURL,
+        }),
       );
 
       // Map Gemini-style toolConfig.functionCallingConfig.mode to OpenAI's
@@ -1924,6 +1946,17 @@ export class ContentGenerationPipeline {
       }
       delete typed['max_output_tokens'];
     }
+    // An empty generated object can mark thinking as enabled internally. Any
+    // provider-specific enable flag has been encoded by this point.
+    const wireReasoning = asObject(typed['reasoning']);
+    if (
+      wireReasoning &&
+      Object.keys(wireReasoning).length === 0 &&
+      this.contentGeneratorConfig.samplingParams?.['reasoning'] === undefined &&
+      this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined
+    ) {
+      delete typed['reasoning'];
+    }
     return providerRequest;
   }
 
@@ -1959,7 +1992,8 @@ export class ContentGenerationPipeline {
   private requiresThinking(model: string): boolean {
     const normalizedModel = model.toLowerCase();
     return (
-      this.requiredThinkingModels.has(normalizedModel) ||
+      (retryContext.getStore()?.requiredThinking !== 'preserve-disable' &&
+        this.requiredThinkingModels.has(normalizedModel)) ||
       (this.contentGeneratorConfig.thinkingMandatory === true &&
         normalizedModel ===
           (this.contentGeneratorConfig.model ?? '').toLowerCase())
@@ -2180,15 +2214,14 @@ export class ContentGenerationPipeline {
       // matching; never throws, so awaiting cannot mask the original error,
       // and it must complete before a fast retry can race the file write.
       await this.invalidateOmniOssCacheOnError(openaiRequest, error);
-      if (retryContext.getStore()?.singleAttempt) {
-        return await this.handleError(error, context, request);
-      }
+      const retry = retryContext.getStore();
       const model = context.model.toLowerCase();
       const wireRequest = openaiRequest as Record<string, unknown> | undefined;
       const chatTemplateKwargs = wireRequest?.['chat_template_kwargs'] as
         | Record<string, unknown>
         | undefined;
       if (
+        (!retry?.singleAttempt || retry.requiredThinking === 'retry') &&
         (wireRequest?.['enable_thinking'] === false ||
           chatTemplateKwargs?.['enable_thinking'] === false ||
           // The tier-native family's disable shape (reasoning_effort:
@@ -2208,6 +2241,9 @@ export class ContentGenerationPipeline {
         } catch (retryError) {
           return await this.handleError(retryError, context, request);
         }
+      }
+      if (retry?.singleAttempt) {
+        return await this.handleError(error, context, request);
       }
       // A 400 on a request that actually carries inline media can be the
       // route rejecting the media shape (inline data-URL image, the
@@ -2355,6 +2391,11 @@ export class ContentGenerationPipeline {
         providerOverrides.toolResultContentFormat ??
         this.contentGeneratorConfig.toolResultContentFormat ??
         'parts',
+      useAudioDataUri:
+        providerOverrides.useAudioDataUri ??
+        DashScopeOpenAICompatibleProvider.isDashScopeProvider(
+          this.contentGeneratorConfig,
+        ),
       ...(toolCallParser ? { toolCallParser } : {}),
       ...(responseParsingOptions ? { responseParsingOptions } : {}),
       ...(taggedThinkingParser ? { taggedThinkingParser } : {}),

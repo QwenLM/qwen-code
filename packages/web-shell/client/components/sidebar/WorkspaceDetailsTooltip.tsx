@@ -94,6 +94,17 @@ interface WorkspaceDetailsTooltipProps {
     onBranchChanged: () => void;
   };
   onOpenChange?: (open: boolean) => void;
+  /**
+   * Optional handler invoked when the user clicks a manageable overview row
+   * (MCP, skills, extensions, channels, context, hooks). Rows without a
+   * handler or excluded by `manageableItems` stay read-only.
+   */
+  onOpenOverviewItem?: (item: WorkspaceOverviewItem) => void;
+  /**
+   * Subset of overview facets that render as clickable management rows when
+   * `onOpenOverviewItem` is provided. Defaults to all items when omitted.
+   */
+  manageableItems?: ReadonlySet<WorkspaceOverviewItem>;
   children: ReactElement;
 }
 
@@ -178,9 +189,11 @@ export function WorkspaceDetailsTooltip({
   onOpenTerminalLocally,
   gitActions,
   onOpenChange,
+  onOpenOverviewItem,
+  manageableItems,
   children,
 }: WorkspaceDetailsTooltipProps) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -201,6 +214,7 @@ export function WorkspaceDetailsTooltip({
   // from anywhere into the picker fires an enter. The row button and the
   // picker content are siblings in that tree, so its own leave does fire.
   const rowHoverRef = useRef(false);
+  const lastPointerDownTypeRef = useRef<string | null>(null);
   const collisionBoundary = open
     ? resolveSessionDetailsCollisionBoundary(
         anchorRef.current?.closest<HTMLElement>('aside') ?? null,
@@ -229,7 +243,9 @@ export function WorkspaceDetailsTooltip({
     <>
       <GitBranchIcon aria-hidden="true" />
       <span className={sidebarStyles.sessionDetailsBranch}>
-        <span title={branch ?? undefined}>{branch}</span>
+        <span title={branch ?? undefined} dir="ltr">
+          {branch}
+        </span>
         {gitDotTone && (
           <span
             className={sidebarStyles.sessionDetailsGitDot}
@@ -268,7 +284,7 @@ export function WorkspaceDetailsTooltip({
       // inside either layer — the row, or the picker's own field — is about to
       // unmount with the content, so hand focus to the folder row rather than
       // let it fall to <body>. Focus anywhere else (a pointer user's composer)
-      // is left alone.
+      // is left alone, and facet navigation to a management panel skips restore.
       const active = document.activeElement;
       const focusInsideLayers =
         active instanceof HTMLElement &&
@@ -362,6 +378,7 @@ export function WorkspaceDetailsTooltip({
         ref={anchorRef}
         asChild
         onPointerEnter={(event) => {
+          if (event.pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
@@ -374,23 +391,33 @@ export function WorkspaceDetailsTooltip({
         // Keyboard parity with hover: focusing the header button opens the
         // details after the same delay; moving focus out closes them.
         onFocus={(event) => {
+          const pointerType = lastPointerDownTypeRef.current;
+          lastPointerDownTypeRef.current = null;
+          if (pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
         }}
         onBlur={(event) => {
           if (!containsFocusTarget(event.relatedTarget)) {
+            lastPointerDownTypeRef.current = null;
             closeAfterDelay();
           }
         }}
-        onPointerDownCapture={() => close()}
+        onKeyDownCapture={() => {
+          lastPointerDownTypeRef.current = null;
+        }}
+        onPointerDownCapture={(event) => {
+          lastPointerDownTypeRef.current = event.pointerType || null;
+          close();
+        }}
         onClick={() => close()}
       >
         {children}
       </PopoverAnchor>
       <PopoverContent
         ref={contentRef}
-        side="right"
+        side={isRtl ? 'left' : 'right'}
         align="start"
         sideOffset={0}
         collisionBoundary={collisionBoundary ?? undefined}
@@ -437,6 +464,7 @@ export function WorkspaceDetailsTooltip({
               className={sidebarStyles.sessionDetailsPath}
               title={cwd}
               data-web-shell-workspace-path
+              dir="ltr"
             >
               {cwd}
             </span>
@@ -474,7 +502,7 @@ export function WorkspaceDetailsTooltip({
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
               workspaceCwd={gitActions.workspaceCwd}
-              side="right"
+              side={isRtl ? 'left' : 'right'}
               status={gitStatus}
               onBranchChanged={gitActions.onBranchChanged}
               onStatusRefreshed={gitActions.onStatusRefreshed}
@@ -497,7 +525,10 @@ export function WorkspaceDetailsTooltip({
                 }}
               >
                 {branchRowContent}
-                <ChevronRightIcon aria-hidden="true" />
+                <ChevronRightIcon
+                  className="rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
               </button>
             </BranchPickerPopover>
           ) : (
@@ -558,6 +589,45 @@ export function WorkspaceDetailsTooltip({
             const facetLabel = t(`sidebar.overview.${item}`);
             const detail = overviewDetail(t, overview, item);
             const title = `${facetLabel}: ${detail}`;
+            const interactive =
+              Boolean(onOpenOverviewItem) &&
+              (!manageableItems || manageableItems.has(item));
+            const rowContent = (
+              <>
+                <Icon size={14} aria-hidden="true" />
+                <span>{facetLabel}</span>
+                <span className={sidebarStyles.sessionDetailsRowValue}>
+                  {value}
+                </span>
+                {interactive && <ChevronRightIcon aria-hidden="true" />}
+              </>
+            );
+            if (interactive) {
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  className={cx(
+                    sidebarStyles.sessionDetailsRow,
+                    sidebarStyles.sessionDetailsRowButton,
+                    issue && sidebarStyles.sessionDetailsRowIssue,
+                  )}
+                  title={title}
+                  aria-label={t('sidebar.overview.openFacet', {
+                    facet: facetLabel,
+                    workspace: label,
+                    detail,
+                  })}
+                  data-web-shell-workspace-overview={item}
+                  onClick={() => {
+                    close(false);
+                    onOpenOverviewItem?.(item);
+                  }}
+                >
+                  {rowContent}
+                </button>
+              );
+            }
             return (
               <div
                 key={item}
@@ -569,11 +639,7 @@ export function WorkspaceDetailsTooltip({
                 aria-label={title}
                 data-web-shell-workspace-overview={item}
               >
-                <Icon size={14} aria-hidden="true" />
-                <span>{facetLabel}</span>
-                <span className={sidebarStyles.sessionDetailsRowValue}>
-                  {value}
-                </span>
+                {rowContent}
               </div>
             );
           })}
