@@ -1,0 +1,203 @@
+name: P5 Kubernetes load and Recreate
+run-name: P5 Kubernetes gates on 8bf7393041ad
+on:
+  push:
+    branches: ['diag/p5-k8s-verify-8bf7393041ad*']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE_SHA: 8bf7393041ada4b2547e6edf080865745eac790d
+  IMAGE_RUN: '46798212552'
+  P5_SLOTS: '8'
+jobs:
+  validate:
+    name: P5 / ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: load
+            mode: load
+          - label: load-4gi
+            mode: load
+            java_memory: 4Gi
+          - label: recreate
+            mode: recreate
+    env:
+      P5_MODE: ${{ matrix.mode }}
+      P5_JAVA_MEMORY: ${{ matrix.java_memory }}
+    steps:
+      - name: Prepare result paths
+        run: |
+          printf 'P5_RESULT_DIR=%s/p5-results\nP5_KEY_FILE=%s/p5-lab-signing-key\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/p5-results"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check candidate and test programs
+        run: |
+          mkdir -p "$P5_RESULT_DIR"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git -C candidate show -s --format='%H %s' | tee "$P5_RESULT_DIR/candidate.txt"
+          node --check p5-fixture.mjs
+          node --check p5-k8s-run.mjs
+          node --test candidate/deploy/kubernetes/runtime.test.mjs candidate/deploy/kubernetes/smoke.test.mjs
+          helm lint candidate/deploy/kubernetes/chart --set-string server.image=fixture/server \
+            --set-string harness.image=fixture/harness --set-string model.id=p5-fixture \
+            --set-string model.baseUrl=http://p5-fixture.p5lab.svc:9000/v1 --set-string model.apiKey=lab-fixture-key
+          if ! python3 -c 'import yaml'; then
+            python3 -m venv "$RUNNER_TEMP/p5-python"
+            "$RUNNER_TEMP/p5-python/bin/pip" install 'PyYAML==6.0.3'
+            echo "$RUNNER_TEMP/p5-python/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Wait for the candidate image build
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          until [[ "$(gh run view "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" --json status --jq .status)" == completed ]]; do
+            sleep 20
+          done
+          test "$(gh run view "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)" = success
+      - name: Download the candidate images
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.IMAGE_RUN }}
+          pattern: p5-k8s-image-*
+          path: ${{ runner.temp }}/p5-images
+      - name: Prepare images and an isolated Kind cluster
+        run: |
+          for role in server harness; do
+            path="$RUNNER_TEMP/p5-images/p5-k8s-image-$role/$role.tar.zst"
+            zstd -dc "$path" | docker load
+            image="qwen-p5-$role:8bf7393041ad"
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$CANDIDATE_SHA"
+          done
+          if [[ "$P5_MODE" = load ]]; then
+            docker build -f candidate/deploy/kubernetes/runtime.Dockerfile \
+              --build-arg SERVER_IMAGE=qwen-p5-server:8bf7393041ad \
+              --build-arg HARNESS_IMAGE=qwen-p5-harness:8bf7393041ad \
+              --tag qwen-p5-runtime:8bf7393041ad candidate
+          fi
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/bin/kind"
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          if ! "$RUNNER_TEMP/bin/kind" create cluster --name p5 --wait 150s --retain; then
+            "$RUNNER_TEMP/bin/kind" export logs --name p5 "$P5_RESULT_DIR/kind" || true
+            docker logs --tail 100 p5-control-plane || true
+            exit 1
+          fi
+          if [[ "$P5_MODE" == load ]]; then
+            docker exec p5-control-plane sh -ec 'test -s /etc/machine-id || systemd-machine-id-setup; test -s /etc/machine-id'
+          fi
+          kubectl version | tee "$P5_RESULT_DIR/kubernetes-version.txt"
+          kubectl create namespace p5lab
+          docker pull --platform linux/amd64 mysql:8.4.6
+          images=(qwen-p5-harness:8bf7393041ad mysql:8.4.6)
+          if [[ "$P5_MODE" = load ]]; then
+            images+=(qwen-p5-runtime:8bf7393041ad)
+          else
+            images+=(qwen-p5-server:8bf7393041ad)
+          fi
+          "$RUNNER_TEMP/bin/kind" load docker-image --name p5 "${images[@]}"
+          docker exec p5-control-plane crictl images | tee "$P5_RESULT_DIR/kind-images.txt"
+          docker image ls --digests | tee "$P5_RESULT_DIR/images.txt"
+      - name: Install the reference chart and deterministic fixture model
+        run: |
+          kubectl -n p5lab create configmap p5-fixture --from-file=fixture.mjs=p5-fixture.mjs
+          cat <<'YAML' | kubectl -n p5lab apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: p5-fixture
+          spec:
+            replicas: 1
+            selector:
+              matchLabels: {app: p5-fixture}
+            template:
+              metadata:
+                labels: {app: p5-fixture}
+              spec:
+                containers:
+                  - name: model
+                    image: qwen-p5-harness:8bf7393041ad
+                    imagePullPolicy: IfNotPresent
+                    command: [node, /fixture/fixture.mjs, model]
+                    ports:
+                      - containerPort: 9000
+                    readinessProbe:
+                      httpGet: {path: /ready, port: 9000}
+                    volumeMounts:
+                      - {name: source, mountPath: /fixture, readOnly: true}
+                volumes:
+                  - name: source
+                    configMap: {name: p5-fixture}
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: p5-fixture
+          spec:
+            selector: {app: p5-fixture}
+            ports:
+              - {port: 9000, targetPort: 9000}
+          YAML
+          kubectl -n p5lab rollout status deploy/p5-fixture --timeout=100s
+          chmod +x p5-postrender.py
+          server=qwen-p5-server:8bf7393041ad
+          runtime=()
+          if [[ "$P5_MODE" = load ]]; then
+            server=qwen-p5-runtime:8bf7393041ad
+            runtime=(--set runtime.enabled=true --set runtime.nodeName=p5-control-plane)
+          fi
+          if [[ -n "$P5_JAVA_MEMORY" ]]; then
+            runtime+=(--set-string "server.resources.limits.memory=$P5_JAVA_MEMORY")
+          fi
+          chart=(p5 candidate/deploy/kubernetes/chart --namespace p5lab --wait --timeout 3m
+            --set-string "server.image=$server" --set-string harness.image=qwen-p5-harness:8bf7393041ad
+            --set-string model.id=p5-fixture --set-string model.baseUrl=http://p5-fixture.p5lab.svc:9000/v1
+            --set-string model.apiKey=lab-fixture-key --set-string mysql.image=mysql:8.4.6 "${runtime[@]}")
+          helm upgrade --install "${chart[@]}"
+          kubectl -n p5lab get pods -o wide | tee "$P5_RESULT_DIR/plain-chart-ready.txt"
+          helm upgrade "${chart[@]}" --post-renderer "$PWD/p5-postrender.py"
+          umask 077
+          kubectl -n p5lab get secret p5-keys -o jsonpath='{.data.auth-signing-key}' | base64 --decode > "$P5_KEY_FILE"
+          kubectl -n p5lab get pods -o wide | tee "$P5_RESULT_DIR/pods-before.txt"
+      - name: Run Kubernetes validation
+        run: node p5-k8s-run.mjs "$P5_MODE"
+      - name: Collect diagnostics and remove the isolated cluster
+        if: always()
+        run: |
+          mkdir -p "$P5_RESULT_DIR"
+          if kubectl get namespace p5lab >/dev/null 2>&1; then
+            kubectl -n p5lab get pods -o wide > "$P5_RESULT_DIR/pods-after.txt" || true
+            kubectl -n p5lab get pods -o json | jq '[.items[] | {name: .metadata.name, status: .status.containerStatuses}]' > "$P5_RESULT_DIR/container-status.json" || true
+            kubectl -n p5lab get events --sort-by=.lastTimestamp > "$P5_RESULT_DIR/kubernetes-events.txt" || true
+            kubectl -n p5lab logs p5-mysql-0 --tail=300 > "$P5_RESULT_DIR/mysql.log" 2>&1 || true
+            for component in server harness harness-b lab-relay; do
+              kubectl -n p5lab logs deploy/p5 -c "$component" --tail=600 > "$P5_RESULT_DIR/$component.log" 2>&1 || true
+              kubectl -n p5lab logs deploy/p5 -c "$component" --previous --tail=600 > "$P5_RESULT_DIR/$component-previous.log" 2>&1 || true
+            done
+            kubectl -n p5lab logs deploy/p5-fixture --tail=300 > "$P5_RESULT_DIR/mock-model.log" 2>&1 || true
+          fi
+          rm -f "$P5_KEY_FILE"
+          if command -v kind >/dev/null; then kind delete cluster --name p5; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p5-k8s-${{ matrix.label }}
+          path: ${{ runner.temp }}/p5-results
+          if-no-files-found: error
