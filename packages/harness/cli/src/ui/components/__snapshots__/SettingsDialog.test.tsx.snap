@@ -58,10 +58,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'en' settings
     Escape Pasted @ Symbols         false
     Show Shortcuts Hint             true
     Always Copy Full Response       false
+    AI Code Statistics              true
     Load Memory From Additional D…  false
     Folder Trust                    true
-    Use Proxy Environment Variabl…  true
-  ▼ Use OSC 52 Paste                false
+  ▼ Use Proxy Environment Variabl…  true
 
  Automatically save and load reusable information for the
  current project. When unset, the QCS rollout default a…
@@ -92,10 +92,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'en' settings
     Escape Pasted @ Symbols                  false
     Show Shortcuts Hint                      true
     Always Copy Full Response                false
+    AI Code Statistics                       true
     Load Memory From Additional Directories  false
     Folder Trust                             true
-    Use Proxy Environment Variables          true
-  ▼ Use OSC 52 Paste                         false
+  ▼ Use Proxy Environment Variables          true
 
  Automatically save and load reusable information for the current project. When
   unset, the QCS rollout default applies.
@@ -126,10 +126,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'en' settings
     Escape Pasted @ Symbols                  false
     Show Shortcuts Hint                      true
     Always Copy Full Response                false
+    AI Code Statistics                       true
     Load Memory From Additional Directories  false
     Folder Trust                             true
-    Use Proxy Environment Variables          true
-  ▼ Use OSC 52 Paste                         false
+  ▼ Use Proxy Environment Variables          true
 
  Automatically save and load reusable information for the current project. When unset, the QCS rollout default applies.
 
@@ -160,10 +160,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'zh-CN' setti
     转义粘贴内容中的 @ 符号     false
     显示快捷键提示              true
     始终复制完整回复            false
+    AI 代码统计                 true
     从附加目录加载记忆          false
     文件夹信任                  true
-    使用代理环境变量            true
-  ▼ 使用 OSC 52 粘贴            false
+  ▼ 使用代理环境变量            true
 
  自动保存和加载当前项目可复用的信息；未设置时使用 QCS
  灰度默认值。
@@ -194,10 +194,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'zh-CN' setti
     转义粘贴内容中的 @ 符号     false
     显示快捷键提示              true
     始终复制完整回复            false
+    AI 代码统计                 true
     从附加目录加载记忆          false
     文件夹信任                  true
-    使用代理环境变量            true
-  ▼ 使用 OSC 52 粘贴            false
+  ▼ 使用代理环境变量            true
 
  自动保存和加载当前项目可复用的信息；未设置时使用 QCS 灰度默认值。
 
@@ -228,10 +228,10 @@ exports[`SettingsDialog > P1 bilingual layout matrix > matches the 'zh-CN' setti
     转义粘贴内容中的 @ 符号     false
     显示快捷键提示              true
     始终复制完整回复            false
+    AI 代码统计                 true
     从附加目录加载记忆          false
     文件夹信任                  true
-    使用代理环境变量            true
-  ▼ 使用 OSC 52 粘贴            false
+  ▼ 使用代理环境变量            true
 
  自动保存和加载当前项目可复用的信息；未设置时使用 QCS 灰度默认值。
 

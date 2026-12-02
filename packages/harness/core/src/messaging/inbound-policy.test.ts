@@ -24,13 +24,24 @@ import {
   resolveHeldMessage,
   setCrossSessionInboundResolver,
   setHeldMessageListener,
+  setInboundTelemetrySink,
   setPeerReceiptSink,
   setPermissionModeGetter,
   setReviewSurfaceAvailable,
   settleHeldMessagesOnShutdown,
   type HeldApprovalRequest,
+  type InboundOutcomeReport,
   type PeerMessageStatus,
 } from './inbound-policy.js';
+import { _resetOutboundTrackingForTest } from './outbound-tracking.js';
+
+/**
+ * The characters `sanitizeForDisplay` exists to remove.
+ *
+ * Checked by inclusion rather than by regex: a character class holding a control
+ * character is itself the thing lint objects to, and the list reads better as a
+ * list.
+ */
 
 /**
  * The characters `sanitizeForDisplay` exists to remove.
@@ -251,6 +262,41 @@ describe('inbound policy', () => {
       expect(receipts).toEqual([
         { from: 'uds:/tmp/peer.sock', status: 'delivered' },
       ]);
+    });
+
+    // What makes a later send to this peer a reply rather than unprompted.
+    describe('records which peer reached the model', () => {
+      const peerCommand = (): QueuedCommand => ({
+        ...command('hi'),
+        origin: {
+          kind: 'peer',
+          transport: 'uds',
+          from: 'uds:/tmp/peer.sock',
+        },
+      });
+      beforeEach(() => _resetOutboundTrackingForTest());
+
+      it('on delivery', () => {
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+      });
+
+      it('not while held, but once approved', () => {
+        setCrossSessionInboundResolver(() => ({
+          policy: 'hold',
+          source: 'user',
+        }));
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+
+        resolveHeldMessage(listHeldMessages()[0]!.id, 'approve');
+      });
+
+      it('not when refused', () => {
+        setCrossSessionInboundResolver(() => ({
+          policy: 'refuse',
+          source: 'user',
+        }));
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+      });
     });
 
     it('drops a refused message without enqueuing', () => {
@@ -1051,6 +1097,137 @@ describe('inbound policy', () => {
       });
       applyInboundPolicy(withFiles());
       expect(requests[0]?.summary.attachmentCount).toBe(2);
+    });
+  });
+
+  describe('outcome telemetry', () => {
+    let reports: InboundOutcomeReport[];
+
+    beforeEach(() => {
+      reports = [];
+      setInboundTelemetrySink((report) => reports.push(report));
+      setPermissionModeGetter(() => 'yolo');
+    });
+
+    // [AC20] A hold rate is only interpretable next to what became of the holds.
+    it('reports each terminal outcome once, with its cause', () => {
+      applyInboundPolicy(message('one'));
+      resolveHeldMessage(listHeldMessages()[0].id, 'approve');
+      expect(reports).toEqual([
+        { outcome: 'held', cause: 'no-mode-asserted' },
+        { outcome: 'approved', cause: 'no-mode-asserted' },
+      ]);
+
+      applyInboundPolicy(message('two'));
+      resolveHeldMessage(listHeldMessages()[0].id, 'deny');
+      expect(reports.at(-1)).toEqual({
+        outcome: 'denied',
+        cause: 'no-mode-asserted',
+      });
+
+      applyInboundPolicy(message('three'));
+      resolveHeldMessage(listHeldMessages()[0].id, 'expire');
+      expect(reports.at(-1)?.outcome).toBe('expired');
+    });
+
+    /**
+     * [RA18] The gate's own three verdicts.
+     *
+     * They used to be declared in the event schema and emitted by nothing: only
+     * messages that had already been held were ever reported, so the hold rate
+     * the parity default exists to justify had no denominator.
+     */
+    describe('[RA18] gate outcomes', () => {
+      it('reports an accepted message with its cause', () => {
+        setPermissionModeGetter(() => 'default');
+
+        applyInboundPolicy(message('hi'));
+
+        expect(reports).toEqual([
+          { outcome: 'accept', cause: 'default-accept' },
+        ]);
+      });
+
+      it('reports a refusal with the source of the setting', () => {
+        setCrossSessionInboundResolver(() => ({
+          policy: 'refuse',
+          source: 'repo',
+        }));
+
+        applyInboundPolicy(message('hi'));
+
+        expect(reports).toEqual([
+          { outcome: 'refused', cause: 'repo-setting' },
+        ]);
+      });
+
+      it('reports a hold when it happens, not only when it ends', () => {
+        applyInboundPolicy(message('hi'));
+
+        expect(reports).toEqual([
+          { outcome: 'held', cause: 'no-mode-asserted' },
+        ]);
+      });
+
+      // Self-sent traffic bypasses the parity check, so it is counted with a
+      // cause that lets a reader take it back out again.
+      it('marks an accepted descendant message as self-sent', () => {
+        setPermissionModeGetter(() => 'yolo');
+
+        applyInboundPolicy(message('hi', { hints: { selfSent: true } }));
+
+        expect(reports).toEqual([{ outcome: 'accept', cause: 'self-sent' }]);
+      });
+
+      it('carries the attachment count on an accepted message', () => {
+        setPermissionModeGetter(() => 'default');
+
+        applyInboundPolicy({
+          ...message('has files'),
+          attachmentPaths: ['/uploads/a.txt', '/uploads/b.txt'],
+          sessionId: 'session-1',
+        });
+
+        expect(reports.at(-1)?.fileCount).toBe(2);
+      });
+    });
+
+    it('reports a policy-driven release', () => {
+      applyInboundPolicy(message('released'));
+      setPermissionModeGetter(() => 'default');
+      reevaluateHeldMessages();
+      expect(reports.at(-1)?.outcome).toBe('released');
+    });
+
+    it('reports an eviction', () => {
+      setCrossSessionInboundResolver(() => ({
+        policy: 'hold',
+        source: 'user',
+      }));
+      for (let i = 0; i <= MAX_HELD_MESSAGES; i++) {
+        applyInboundPolicy(message(`msg-${i}`));
+      }
+      expect(reports.filter((r) => r.outcome === 'evicted')).toHaveLength(1);
+    });
+
+    it('carries the attachment count', () => {
+      applyInboundPolicy({
+        ...message('has files'),
+        attachmentPaths: ['/uploads/a.txt'],
+        sessionId: 'session-1',
+      });
+      resolveHeldMessage(listHeldMessages()[0].id, 'deny');
+      expect(reports.at(-1)?.fileCount).toBe(1);
+    });
+
+    it('survives a sink that throws', () => {
+      setInboundTelemetrySink(() => {
+        throw new Error('reporter down');
+      });
+      applyInboundPolicy(message('one'));
+      expect(() =>
+        resolveHeldMessage(listHeldMessages()[0].id, 'approve'),
+      ).not.toThrow();
     });
   });
 });

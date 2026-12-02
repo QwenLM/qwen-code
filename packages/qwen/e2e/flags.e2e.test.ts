@@ -38,25 +38,26 @@ describe('model', () => {
 
   // 0.28 sends an id the provider never declared as is and lets the gateway
   // decide; CI passes `--model $MODEL` with env auth and no model list.
-  for (const auth of ['settings', 'openai-env'] as const) {
-    pending(
-      `[H-ARG-model] -m with an undeclared id sends it as is (${auth} auth)`,
-      auth === 'settings'
-        ? [/using "auto" instead/, /belongs to provider "qoder"/]
-        : [/A session ModelProvider is required/],
-      async () => {
-        const r = await runQwen({
-          args: ['-m', 'undeclared-model', '-p', 'say hi'],
-          auth,
-          model: [reply('hi')],
-        });
-        expect(r.exitCode, 'exit code').toBe(0);
-        expect(r.model.requests[0]?.model, 'request model').toBe(
-          'undeclared-model',
-        );
-      },
+  const sendsUndeclared = (auth: 'settings' | 'openai-env') => async () => {
+    const r = await runQwen({
+      args: ['-m', 'undeclared-model', '-p', 'say hi'],
+      auth,
+      model: [reply('hi')],
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    expect(r.model.requests[0]?.model, 'request model').toBe(
+      'undeclared-model',
     );
-  }
+  };
+  it(
+    '[H-ARG-model] -m with an undeclared id sends it as is (settings auth)',
+    sendsUndeclared('settings'),
+  );
+  pending(
+    '[H-ARG-model] -m with an undeclared id sends it as is (openai-env auth)',
+    [/A session ModelProvider is required/],
+    sendsUndeclared('openai-env'),
+  );
 });
 
 describe('approval mode', () => {
