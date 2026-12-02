@@ -5398,6 +5398,56 @@ describe('qwen-triage verify hardening', () => {
     expect((badgeHtml.match(/<a /g) || []).length).toBe(1);
     expect(badgeHtml).toContain('src="https://raw/ui.png"');
 
+    // Every outer-link spelling nests the same capture: inline, full reference,
+    // collapsed reference, shortcut reference, and plain brackets that are not
+    // a link at all. In each the INNER image renders, so it is rewritten in
+    // place exactly once — never a dead relative address plus a detached copy.
+    for (const [name, source] of [
+      [
+        'full-reference',
+        '[![capture](evidence/ui.png)][guide]\n\n[guide]: https://example.com\n',
+      ],
+      [
+        'collapsed-reference',
+        '[![capture](evidence/ui.png)][]\n\n[capture]: https://example.com\n',
+      ],
+      [
+        'shortcut-reference',
+        '[![capture](evidence/ui.png)]\n\n[capture]: https://example.com\n',
+      ],
+      ['not-a-link', 'text [![capture](evidence/ui.png)] more\n'],
+    ]) {
+      const r = sanitizeVerifyReport(source, manifest);
+      expect(r.ok, name).toBe(true);
+      expect(r.placed, name).toEqual(['ui.png']);
+      const html = md.render(r.output);
+      expect((html.match(/<img /g) || []).length, name).toBe(1);
+      expect(html, name).toContain('src="https://raw/ui.png"');
+      expect(r.output, name).not.toContain('](evidence/ui.png)');
+    }
+
+    // A code span in the label is a syntax EXAMPLE: keep it verbatim and do NOT
+    // register its path as placed, or the publisher would skip the gallery and
+    // the uploaded capture would disappear from the comment entirely.
+    const codeLabel = sanitizeVerifyReport(
+      '[`![capture](evidence/ui.png)`](https://example.com)\n',
+      manifest,
+    );
+    expect(codeLabel.output).toContain('`![capture](evidence/ui.png)`');
+    // The capture still reaches the comment — via the publisher's own mention
+    // placement, not by rewriting the example — so exactly one image renders.
+    const codeHtml = md.render(codeLabel.output);
+    expect((codeHtml.match(/<img /g) || []).length).toBe(1);
+    expect(codeHtml).toContain('src="https://raw/ui.png"');
+    // A real capture alongside the example is still rewritten in place.
+    const mixed = sanitizeVerifyReport(
+      '[`![x](evidence/ui.png)` and ![real](evidence/ui.png)](https://example.com)\n',
+      manifest,
+    );
+    expect(mixed.output).toContain('`![x](evidence/ui.png)`');
+    expect(mixed.placed).toEqual(['ui.png']);
+    expect((md.render(mixed.output).match(/<img /g) || []).length).toBe(1);
+
     // A tab after a list/quote marker only matters when a FENCE opens there;
     // ordinary prose (including a table cell) must keep rendering.
     for (const prose of [

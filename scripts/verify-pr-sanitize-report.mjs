@@ -430,32 +430,43 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     const pairs = indexBracketPairs(raw);
     let out = '';
     let plainStart = 0;
-    let idx = 0;
-    while (idx < raw.length) {
-      const hit = raw.indexOf('![', idx);
-      if (hit === -1) break;
-      if (isEscapedAt(raw, hit)) {
-        idx = hit + 2;
+    let i = 0;
+    while (i < raw.length) {
+      // A code span in the label is a syntax EXAMPLE, not a rendered image:
+      // keep it verbatim and do not register its path as placed, or the
+      // publisher would skip the gallery and the capture would vanish.
+      if (raw[i] === '`' && !isEscapedAt(raw, i)) {
+        const end = codeSpanEnd(raw, i);
+        if (end !== -1) {
+          out += escText(raw.slice(plainStart, i));
+          out += escCode(raw.slice(i, end));
+          i = end;
+          plainStart = i;
+          continue;
+        }
+      }
+      if (raw[i] === '\\' && i + 1 < raw.length) {
+        i += 2;
         continue;
       }
-      const cb = pairs.get(hit + 1);
-      if (cb === undefined || raw[cb + 1] !== '(') {
-        idx = hit + 2;
-        continue;
+      if (raw[i] === '!' && raw[i + 1] === '[' && !isEscapedAt(raw, i)) {
+        const cb = pairs.get(i + 1);
+        if (cb !== undefined && raw[cb + 1] === '(') {
+          const parsed = parseLinkTarget(raw, cb + 1);
+          const match = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
+          if (match) {
+            out += escText(raw.slice(plainStart, i));
+            out += `![${escText(raw.slice(i + 2, cb))}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
+            if (!linePlaced.includes(match.img.name)) {
+              linePlaced.push(match.img.name);
+            }
+            i = parsed.closeIdx + 1;
+            plainStart = i;
+            continue;
+          }
+        }
       }
-      const parsed = parseLinkTarget(raw, cb + 1);
-      const match = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
-      if (!match) {
-        idx = hit + 2;
-        continue;
-      }
-      out += escText(raw.slice(plainStart, hit));
-      out += `![${escText(raw.slice(hit + 2, cb))}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
-      if (!linePlaced.includes(match.img.name)) {
-        linePlaced.push(match.img.name);
-      }
-      idx = parsed.closeIdx + 1;
-      plainStart = idx;
+      i += 1;
     }
     out += escText(raw.slice(plainStart));
     return out;
@@ -569,11 +580,13 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           if (!linePlaced.includes(match.img.name)) {
             linePlaced.push(match.img.name);
           }
-        } else if (!isImg && parsed && rewriteImages && hosted.length > 0) {
-          // A clickable capture: `[![alt](evidence/x.png)](https://…)`. Rewrite
-          // the INNER image in place and keep the outer link, so the published
-          // comment has one working image that is still clickable instead of a
-          // dead relative link plus a detached duplicate.
+        } else if (!isImg && rewriteImages && hosted.length > 0) {
+          // A capture nested in a link label. The outer link may be inline
+          // (`(https://…)`), full/collapsed reference (`[guide]` / `[]`),
+          // shortcut (`[label]` with a definition elsewhere), or not a link at
+          // all — in every one of those the INNER image still renders, so
+          // rewrite it in place and keep the outer spelling. Registering it as
+          // placed stops Pass 2 from appending a detached duplicate.
           out += `[${rewriteInnerImages(altRaw)}]${escUrl(tailRaw)}`;
         } else {
           out += `[${escText(altRaw)}]${escUrl(tailRaw)}`;
