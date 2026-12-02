@@ -34,7 +34,7 @@ export {
   SHELL_PROGRESS_THRESHOLD_MS,
 } from '../utils/shellOutputPolicy.js';
 
-export interface ShellProgressSnapshot {
+export interface ShellProgressMetrics {
   totalLines?: number;
   totalBytes?: number;
 }
@@ -50,8 +50,10 @@ export interface PersistedShellOutput extends Record<string, unknown> {
 }
 
 interface ShellToolExecutionBase
-  extends ShellProgressSnapshot,
+  extends ShellProgressMetrics,
     Record<string, unknown> {
+  /** Stable UUID for correlating started/completed execution telemetry. */
+  telemetryExecutionId?: string;
   persistedOutput?: PersistedShellOutput;
 }
 
@@ -108,6 +110,8 @@ export interface BackgroundedShellToolExecutionData
   extends ShellToolExecutionBase {
   kind: 'backgrounded';
   pid: number;
+  /** Native PID when the lifecycle slot differs. */
+  processId?: number;
   taskId: string;
   outputFile?: string;
   command: string;
@@ -122,7 +126,7 @@ export type ShellToolExecutionData =
   | CancelledShellToolExecutionData
   | BackgroundedShellToolExecutionData;
 
-export interface UserShellProgress extends ShellProgressSnapshot {
+export interface UserShellProgress extends ShellProgressMetrics {
   output: string;
 }
 
@@ -133,7 +137,7 @@ interface UserShellCommandOutcomeBase {
     stdout: string;
     stderr: string;
   };
-  progress?: ShellProgressSnapshot;
+  progress?: ShellProgressMetrics;
 }
 
 export type UserShellCommandOutcome =

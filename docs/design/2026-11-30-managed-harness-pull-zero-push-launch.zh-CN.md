@@ -156,7 +156,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 - **读取。** 经 `observe` 路由的读取，即 `inspectRecovery`、`cachedRecoveryAttachment`、`discardManagedRecovery` 和 `observeStream`，已经会经活跃 pull holder 的 channel 得到回答，没有 holder 时按“不存在”回答。`inspectUnattachedRecovery` 只对 `ACTIVE` placement 回答。它们都不需要成员，P5 不改动其中任何一个。
 - **Runtime skill 读取。** `runtimeSkillCandidates`、`runtimeSkillSnapshot` 和 `runtimeSkillArchive` 要求原 Runtime 属主，没有活跃 holder 时返回 409 `managed_extension_owner_unavailable`，这与它们对 pull-held Session 的现有行为一致。P5 保持不变。
-- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。
+- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。[通过对象链接的 Pull package preparation](2026-12-01-managed-harness-pull-package-preparation.zh-CN.md) 取代了这一计划：任何有能力的 poller 都可接收的单个条目完成整个任务，字节通过对象存储签名链接传输。
 
 ## 10. Poll 停顿或排空后的恢复
 
