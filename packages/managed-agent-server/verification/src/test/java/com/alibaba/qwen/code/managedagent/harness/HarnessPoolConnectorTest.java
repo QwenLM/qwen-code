@@ -1419,6 +1419,25 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void unclaimedDemandAgeDelegatesOnlyInPullOnlyModeWhileOpen() {
+        var placements = placementStore();
+        when(placements.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(4_200L);
+        try (var pushPool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(endpoint("a", 8081)), true),
+                ignored -> leaf(), null, null, ignored -> client("a"))) {
+            assertThat(pushPool.unclaimedDemandAgeMillis("tenant", "session")).isNull();
+            verify(placements, never()).unclaimedDemandAgeMillis(anyString(), anyString());
+        }
+        var pullPool = pullOnly(placements);
+        try (pullPool) {
+            assertThat(pullPool.unclaimedDemandAgeMillis("tenant", "session")).isEqualTo(4_200L);
+            verify(placements).unclaimedDemandAgeMillis("tenant", "session");
+        }
+        assertThat(pullPool.unclaimedDemandAgeMillis("tenant", "session")).isNull();
+        verify(placements, times(1)).unclaimedDemandAgeMillis("tenant", "session");
+    }
+
     private static HarnessPoolConnector pullOnly(JdbcHarnessPlacementStore placements) {
         return pullOnly(placements, leaf());
     }
