@@ -3153,14 +3153,28 @@ describe('recoverHostedRuntimeTurn', () => {
         (_, index) => 'nested/'.repeat(120) + `file-${index}.ts`,
       );
       vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockResolvedValue();
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'capabilityDigest',
-        'get',
-      ).mockReturnValue(
-        resident
-          ? RESIDENT_WORKSPACE_CAPABILITY_DIGEST
-          : WORKSPACE_CAPABILITY_DIGEST,
+      // The digest is the one the Runtime reports, not a stubbed getter: the
+      // acquire above is mocked, so the fixture answers the capability route
+      // the same way production resolves it.
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              protocolVersion: 1,
+              harnessSessionId: SESSION_ID,
+              scope: {
+                tenantId: 'tenant',
+                workspaceId: 'workspace',
+                workspaceGeneration: '1',
+                capabilityDigest: resident
+                  ? RESIDENT_WORKSPACE_CAPABILITY_DIGEST
+                  : WORKSPACE_CAPABILITY_DIGEST,
+                isolationClass: resident ? 'workspace' : 'session',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        ),
       );
       const execute = vi
         .spyOn(HostedWorkspaceBroker.prototype, 'execute')
@@ -3404,6 +3418,95 @@ describe('recoverHostedRuntimeTurn', () => {
         ?.response as Record<string, unknown> | undefined;
       expect(response?.['executionStatus']).toBe('cancelled');
       expect(String(response?.['error'])).toContain('cancelled with its owner');
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('settles a settled read_file above the inline limit through the stop Broker (R1-1)', async () => {
+    await parkAtAwaitRuntime(
+      'read_file',
+      false,
+      false,
+      true,
+      undefined,
+      PROMPT_ID,
+      { file_path: '0.pdf', pages: '1-3' },
+    );
+    const limit = HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'settled',
+      executionStatus: 'success',
+      settled: {
+        executionStatus: 'success',
+        responseParts: [{ text: 'x'.repeat(limit + 1024) }],
+      },
+    });
+    // The Broker the stop returns is rebuilt from the journal and has only
+    // answered status/cancel, so its capability is unresolved until the
+    // settle asks the Runtime for it. The fixture answers that one route with
+    // a real capability document instead of mocking `capabilityDigest`, so
+    // the guidance below is chosen by the digest the Runtime reported.
+    const capabilities = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              protocolVersion: 1,
+              harnessSessionId: SESSION_ID,
+              scope: {
+                tenantId: 'tenant',
+                workspaceId: 'workspace',
+                workspaceGeneration: '1',
+                capabilityDigest: RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+                isolationClass: 'workspace',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        ),
+      );
+    const replacement = await open('boot-2', false);
+    try {
+      const stopped = await stopParkedRuntimeExecutions({
+        session: replacement,
+        promptId: PROMPT_ID,
+        brokerOptions,
+      });
+      expect([...stopped.settledResults.keys()]).toEqual([EXECUTION_ID]);
+      expect(
+        await settleParkedTurnCancelled({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          unobserved: stopped.unobserved,
+          settledResults: stopped.settledResults,
+          broker: stopped.broker,
+        }),
+      ).toBe('settled');
+      expect(capabilities).toHaveBeenCalledOnce();
+      expect(String(capabilities.mock.calls[0]?.[0])).toContain(
+        '/runtimes:capabilities',
+      );
+      const journaled = (await replacement.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+      );
+      expect(journaled).toHaveLength(1);
+      const response = journaled[0]?.message?.parts?.[0]?.functionResponse
+        ?.response as Record<string, unknown> | undefined;
+      expect(response?.['executionStatus']).toBe('success');
+      expect(response?.['outputOmitted']).toBe(true);
+      // The resident digest changes the guidance: a resident Workspace has no
+      // PDF page range to name, unlike the non-resident default.
+      expect(String(response?.['error'])).toContain('offset/limit range');
+      expect(String(response?.['error'])).not.toContain('pages range for PDFs');
+      const settled = await replacement.authority.harnessRunAuthorization();
+      expect(settled.status).toBe('runnable');
+      if (settled.status === 'runnable')
+        expect(settled.checkpoint.continuation.phase).not.toBe('await_runtime');
     } finally {
       await replacement.close();
     }
@@ -3694,16 +3797,18 @@ describe('recoverHostedRuntimeTurn', () => {
     const replacement = await open('boot-2', false);
     try {
       const carried = new Set<string>();
-      const stopped = expect(
-        stopParkedRuntimeExecutions({
-          session: replacement,
-          promptId: PROMPT_ID,
-          brokerOptions,
-          carryUnobservedInto: carried,
-        }),
-      ).rejects.toThrow(
-        'Runtime execution did not reach a terminal state after cancellation.',
-      );
+      const stopped = (async () => {
+        await expect(
+          stopParkedRuntimeExecutions({
+            session: replacement,
+            promptId: PROMPT_ID,
+            brokerOptions,
+            carryUnobservedInto: carried,
+          }),
+        ).rejects.toThrow(
+          'Runtime execution did not reach a terminal state after cancellation.',
+        );
+      })();
       try {
         await vi.waitFor(() => expect(siblingPolls).toBe(2));
       } finally {

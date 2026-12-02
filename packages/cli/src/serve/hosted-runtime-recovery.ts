@@ -409,7 +409,7 @@ function outcomeBytes(item: HarnessToolItem, parts: Part[]): Buffer {
   );
 }
 
-function settledToolRecord(
+async function settledToolRecord(
   input: { sessionId: string; cwd: string; promptId: string },
   item: HarnessToolItem,
   result: ManagedToolResultPayload,
@@ -440,6 +440,13 @@ function settledToolRecord(
     if (truncated) {
       record.message.parts = truncated;
     } else {
+      // The cancel path's Broker is rebuilt from the journal and has only
+      // answered status/cancel, so its capability is still unresolved (the
+      // getter throws, by contract). Resolve it here — and only here, where
+      // the range guidance needs it: a settled payload can only have come
+      // from a live Runtime, whereas resolving it up front would break the
+      // parked-executions-over-a-lost-Runtime settle (R1-1).
+      if (item.toolName === 'read_file') await broker.resolveCapabilities();
       record.message.parts = convertToFunctionErrorResponse(
         item.toolName,
         item.functionCallId,
@@ -624,7 +631,7 @@ export async function settleParkedTurnCancelled(input: {
     // preview is never an inline substitute for that admission.
     const settled =
       !parts && result && input.broker && item.toolName !== 'run_shell_command'
-        ? settledToolRecord(input, item, result, input.broker)
+        ? await settledToolRecord(input, item, result, input.broker)
         : undefined;
     parts ??= settled?.record.message.parts;
     if (parts === undefined) {
@@ -3114,7 +3121,7 @@ export async function recoverHostedRuntimeTurn(input: {
               throw cause;
             });
           if (result === undefined) continue;
-          const { record, outcome } = settledToolRecord(
+          const { record, outcome } = await settledToolRecord(
             input,
             item,
             result,
