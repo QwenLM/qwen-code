@@ -193,7 +193,7 @@ import {
   SessionWriterLease,
   SessionWriterUnavailableError,
 } from '../services/session-writer-lease.js';
-import * as jsonl from '../utils/jsonl-utils.js';
+import * as legacyTranscriptWriter from '../services/legacy-session-transcript-writer.js';
 import { checkPriorRead } from '../tools/priorReadEnforcement.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { scanMemoryMetadataCorpusStatus } from '../memory/metadata-migration.js';
@@ -5806,8 +5806,8 @@ describe('Server Config (config.ts)', () => {
       const sessionId = '11111111-1111-1111-1111-111111111111';
       config.startNewSession(sessionId);
       const error = new Error('replacement write failed');
-      const writeLine = vi
-        .spyOn(jsonl, 'writeLine')
+      const appendLine = vi
+        .spyOn(legacyTranscriptWriter, 'appendLegacySessionTranscriptLine')
         .mockRejectedValueOnce(error);
 
       try {
@@ -5819,7 +5819,7 @@ describe('Server Config (config.ts)', () => {
         await expect(config.assertCanStartTurn()).resolves.toBeUndefined();
         expect(listener).toHaveBeenCalledWith({ sessionId, error });
       } finally {
-        writeLine.mockRestore();
+        appendLine.mockRestore();
       }
     });
 

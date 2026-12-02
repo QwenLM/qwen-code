@@ -22,17 +22,24 @@ import {
 import { openSyncNoFollow } from './no-follow-open.js';
 import { hasVerifiableInode } from './file-identity.js';
 import {
+  classifyTranscriptLine,
+  EXECUTION_ENGINE_SUBTYPE,
+  MANAGED_HEADER_SUBTYPE,
+  SESSION_TRANSCRIPT_MAX_LINE_BYTES,
+} from './transcript-line-classifier.js';
+import {
   readLocalJournalBytes,
   readLocalJournalHeader,
   readLocalSnapshotDomainBody,
 } from './local-managed-journal-snapshot.js';
-import {
-  MANAGED_SESSION_LIMITS,
-  ManagedSessionRecordError,
-} from './managed-session-format.js';
+import { ManagedSessionRecordError } from './managed-session-format.js';
+
+const MANAGED_HEADER_MARKER = `"subtype":"${MANAGED_HEADER_SUBTYPE}"`;
 
 /** Size of the head/tail buffer for lite metadata reads (64KB). */
 export const LITE_READ_BUF_SIZE = 64 * 1024;
+/** Maximum physical transcript line inspected for ownership evidence. */
+export { SESSION_TRANSCRIPT_MAX_LINE_BYTES };
 
 function readLatestTailIfGrown(
   fd: number,
@@ -834,9 +841,6 @@ export function isSinglePathSegment(value: string): boolean {
   );
 }
 
-const MANAGED_HEADER_SUBTYPE = 'managed_session_header_v1';
-const MANAGED_HEADER_MARKER = `"subtype":"${MANAGED_HEADER_SUBTYPE}"`;
-const EXECUTION_ENGINE_SUBTYPE = 'session_execution_engine';
 const MANAGED_METADATA_MARKER = '"domain":"session_metadata"';
 const MANAGED_SOURCE_MARKER = '"domain":"session_source"';
 
@@ -970,6 +974,7 @@ export function isManagedExecutionTranscriptSync(filePath: string): boolean {
  */
 export function readManagedExecutionEvidenceSync(
   filePath: string,
+  { strictReadBound = false }: { strictReadBound?: boolean } = {},
 ): boolean | undefined {
   // Reject non-regular directory entries *before* opening, then open
   // non-blocking so a FIFO swapped in behind the lstat cannot hang the open;
@@ -1007,7 +1012,11 @@ export function readManagedExecutionEvidenceSync(
     // the documented contract, so `Config.finishManagedWriter` can release
     // the lease of a failed Managed activation against an empty transcript.
     if (stats.size === 0n) return false;
-    return readManagedExecutionEvidenceFromFdSync(fd, filePath);
+    return readManagedExecutionEvidenceFromFdSync(
+      fd,
+      filePath,
+      strictReadBound,
+    );
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
       ? false
@@ -1023,6 +1032,13 @@ export function readManagedExecutionEvidenceSync(
   }
 }
 
+/** Strict evidence for callers that must not treat an unreadable bound as Legacy. */
+export function readManagedExecutionEvidenceStrictSync(
+  filePath: string,
+): boolean | undefined {
+  return readManagedExecutionEvidenceSync(filePath, { strictReadBound: true });
+}
+
 /**
  * Reads Managed owner evidence through an already-verified transcript fd
  * instead of reopening a potentially replaced pathname. The fd is closed by
@@ -1033,6 +1049,7 @@ export function readManagedExecutionEvidenceSync(
 function readManagedExecutionEvidenceFromFdSync(
   fd: number,
   filePath: string,
+  strictReadBound: boolean,
 ): boolean | undefined {
   let head: string;
   let fileSize: number;
@@ -1046,6 +1063,29 @@ function readManagedExecutionEvidenceFromFdSync(
   let unverifiable = false;
   for (let index = 0; index < headLines.length; index++) {
     const line = headLines[index];
+    let ending: 'newline' | 'eof' | 'partial';
+    if (index < headLines.length - 1) ending = 'newline';
+    else if (fileSize <= LITE_READ_BUF_SIZE) ending = 'eof';
+    else ending = 'partial';
+    // The bounded first-line reader below inspects the complete record. Do
+    // not classify a 64 KiB preview of a healthy large first record as torn,
+    // but preserve any complete positive owner evidence already visible.
+    if (ending === 'partial' && index === 0) {
+      if (
+        line.includes(MANAGED_HEADER_MARKER) ||
+        line.includes(EXECUTION_ENGINE_SUBTYPE) ||
+        line.includes('\\u')
+      ) {
+        const { records } = parseLineTolerantWithIntegrity(line, filePath);
+        if (
+          records.some(isManagedHeaderRecord) ||
+          records.some(isManagedOwnerRecord)
+        ) {
+          return true;
+        }
+      }
+      continue;
+    }
     if (
       !line.includes(MANAGED_HEADER_MARKER) &&
       !line.includes(EXECUTION_ENGINE_SUBTYPE) &&
@@ -1053,6 +1093,11 @@ function readManagedExecutionEvidenceFromFdSync(
     ) {
       continue;
     }
+    const shape = classifyTranscriptLine(line);
+    // A provably non-owner tear stays non-owner evidence after the writer
+    // appends a separating newline; later head lines are still inspected for
+    // positive Managed evidence.
+    if (shape === 'torn-user') continue;
     const { records, complete } = parseLineTolerantWithIntegrity(
       line,
       filePath,
@@ -1063,22 +1108,19 @@ function readManagedExecutionEvidenceFromFdSync(
     ) {
       return true;
     }
-    // Only a newline-terminated line (or the actual EOF line) can be
-    // classified as torn here. The final element of a truncated head window
-    // may simply continue beyond the window and is handled by the bounded
-    // first-line read below.
-    const terminated =
-      index < headLines.length - 1 || fileSize <= LITE_READ_BUF_SIZE;
-    if (terminated && !complete) unverifiable = true;
+    // A newline-terminated malformed line is not a crash tear. The final
+    // element of a truncated head window may simply continue beyond the
+    // window and is handled by the bounded first-line read below.
+    if (ending !== 'partial' && !complete) unverifiable = true;
   }
   if (unverifiable) return undefined;
 
   try {
-    for (const line of readLocalJournalPrefixLinesFromFdSync(fd)) {
+    for (const bytes of readLocalJournalPrefixLinesFromFdSync(fd)) {
       // Classify the first physical line the way the old reader did — even
       // when a crash tore off its trailing newline — so consumers gating on
       // `=== false` (Managed-activation refusal, lease release) keep working.
-      const text = line.toString('utf-8');
+      const text = bytes.toString('utf-8');
       const { records, complete } = parseLineTolerantWithIntegrity(
         text,
         filePath,
@@ -1100,20 +1142,20 @@ function readManagedExecutionEvidenceFromFdSync(
         return complete ? false : undefined;
       }
       if (!complete && text.trim().length > 0) {
-        // A crash can tear the first line before or after the tolerant parser
-        // recovers an ordinary record. Neither case proves Legacy ownership;
-        // keep the lease held until the transcript can be verified.
+        if (classifyTranscriptLine(text) === 'torn-user') return false;
+        // A torn owner or other malformed line remains unverifiable.
         return undefined;
       }
       return false;
     }
     return false;
   } catch (error) {
-    // A bound violation is "no Managed evidence in view", not "unreadable":
-    // the old reader mapped ManagedSessionRecordError to `false`, and callers
-    // such as Config.finishManagedWriter release the lease on `false` but
-    // keep it held until process exit on `undefined`.
-    return error instanceof ManagedSessionRecordError ? false : undefined;
+    // The historical contract maps a bound violation to `false`, but callers
+    // that must prove Legacy ownership can opt into fail-closed semantics.
+    if (error instanceof ManagedSessionRecordError) {
+      return strictReadBound ? undefined : false;
+    }
+    return undefined;
   }
 }
 
@@ -1137,28 +1179,43 @@ function readTranscriptHeadFromFdSync(fd: number): string {
 
 function* readLocalJournalPrefixLinesFromFdSync(fd: number): Generator<Buffer> {
   const buffer = Buffer.alloc(LITE_READ_BUF_SIZE);
-  let pending = Buffer.alloc(0);
+  let chunks: Buffer[] = [];
+  let pendingLength = 0;
   let offset = 0;
   for (;;) {
     const count = fs.readSync(fd, buffer, 0, buffer.length, offset);
     if (count === 0) {
-      if (pending.length > 0) yield pending;
+      if (pendingLength > 0) {
+        yield Buffer.concat(chunks, pendingLength);
+      }
       return;
     }
     offset += count;
-    pending = Buffer.concat([pending, buffer.subarray(0, count)]);
-    let newline: number;
-    while ((newline = pending.indexOf(10)) >= 0) {
-      const bytes = pending.subarray(0, newline);
-      if (bytes.length > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    let start = 0;
+    // Bound the newline search to the bytes actually read: `buffer` is
+    // reused, so bytes past `count` may be stale from an earlier read.
+    for (;;) {
+      const newline = buffer.subarray(0, count).indexOf(10, start);
+      if (newline < 0) break;
+      const part = Buffer.from(buffer.subarray(start, newline));
+      chunks.push(part);
+      pendingLength += part.length;
+      if (pendingLength > SESSION_TRANSCRIPT_MAX_LINE_BYTES) {
         throw new ManagedSessionRecordError(
           'Transcript ownership record exceeds the read bound.',
         );
       }
-      pending = pending.subarray(newline + 1);
-      yield bytes;
+      yield Buffer.concat(chunks, pendingLength);
+      chunks = [];
+      pendingLength = 0;
+      start = newline + 1;
     }
-    if (pending.length > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    if (start < count) {
+      const part = Buffer.from(buffer.subarray(start, count));
+      chunks.push(part);
+      pendingLength += part.length;
+    }
+    if (pendingLength > SESSION_TRANSCRIPT_MAX_LINE_BYTES) {
       throw new ManagedSessionRecordError(
         'Transcript ownership record exceeds the read bound.',
       );

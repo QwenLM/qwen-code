@@ -11,6 +11,13 @@ import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
 import { hasVerifiableInode } from '../utils/file-identity.js';
 import * as jsonl from '../utils/jsonl-utils.js';
+import {
+  classifyTranscriptLine,
+  hasDuplicateOwnerFields,
+  EXECUTION_ENGINE_SUBTYPE,
+  MANAGED_HEADER_SUBTYPE,
+  SESSION_TRANSCRIPT_MAX_LINE_BYTES,
+} from '../utils/transcript-line-classifier.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import { SessionWriterUnavailableError } from './session-writer-lease.js';
 
@@ -36,8 +43,6 @@ export class SessionTranscriptRecordTooLargeError extends Error {
   }
 }
 
-const EXECUTION_ENGINE_SUBTYPE = 'session_execution_engine';
-const MANAGED_HEADER_SUBTYPE = 'managed_session_header_v1';
 const NO_FOLLOW = nodeConstants.O_NOFOLLOW ?? 0;
 const NONBLOCK = nodeConstants.O_NONBLOCK ?? 0;
 const APPEND_READ_WRITE =
@@ -47,21 +52,31 @@ const APPEND_CREATE =
 const OWNERSHIP_HEAD_BYTES = 64 * 1024;
 // Full-line JSON inspection allocates several copies; refuse lines over 32 MiB
 // rather than infer ownership from a prefix or allow unbounded memory use.
-export const SESSION_TRANSCRIPT_MAX_RECORD_BYTES = 32 * 1024 * 1024;
+// The bound is shared with the ownership evidence readers in sessionStorageUtils.
+export const SESSION_TRANSCRIPT_MAX_RECORD_BYTES =
+  SESSION_TRANSCRIPT_MAX_LINE_BYTES;
 const MAX_INSPECTED_LINE_BYTES = SESSION_TRANSCRIPT_MAX_RECORD_BYTES;
 
-/** True when a record cannot be re-verified on a later append. */
-export function isSessionTranscriptRecordTooLarge(value: unknown): boolean {
+export type PreparedSessionTranscriptRecord =
+  | { ok: true; serialized?: string; tooLarge: boolean }
+  | { ok: false; error: unknown };
+
+/** Serializes and size-checks once; the result is passed through the append. */
+export function prepareSessionTranscriptRecord(
+  value: unknown,
+): PreparedSessionTranscriptRecord {
   try {
     const serialized = JSON.stringify(value);
-    return (
-      serialized !== undefined &&
-      Buffer.byteLength(serialized, 'utf8') >
-        SESSION_TRANSCRIPT_MAX_RECORD_BYTES
-    );
-  } catch {
-    // Serialization failures belong to the writer's normal error path.
-    return false;
+    return {
+      ok: true,
+      serialized,
+      tooLarge:
+        serialized !== undefined &&
+        Buffer.byteLength(serialized, 'utf8') >
+          SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
+    };
+  } catch (error) {
+    return { ok: false, error };
   }
 }
 // One read for the boundary line: a chunk, not the file's remaining bytes.
@@ -180,379 +195,6 @@ function readBoundaryLine(
     : Buffer.concat(chunks).toString('utf8');
 }
 
-type LineShape = 'ordinary' | 'torn-user' | 'owner' | 'unknown';
-
-const OWNER_SUBTYPES = new Set([
-  EXECUTION_ENGINE_SUBTYPE,
-  MANAGED_HEADER_SUBTYPE,
-]);
-
-/** Returns the index just past a JSON string token, even when it is invalid. */
-function skipJsonStringToken(text: string, start: number): number | undefined {
-  let escaped = false;
-  for (let i = start + 1; i < text.length; i++) {
-    const char = text[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (char === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (char === '"') return i + 1;
-  }
-  return undefined;
-}
-
-/** Reads a JSON string starting at `start` (its opening quote). */
-function readJsonStringAt(
-  text: string,
-  start: number,
-): { value: string; next: number } | undefined {
-  const next = skipJsonStringToken(text, start);
-  if (next === undefined) return undefined;
-  try {
-    return {
-      value: JSON.parse(text.slice(start, next)) as string,
-      next,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-/** Returns the index just past a JSON value, or undefined when truncated. */
-function skipJsonValue(text: string, start: number): number | undefined {
-  const first = text[start];
-  if (first === '"') return readJsonStringAt(text, start)?.next;
-  if (first === '{' || first === '[') {
-    const stack: string[] = [];
-    let inString = false;
-    let escaped = false;
-    for (let i = start; i < text.length; i++) {
-      const char = text[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (inString) {
-        if (char === '\\') escaped = true;
-        else if (char === '"') inString = false;
-        continue;
-      }
-      if (char === '"') inString = true;
-      else if (char === '{') stack.push('}');
-      else if (char === '[') stack.push(']');
-      else if (char === '}' || char === ']') {
-        if (stack.pop() !== char) return undefined;
-        if (stack.length === 0) return i + 1;
-      }
-    }
-    return undefined;
-  }
-  for (let i = start; i < text.length; i++) {
-    const char = text[i];
-    if (char === ',' || char === '}' || char === ']' || /\s/.test(char)) {
-      return i;
-    }
-  }
-  return undefined;
-}
-
-function skipJsonWhitespace(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && /\s/.test(text[i])) i++;
-  return i;
-}
-
-/* Accept only the observed user-message truncation shape, never an arbitrary
- * bounded prefix: a later key or glued record could still carry ownership.
- * A future field in the original record cannot be inferred from torn bytes. */
-function classifyLine(line: string): LineShape {
-  let index = skipJsonWhitespace(line, 0);
-  if (line[index++] !== '{') return 'unknown';
-  const firstKey = skipJsonWhitespace(line, index);
-  let sawType = false;
-  let nonSystem = false;
-  const keys = new Set<string>();
-  for (;;) {
-    index = skipJsonWhitespace(line, index);
-    if (index >= line.length) {
-      // The write ended between members (including immediately after a
-      // comma). A complete non-system type still rules out ownership.
-      return sawType &&
-        nonSystem &&
-        !hasDuplicateOwnerFields(line) &&
-        isJsonPrefix(line)
-        ? 'torn-user'
-        : 'unknown';
-    }
-    if (line[index] === '}' && index === firstKey) {
-      return skipJsonWhitespace(line, index + 1) === line.length
-        ? 'ordinary'
-        : 'unknown';
-    }
-    if (line[index] !== '"') return 'unknown';
-    const key = readJsonStringAt(line, index);
-    if (!key) return 'unknown';
-    if (keys.has(key.value)) return 'unknown';
-    keys.add(key.value);
-    index = skipJsonWhitespace(line, key.next);
-    if (line[index++] !== ':') return 'unknown';
-    index = skipJsonWhitespace(line, index);
-    if (key.value === 'type') {
-      if (line[index] !== '"') return 'unknown';
-      const value = readJsonStringAt(line, index);
-      if (!value) return 'unknown';
-      sawType = true;
-      nonSystem = value.value !== 'system';
-      index = value.next;
-    } else if (key.value === 'subtype') {
-      if (line[index] !== '"') return 'unknown';
-      const value = readJsonStringAt(line, index);
-      if (!value) return 'unknown';
-      // An owner subtype makes this line an ownership record whatever the
-      // rest holds; any other subtype (`goal_runtime`, mid-turn) on a
-      // non-system record cannot become one.
-      if (OWNER_SUBTYPES.has(value.value)) return 'owner';
-      index = value.next;
-    } else {
-      const next = skipJsonValue(line, index);
-      if (next === undefined) {
-        // The value is truncated mid-write. A record whose bytes already name
-        // a non-system `type` can never become an ownership record (an owner
-        // is always `type: "system"`), whatever the unwritten tail would have
-        // added, so any well-formed truncation of it is safe to continue
-        // past: the tear may land inside a payload string or a plain string
-        // field such as `cwd`. A cut inside a key or scalar remains refused,
-        // and an owner subtype read in full above already returned 'owner'.
-        return sawType &&
-          nonSystem &&
-          !hasDuplicateOwnerFields(line) &&
-          isValidTornValuePrefix(line, index)
-          ? 'torn-user'
-          : 'unknown';
-      }
-      index = next;
-    }
-    index = skipJsonWhitespace(line, index);
-    if (index >= line.length) {
-      // The outer object never closed: the line ends between keys or right
-      // after a complete value. The bytes on disk name a non-system `type`
-      // and no ownership field, so whatever the unwritten tail would have
-      // added, it cannot turn this into an owner record — the record is safe
-      // to continue past; anything else stays refused.
-      return sawType &&
-        nonSystem &&
-        !hasDuplicateOwnerFields(line) &&
-        isJsonPrefix(line)
-        ? 'torn-user'
-        : 'unknown';
-    }
-    if (line[index] === '}') {
-      const rest = skipJsonWhitespace(line, index + 1);
-      if (rest === line.length) return 'ordinary';
-      return 'unknown';
-    }
-    if (line[index++] !== ',') return 'unknown';
-  }
-}
-
-function isValidTornValuePrefix(line: string, valueStart: number): boolean {
-  try {
-    // The bytes before the value must form a valid object prefix. The value
-    // itself must then be a valid JSON prefix too: an invalid escape such as
-    // `\q` or a mismatched `}` closing a `[` is malformed data, not a crash
-    // tear, and must not be accepted merely because `type` is non-system.
-    JSON.parse(`${line.slice(0, valueStart)}null}`);
-    return isJsonPrefix(line.slice(valueStart));
-  } catch {
-    return false;
-  }
-}
-
-function isJsonPrefix(value: string): boolean {
-  let index = 0;
-
-  function skipWhitespace(): void {
-    while (index < value.length && /\s/.test(value[index])) index++;
-  }
-
-  function parseString(): boolean {
-    if (value[index] !== '"') return false;
-    index++;
-    while (index < value.length) {
-      const char = value[index++];
-      if (char === '"') return true;
-      if (char !== '\\') continue;
-      if (index >= value.length) return true;
-      const escape = value[index++];
-      if (escape === 'u') {
-        for (let digit = 0; digit < 4; digit++) {
-          if (index >= value.length) return true;
-          if (!/[0-9a-fA-F]/.test(value[index])) return false;
-          index++;
-        }
-      } else if (!'"\\/bfnrt'.includes(escape)) {
-        return false;
-      }
-    }
-    // EOF inside the string (including inside an escape) is a valid tear.
-    return true;
-  }
-
-  function parseObject(): boolean {
-    index++; // {
-    skipWhitespace();
-    if (index >= value.length) return true;
-    if (value[index] === '}') {
-      index++;
-      return true;
-    }
-    for (;;) {
-      if (index >= value.length) return true;
-      if (!parseString()) return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      if (value[index++] !== ':') return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      if (!parseValue()) return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      if (value[index] === '}') {
-        index++;
-        return true;
-      }
-      if (value[index++] !== ',') return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      // A trailing comma cannot be repaired by completing the write.
-      if (value[index] === '}') return false;
-    }
-  }
-
-  function parseArray(): boolean {
-    index++; // [
-    skipWhitespace();
-    if (index >= value.length) return true;
-    if (value[index] === ']') {
-      index++;
-      return true;
-    }
-    for (;;) {
-      if (index >= value.length) return true;
-      if (!parseValue()) return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      if (value[index] === ']') {
-        index++;
-        return true;
-      }
-      if (value[index++] !== ',') return false;
-      skipWhitespace();
-      if (index >= value.length) return true;
-      if (value[index] === ']') return false;
-    }
-  }
-
-  function parseLiteral(literal: string): boolean {
-    for (let offset = 0; offset < literal.length; offset++) {
-      if (index >= value.length) return true;
-      if (value[index++] !== literal[offset]) return false;
-    }
-    return true;
-  }
-
-  function parseNumber(): boolean {
-    if (value[index] === '-') {
-      index++;
-      if (index >= value.length) return true;
-    }
-    if (value[index] === '0') {
-      index++;
-      if (/[0-9]/.test(value[index] ?? '')) return false;
-    } else if (/[1-9]/.test(value[index] ?? '')) {
-      while (/[0-9]/.test(value[index] ?? '')) index++;
-    } else {
-      return false;
-    }
-    if (value[index] === '.') {
-      index++;
-      if (index >= value.length) return true;
-      if (!/[0-9]/.test(value[index])) return false;
-      while (/[0-9]/.test(value[index] ?? '')) index++;
-    }
-    if (value[index] === 'e' || value[index] === 'E') {
-      index++;
-      if (value[index] === '+' || value[index] === '-') index++;
-      if (index >= value.length) return true;
-      if (!/[0-9]/.test(value[index])) return false;
-      while (/[0-9]/.test(value[index] ?? '')) index++;
-    }
-    return true;
-  }
-
-  function parseValue(): boolean {
-    skipWhitespace();
-    if (index >= value.length) return true;
-    if (value[index] === '"') return parseString();
-    if (value[index] === '{') return parseObject();
-    if (value[index] === '[') return parseArray();
-    if (value[index] === 't') return parseLiteral('true');
-    if (value[index] === 'f') return parseLiteral('false');
-    if (value[index] === 'n') return parseLiteral('null');
-    if (value[index] === '-' || /[0-9]/.test(value[index])) {
-      return parseNumber();
-    }
-    return false;
-  }
-
-  if (!parseValue()) return false;
-  skipWhitespace();
-  return index === value.length;
-}
-
-function hasDuplicateOwnerFields(line: string): boolean {
-  const scopes: Array<Set<string> | undefined> = [];
-  const ownerFields = new Set([
-    'type',
-    'subtype',
-    'systemPayload',
-    'version',
-    'engine',
-  ]);
-  for (let i = 0; i < line.length; i++) {
-    if (line[i] === '{') scopes.push(new Set());
-    else if (line[i] === '[') scopes.push(undefined);
-    else if (line[i] === '}' || line[i] === ']') scopes.pop();
-    else if (line[i] === '"') {
-      const next = skipJsonStringToken(line, i);
-      if (next === undefined) break;
-      let tokenValue: string | undefined;
-      try {
-        tokenValue = JSON.parse(line.slice(i, next)) as string;
-      } catch {
-        // A closed but invalid string cannot be a key, but later keys in the
-        // same physical line may still carry ownership evidence.
-      }
-      i = next - 1;
-      if (tokenValue === undefined) continue;
-      const keys = scopes[scopes.length - 1];
-      if (
-        !keys ||
-        line[skipJsonWhitespace(line, next)] !== ':' ||
-        !ownerFields.has(tokenValue)
-      )
-        continue;
-      if (keys.has(tokenValue)) return true;
-      keys.add(tokenValue);
-    }
-  }
-  return false;
-}
-
 function ownerEvidenceFromFd(
   fd: number,
   stats: BigIntStats,
@@ -567,18 +209,20 @@ function ownerEvidenceFromFd(
   const head = readFromFd(fd, headLength, 0);
   const linesToInspect = head.toString('utf8').split('\n');
   // A partial line at the end of the head must not hide owner evidence. Read
-  // it to its newline or EOF; when the line itself exceeds the read bound,
-  // classify the readable prefix instead of refusing every later append —
-  // the per-line loop below still refuses that prefix if it could hide
-  // ownership, matching the config-side evidence reader, which maps the same
-  // over-bound read to "no Managed evidence in view".
+  // it to its newline or EOF when it fits the bound. A line beyond the bound
+  // is refused: proving it safe requires the streaming classifier tracked in
+  // #18710, not a prefix or raw-marker heuristic.
   if (headLength < Number(stats.size)) {
     const lastNewline = head.lastIndexOf(10);
     const lineStart = lastNewline + 1;
     const boundary = readBoundaryLine(fd, lineStart, Number(stats.size));
-    if (boundary !== undefined) {
-      linesToInspect[linesToInspect.length - 1] = boundary;
+    if (boundary === undefined) {
+      throw new SessionExecutionEngineError(
+        sessionId,
+        'ownership could not be verified: line exceeds the read bound',
+      );
     }
+    linesToInspect[linesToInspect.length - 1] = boundary;
   }
 
   for (const line of linesToInspect) {
@@ -590,7 +234,7 @@ function ownerEvidenceFromFd(
     ) {
       continue;
     }
-    const shape = classifyLine(line);
+    const shape = classifyTranscriptLine(line);
     if (shape === 'torn-user') continue;
     const parsed = jsonl.parseLineTolerantWithIntegrity(line, filePath);
     const records = parsed.records;
@@ -745,13 +389,20 @@ export async function appendLegacySessionTranscriptLine(
   filePath: string,
   sessionId: string,
   value: unknown,
+  prepared?: PreparedSessionTranscriptRecord,
 ): Promise<void> {
   const lock = lockFor(filePath);
   try {
     await lock.runExclusive(async () => {
+      const preparedRecord = prepared ?? prepareSessionTranscriptRecord(value);
+      if (!preparedRecord.ok) {
+        throw new SessionWriterUnavailableError({
+          cause: preparedRecord.error,
+        });
+      }
       // JSON.stringify returns undefined for `undefined`/function/symbol
       // inputs, which cannot be a transcript record; guard it explicitly.
-      const serialized: string | undefined = JSON.stringify(value);
+      const serialized = preparedRecord.serialized;
       if (serialized === undefined) {
         throw new SessionWriterUnavailableError({
           cause: new Error('Transcript record is not JSON-serializable'),
@@ -764,10 +415,10 @@ export async function appendLegacySessionTranscriptLine(
       // the filesystem: the caller drops the record and keeps recording.
       // (Removing the bound entirely needs a streaming classifier — see the
       // review thread.)
-      if (Buffer.byteLength(serialized, 'utf8') > MAX_INSPECTED_LINE_BYTES) {
+      if (preparedRecord.tooLarge) {
         throw new SessionTranscriptRecordTooLargeError(
           sessionId,
-          MAX_INSPECTED_LINE_BYTES,
+          SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
         );
       }
       let fd: number | undefined;

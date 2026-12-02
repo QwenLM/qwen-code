@@ -38,9 +38,10 @@ import {
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import {
   appendLegacySessionTranscriptLine,
-  isSessionTranscriptRecordTooLarge,
+  prepareSessionTranscriptRecord,
   SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
   SessionTranscriptRecordTooLargeError,
+  type PreparedSessionTranscriptRecord,
 } from './legacy-session-transcript-writer.js';
 import {
   SessionExecutionEngineError,
@@ -2887,17 +2888,24 @@ export class ChatRecordingService {
     return this.managedSink !== undefined && !this.managedSink.canCarry(record);
   }
 
-  private refusesOversizedLegacyRecord(record: ChatRecord): boolean {
-    return (
-      !this.writerLeaseRequired &&
-      this.managedSink === undefined &&
-      this.binding?.lease === undefined &&
-      isSessionTranscriptRecordTooLarge(record)
-    );
+  private prepareLegacyRecord(
+    record: ChatRecord,
+  ): PreparedSessionTranscriptRecord | undefined {
+    if (
+      this.writerLeaseRequired ||
+      this.managedSink !== undefined ||
+      this.binding?.lease !== undefined
+    ) {
+      return undefined;
+    }
+    return prepareSessionTranscriptRecord(record);
   }
 
-  private dropOversizedLegacyRecord(record: ChatRecord): boolean {
-    if (!this.refusesOversizedLegacyRecord(record)) return false;
+  private dropOversizedLegacyRecord(
+    record: ChatRecord,
+    prepared = this.prepareLegacyRecord(record),
+  ): boolean {
+    if (!prepared?.ok || !prepared.tooLarge) return false;
     debugLogger.warn(
       `Legacy session ${record.sessionId} dropped a ${record.type} record${
         record.subtype ? ` with subtype ${record.subtype}` : ''
@@ -2911,6 +2919,7 @@ export class ChatRecordingService {
     legacyConversationFile?: string,
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
+    prepared?: PreparedSessionTranscriptRecord,
   ): Promise<void> {
     const generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
@@ -2956,6 +2965,7 @@ export class ChatRecordingService {
               legacyConversationFile,
               record.sessionId,
               record,
+              prepared,
             );
             lock.assertHeld();
             // This recorder has now joined the transcript under the archive
@@ -3015,6 +3025,7 @@ export class ChatRecordingService {
   private appendRecord(
     record: ChatRecord,
     options?: StrictRecordAppendOptions,
+    prepared?: PreparedSessionTranscriptRecord,
   ): void {
     if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
       return;
@@ -3026,8 +3037,11 @@ export class ChatRecordingService {
       );
       return;
     }
-    if (this.dropOversizedLegacyRecord(record)) return;
+    const legacyPrepared = prepared ?? this.prepareLegacyRecord(record);
+    if (this.dropOversizedLegacyRecord(record, legacyPrepared)) return;
     if (this.topologyFence) {
+      // The prepared value is intentionally not buffered: releaseTopologyFence
+      // may rewrite parentUuid, so the strict path prepares again afterwards.
       this.topologyFence.buffered.push({ record, options });
       return;
     }
@@ -3046,13 +3060,15 @@ export class ChatRecordingService {
       options?.projectPromptTitle
         ? this.preparePromptTitleProjection(record, legacyConversationFile)
         : options?.afterWrite,
+      legacyPrepared,
     );
-    this.updateMetadataAnchorTracking(record);
+    this.updateMetadataAnchorTracking(record, legacyPrepared);
   }
 
   private async appendRecordStrict(
     record: ChatRecord,
     options?: StrictRecordAppendOptions,
+    prepared?: PreparedSessionTranscriptRecord,
   ): Promise<void> {
     if (this.writeFailure) throw this.writeFailure;
     if (!this.acceptingWrites || this.state !== 'active')
@@ -3067,7 +3083,8 @@ export class ChatRecordingService {
     if (this.refusesManagedRecord(record)) {
       throw new ManagedSessionRecordRefusedError(record);
     }
-    if (this.refusesOversizedLegacyRecord(record)) {
+    const legacyPrepared = prepared ?? this.prepareLegacyRecord(record);
+    if (legacyPrepared?.ok && legacyPrepared.tooLarge) {
       throw new SessionTranscriptRecordTooLargeError(
         record.sessionId,
         SESSION_TRANSCRIPT_MAX_RECORD_BYTES,
@@ -3098,11 +3115,12 @@ export class ChatRecordingService {
       legacyConversationFile,
       updateActiveTail,
       options?.afterWrite,
+      legacyPrepared,
     );
     // Keep anchor accounting in logical queue order, matching appendRecord.
     // Once accepted, a failed write permanently stops this recorder, so no
     // rollback of this bookkeeping is needed on rejection.
-    this.updateMetadataAnchorTracking(record);
+    this.updateMetadataAnchorTracking(record, legacyPrepared);
 
     await pendingWrite;
   }
@@ -3154,7 +3172,10 @@ export class ChatRecordingService {
    * A Managed session only resets its anchor counters here;
    * {@link anchorManagedMetadata} measures its log once each record lands.
    */
-  private updateMetadataAnchorTracking(record: ChatRecord): void {
+  private updateMetadataAnchorTracking(
+    record: ChatRecord,
+    prepared?: PreparedSessionTranscriptRecord,
+  ): void {
     const isTitleAnchor =
       record.type === 'system' && record.subtype === 'custom_title';
     const isSourceAnchor =
@@ -3174,13 +3195,22 @@ export class ChatRecordingService {
       (this.currentSourceType !== undefined || this.pendingSourceWrites > 0);
     if (!trackTitle && !trackSource) return;
     if (this.managedSink) return;
-    let serializedRecord: string;
-    try {
-      serializedRecord = JSON.stringify(record);
-    } catch {
-      // Anchor bookkeeping must not change the writer's success contract.
-      // The real serializer will surface the failure through writeChain.
-      return;
+    if (prepared && !prepared.ok) return;
+    let serializedRecord = prepared?.ok ? prepared.serialized : undefined;
+    if (serializedRecord === undefined) {
+      try {
+        // A `toJSON` implementation may legitimately return `undefined`,
+        // which `JSON.stringify` surfaces as `undefined`.
+        const value: string | undefined = JSON.stringify(record) as
+          | string
+          | undefined;
+        if (value === undefined) return;
+        serializedRecord = value;
+      } catch {
+        // Anchor bookkeeping must not change the writer's success contract.
+        // The real serializer will surface the failure through writeChain.
+        return;
+      }
     }
     const bytes = Buffer.byteLength(serializedRecord, 'utf8') + 1;
     if (trackTitle) {
@@ -3904,7 +3934,8 @@ export class ChatRecordingService {
       };
       // Refuse before title/rewind bookkeeping: a dropped record must not
       // advance user-turn counts, prompt IDs, or title inputs.
-      if (this.dropOversizedLegacyRecord(record)) return;
+      const prepared = this.prepareLegacyRecord(record);
+      if (this.dropOversizedLegacyRecord(record, prepared)) return;
       // Advance rewind associations only after the record is built, so a
       // rejected message cannot skew the projection.
       this.trackTitleText(record);
@@ -3917,7 +3948,7 @@ export class ChatRecordingService {
       if (turnId) this.pendingHookTurnParents.delete(turnId);
       this.turnPromptIds.push(turnId);
       this.turnDaemonPromptIds.push(record.daemonPromptId);
-      this.appendRecord(record, { projectPromptTitle: true });
+      this.appendRecord(record, { projectPromptTitle: true }, prepared);
     } catch (error) {
       debugLogger.error('Error saving user message:', error);
     }

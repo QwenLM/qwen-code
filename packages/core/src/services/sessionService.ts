@@ -78,6 +78,7 @@ import {
   isManagedOwnerRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
+  readManagedExecutionEvidenceStrictSync,
   readManagedSessionTitleInfoSync,
   readManagedSessionSourceSync,
   readLastJsonStringFieldSync,
@@ -1405,12 +1406,19 @@ export class SessionService {
   }
 
   assertLegacySessionExecution(sessionId: string): void {
-    if (
-      isManagedExecutionTranscriptSync(this.getSessionTranscriptPath(sessionId))
-    ) {
+    const evidence = readManagedExecutionEvidenceStrictSync(
+      this.getSessionTranscriptPath(sessionId),
+    );
+    if (evidence === true) {
       throw new SessionExecutionEngineError(
         sessionId,
         'belongs to managed, cannot execute with legacy',
+      );
+    }
+    if (evidence === undefined) {
+      throw new SessionExecutionEngineError(
+        sessionId,
+        'ownership could not be verified',
       );
     }
   }

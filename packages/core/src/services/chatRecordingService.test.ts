@@ -3373,7 +3373,7 @@ describe('ChatRecordingService', () => {
       await service.flush();
       const first = legacyWriteMock().mock.calls[0][2] as ChatRecord;
       const turnsBefore = service.getUserTurnCount();
-      const titleTextsBefore = service.getUserDisplayTextsForTitle();
+      const titleTextsBefore = [...service.getUserDisplayTextsForTitle()];
       legacyWriteMock().mockClear();
 
       // The oversized record is refused before the tail advances, so it never
@@ -3392,6 +3392,46 @@ describe('ChatRecordingService', () => {
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(1);
       const next = legacyWriteMock().mock.calls[0][2] as ChatRecord;
       expect(next.parentUuid).toBe(first.uuid);
+    });
+
+    it('refuses oversized records before topology buffering', async () => {
+      const service = legacyRecorder();
+      const buffered: unknown[] = [];
+      const internals = service as unknown as {
+        topologyFence: { buffered: unknown[] };
+        appendRecord(record: ChatRecord): void;
+        appendRecordStrict(record: ChatRecord): Promise<void>;
+      };
+      internals.topologyFence = { buffered };
+      const record = branchTestRecord('huge', null, 'user', [
+        { text: 'x'.repeat(32 * 1024 * 1024) },
+      ]);
+
+      internals.appendRecord(record);
+      expect(buffered).toHaveLength(0);
+      await expect(internals.appendRecordStrict(record)).rejects.toBeInstanceOf(
+        SessionTranscriptRecordTooLargeError,
+      );
+      expect(buffered).toHaveLength(0);
+    });
+
+    it('does not dedupe a workflow mode after pre-queue creation fails', async () => {
+      const service = legacyRecorder();
+      vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+      });
+
+      await expect(service.recordSessionWorkflowMode(true)).rejects.toThrow(
+        'missing directory',
+      );
+      expect(service.getSessionWorkflowMode()).toBeUndefined();
+      expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+
+      await expect(
+        service.recordSessionWorkflowMode(true),
+      ).resolves.toBeUndefined();
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+      expect(service.getSessionWorkflowMode()).toBe(true);
     });
 
     it('refuses a same-value request after writer ownership is lost', async () => {
@@ -3447,6 +3487,23 @@ describe('ChatRecordingService', () => {
         prePlanMode: ApprovalMode.DEFAULT,
         planExecutionMode: ApprovalMode.YOLO,
       });
+    });
+
+    it('does not dedupe an approval mode after pre-queue creation fails', async () => {
+      const service = legacyRecorder();
+      vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+      });
+
+      await expect(
+        service.recordSessionApprovalMode({ mode: ApprovalMode.PLAN }),
+      ).resolves.toBe(false);
+      expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+
+      await expect(
+        service.recordSessionApprovalMode({ mode: ApprovalMode.PLAN }),
+      ).resolves.toBe(true);
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
     });
 
     it('restores projected approval state for duplicate suppression', async () => {
@@ -3669,6 +3726,10 @@ describe('ChatRecordingService', () => {
         transcriptPath(),
         'test-session-id',
         expect.objectContaining({ type: 'user' }),
+        expect.objectContaining({
+          serialized: expect.any(String),
+          tooLarge: false,
+        }),
       );
       expect(vi.mocked(jsonl.writeLine)).not.toHaveBeenCalled();
       // The creation side pins the owner-only mode on the same path.
@@ -3811,26 +3872,23 @@ describe('ChatRecordingService', () => {
     });
 
     it('does not queue a transcript write when initial directory setup fails', async () => {
-      const mkdirSpy = vi.spyOn(fs, 'mkdirSync').mockImplementation((dir) => {
-        if (String(dir).endsWith('/chats')) {
-          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
-        }
-        return undefined;
+      const mkdirSpy = vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
       });
       // Simulate the real ENOENT the missing chats directory would produce:
       // the recorder must drop the record at enqueue time instead of queueing
       // a write that cannot land.
-      vi.spyOn(fs, 'writeFileSync').mockImplementation((file) => {
-        if (String(file).includes('/chats/')) {
-          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-        }
-        return undefined;
+      vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       });
       const service = legacyRecorder();
+      const internals = service as unknown as { chatsDirEnsured: boolean };
 
       service.recordUserMessage([{ text: 'first' }]);
       await service.flush();
       expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+      expect(mkdirSpy).toHaveBeenCalledTimes(1);
+      expect(internals.chatsDirEnsured).toBe(false);
       expect(mkdirSpy).toHaveBeenCalledWith(
         '/test/project/root/.gemini/projects/test-project/chats',
         { recursive: true },
@@ -3838,11 +3896,18 @@ describe('ChatRecordingService', () => {
       // The setup failure must not latch: once the directory can be created,
       // the next record goes through. (chatsDirEnsured is only set on a
       // successful mkdirSync, so the retry re-attempts the setup.)
-      mkdirSpy.mockRestore();
-      vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
       service.recordUserMessage([{ text: 'after setup recovers' }]);
       await service.flush();
+      expect(mkdirSpy).toHaveBeenCalledTimes(2);
+      expect(internals.chatsDirEnsured).toBe(true);
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+      // The retry actually persisted the recovering record, so a mutation
+      // that latches the setup failure inside ensureChatsDir's catch turns
+      // this test red instead of short-circuiting to a green append count.
+      expect(legacyWriteMock().mock.calls[0][2] as ChatRecord).toMatchObject({
+        type: 'user',
+        message: { parts: [{ text: 'after setup recovers' }] },
+      });
     });
 
     it('notifies once for the first latched append failure and drops later records', async () => {

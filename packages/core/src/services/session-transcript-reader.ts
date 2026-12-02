@@ -32,7 +32,9 @@ import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
 import {
   localManagedSessionKey,
   readSessionTitleInfoFromFileSync,
+  SESSION_TRANSCRIPT_MAX_LINE_BYTES,
 } from '../utils/sessionStorageUtils.js';
+export { SESSION_TRANSCRIPT_MAX_LINE_BYTES } from '../utils/sessionStorageUtils.js';
 import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
@@ -140,7 +142,6 @@ export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
-export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;

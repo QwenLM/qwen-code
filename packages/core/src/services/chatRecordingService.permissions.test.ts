@@ -20,6 +20,7 @@ import {
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
   appendLegacySessionTranscriptLine,
+  prepareSessionTranscriptRecord,
   SessionTranscriptRecordTooLargeError,
 } from './legacy-session-transcript-writer.js';
 import { readManagedExecutionEvidenceSync } from '../utils/sessionStorageUtils.js';
@@ -79,6 +80,59 @@ describe.skipIf(process.platform === 'win32')(
       systemPayload: { version: 1, engine: 'managed' },
     })}\n`;
 
+    it('reuses prepared serialization for the legacy write', async () => {
+      let calls = 0;
+      const record = {
+        toJSON() {
+          calls++;
+          return { type: 'user', message: 'prepared' };
+        },
+      };
+      const prepared = prepareSessionTranscriptRecord(record);
+      await appendLegacySessionTranscriptLine(
+        transcriptPath,
+        sessionId,
+        record,
+        prepared,
+      );
+      expect(calls).toBe(1);
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        '{"type":"user","message":"prepared"}\n',
+      );
+    });
+
+    it.each([
+      ['BigInt', () => ({ value: 1n }), /BigInt/],
+      [
+        'circular references',
+        () => {
+          const record: Record<string, unknown> = {};
+          record['self'] = record;
+          return record;
+        },
+        /circular/i,
+      ],
+      [
+        'a throwing getter',
+        () => ({
+          get value() {
+            throw new Error('getter boom');
+          },
+        }),
+        /getter boom/,
+      ],
+    ])(
+      'preserves the original serialization error for %s',
+      async (_name, make, pattern) => {
+        await expect(
+          appendLegacySessionTranscriptLine(transcriptPath, sessionId, make()),
+        ).rejects.toMatchObject({
+          name: 'SessionWriterUnavailableError',
+          cause: { message: expect.stringMatching(pattern) },
+        });
+      },
+    );
+
     it('creates the transcript with owner-only permissions', async () => {
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'first',
@@ -128,6 +182,34 @@ describe.skipIf(process.platform === 'win32')(
       // The owner mode is never expanded to make an otherwise unwritable file
       // writable; POSIX mode tightening can only remove group/other bits.
       expect(modeOf(transcriptPath)).toBe(0o444);
+    });
+
+    it('refuses to narrow an owner-unwritable transcript after a successful open', async () => {
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, '', { mode: 0o600 });
+      const realFstatSync = fs.fstatSync.bind(fs);
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((...args: unknown[]) => {
+        const stats = realFstatSync(
+          ...(args as Parameters<typeof fs.fstatSync>),
+        );
+        if (!(args[1] as { bigint?: boolean } | undefined)?.bigint) {
+          return stats;
+        }
+        const unwritable = Object.create(stats) as fs.BigIntStats;
+        unwritable.mode = (BigInt(stats.mode) & ~0o777n) | 0o444n;
+        return unwritable;
+      }) as typeof fs.fstatSync);
+      const fchmodSync = vi.spyOn(fs, 'fchmodSync');
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'must not append',
+        }),
+      ).rejects.toMatchObject({
+        cause: { message: expect.stringMatching(/not owner-writable/) },
+      });
+      expect(fchmodSync).not.toHaveBeenCalled();
+      expect(modeOf(transcriptPath)).toBe(0o600);
     });
 
     it('does not touch a Managed transcript that a lease still owns', async () => {
@@ -1085,31 +1167,27 @@ describe.skipIf(process.platform === 'win32')(
             );
             expect(modeOf(transcriptPath)).toBe(0o600);
           } else {
-            // A boundary line past the read bound is classified from its
-            // readable prefix: this one carries no ownership marker, so the
-            // append proceeds exactly as it did before the bound existed,
-            // leaving the oversized line and its mode untouched.
-            await expect(append).resolves.toBeUndefined();
-            expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
-              `${original}${original.endsWith('\n') ? '' : '\n'}{"message":"next"}\n`,
-            );
-            expect(modeOf(transcriptPath)).toBe(0o600);
+            // One byte past the bound is refused: proving a larger line safe
+            // requires the streaming classifier tracked in #18710.
+            await expect(append).rejects.toThrow(/line exceeds the read bound/);
+            expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+            expect(modeOf(transcriptPath)).toBe(0o644);
           }
         }
       },
     );
 
-    it('classifies a first line beyond the inspection bound from its readable prefix', async () => {
+    it('refuses a first line beyond the inspection bound', async () => {
       const original = `{"type":"user","message":"${'x'.repeat(32 * 1024 * 1024)}"}\n`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       seedWorldReadable(transcriptPath, original);
-      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
-        message: 'no',
-      });
-      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
-        `${original}{"message":"no"}\n`,
-      );
-      expect(modeOf(transcriptPath)).toBe(0o600);
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'no',
+        }),
+      ).rejects.toThrow(/line exceeds the read bound/);
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+      expect(modeOf(transcriptPath)).toBe(0o644);
     });
 
     it('refuses a first line beyond the inspection bound whose prefix carries owner evidence', async () => {
@@ -1126,6 +1204,82 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toMatchObject({ name: 'SessionExecutionEngineError' });
       expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
       expect(modeOf(transcriptPath)).toBe(0o644);
+    });
+
+    it.each([65525, 65535])(
+      'refuses an over-bound Managed owner when the head prefix is only %i bytes',
+      async (firstLineLength) => {
+        const prefix = '{"message":"';
+        const suffix = '"}';
+        const firstLine = `${prefix}${'x'.repeat(firstLineLength - prefix.length - suffix.length)}${suffix}`;
+        const owner = `{"type":"system","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"managed"},"padding":"${'x'.repeat(32 * 1024 * 1024)}"}`;
+        const original = `${firstLine}\n${owner}`;
+        fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+        seedWorldReadable(transcriptPath, original);
+
+        await expect(
+          appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+            message: 'must not append',
+          }),
+        ).rejects.toMatchObject({ name: 'SessionExecutionEngineError' });
+        expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+        expect(modeOf(transcriptPath)).toBe(0o644);
+      },
+    );
+
+    it('refuses an over-bound line whose owner marker is beyond the head window', async () => {
+      const firstLineLength = 65535;
+      const prefix = '{"message":"';
+      const suffix = '"}';
+      const firstLine = `${prefix}${'x'.repeat(firstLineLength - prefix.length - suffix.length)}${suffix}`;
+      const hiddenOwner = `{"padding":"${'x'.repeat(70 * 1024)}","type":"system","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"managed"},"tail":"${'x'.repeat(32 * 1024 * 1024)}"}`;
+      const original = `${firstLine}\n${hiddenOwner}`;
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      seedWorldReadable(transcriptPath, original);
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'must not append',
+        }),
+      ).rejects.toMatchObject({ name: 'SessionExecutionEngineError' });
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+      expect(modeOf(transcriptPath)).toBe(0o644);
+    });
+
+    it('refuses an over-bound ordinary line when the head ends on a newline', async () => {
+      const firstLineLength = 65535;
+      const prefix = '{"message":"';
+      const suffix = '"}';
+      const firstLine = `${prefix}${'x'.repeat(firstLineLength - prefix.length - suffix.length)}${suffix}`;
+      const ordinary = `{"type":"user","message":"${'x'.repeat(32 * 1024 * 1024)}"}`;
+      const original = `${firstLine}\n${ordinary}`;
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      seedWorldReadable(transcriptPath, original);
+      const realReadSync = fs.readSync.bind(fs);
+      let bytesRead = 0;
+      vi.spyOn(fs, 'readSync').mockImplementation(((...args: unknown[]) => {
+        const [fd, buffer, offset, length, position] = args as [
+          number,
+          NodeJS.ArrayBufferView<ArrayBufferLike>,
+          number,
+          number,
+          number,
+        ];
+        const count = realReadSync(fd, buffer, offset, length, position);
+        bytesRead += length;
+        return count;
+      }) as typeof fs.readSync);
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'next',
+        }),
+      ).rejects.toThrow(/line exceeds the read bound/);
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
+      expect(modeOf(transcriptPath)).toBe(0o644);
+      // The refusal is bounded: head window + at most 32 MiB + 1, never a
+      // scan to EOF of the oversized line.
+      expect(bytesRead).toBeLessThan(33 * 1024 * 1024);
     });
 
     it.each([false, true])(

@@ -14,6 +14,7 @@ import {
   extractLastJsonStringField,
   extractLastJsonStringFields,
   LITE_READ_BUF_SIZE,
+  readManagedExecutionEvidenceStrictSync,
   readManagedExecutionEvidenceSync,
   extractJsonStringFieldFromLastMatchingLine,
   readLastMatchingLineFieldSync,
@@ -95,12 +96,45 @@ describe('readManagedExecutionEvidenceSync', () => {
   });
 
   it('maps a read-bound violation to no positive evidence, not unreadable', () => {
-    // The old reader mapped a journal-size violation to `false` so callers
-    // such as Config.finishManagedWriter release the lease; keep that.
-    const oversize = `${'x'.repeat(1024 * 1024 + 128)}\n${owner('legacy', 1)}\n`;
+    // The historical reader maps a bound violation to `false`; strict callers
+    // can opt into fail-closed semantics.
+    const oversize = `${'x'.repeat(32 * 1024 * 1024 + 128)}\n${owner('legacy', 1)}\n`;
     expect(readManagedExecutionEvidenceSync(file('bound', oversize))).toBe(
       false,
     );
+    expect(
+      readManagedExecutionEvidenceStrictSync(file('bound-strict', oversize)),
+    ).toBeUndefined();
+  });
+
+  it('finds a Managed owner after more than 1 MiB of padding in the first line', () => {
+    const paddedOwner = `{"padding":"${'x'.repeat(2 * 1024 * 1024)}","type":"system","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"managed"}}`;
+    expect(
+      readManagedExecutionEvidenceSync(file('padded-owner', paddedOwner)),
+    ).toBe(true);
+  });
+
+  it('defers a partial large first line to the bounded reader', () => {
+    const record = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+      padding: 'x'.repeat(70 * 1024),
+    });
+    expect(readManagedExecutionEvidenceSync(file('large-first', record))).toBe(
+      false,
+    );
+  });
+
+  it('preserves positive owner evidence visible in a partial oversized first line', () => {
+    const ownerRecord = JSON.stringify({
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { version: 1, engine: 'managed' },
+    });
+    const oversized = `${ownerRecord}${' '.repeat(32 * 1024 * 1024)}`;
+    expect(
+      readManagedExecutionEvidenceSync(file('partial-owner', oversized)),
+    ).toBe(true);
   });
 
   it.runIf(process.platform !== 'win32')(
@@ -175,6 +209,31 @@ describe('readManagedExecutionEvidenceSync', () => {
     expect(
       readManagedExecutionEvidenceSync(file('torn-owner', torn)),
     ).toBeUndefined();
+  });
+
+  it('reports no positive evidence for a torn user record mentioning the owner', () => {
+    const torn = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+    }).slice(0, -1);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-user-marker', torn)),
+    ).toBe(false);
+  });
+
+  it('keeps a torn user line non-owner evidence after the writer adds a newline', () => {
+    const torn = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+    }).slice(0, -1);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-user-newline', `${torn}\n`)),
+    ).toBe(false);
+    expect(
+      readManagedExecutionEvidenceSync(
+        file('torn-user-then-managed', `${torn}\n${owner('managed', 1)}\n`),
+      ),
+    ).toBe(true);
   });
 
   it.each([
