@@ -5,45 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type ResumeReadLimits = {
-  readonly maxLineBytes: number;
-  readonly maxRetainedBytes: number;
-  readonly maxRetainedEntries: number;
-  readonly maxStructureBytes: number;
-  readonly maxStructureEntries: number;
-  readonly maxMetadataBytes: number;
-  readonly maxNestedItemsPerEntry: number;
-  readonly maxNestedItems: number;
-  readonly maxDepth: number;
-  readonly maxReadBytes: number;
-  readonly timeoutMs: number;
-};
-
-/**
- * Persisted transcripts have no size, count, depth or duration ceiling. Normal
- * restores rely on streaming reads and compact-tail projection, not rejection
- * of previously readable history. Finite limits remain opt-in for callers
- * that explicitly need them; admission, cancellation and snapshot checks are
- * independent of these limits.
- */
-export const DEFAULT_RESUME_READ_LIMITS: ResumeReadLimits = Object.freeze({
-  maxLineBytes: Infinity,
-  maxRetainedBytes: Infinity,
-  maxRetainedEntries: Infinity,
-  maxStructureBytes: Infinity,
-  maxStructureEntries: Infinity,
-  maxMetadataBytes: Infinity,
-  maxNestedItemsPerEntry: Infinity,
-  maxNestedItems: Infinity,
-  maxDepth: Infinity,
-  maxReadBytes: Infinity,
-  timeoutMs: Infinity,
-});
-
-/** Returns Infinity if the entry exceeds a limit. The text budget can reject an entry before serialization. */
+/** Used by the writer to bound Code Mode details before serialization. */
 export function countResumeEntryItems(
   value: unknown,
-  limits: Pick<ResumeReadLimits, 'maxDepth' | 'maxNestedItemsPerEntry'>,
+  limits: { readonly maxDepth: number; readonly maxNestedItemsPerEntry: number },
   {check, maxTextChars = Infinity}: { check?: () => void; maxTextChars?: number } = {},
 ): number {
   let stringBudget = maxTextChars;
@@ -83,7 +48,6 @@ export function countResumeEntryItems(
 }
 
 export type ResumeReadErrorReason =
-  | 'budget'
   | 'snapshot'
   | 'conflict'
   | 'cancelled'
@@ -96,10 +60,7 @@ export class ResumeReadError extends Error {
   readonly reason: ResumeReadErrorReason;
 
   constructor(reason: ResumeReadErrorReason) {
-    // reason/code 是稳定契约；对外日志把 budget 明确写成 budget-over-limit，
-    // 与“结构不安全”区分开。
-    const label = reason === 'budget' ? 'budget-over-limit' : reason;
-    super(`Transcript resume failed: ${label}.`);
+    super(`Transcript resume failed: ${reason}.`);
     this.name = 'ResumeReadError';
     this.reason = reason;
     this.code = `RESUME_READ_${reason.toUpperCase()}`;
@@ -114,26 +75,18 @@ export interface ResumeReadStats {
   readonly bytesRead: number;
   readonly retainedBytes: number;
   readonly retainedEntries: number;
-  readonly nestedItems: number;
   readonly metadataBytes: number;
   readonly metadataEntries: number;
-  readonly structureBytes: number;
-  readonly structureEntries: number;
   readonly snapshotRetries: number;
 }
 
 export interface ResumeReadAttempt {
   readonly signal: AbortSignal;
-  readonly limits: ResumeReadLimits;
   readonly stats: ResumeReadStats;
   check(): void;
   addReadBytes(n: number): void;
-  checkLineBytes(n: number): void;
-  validateValue(value: unknown): number;
-  retain(bytes: number, nestedItems?: number, metadata?: boolean): void;
+  recordRetainedLine(bytes: number, metadata: boolean): void;
   resetRetained(): void;
-  addStructure(bytes: number, entries?: number): void;
-  resetStructure(): void;
   retrySnapshot(): void;
   run<T>(operation: () => Promise<T>): Promise<T>;
   /** 是否有外层 run() 仍在执行；用于避免嵌套持有者提前释放共享名额。 */
@@ -141,40 +94,53 @@ export interface ResumeReadAttempt {
   finish(): void;
 }
 
-let activeAttempt: ManagedResumeReadAttempt | undefined;
+const MAX_ACTIVE_ATTEMPTS = 4;
+const MAX_WAITING_ATTEMPTS = 64;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+const activeAttempts = new Set<ManagedResumeReadAttempt>();
 const waitingAttempts: ManagedResumeReadAttempt[] = [];
-const MAX_WAITING_ATTEMPTS = 8;
 
 export async function beginResumeRead(
-  options: { signal?: AbortSignal; limits?: Partial<ResumeReadLimits> } = {},
+  options: { signal?: AbortSignal; limits?: { timeoutMs?: number } } = {},
 ): Promise<ResumeReadAttempt> {
-  const startedAt = performance.now();
   if (options.signal?.aborted) throw new ResumeReadError('cancelled');
-  const limits = Object.freeze({
-    ...DEFAULT_RESUME_READ_LIMITS,
-    ...options.limits,
-  });
-  for (const value of Object.values(limits)) {
-    if (value !== Infinity && (!Number.isSafeInteger(value) || value < 0)) {
+  const { limits } = options;
+  if (
+    limits &&
+    Object.entries(limits).some(
+      ([key, value]) => key !== 'timeoutMs' && value !== Infinity,
+    )
+  ) {
+    throw new TypeError(
+      'beginResumeRead no longer supports finite limits on transcript capacity.',
+    );
+  }
+  const timeoutMs = limits?.timeoutMs;
+  let deadline: number | undefined;
+  if (timeoutMs !== undefined && timeoutMs !== Infinity) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) {
       throw new ResumeReadError('unsafe');
     }
+    deadline = performance.now() + timeoutMs;
   }
-  if (activeAttempt && waitingAttempts.length >= MAX_WAITING_ATTEMPTS) {
+  if (waitingAttempts.length >= MAX_WAITING_ATTEMPTS) {
     throw new ResumeReadError('busy');
   }
   const attempt = await new Promise<ManagedResumeReadAttempt>(
     (resolve, reject) => {
       const candidate = new ManagedResumeReadAttempt(
-        limits,
-        startedAt,
         options.signal,
+        deadline,
         resolve,
         reject,
       );
-      if (activeAttempt) waitingAttempts.push(candidate);
-      else activeAttempt = candidate;
+      if (activeAttempts.size < MAX_ACTIVE_ATTEMPTS) {
+        activeAttempts.add(candidate);
+      } else {
+        waitingAttempts.push(candidate);
+      }
       candidate.start();
-      if (activeAttempt === candidate) candidate.admit();
+      if (activeAttempts.has(candidate)) candidate.admit();
     },
   );
   attempt.check();
@@ -182,19 +148,23 @@ export async function beginResumeRead(
 }
 
 function releaseAttempt(attempt: ManagedResumeReadAttempt): void {
-  const index = waitingAttempts.indexOf(attempt);
-  if (index >= 0) waitingAttempts.splice(index, 1);
-  if (activeAttempt !== attempt) return;
-  activeAttempt = waitingAttempts.shift();
-  activeAttempt?.admit();
+  if (!activeAttempts.delete(attempt)) {
+    const index = waitingAttempts.indexOf(attempt);
+    if (index >= 0) waitingAttempts.splice(index, 1);
+    return;
+  }
+  const next = waitingAttempts.shift();
+  if (next) {
+    activeAttempts.add(next);
+    next.admit();
+  }
 }
 
 class ManagedResumeReadAttempt implements ResumeReadAttempt {
   private readonly abortController = new AbortController();
   readonly signal = this.abortController.signal;
-  private readonly deadline: number;
-  private timer?: ReturnType<typeof setTimeout>;
   private terminalError?: ResumeReadError;
+  private timer?: ReturnType<typeof setTimeout>;
   private finished = false;
   private released = false;
   private running = 0;
@@ -202,31 +172,20 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
     bytesRead: 0,
     retainedBytes: 0,
     retainedEntries: 0,
-    nestedItems: 0,
     metadataBytes: 0,
     metadataEntries: 0,
-    structureBytes: 0,
-    structureEntries: 0,
     snapshotRetries: 0,
   };
   private readonly onAbort = () => this.stop(new ResumeReadError('cancelled'));
-  private readonly unboundedNesting: boolean;
 
   constructor(
-    readonly limits: ResumeReadLimits,
-    startedAt: number,
     private readonly externalSignal: AbortSignal | undefined,
+    private readonly deadline: number | undefined,
     private readonly resolveAdmission: (
       attempt: ManagedResumeReadAttempt,
     ) => void,
     private readonly rejectAdmission: (error: ResumeReadError) => void,
-  ) {
-    this.deadline = startedAt + limits.timeoutMs;
-    this.unboundedNesting =
-      limits.maxDepth === Infinity &&
-      limits.maxNestedItemsPerEntry === Infinity &&
-      limits.maxNestedItems === Infinity;
-  }
+  ) {}
 
   get stats(): ResumeReadStats {
     return Object.freeze({ ...this.counters });
@@ -238,19 +197,21 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
     });
     if (this.externalSignal?.aborted) {
       this.onAbort();
-      return;
+    } else if (this.deadline !== undefined) {
+      this.armTimeout(this.deadline);
     }
-    // setTimeout(Infinity) overflows to a short timer; unlimited reads must
-    // retain their cancellation listener without scheduling any deadline.
-    if (this.deadline === Infinity) return;
-    const remaining = this.deadline - performance.now();
+  }
+
+  private armTimeout(deadline: number): void {
+    const remaining = Math.ceil(deadline - performance.now());
     if (remaining <= 0) {
       this.stop(new ResumeReadError('timeout'));
       return;
     }
+    // Longer delays overflow a single Node timer. Keep the original deadline.
     this.timer = setTimeout(
-      () => this.stop(new ResumeReadError('timeout')),
-      remaining,
+      () => this.armTimeout(deadline),
+      Math.min(remaining, MAX_TIMER_DELAY_MS),
     );
     this.timer.unref();
   }
@@ -265,8 +226,15 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
   }
 
   check(): void {
+    // Synchronous decoding can reach a deadline before its timer gets to run.
+    if (
+      !this.terminalError &&
+      this.deadline !== undefined &&
+      performance.now() >= this.deadline
+    ) {
+      this.stop(new ResumeReadError('timeout'));
+    }
     if (this.terminalError) throw this.terminalError;
-    if (performance.now() >= this.deadline) this.fail('timeout');
   }
 
   private stop(error: ResumeReadError): void {
@@ -274,65 +242,14 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
     this.finish();
   }
 
-  private fail(reason: ResumeReadErrorReason): never {
-    this.stop(new ResumeReadError(reason));
-    throw this.terminalError;
-  }
-
-  private checkAddition(current: number, delta: number, limit: number): void {
-    if (delta > limit - current) this.fail('budget');
-  }
-
   addReadBytes(n: number): void {
     this.check();
-    this.checkAddition(this.counters.bytesRead, n, this.limits.maxReadBytes);
     this.counters.bytesRead += n;
   }
 
-  checkLineBytes(n: number): void {
-    this.check();
-    this.checkAddition(0, n, this.limits.maxLineBytes);
-  }
-
-  validateValue(value: unknown): number {
-    this.check();
-    // 嵌套预算全为 Infinity 时全树遍历不可能拒绝任何记录，属于纯开销；
-    // 直接返回 0 只影响 nestedItems 统计口径，不改变任何拒绝语义。
-    if (this.unboundedNesting) return 0;
-    const count = countResumeEntryItems(value, this.limits, { check: () => this.check() });
-    if (!Number.isFinite(count)) this.fail('budget');
-    this.check();
-    return count;
-  }
-
-  retain(bytes: number, nestedItems = 0, metadata = false): void {
-    this.check();
-    this.checkAddition(
-      this.counters.retainedBytes,
-      bytes,
-      this.limits.maxRetainedBytes,
-    );
-    this.checkAddition(
-      this.counters.retainedEntries,
-      1,
-      this.limits.maxRetainedEntries,
-    );
-    this.checkAddition(0, nestedItems, this.limits.maxNestedItemsPerEntry);
-    this.checkAddition(
-      this.counters.nestedItems,
-      nestedItems,
-      this.limits.maxNestedItems,
-    );
-    if (metadata) {
-      this.checkAddition(
-        this.counters.metadataBytes,
-        bytes,
-        this.limits.maxMetadataBytes,
-      );
-    }
+  recordRetainedLine(bytes: number, metadata: boolean): void {
     this.counters.retainedBytes += bytes;
     this.counters.retainedEntries++;
-    this.counters.nestedItems += nestedItems;
     if (metadata) {
       this.counters.metadataBytes += bytes;
       this.counters.metadataEntries++;
@@ -342,35 +259,17 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
   resetRetained(): void {
     this.counters.retainedBytes = 0;
     this.counters.retainedEntries = 0;
-    this.counters.nestedItems = 0;
     this.counters.metadataBytes = 0;
     this.counters.metadataEntries = 0;
   }
 
-  addStructure(bytes: number, entries = 1): void {
-    this.check();
-    this.checkAddition(
-      this.counters.structureBytes,
-      bytes,
-      this.limits.maxStructureBytes,
-    );
-    this.checkAddition(
-      this.counters.structureEntries,
-      entries,
-      this.limits.maxStructureEntries,
-    );
-    this.counters.structureBytes += bytes;
-    this.counters.structureEntries += entries;
-  }
-
-  resetStructure(): void {
-    this.counters.structureBytes = 0;
-    this.counters.structureEntries = 0;
-  }
-
   retrySnapshot(): void {
     this.check();
-    if (this.counters.snapshotRetries >= 1) this.fail('snapshot');
+    if (this.counters.snapshotRetries >= 1) {
+      const error = new ResumeReadError('snapshot');
+      this.stop(error);
+      throw error;
+    }
     this.counters.snapshotRetries++;
   }
 
@@ -386,14 +285,11 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
       this.check();
       return result;
     } catch (error) {
-      if (!this.terminalError && performance.now() >= this.deadline) {
-        this.stop(new ResumeReadError('timeout'));
-      }
-      const failure = this.terminalError ?? error;
+      this.check();
       // 非恢复错误不改写终态：交给持有方 finally 释放，否则嵌套 run 会把真实
       // I/O / 投影错误覆盖成 cancelled，并让共享 attempt 的其余候选无法继续。
-      if (isResumeReadError(failure)) this.stop(failure);
-      throw failure;
+      if (isResumeReadError(error)) this.stop(error);
+      throw error;
     } finally {
       this.running--;
       this.releaseIfStopped();
@@ -408,8 +304,10 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
     if (!this.finished) {
       this.finished = true;
       this.terminalError ??= new ResumeReadError('cancelled');
-      clearTimeout(this.timer);
-      this.timer = undefined;
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
       this.externalSignal?.removeEventListener('abort', this.onAbort);
       this.abortController.abort(this.terminalError);
       this.rejectAdmission(this.terminalError);
@@ -418,7 +316,7 @@ class ManagedResumeReadAttempt implements ResumeReadAttempt {
   }
 
   private releaseIfStopped(): void {
-    // 取消只标记终态；仍在排空的读取必须先进入 finally，避免新旧扫描并行。
+    // 等正在退出的读取进入 finally 后，再把它占用的名额交给等待者。
     if (!this.finished || this.running > 0 || this.released) return;
     this.released = true;
     releaseAttempt(this);

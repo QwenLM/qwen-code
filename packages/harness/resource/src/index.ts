@@ -72,6 +72,7 @@ export type {
 export { markInternalWrite } from './file-watcher/internalWrites.js';
 
 // Skill file I/O
+export { loadStaticSkillCandidates } from './resource/kinds/skills/skillResource.js';
 export {
   drainSkillLoadErrors,
   extractDescriptionFromBody,
