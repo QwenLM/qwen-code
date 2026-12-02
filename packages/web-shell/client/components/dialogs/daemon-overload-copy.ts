@@ -28,6 +28,7 @@ export interface DaemonOverloadCopy {
   stateRecovering: string;
   statePaused: string;
   stateHealthy: string;
+  stateSampling: string;
   stateDisabled: string;
   copyButton: string;
   copiedButton: string;
@@ -69,6 +70,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     stateRecovering: 'Recovering',
     statePaused: 'Paused',
     stateHealthy: 'Healthy',
+    stateSampling: 'Sampling…',
     stateDisabled: 'Disabled',
     copyButton: 'Copy diagnostics',
     copiedButton: 'Copied',
@@ -96,7 +98,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
         title: 'Daemon event-loop stall (event_loop_lag)',
         explanation:
           'The daemon main thread itself is being blocked by synchronous work or heavy bursts, pushing event-loop p99 latency above the admission ceiling even if host CPU looks low.',
-        tip: 'Check the slow requests table below and the Event Loop Lag / HTTP Latency charts to pinpoint which route or workspace is blocking the daemon.',
+        tip: 'Check the slow requests table above and the Event Loop Lag / HTTP Latency charts on the Metrics tab to pinpoint which route or workspace is blocking the daemon.',
       },
       cpu_load: {
         title: 'Sustained host CPU pressure (cpu_load)',
@@ -107,20 +109,20 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       observation_gap: {
         title: 'Daemon main-thread freeze (observation_gap)',
         explanation:
-          'The daemon event loop was blocked long enough that the 2 s load-sampling timer missed more than three consecutive intervals (~6 s).',
-        tip: 'Inspect the slow requests below and daemon logs for synchronous filesystem scans, huge ACP frames, or GC pauses.',
+          'The daemon event loop was blocked long enough that the load-sampling timer missed more than three consecutive sampling intervals.',
+        tip: 'Inspect the slow requests table and daemon logs for synchronous filesystem scans, huge ACP frames, or GC pauses.',
       },
       recovering: {
         title: 'Recent overload refusal — cooling down',
         explanation:
           'A recent request was refused due to overload, while live daemon readings have returned below the admission ceiling. New task creation resumes automatically after the short cooldown window.',
-        tip: 'Check the recent slow requests table and live metrics charts below to see what triggered the spike.',
+        tip: 'Check the recent slow requests table and the live charts on the Metrics tab to see what triggered the spike.',
       },
       unknown: {
         title: 'New tasks temporarily paused',
         explanation:
           'The daemon load-admission gate temporarily paused new sessions and cold-session restores to protect active sessions.',
-        tip: 'Inspect the live metrics charts and recent slow requests below to identify the source of pressure.',
+        tip: 'Inspect the live charts on the Metrics tab and the recent slow requests table to identify the source of pressure.',
       },
     },
   },
@@ -137,6 +139,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     stateRecovering: '恢复退避中',
     statePaused: '已暂停新建',
     stateHealthy: '正常',
+    stateSampling: '采样中…',
     stateDisabled: '已关闭',
     copyButton: '复制诊断信息',
     copiedButton: '已复制',
@@ -163,7 +166,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
         title: 'Daemon 主进程事件循环阻塞 (event_loop_lag)',
         explanation:
           '即使整机 CPU 利用率不高，daemon 单线程事件循环仍因同步耗时或高并发突发被堵住，导致事件循环 p99 延迟持续超限。',
-        tip: '优先查看下方「近期慢请求热点」及事件循环延迟/HTTP 耗时曲线，定位拖慢主线程的接口或工作区。',
+        tip: '优先查看上方「近期慢请求热点」及「指标」页签中的事件循环延迟/HTTP 耗时曲线，定位拖慢主线程的接口或工作区。',
       },
       cpu_load: {
         title: '主机 CPU 持续高负载 (cpu_load)',
@@ -174,20 +177,20 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       observation_gap: {
         title: 'Daemon 主线程长时间卡顿 (observation_gap)',
         explanation:
-          '主线程连续阻塞超过 3 个采样周期（约 6 秒），导致负载采样定时器未能按时触发。',
-        tip: '结合下方慢请求热点与 daemon 日志，排查同步文件系统扫描、超大 ACP 消息帧或长 GC 停顿。',
+          '主线程连续阻塞超过 3 个采样周期，导致负载采样定时器未能按时触发。',
+        tip: '结合慢请求热点与 daemon 日志，排查同步文件系统扫描、超大 ACP 消息帧或长 GC 停顿。',
       },
       recovering: {
         title: '近期触发过载拒绝 · 正在退避恢复',
         explanation:
           '刚刚有请求因过载被拒绝，但当前实时负载读数已回落至阈值以下；短暂退避窗口结束后将自动恢复新建。',
-        tip: '可查看下方近期慢请求热点与指标曲线，回溯刚才引发尖峰的原因。',
+        tip: '可查看近期慢请求热点与「指标」页签中的曲线，回溯刚才引发尖峰的原因。',
       },
       unknown: {
         title: '任务创建临时暂停',
         explanation:
           'Daemon 负载准入保护已临时暂停新建会话与冷会话恢复，以避免拖垮当前活跃会话。',
-        tip: '查看下方实时指标曲线和慢请求热点定位压力来源。',
+        tip: '查看「指标」页签中的实时曲线与慢请求热点定位压力来源。',
       },
     },
   },
@@ -204,6 +207,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     stateRecovering: '恢復退避中',
     statePaused: '已暫停新建',
     stateHealthy: '正常',
+    stateSampling: '採樣中…',
     stateDisabled: '已停用',
     copyButton: '複製診斷資訊',
     copiedButton: '已複製',
@@ -230,7 +234,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
         title: 'Daemon 主執行緒事件迴圈阻塞 (event_loop_lag)',
         explanation:
           '即使主機 CPU 使用率不高，daemon 事件迴圈仍因同步阻塞或高併發突發而延遲超限。',
-        tip: '請檢視下方近期慢請求熱點與事件迴圈延遲曲線，找出阻塞主執行緒的介面或工作區。',
+        tip: '請檢視上方近期慢請求熱點與「指標」頁籤中的事件迴圈延遲曲線，找出阻塞主執行緒的介面或工作區。',
       },
       cpu_load: {
         title: '主機 CPU 持續高負載 (cpu_load)',
@@ -241,20 +245,20 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       observation_gap: {
         title: 'Daemon 主執行緒長時間停頓 (observation_gap)',
         explanation:
-          '主執行緒阻塞超過 3 個採樣週期（約 6 秒），導致負載採樣計時器未能如期執行。',
-        tip: '請搭配下方慢請求熱點與 daemon 日誌，檢查同步檔案掃描、過大 ACP 訊息或 GC 停頓。',
+          '主執行緒阻塞超過 3 個採樣週期，導致負載採樣計時器未能如期執行。',
+        tip: '請搭配慢請求熱點與 daemon 日誌，檢查同步檔案掃描、過大 ACP 訊息或 GC 停頓。',
       },
       recovering: {
         title: '近期觸發過載拒絕 · 正在退避恢復',
         explanation:
           '剛才有請求因過載遭到拒絕，但目前即時負載讀數已回落至門檻以下；短暫退避視窗結束後將自動恢復新建。',
-        tip: '可檢視下方近期慢請求熱點與指標曲線，追溯剛才造成尖峰的原因。',
+        tip: '可檢視近期慢請求熱點與「指標」頁籤曲線，追溯剛才造成尖峰的原因。',
       },
       unknown: {
         title: '工作建立暫時停用',
         explanation:
           'Daemon 負載准入保護已暫時停用新建工作階段與冷工作階段恢復，以保護既有工作階段。',
-        tip: '請檢視下方即時指標曲線與慢請求熱點以定位壓力來源。',
+        tip: '請檢視「指標」頁籤中的即時曲線與慢請求熱點以定位壓力來源。',
       },
     },
   },
@@ -262,8 +266,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: 'Диагностика перегрузки системы',
     impactNote:
       'Во время перегрузки приостановлены создание новых сессий и восстановление холодных сессий; активные сессии продолжают работу.',
-    loadRatioLabel: 'Нагрузка хоста (ratio)',
-    eventLoopLagLabel: 'Задержка event loop (p99)',
+    loadRatioLabel: 'Коэффициент нагрузки хоста',
+    eventLoopLagLabel: 'Задержка цикла событий (p99)',
     sampledAtLabel: 'Последний замер',
     activityLabel: 'Сессии / Запросы / В очереди',
     runtimeRowLabel: 'Контроль нагрузки',
@@ -271,6 +275,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     stateRecovering: 'Восстановление',
     statePaused: 'Пауза',
     stateHealthy: 'В норме',
+    stateSampling: 'Сбор замеров…',
     stateDisabled: 'Отключён',
     copyButton: 'Копировать диагностику',
     copiedButton: 'Скопировано',
@@ -295,34 +300,34 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       `${samples} замера подряд (~${seconds} с)`,
     reasons: {
       event_loop_lag: {
-        title: 'Блокировка event loop демона (event_loop_lag)',
+        title: 'Блокировка цикла событий демона (event_loop_lag)',
         explanation:
-          'Главный поток демона заблокирован синхронной работой или всплеском запросов, из-за чего задержка event loop p99 превысила порог даже при низкой нагрузке CPU.',
-        tip: 'Проверьте таблицу медленных маршрутов ниже и графики задержки event loop / HTTP.',
+          'Главный поток демона заблокирован синхронной работой или всплеском запросов, из-за чего задержка цикла событий p99 превысила порог даже при низкой нагрузке ЦП.',
+        tip: 'Проверьте таблицу медленных маршрутов и графики задержки цикла событий / HTTP на вкладке метрик.',
       },
       cpu_load: {
-        title: 'Устойчивая нагрузка на CPU хоста (cpu_load)',
+        title: 'Устойчивая нагрузка на ЦП хоста (cpu_load)',
         explanation:
-          'Средняя нагрузка на ядро за 1 минуту выше порога и event loop демона испытывает задержки планировщика.',
+          'Средняя нагрузка на ядро за 1 минуту выше порога, и цикл событий демона испытывает задержки планировщика.',
         tip: 'Проверьте тяжёлые сборки, тесты или дочерние процессы на хосте; создание сессий восстановится автоматически.',
       },
       observation_gap: {
         title: 'Зависание главного потока демона (observation_gap)',
         explanation:
-          'Event loop демона был заблокирован дольше трёх интервалов выборки подряд (~6 с).',
-        tip: 'Проверьте медленные маршруты ниже и логи демона на синхронное сканирование ФС, крупные кадры ACP или паузы GC.',
+          'Цикл событий демона был заблокирован дольше трёх интервалов выборки подряд.',
+        tip: 'Проверьте таблицу медленных маршрутов и логи демона на синхронное сканирование ФС, крупные кадры ACP или паузы сборки мусора.',
       },
       recovering: {
         title: 'Недавний отказ из-за перегрузки — охлаждение',
         explanation:
           'Недавний запрос был отклонён из-за перегрузки, но текущие показатели демона уже вернулись ниже порога; создание задач возобновится после короткой паузы.',
-        tip: 'Проверьте таблицу медленных маршрутов и графики ниже, чтобы увидеть источник всплеска.',
+        tip: 'Проверьте таблицу медленных маршрутов и графики на вкладке метрик, чтобы увидеть источник всплеска.',
       },
       unknown: {
         title: 'Создание задач временно приостановлено',
         explanation:
           'Ограничитель нагрузки демона временно приостановил создание новых и восстановление холодных сессий для защиты активных сессий.',
-        tip: 'Изучите графики метрик и список медленных маршрутов ниже.',
+        tip: 'Изучите графики на вкладке метрик и таблицу медленных маршрутов.',
       },
     },
   },
@@ -339,6 +344,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     stateRecovering: 'قيد التعافي',
     statePaused: 'متوقف مؤقتاً',
     stateHealthy: 'سليم',
+    stateSampling: 'جارٍ القياس…',
     stateDisabled: 'معطّل',
     copyButton: 'نسخ التشخيص',
     copiedButton: 'تم النسخ',
@@ -366,7 +372,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
         title: 'انسداد حلقة أحداث الخدمة (event_loop_lag)',
         explanation:
           'الخيط الرئيسي للخدمة محجوز بسبب عمل متزامن أو دفعة كثيفة، ما رفع تأخر p99 فوق الحد حتى مع انخفاض استخدام المعالج.',
-        tip: 'راجع جدول المسارات البطيئة أدناه ومخططات تأخر حلقة الأحداث لتحديد السبب.',
+        tip: 'راجع جدول المسارات البطيئة ومخططات تأخر حلقة الأحداث في تبويب المقاييس لتحديد السبب.',
       },
       cpu_load: {
         title: 'ضغط مستمر على معالج المضيف (cpu_load)',
@@ -376,21 +382,20 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       },
       observation_gap: {
         title: 'تجمّد الخيط الرئيسي للخدمة (observation_gap)',
-        explanation:
-          'توقفت حلقة الأحداث لفترة تجاوزت ثلاث دورات قياس متتالية (~6 ثوانٍ).',
-        tip: 'افحص المسارات البطيئة وسجلات الخدمة بحثاً عن مسح متزامن للملفات أو إطارات ACP كبيرة.',
+        explanation: 'توقفت حلقة الأحداث لفترة تجاوزت ثلاث دورات قياس متتالية.',
+        tip: 'افحص جدول المسارات البطيئة وسجلات الخدمة بحثاً عن مسح متزامن للملفات أو إطارات ACP كبيرة.',
       },
       recovering: {
         title: 'رفض حديث بسبب فرط الحمل — فترة تهدئة',
         explanation:
           'تم رفض طلب حديث بسبب فرط الحمل بينما عادت القراءات المباشرة للخدمة دون الحد؛ سيُستأنف الإنشاء تلقائياً بعد فترة التهدئة القصيرة.',
-        tip: 'راجع جدول المسارات البطيئة ومخططات المقاييس أدناه لمعرفة سبب الذروة.',
+        tip: 'راجع جدول المسارات البطيئة ومخططات تبويب المقاييس لمعرفة سبب الذروة.',
       },
       unknown: {
         title: 'إنشاء المهام متوقف مؤقتاً',
         explanation:
           'أوقفت بوابة قبول الحمل مؤقتاً إنشاء الجلسات الجديدة واستعادة الجلسات الخاملة لحماية الجلسات الجارية.',
-        tip: 'راجع مخططات المقاييس والمسارات البطيئة أدناه لتحديد مصدر الضغط.',
+        tip: 'راجع مخططات تبويب المقاييس وجدول المسارات البطيئة لتحديد مصدر الضغط.',
       },
     },
   },

@@ -856,7 +856,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     expect(recordRequest).not.toHaveBeenCalled();
   });
 
-  it('excludes long-lived GET text/event-stream responses from recordRequest while preserving OTel request accounting (R3-3)', () => {
+  it('records bounded request-scoped GET text/event-stream routes such as artifact-library in recordRequest and OTel (R3-3)', () => {
     const recordRequest = vi.fn();
     const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
     const res = mockRes(200);
@@ -869,11 +869,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       res,
       vi.fn() as unknown as NextFunction,
     );
-    res.emit('close');
+    res.emit('finish');
 
     expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
     expect(coreMocks.recordDaemonHttpRequest).toHaveBeenCalledTimes(1);
-    expect(recordRequest).not.toHaveBeenCalled();
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      200,
+      'GET /workspaces/:workspace/artifact-library',
+    );
   });
 
   it('records request-scoped generation SSE duration as ordinary HTTP latency', () => {

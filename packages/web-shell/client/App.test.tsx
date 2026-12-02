@@ -14005,6 +14005,13 @@ describe('artifact panel fullscreen', () => {
       // Toasts carry functional messages (connection lost, side-task
       // failures) — the sweep must hide the app without silencing them.
       expect(toastHost.getAttribute('aria-hidden')).toBeNull();
+      // R3-7: the always-mounted portaled overload status live region also
+      // stays outside any aria-hidden="true" subtree during fullscreen.
+      const overloadStatus = document.querySelector(
+        '[data-web-shell-overload-status]',
+      );
+      expect(overloadStatus).not.toBeNull();
+      expect(overloadStatus!.closest('[aria-hidden="true"]')).toBeNull();
       // Control: the sweep still hides the app container.
       expect(container.getAttribute('aria-hidden')).toBe('true');
     } finally {
@@ -68730,11 +68737,27 @@ describe('overload pause guards in App', () => {
     };
   };
 
-  it('opens DaemonStatusDialog on the metrics tab with overloadHint when inspecting overload from the sidebar', async () => {
-    armOverload();
+  it('opens DaemonStatusDialog on the metrics tab with overloadHint and keeps the portaled live region always-mounted across onset and fullscreen (R1-8/R2-16/R3-7)', async () => {
+    // R3-7: capture the live region while IDLE — it must already exist in the
+    // portal root with empty text (outside container & .mobileDrawer) so AT
+    // announces mutations on the SAME DOM node when overload later activates.
     const { container } = renderApp();
     await flush();
 
+    const idleLiveRegion = document.querySelector(
+      '[data-web-shell-overload-status]',
+    );
+    expect(idleLiveRegion).not.toBeNull();
+    expect(idleLiveRegion!.getAttribute('role')).toBe('status');
+    expect(idleLiveRegion!.getAttribute('aria-live')).toBe('polite');
+    expect(idleLiveRegion!.textContent).toBe('');
+    expect(idleLiveRegion!.closest('[data-sidebar-shell]')).toBeNull();
+    // Portaled outside `container` so pre-existing global `container.querySelector('[role="status"]')`
+    // and `aria-hidden` modal locks on `container` are unaffected.
+    expect(container.contains(idleLiveRegion)).toBe(false);
+
+    // Flip to poll-overloaded and re-render: the EXACT SAME node receives the sentence.
+    armOverload();
     const inspectButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="inspect-overload"]',
     );
@@ -68754,19 +68777,14 @@ describe('overload pause guards in App', () => {
     );
     expect(dialog!.getAttribute('data-overload-hint-source')).toBe('poll');
 
-    // R1-8, R2-16, R3-7: overload status live region sits outside `.mobileDrawer`
-    // (`[data-sidebar-shell]`) so compact closed drawers do not hide it from AT,
-    // and its text stays stable across volatile 5 s poll number updates AND
-    // mid-pause reason transitions (`cpu_load` -> `event_loop_lag`).
-    const liveRegion = container.querySelector(
+    const activeLiveRegion = document.querySelector(
       '[data-web-shell-overload-status]',
     );
-    expect(liveRegion).not.toBeNull();
-    expect(liveRegion!.getAttribute('role')).toBe('status');
-    expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
-    expect(liveRegion!.closest('[data-sidebar-shell]')).toBeNull();
-    const initialLiveText = liveRegion!.textContent;
-    expect(initialLiveText).toBe('System overloaded — new tasks paused');
+    expect(activeLiveRegion).toBe(idleLiveRegion);
+    expect(activeLiveRegion!.textContent).toBe(
+      'System overloaded — new tasks paused',
+    );
+    expect(activeLiveRegion!.closest('[aria-hidden="true"]')).toBeNull();
 
     // Update BOTH volatile poll numbers and reason mid-pause: live region text stays identical.
     overloadPauseStub.loadAdmission = {
@@ -68791,14 +68809,16 @@ describe('overload pause guards in App', () => {
     });
     await flush();
 
-    expect(liveRegion!.textContent).toBe(initialLiveText);
+    expect(activeLiveRegion!.textContent).toBe(
+      'System overloaded — new tasks paused',
+    );
     expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
     expect(Number(dialog!.getAttribute('data-tab-request-key'))).toBe(
       keyAfterInspect + 1,
     );
 
-    // R3-7b: refusal-only pause (pollOverloaded=false, refusalHint set) does NOT
-    // mount the overload live region since pushToast already announces via ToastHost.
+    // R3-7b: refusal-only pause (`pollOverloaded=false`, `paused=true`, refusalMessage set)
+    // clears the live region text (keeping the node mounted) since pushToast already announces.
     overloadPauseStub.pollOverloaded = false;
     overloadPauseStub.loadAdmission = {
       enabled: true,
@@ -68808,15 +68828,16 @@ describe('overload pause guards in App', () => {
       eventLoopLagP99Ms: 18,
       sampledAtMs: 12_000,
     };
-    overloadPauseStub.overloadPaused = true;
+    overloadPauseStub.paused = true;
     overloadPauseStub.refusalMessage = 'System overloaded (cpu_load)';
     act(() => {
       statusButton!.click();
     });
     await flush();
-    expect(
-      container.querySelector('[data-web-shell-overload-status]'),
-    ).toBeNull();
+    expect(document.querySelector('[data-web-shell-overload-status]')).toBe(
+      idleLiveRegion,
+    );
+    expect(idleLiveRegion!.textContent).toBe('');
   });
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {

@@ -277,10 +277,23 @@ describe('DaemonMetricsRing', () => {
       },
     ]);
 
-    // After 13 sealed idle windows (> 12 retained), old slow routes expire.
-    for (let i = 0; i < 13; i++) {
+    // Double-call idempotency: repeated reads return identical results.
+    const snap1 = ring.slowRoutesSnapshot();
+    const snap2 = ring.slowRoutesSnapshot();
+    expect(snap1).toEqual(snap2);
+
+    // Pin 12-window retention from BOTH below and above: the 1500 ms peak was
+    // sealed at t=10_000 (1st of its 12 retained slots); after 11 more seals
+    // (12 retained sealed windows total) it is still present, and the 12th more
+    // seal evicts it (leaving only the 100 ms sample < 250 ms).
+    for (let i = 0; i < 11; i++) {
       ring.sample(15_000 + i * 5_000, GAUGES);
     }
+    expect(ring.slowRoutesSnapshot().map((r) => r.route)).toEqual([
+      'GET /workspaces/:workspace/sessions',
+      'GET /workspaces/:workspace/autofix-pr/watches',
+    ]);
+    ring.sample(15_000 + 11 * 5_000, GAUGES);
     expect(ring.slowRoutesSnapshot()).toEqual([]);
   });
 
@@ -300,22 +313,40 @@ describe('DaemonMetricsRing', () => {
       .find((r) => r.route === 'GET /route/active-a');
     expect(activeA?.count).toBe(202);
 
-    // Full cap of fast-only routes: a slow hotspot evicts the fastest fast-only route.
+    // Full cap of fast-only routes (inserted in DESCENDING duration order so
+    // smallest-peak is LAST, not index 0 — distinguishing peak selection from FIFO):
     const ring = new DaemonMetricsRing({ capacity: 10 });
     for (let i = 0; i < MAX_ROUTES_PER_WINDOW; i++) {
-      ring.recordRequest(1 + (i % 200), 200, `GET /fast/${i}`, 1_000 + i);
+      ring.recordRequest(
+        MAX_ROUTES_PER_WINDOW - i,
+        200,
+        `GET /fast/${i}`,
+        1_000 + i,
+      );
     }
     ring.recordRequest(5_000, 200, 'GET /late-slow-hotspot', 2_000);
     const fastCapAll = ring.slowRoutesSnapshot({ minMaxMs: 0, limit: 300 });
     expect(fastCapAll).toHaveLength(MAX_ROUTES_PER_WINDOW);
     expect(fastCapAll[0]?.route).toBe('GET /late-slow-hotspot');
-    expect(fastCapAll.some((r) => r.route === 'GET /fast/0')).toBe(false);
+    // Index 255 had duration 1ms (smallest peak, inserted last) -> evicted, while index 0 (256ms) stays.
+    expect(
+      fastCapAll.some(
+        (r) => r.route === `GET /fast/${MAX_ROUTES_PER_WINDOW - 1}`,
+      ),
+    ).toBe(false);
+    expect(fastCapAll.some((r) => r.route === 'GET /fast/0')).toBe(true);
 
-    // Full cap of slow routes: a slower newcomer evicts the smallest-peak entry,
-    // while a newcomer not slower than any resident peak is dropped.
+    // Full cap of slow routes in DESCENDING peak order (index 0 = 555ms, index 255 = 300ms):
+    // a slower newcomer evicts index 255 (smallest peak, inserted last), while a newcomer
+    // not slower than any resident peak is dropped.
     const allSlowRing = new DaemonMetricsRing({ capacity: 10 });
     for (let i = 0; i < MAX_ROUTES_PER_WINDOW; i++) {
-      allSlowRing.recordRequest(300 + i, 200, `GET /slow/${i}`, 1_000 + i);
+      allSlowRing.recordRequest(
+        300 + (MAX_ROUTES_PER_WINDOW - 1 - i),
+        200,
+        `GET /slow/${i}`,
+        1_000 + i,
+      );
     }
     allSlowRing.recordRequest(9_000, 200, 'GET /worst-stall', 2_000);
     allSlowRing.recordRequest(260, 200, 'GET /below-all-peaks', 2_001);
@@ -326,12 +357,12 @@ describe('DaemonMetricsRing', () => {
     expect(slowCapAll).toHaveLength(MAX_ROUTES_PER_WINDOW);
     expect(slowCapAll[0]?.route).toBe('GET /worst-stall');
     expect(slowCapAll[0]?.maxMs).toBe(9_000);
-    expect(slowCapAll.some((r) => r.route === 'GET /slow/0')).toBe(false);
     expect(
       slowCapAll.some(
-        (r) => r.route === `GET /slow/${MAX_ROUTES_PER_WINDOW - 2}`,
+        (r) => r.route === `GET /slow/${MAX_ROUTES_PER_WINDOW - 1}`,
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(slowCapAll.some((r) => r.route === 'GET /slow/0')).toBe(true);
     expect(slowCapAll.some((r) => r.route === 'GET /below-all-peaks')).toBe(
       false,
     );

@@ -2526,6 +2526,7 @@ describe('DaemonStatusDialog', () => {
         ...summaryReport,
         generatedAt: '2026-12-01T09:16:00.000Z',
         status: 'ok',
+        issues: [],
         runtime: {
           ...summaryReport.runtime,
           loadAdmission: {
@@ -2681,6 +2682,7 @@ describe('DaemonStatusDialog', () => {
         ...summaryReport,
         generatedAt: '2026-12-01T09:15:00.000Z',
         status: 'ok',
+        issues: [],
         runtime: {
           ...summaryReport.runtime,
           loadAdmission: {
@@ -2798,5 +2800,131 @@ describe('DaemonStatusDialog', () => {
       container.querySelector('[data-web-shell-overload-diagnostics]')
         ?.textContent,
     ).toContain('Overloaded');
+
+    // R4-1 (Critical): stale overload full report + fresher summary carrying
+    // `loadAdmission.overloaded=false` AND a live non-overload error issue must
+    // NOT downgrade the badge to OK — it must show Error and render the live issue
+    // while still preserving full-only issues.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+          {
+            code: 'workspace_untrusted',
+            severity: 'warning',
+            message: 'Workspace needs trust confirmation',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'error',
+        issues: [
+          {
+            code: 'acp_channel_down',
+            severity: 'error',
+            message: 'ACP channel down',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={5} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+    expect(container.textContent).toContain('ACP channel down');
+    expect(container.textContent).toContain(
+      'Workspace needs trust confirmation',
+    );
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+
+    // Never-sampled snapshot (`sampledAtMs === 0`) shows Sampling… rather than Healthy (0.00 · 0 ms),
+    // and unparseable generatedAt does not blindly downgrade a warning full report to OK.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: 'not-a-timestamp',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: 'not-a-timestamp',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0,
+            eventLoopLagP99Ms: 0,
+            sampledAtMs: 0,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={6} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    expect(container.textContent).toContain('Sampling…');
+    expect(container.textContent).not.toContain('Healthy (0.00');
   });
 });

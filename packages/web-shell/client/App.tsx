@@ -11706,9 +11706,15 @@ export function App({
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host shares this portal root and must stay
-        // announced (and dismissible) while the surface is up.
-        if (sibling.matches('[data-web-shell-toast-host]')) continue;
+        // The elevated toast host and overload status live region share this
+        // portal root and must stay announced while the surface is up.
+        if (
+          sibling.matches(
+            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
+          )
+        ) {
+          continue;
+        }
         hidden.push({
           element: sibling,
           // A live hideOthers lock (e.g. the floating drawer unmounting in
@@ -27671,16 +27677,19 @@ export function App({
             </DialogShell>
           )}
 
-          {overloadLiveAnnouncement && (
-            <span
-              role="status"
-              aria-live="polite"
-              className={styles.srOnly}
-              data-web-shell-overload-status
-            >
-              {overloadLiveAnnouncement}
-            </span>
-          )}
+          {portalRoot
+            ? createPortal(
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className={styles.srOnly}
+                  data-web-shell-overload-status
+                >
+                  {overloadLiveAnnouncement}
+                </span>,
+                portalRoot,
+              )
+            : null}
           <div
             className={styles.appShell}
             ref={sidebarLayoutRef}

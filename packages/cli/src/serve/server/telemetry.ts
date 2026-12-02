@@ -1235,23 +1235,16 @@ export function daemonTelemetryMiddleware(
             }
             recordDaemonHttpResponse(span, res.statusCode);
             const durationMs = Date.now() - startMs;
-            const successfulSessionEventsSse =
+            // Exclude only genuinely long-lived subscription SSE streams by
+            // normalized route label (NOT by `text/event-stream` content-type,
+            // which would silently drop bounded request-scoped GET SSE routes
+            // such as `GET /workspaces/:workspace/artifact-library` from the
+            // request chart and slow-route hotspots).
+            const successfulLongLivedSse =
               route.route === 'GET /session/:id/events' &&
               res.statusCode === 200 &&
               res.headersSent;
-            const rawContentType =
-              typeof res.getHeader === 'function'
-                ? res.getHeader('content-type')
-                : undefined;
-            const contentType = Array.isArray(rawContentType)
-              ? rawContentType.join('; ')
-              : String(rawContentType ?? '');
-            const successfulGetEventStream =
-              req.method === 'GET' &&
-              contentType.toLowerCase().includes('text/event-stream') &&
-              res.statusCode === 200 &&
-              res.headersSent;
-            if (!successfulSessionEventsSse) {
+            if (!successfulLongLivedSse) {
               recordDaemonHttpRequest(
                 durationMs,
                 route.route,
@@ -1259,13 +1252,10 @@ export function daemonTelemetryMiddleware(
                 deferredRuntime?.path,
               );
             }
-            // Exclude the dashboard's own status poll and long-lived GET SSE
-            // subscriptions from the metrics-ring request rate/latency so open
-            // streams do not pollute slow-route hotspots. OTel keeps its
-            // existing GET /session/:id/events exclusion scope.
+            // Exclude the dashboard's own status poll and long-lived session
+            // event subscriptions from the metrics-ring request rate/latency.
             if (
-              !successfulSessionEventsSse &&
-              !successfulGetEventStream &&
+              !successfulLongLivedSse &&
               route.route !== 'GET /daemon/status' &&
               route.route !== 'POST /session/:id/heartbeat'
             ) {

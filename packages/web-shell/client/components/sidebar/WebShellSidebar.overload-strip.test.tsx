@@ -489,7 +489,9 @@ describe('WebShellSidebar overload strip', () => {
     expect(element).not.toBeNull();
     expect(element!.closest('[data-web-shell-navigation-rail]')).not.toBeNull();
     expect(element!.closest('[hidden]')).toBeNull();
-    expect(element!.getAttribute('title')).toContain('Host load ratio 2.50');
+    expect(element!.getAttribute('title')).toBe(
+      'System overloaded — new tasks paused: Host load ratio 2.50, event-loop p99 20 ms (cpu_load).',
+    );
   });
 
   it('shows the compact rail warning on a non-home page when expanded', async () => {

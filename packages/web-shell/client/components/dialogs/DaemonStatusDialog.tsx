@@ -1349,21 +1349,53 @@ function DaemonStatusDialogInner({
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
   // Suppress the duplicate raw English `system_overloaded` issue row whenever
   // either recovery made it stale or the localized OverloadDiagnosticsCard
-  // already accounts for it directly above (R2-13), while keeping all other
-  // issues intact.
-  const displayedIssues =
+  // already accounts for it directly above (R2-13). When the fresher summary
+  // report (`overloadReport !== rollupReport`) reports live non-overload issues
+  // (e.g. `acp_channel_down`, `pending_permissions`), union them into
+  // `displayedIssues` while preserving full-only issues from `rollupReport`
+  // so recovery never produces a false OK all-clear (R4-1).
+  const baseDisplayedIssues =
     hadStaleOverloadIssue || showOverloadCard
       ? rollupReport.issues.filter(
           (issue) => issue.code !== 'system_overloaded',
         )
       : rollupReport.issues;
-  // Combine the full report's status (workspace/preflight/MCP issues) with live
-  // overload / hint transitions so the toolbar badge never contradicts the
-  // overload card or Load admission row below it (R1-2 / R2-1 / R2-6).
+  const displayedIssues = (() => {
+    if (overloadReport === rollupReport || overloadReport.issues.length === 0) {
+      return baseDisplayedIssues;
+    }
+    const merged = [...baseDisplayedIssues];
+    const seen = new Set(
+      merged.map((i) => `${i.code}\0${i.severity}\0${i.message}`),
+    );
+    for (const issue of overloadReport.issues) {
+      if (issue.code === 'system_overloaded') continue;
+      const key = `${issue.code}\0${issue.severity}\0${issue.message}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(issue);
+      }
+    }
+    return merged;
+  })();
+  // Combine full-report status with live overload/hint transitions and any
+  // live issues reported by the fresher summary so the toolbar badge never
+  // contradicts the diagnostics card, issues list, or Load admission row
+  // (R1-2 / R2-1 / R2-6 / R4-1).
+  const fresherSummaryNonOverloadStatus: DaemonStatusReportLevel | null =
+    overloadReport !== rollupReport
+      ? displayedIssues.some((issue) => issue.severity === 'error') ||
+        overloadReport.status === 'error'
+        ? 'error'
+        : displayedIssues.some((issue) => issue.severity === 'warning')
+          ? 'warning'
+          : null
+      : null;
   const effectiveStatus: DaemonStatusReportLevel =
-    rollupReport.status === 'error'
+    rollupReport.status === 'error' ||
+    fresherSummaryNonOverloadStatus === 'error'
       ? 'error'
-      : showOverloadCard
+      : showOverloadCard || fresherSummaryNonOverloadStatus === 'warning'
         ? 'warning'
         : rollupReport.status === 'warning' &&
             hadStaleOverloadIssue &&
@@ -1605,7 +1637,9 @@ function DaemonStatusDialogInner({
                       ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
                       : showOverloadCard
                         ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
-                        : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                        : liveLoadAdmission.sampledAtMs === 0
+                          ? overloadCopy.stateSampling
+                          : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                 }
               />
             )}
