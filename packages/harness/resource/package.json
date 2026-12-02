@@ -24,7 +24,7 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "comment-json": "^4.2.5",
-    "js-yaml": "^4.1.1",
+    "js-yaml": "^4.3.2",
     "proper-lockfile": "^4.1.2",
     "strip-json-comments": "^3.1.1",
     "zod": "^4.6.7",
