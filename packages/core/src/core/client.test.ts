@@ -1297,6 +1297,70 @@ describe('Gemini Client (client.ts)', () => {
       expect(recorder.recordStartupContext).toHaveBeenCalled();
     });
 
+    it('reports no stored prelude for a reminder-first legacy transcript', async () => {
+      const recorder = { recordStartupContext: vi.fn() };
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      const reminder = userText(
+        '<system-reminder>\nlate MCP tools\n</system-reminder>',
+      );
+      vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
+        resumedSession([
+          transcriptRecord('late', 'system', {
+            subtype: 'context_reminder',
+            message: reminder,
+          }),
+          transcriptRecord('u1', 'user', { message: userText('resumed') }),
+        ]),
+      );
+
+      await initializedClient();
+
+      const lastHistoryCall = vi
+        .mocked(getInitialChatHistory)
+        .mock.calls.at(-1);
+      expect(lastHistoryCall?.[0]).toBe(mockConfig);
+      expect(lastHistoryCall?.[1]).toHaveLength(2);
+      expect(lastHistoryCall?.[1]?.[0]).toEqual(reminder);
+      expect(lastHistoryCall?.[2]).toEqual(
+        expect.objectContaining({ hasStartupContext: false }),
+      );
+      expect(recorder.recordStartupContext).toHaveBeenCalled();
+    });
+
+    it('reports a stored prelude for a legacy startup_context transcript', async () => {
+      const recorder = { recordStartupContext: vi.fn() };
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      const prelude = userText(
+        '<system-reminder>\nstored startup context\n</system-reminder>',
+      );
+      vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
+        resumedSession([
+          transcriptRecord('startup', 'system', {
+            subtype: 'startup_context',
+            message: prelude,
+          }),
+          transcriptRecord('u1', 'user', { message: userText('resumed') }),
+        ]),
+      );
+
+      await initializedClient();
+
+      const lastHistoryCall = vi
+        .mocked(getInitialChatHistory)
+        .mock.calls.at(-1);
+      expect(lastHistoryCall?.[0]).toBe(mockConfig);
+      expect(lastHistoryCall?.[1]).toHaveLength(2);
+      expect(lastHistoryCall?.[1]?.[0]).toEqual(prelude);
+      expect(lastHistoryCall?.[2]).toEqual(
+        expect.objectContaining({ hasStartupContext: true }),
+      );
+      expect(recorder.recordStartupContext).not.toHaveBeenCalled();
+    });
+
     it('keeps the restored tool boundary through startup reminder refresh', async () => {
       const result = content('user', fnResponse('update_goal', {}, 'ended'));
       restoreFromRuntime({
@@ -13886,6 +13950,55 @@ Other open files:
             value: 'Build is red.',
             isStopReason: true,
           });
+        },
+      );
+
+      it.each([false, true])(
+        'continues with a Stop hook additionalContext, unless continue: false (goal permit: %s)',
+        async (withGoal) => {
+          const goal = withGoal ? installGoalRuntime() : undefined;
+          const contextOutput = {
+            hookSpecificOutput: {
+              hookEventName: 'Stop',
+              additionalContext: 'Run the tests before finishing.',
+            },
+          };
+          const fire = vi
+            .fn()
+            .mockResolvedValueOnce({ output: contextOutput, stopHookCount: 1 })
+            .mockResolvedValueOnce({
+              output: { ...contextOutput, continue: false },
+              stopHookCount: 1,
+            });
+          installMessageBus(fire, 'Stop');
+          notDoneChat();
+          mockTurnRunFn.mockImplementation(() => textTurn('not done'));
+
+          const events = await run(
+            [{ text: 'Hi' }],
+            'prompt-stop-context',
+            goal
+              ? {
+                  type: SendMessageType.UserQuery,
+                  goalPermit: goal.permit,
+                  goalTurnKey: 'goal-runtime:turn-1',
+                }
+              : undefined,
+          );
+
+          expect(fire).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn.mock.calls[1][1]).toContainEqual({
+            text: 'Run the tests before finishing.',
+          });
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: LlmEventType.StopHookLoop,
+              value: expect.objectContaining({
+                reasons: ['Run the tests before finishing.'],
+              }),
+            }),
+          );
         },
       );
 

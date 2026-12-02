@@ -173,6 +173,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_agents: { since: 'v1' },
   session_agent_trace: { since: 'v1' },
   scheduled_task_session_reuse: { since: 'v1' },
+  // Item mutations honor expectedSessionId and reject ambiguous ids rather
+  // than acting on an arbitrary matching legacy task.
+  scheduled_task_owner_selection: { since: 'v1' },
   // Scheduled tasks accept a `gate`: a command run at each fire outside the
   // model, so a quiet watch costs no turn. Clients that send `gate` to an
   // older daemon would have it silently dropped on POST.
@@ -289,6 +292,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // request and swallow a 404 from a daemon too old to have it.
   web_shell_brand: { since: 'v1' },
   workspace_settings: { since: 'v1' },
+  workspace_model_preferences: { since: 'v1' },
   // `GET /workspace/permissions` is always available when this tag is
   // advertised. `POST /workspace/permissions` updates the active ACP
   // child and returns `permission_session_required` when no live ACP
@@ -336,6 +340,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
+  // one pull request reference (open, merged, or closed) via `gh pr view` in
+  // the workspace or session worktree repository (read-only), enabling Web
+  // Shell's `/pr` command to bind immediately without queueing behind a turn.
+  workspace_github_pr_resolve: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -414,6 +423,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /workspace/generate` runs the same stateless, tool-free generation
   // protocol against the resolved workspace runtime without a live session.
   workspace_generation: { since: 'v1' },
+  // Allows explicit workspace selection, fast-only routing and reasoning control.
+  workspace_generation_options: { since: 'v1' },
   // Side question (/btw) against the session's conversation context.
   // Single-turn, tool-free LLM call via runForkedAgent (cache path).
   session_btw: { since: 'v1' },
@@ -640,6 +651,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // "Hand off": `POST /session/:id/worktree-handoff` moves the same session
   // between its managed worktree and the local checkout, carrying the work.
   session_worktree_handoff_v1: { since: 'v1' },
+  // `POST /session/:id/move` moves an idle session's storage into another
+  // registered workspace, which then lists, loads and runs it.
+  session_move_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

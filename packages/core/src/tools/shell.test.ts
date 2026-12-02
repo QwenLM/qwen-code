@@ -3468,6 +3468,20 @@ describe('ShellTool', () => {
       expect(passedSignal.aborted).toBe(false);
     });
 
+    it('forwards description and toolUseId from setCallId into direct background registration', async () => {
+      const invocation = build('npm run watch', {
+        is_background: true,
+        description: '  Capture review-pr completion (stage 1)  ',
+      });
+      (invocation as ShellToolInvocation).setCallId('call_bg_direct');
+      await invocation.execute(mockAbortSignal);
+
+      expect(registeredEntry()).toMatchObject({
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_bg_direct',
+      });
+    });
+
     it('should not add ampersand when is_background is false', async () => {
       await runFg('npm test', { pid: 54321 });
 
@@ -5694,6 +5708,28 @@ describe('ShellTool', () => {
         // @tanzhenxin's PR-1 review).
         expect(result.error).toBeUndefined();
         expect(result.keptWhenCancelled).toBeUndefined();
+      });
+
+      it('forwards description and toolUseId from setCallId when promoting a foreground shell to background', async () => {
+        const invocation = build('npm test', {
+          description: '  Run full unit test suite  ',
+        });
+        (invocation as ShellToolInvocation).setCallId('call_bg_promote');
+        const promise = invocation.execute(mockAbortSignal);
+        resolveShellExecution({
+          pid: 99999,
+          output: 'partial output',
+          exitCode: null,
+          signal: null,
+          aborted: false,
+          promoted: true,
+        });
+        await promise;
+
+        expect(registeredEntry()).toMatchObject({
+          description: 'Run full unit test suite',
+          toolUseId: 'call_bg_promote',
+        });
       });
 
       it('reports the registered id and says why when moved for a user message', async () => {

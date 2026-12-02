@@ -37,6 +37,7 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { UserTurnInput } from '@qwen-code/qwen-code-core/core/client.js';
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
@@ -2668,6 +2669,86 @@ describe('Session', () => {
         .map((hold) => hold.id);
     }
 
+    it('does not block conditional close on idle bound durable tasks while holding in-flight scheduled work', () => {
+      createReportingSession();
+      const conditionalClose = { includeScheduledTasks: true };
+      const scheduledHold = {
+        category: 'session',
+        id: 'scheduled-tasks',
+      };
+      const jobs = [
+        { durable: true, boundSessionId: session.sessionId },
+        { durable: true, boundSessionId: 'other-owner' },
+        { durable: true },
+        { durable: false, boundSessionId: session.sessionId },
+      ];
+      let schedulerDisabled = false;
+      const hasGatesInFlight = vi.fn().mockReturnValue(false);
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+      mockConfig.getCronScheduler = vi.fn().mockReturnValue({
+        get disabled() {
+          return schedulerDisabled;
+        },
+        list: () => jobs,
+        hasGatesInFlight,
+        stop: vi.fn(),
+      });
+
+      // Registered bound durable tasks are paused by archive/unarchive and must
+      // not block conditional close for an idle session.
+      expect(
+        session.collectActiveWorkHolds(conditionalClose),
+      ).not.toContainEqual(scheduledHold);
+      expect(session.collectActiveWorkHolds()).not.toContainEqual(
+        scheduledHold,
+      );
+      expect(session.isIdle()).toBe(true);
+
+      // Genuine in-flight scheduled work (gates) still holds conditional close.
+      hasGatesInFlight.mockReturnValue(true);
+      expect(session.collectActiveWorkHolds(conditionalClose)).toContainEqual(
+        scheduledHold,
+      );
+      expect(session.collectActiveWorkHolds()).not.toContainEqual(
+        scheduledHold,
+      );
+      expect(hasGatesInFlight).toHaveBeenCalledWith(session.sessionId);
+
+      schedulerDisabled = true;
+      expect(
+        session.collectActiveWorkHolds(conditionalClose),
+      ).not.toContainEqual(scheduledHold);
+
+      schedulerDisabled = false;
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(false);
+      expect(
+        session.collectActiveWorkHolds(conditionalClose),
+      ).not.toContainEqual(scheduledHold);
+
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+      hasGatesInFlight.mockReturnValue(true);
+      vi.spyOn(
+        mockConfig.getBackgroundTaskRegistry(),
+        'listUnfinalizedBackgroundAgentIds',
+      ).mockReturnValue(['agent-disposed-history']);
+      const disposedGeneralWork = session.collectActiveWorkHolds();
+      const disposedConditionalWork =
+        session.collectActiveWorkHolds(conditionalClose);
+      expect(disposedGeneralWork.map((hold) => hold.id)).toContain(
+        'agent-disposed-history',
+      );
+      expect(disposedConditionalWork).toContainEqual(scheduledHold);
+      session.dispose();
+      expect(session.collectActiveWorkHolds()).toEqual([]);
+      expect(session.collectActiveWorkHolds(true)).toEqual(disposedGeneralWork);
+      expect(
+        session.collectActiveWorkHolds({
+          ...conditionalClose,
+          includeDisposed: true,
+        }),
+      ).toEqual(disposedConditionalWork);
+    });
+
     it('derives agent holds from the registry, covering the cancel window', async () => {
       createReportingSession();
       expect(session.collectActiveWorkHolds()).toEqual([]);
@@ -3339,12 +3420,59 @@ describe('Session', () => {
         content: [],
         _meta: {
           toolName: 'run_shell_command',
+          titleIsMachine: true,
           workflowApproval: true,
           backgroundWorkflowApproval: true,
           [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: channelWorkflowOrigin,
           approvalOutcome: 'approved',
         },
       },
+    });
+  });
+
+  it('stamps machine-title provenance on a workflow approval frame', async () => {
+    mockToolRegistry.getTool.mockReturnValue({
+      displayName: 'WriteFile',
+      kind: core.Kind.Edit,
+      build: vi.fn().mockReturnValue({
+        getDescription: vi.fn().mockReturnValue('Writing to مجلد/ملف.ts'),
+        toolLocations: vi.fn().mockReturnValue([]),
+      }),
+    });
+    const callback = mockWorkflowRunRegistry.setApprovalRequestCallback.mock
+      .calls[0]?.[0] as core.WorkflowApprovalRequestCallback | undefined;
+    expect(callback).toBeTypeOf('function');
+
+    await callback?.(
+      { runId: 'wf_machine' } as core.WorkflowTask,
+      {
+        approvalId: 'wfap_machine',
+        subagentId: 'agent-1',
+        callId: 'call-1',
+        name: 'write_file',
+        description: 'Write file',
+        confirmationDetails: {
+          type: 'edit',
+          title: 'Write file',
+          fileName: 'ملف.ts',
+          filePath: '/repo/مجلد/ملف.ts',
+          fileDiff: '+x',
+          originalContent: '',
+          newContent: 'x',
+          hideAlwaysAllow: true,
+        },
+        at: 1,
+      },
+      { file_path: '/repo/مجلد/ملف.ts', content: 'x' },
+      new AbortController().signal,
+    );
+
+    const request = vi.mocked(mockClient.requestPermission).mock.calls[0]?.[0];
+    expect(request?.toolCall.title).toBe('WriteFile: Writing to مجلد/ملف.ts');
+    expect(request?.toolCall._meta).toMatchObject({
+      toolName: 'write_file',
+      workflowApproval: true,
+      titleIsMachine: true,
     });
   });
 
@@ -10661,6 +10789,7 @@ describe('Session', () => {
         (
           callback: (job: {
             id: string;
+            boundSessionId: string;
             name: string;
             prompt: string;
             cronExpr: string;
@@ -10672,6 +10801,7 @@ describe('Session', () => {
         ) => {
           callback({
             id: 'task-1',
+            boundSessionId: 'session-owner',
             name: 'Review PRs',
             prompt: 'review the next PR',
             cronExpr: '0 * * * *',
@@ -10712,9 +10842,12 @@ describe('Session', () => {
       );
     });
     await vi.waitFor(() => {
-      expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-        sessionId: 'child-session',
-      });
+      expect(annotateRunSession).toHaveBeenCalledWith(
+        'task-1',
+        123,
+        { sessionId: 'child-session' },
+        'session-owner',
+      );
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
   });
@@ -10812,11 +10945,18 @@ describe('Session', () => {
     };
     mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
     mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
-    vi.mocked(mockClient.extMethod).mockRejectedValueOnce(
-      new Error('Method not found'),
-    );
+    let rejectSpawn!: (error: Error) => void;
+    const spawn = new Promise<never>((_, reject) => {
+      rejectSpawn = reject;
+    });
+    vi.mocked(mockClient.extMethod).mockImplementationOnce(() => spawn);
 
     session.startCronScheduler();
+    await vi.waitFor(() => {
+      expect(mockClient.extMethod).toHaveBeenCalled();
+    });
+    const cancelClose = session.beginClose();
+    rejectSpawn(new Error('Method not found'));
 
     await vi.waitFor(() => {
       expect(mockClient.extMethod).toHaveBeenCalledWith(
@@ -10832,11 +10972,25 @@ describe('Session', () => {
     });
     // The fire is not lost: it runs here, and the run record says so.
     await vi.waitFor(() => {
-      expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-        sessionId: 'test-session-id',
-        dispatchFailed: true,
-      });
+      expect(annotateRunSession).toHaveBeenCalledWith(
+        'task-1',
+        123,
+        { sessionId: 'test-session-id', dispatchFailed: true },
+        null,
+      );
     });
+    await vi.waitFor(() => {
+      expect(
+        (session as unknown as { pendingCronChildren: number })
+          .pendingCronChildren,
+      ).toBe(0);
+    });
+    expect(
+      session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+    ).toContainEqual({ category: 'session', id: 'scheduled-tasks' });
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    cancelClose();
+
     await vi.waitFor(() => {
       expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
     });
@@ -10888,9 +11042,12 @@ describe('Session', () => {
     session.startCronScheduler();
 
     await vi.waitFor(() => {
-      expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-        dispatchFailed: true,
-      });
+      expect(annotateRunSession).toHaveBeenCalledWith(
+        'task-1',
+        123,
+        { dispatchFailed: true },
+        null,
+      );
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
   });
@@ -10905,6 +11062,7 @@ describe('Session', () => {
         (
           callback: (job: {
             id: string;
+            boundSessionId: string;
             prompt: string;
             cronExpr: string;
             recurring: false;
@@ -10915,6 +11073,7 @@ describe('Session', () => {
         ) => {
           callback({
             id: 'task-1',
+            boundSessionId: 'session-owner',
             prompt: 'review the next PR',
             cronExpr: '0 * * * *',
             recurring: false,
@@ -10938,11 +11097,17 @@ describe('Session', () => {
     session.startCronScheduler();
 
     await vi.waitFor(() => {
-      expect(restoreConsumedOneShot).toHaveBeenCalledWith('task-1');
+      expect(restoreConsumedOneShot).toHaveBeenCalledWith(
+        'task-1',
+        'session-owner',
+      );
     });
-    expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-      dispatchFailed: true,
-    });
+    expect(annotateRunSession).toHaveBeenCalledWith(
+      'task-1',
+      123,
+      { dispatchFailed: true },
+      'session-owner',
+    );
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
   });
 
@@ -10986,10 +11151,13 @@ describe('Session', () => {
     session.startCronScheduler();
 
     await vi.waitFor(() => {
-      expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-        dispatchFailed: true,
-      });
-      expect(restoreConsumedOneShot).toHaveBeenCalledWith('task-1');
+      expect(annotateRunSession).toHaveBeenCalledWith(
+        'task-1',
+        123,
+        { dispatchFailed: true },
+        null,
+      );
+      expect(restoreConsumedOneShot).toHaveBeenCalledWith('task-1', null);
     });
     expect(mockClient.extMethod).not.toHaveBeenCalled();
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
@@ -11074,6 +11242,16 @@ describe('Session', () => {
     };
     mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
     mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+    session.dispose();
+    const activeWorkChanged = vi.fn();
+    session = new Session(
+      'test-session-id',
+      mockConfig,
+      mockClient,
+      mockSettings,
+      undefined,
+      activeWorkChanged,
+    );
     let releaseSpawn!: () => void;
     const spawned = new Promise<void>((resolve) => {
       releaseSpawn = resolve;
@@ -11090,13 +11268,26 @@ describe('Session', () => {
     await vi.waitFor(() => {
       expect(mockClient.extMethod).toHaveBeenCalled();
     });
+    expect(activeWorkChanged).toHaveBeenCalledTimes(1);
+    expect(session.collectActiveWorkHolds()).toContainEqual({
+      category: 'session',
+      id: 'session:active-turn',
+    });
+    expect(session.isIdle()).toBe(false);
     releaseSpawn();
 
     await vi.waitFor(() => {
-      expect(annotateRunSession).toHaveBeenCalledWith('task-1', 123, {
-        sessionId: 'child-session',
-      });
+      expect(annotateRunSession).toHaveBeenCalledWith(
+        'task-1',
+        123,
+        { sessionId: 'child-session' },
+        null,
+      );
     });
+    await vi.waitFor(() => {
+      expect(session.isIdle()).toBe(true);
+    });
+    expect(activeWorkChanged).toHaveBeenCalledTimes(2);
   });
 
   it('does not resume automatic turns until an aborted prompt settles', async () => {
@@ -13995,6 +14186,72 @@ describe('Session', () => {
       expect(mockFileHistoryService.rewind).not.toHaveBeenCalled();
       expect(mockLlmClient.tryCompressChat).not.toHaveBeenCalled();
       expect(session.isTurnIdle()).toBe(true);
+    });
+
+    it('does not duplicate a stored startup prelude when installing deleted history', async () => {
+      const prelude: Content = {
+        role: 'user',
+        parts: [
+          {
+            text: '<system-reminder>\nstored startup context\n</system-reminder>',
+          },
+        ],
+      };
+      const kept: Content = { role: 'user', parts: [{ text: 'keep me' }] };
+      const reply: Content = { role: 'model', parts: [{ text: 'reply' }] };
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue([
+        prelude,
+        kept,
+        reply,
+      ]);
+      mockChatRecordingService.deleteMessageGroups.mockResolvedValue({
+        deletedGroupIds: ['group'],
+        deletedPromptIds: ['prompt'],
+        removedApiPromptIds: [],
+      });
+      mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue([
+        {
+          type: 'system',
+          subtype: 'startup_context',
+          uuid: 'startup',
+          parentUuid: null,
+          sessionId: 'session',
+          timestamp: new Date(0).toISOString(),
+          cwd: '/tmp',
+          version: 'test',
+          message: prelude,
+        },
+        {
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: 'startup',
+          sessionId: 'session',
+          timestamp: new Date(0).toISOString(),
+          cwd: '/tmp',
+          version: 'test',
+          message: kept,
+        },
+        {
+          type: 'model',
+          uuid: 'a1',
+          parentUuid: 'u1',
+          sessionId: 'session',
+          timestamp: new Date(0).toISOString(),
+          cwd: '/tmp',
+          version: 'test',
+          message: reply,
+        },
+      ]);
+      await session.deleteMessageGroups({
+        snapshot: 'v1',
+        groupIds: ['group'],
+      });
+      const installed = vi
+        .mocked(mockLlmClient.setHistory)
+        .mock.calls.at(-1)![0];
+      const shape = (history: readonly Content[]) =>
+        history.map(({ role, parts }) => ({ role, parts }));
+      expect(shape(installed)).toEqual(shape([prelude, kept, reply]));
     });
 
     it('can remove the only turn and keeps a fully compressed deletion context unchanged', async () => {
@@ -19542,7 +19799,11 @@ describe('Session', () => {
                     : { blob: 'AP8B' }),
                 },
               };
-        attachment._meta = { 'qwen.daemon.attachmentContext': context };
+        const absolutePath = path.join(os.tmpdir(), 'attached-file');
+        attachment._meta = {
+          'qwen.daemon.attachmentContext': context,
+          'qwen.daemon.attachmentPath': absolutePath,
+        };
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -19559,13 +19820,37 @@ describe('Session', () => {
         });
 
         expect(firstSentMessage()).toContainEqual({ text: context });
+        expect(
+          firstSentMessage().filter(
+            (part) => part.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+          ),
+        ).toEqual(
+          kind === 'text'
+            ? [
+                {
+                  text: 'File: attachment:///file.txt\ncontents',
+                  partMetadata: {
+                    [TEXT_ATTACHMENT_METADATA]: {
+                      uri: 'attachment:///file.txt',
+                      absolutePath,
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
         if (kind === 'image') {
           expect(firstSentMessage()).toContainEqual({
             inlineData: { data: 'AQID', mimeType: 'image/png' },
           });
         }
         expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
-          userText,
+          kind === 'text'
+            ? [
+                { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+                { text: userText },
+              ]
+            : userText,
           undefined,
           expect.objectContaining({
             displayText: userText,
@@ -23129,9 +23414,14 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'monitor',
+                taskId: 'monitor-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'monitor-1',
-                description: 'ab c' + 'x'.repeat(73) + '...',
+                description: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23150,6 +23440,7 @@ describe('Session', () => {
         {
           id: 'shell-1',
           description: `a\u202eb\tc\n${'x'.repeat(90)}`,
+          toolUseId: 'call_shell_1',
         },
       ]);
 
@@ -23162,13 +23453,13 @@ describe('Session', () => {
         .calls[0][0] as (
         displayText: string,
         modelText: string,
-        meta: { shellId: string; status: string },
+        meta: { shellId: string; status: string; toolUseId?: string },
       ) => void;
 
       callback(
         'Background shell "a..." completed.',
         '<task-notification><kind>shell</kind></task-notification>',
-        { shellId: 'shell-1', status: 'completed' },
+        { shellId: 'shell-1', status: 'completed', toolUseId: 'call_shell_1' },
       );
 
       await vi.waitFor(() => {
@@ -23176,10 +23467,16 @@ describe('Session', () => {
           sessionId: 'test-session-id',
           update: expect.objectContaining({
             _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({
+                kind: 'shell',
+                taskId: 'shell-1',
+                label: 'ab c ' + 'x'.repeat(72) + '...',
+                toolUseId: 'call_shell_1',
+              }),
               backgroundTask: expect.objectContaining({
                 taskId: 'shell-1',
                 kind: 'shell',
-                commandLabel: 'ab c' + 'x'.repeat(73) + '...',
+                commandLabel: 'ab c ' + 'x'.repeat(72) + '...',
               }),
             }),
           }),
@@ -23235,7 +23532,7 @@ describe('Session', () => {
               backgroundTask: expect.objectContaining({
                 taskId: 'agent-1',
                 kind: 'agent',
-                description: 'Explore: ab c' + 'x'.repeat(33) + '\u2026',
+                description: 'Explore: ab c ' + 'x'.repeat(33) + '\u2026',
               }),
             }),
           }),
@@ -26207,6 +26504,7 @@ describe('Session', () => {
         message: Array<Record<string, unknown>>;
       };
       const parts = request.message;
+      expect(parts.every((part) => !part['partMetadata'])).toBe(true);
       expect(
         parts.some(
           (p) =>
@@ -26223,6 +26521,57 @@ describe('Session', () => {
             (p['text'] as string).includes('@attachment:///app.log'),
         ),
       ).toBe(true);
+    });
+
+    it('preserves stored text attachment metadata through custom commands', async () => {
+      const absolutePath = path.join(os.tmpdir(), 'report.txt');
+      vi.mocked(
+        nonInteractiveCliCommands.handleSlashCommand,
+      ).mockResolvedValueOnce({
+        type: 'submit_prompt',
+        content: [{ text: 'Inspect the attached report.' }],
+        resolvedCommand: { name: 'inspect', kind: CommandKind.FILE },
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [
+          { type: 'text', text: '/inspect' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'attachment:///report.txt',
+              mimeType: 'text/plain',
+              text: 'report contents',
+            },
+            _meta: { 'qwen.daemon.attachmentPath': absolutePath },
+          },
+        ],
+      });
+      expect(firstSentMessage()).toContainEqual({
+        text: 'File: attachment:///report.txt\nreport contents',
+        partMetadata: {
+          [TEXT_ATTACHMENT_METADATA]: {
+            uri: 'attachment:///report.txt',
+            absolutePath,
+          },
+        },
+      });
+      expect(textParts(firstSentMessage())).toContain(
+        'Inspect the attached report.',
+      );
+      expect(mockChatRecordingService.recordUserMessage).toHaveBeenCalledWith(
+        [
+          { text: expect.stringContaining(JSON.stringify(absolutePath)) },
+          { text: '/inspect' },
+        ],
+        undefined,
+        expect.objectContaining({ displayText: '/inspect' }),
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('degrades an oversized inline image to a text placeholder before sending to the model', async () => {
@@ -30319,6 +30668,12 @@ describe('Session', () => {
                     mimeType: 'text/plain',
                     text: 'private attachment contents',
                   },
+                  _meta: {
+                    'qwen.daemon.attachmentPath': path.join(
+                      os.tmpdir(),
+                      'notes.txt',
+                    ),
+                  },
                 },
               ],
               displayText: 'inspect notes',
@@ -30402,6 +30757,15 @@ describe('Session', () => {
         );
         expect(secondCall?.[1].message).toContainEqual({
           text: 'Attachment absolutePath: /tmp/image-2.png',
+        });
+        expect(secondCall?.[1].message).toContainEqual({
+          text: 'File: attachment:///notes.txt\nprivate attachment contents',
+          partMetadata: {
+            [TEXT_ATTACHMENT_METADATA]: {
+              uri: 'attachment:///notes.txt',
+              absolutePath: path.join(os.tmpdir(), 'notes.txt'),
+            },
+          },
         });
         expect(runVisionBridgeSpy).not.toHaveBeenCalled();
         expect(secondCall?.[1].message).not.toEqual(
@@ -30492,6 +30856,11 @@ describe('Session', () => {
           mockChatRecordingService.recordMidTurnUserMessage,
         ).toHaveBeenCalledWith(
           [
+            {
+              text: expect.stringContaining(
+                JSON.stringify(path.join(os.tmpdir(), 'notes.txt')),
+              ),
+            },
             {
               text: '\n[User message received during tool execution]: inspect notes@attachment:///notes.txt',
             },
@@ -45500,6 +45869,84 @@ describe('Session', () => {
       );
     });
 
+    it.each([
+      [
+        'a decorated command',
+        { command: 'npm test', timeout: 60000 },
+        'npm test [timeout: 60000ms]',
+        true,
+      ],
+      [
+        'a command carrying model prose',
+        { command: 'npm test', description: 'شغّل الاختبارات' },
+        'npm test (شغّل الاختبارات)',
+        false,
+      ],
+    ] as const)(
+      'stamps shell approval provenance for %s',
+      async (_label, args, title, machine) => {
+        const invocation = {
+          params: args,
+          getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+          getConfirmationDetails: vi.fn().mockResolvedValue({
+            type: 'exec',
+            title: 'Confirm shell command',
+            command: 'npm test',
+            rootCommand: 'npm',
+            onConfirm: vi.fn(),
+          }),
+          getDescription: vi.fn().mockReturnValue(title),
+          toolLocations: vi.fn().mockReturnValue([]),
+          execute: vi.fn(),
+        };
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: vi.fn().mockReturnValue(invocation),
+        });
+        mockConfig.getApprovalMode = vi
+          .fn()
+          .mockReturnValue(ApprovalMode.DEFAULT);
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+        mockClient.requestPermission = vi.fn().mockResolvedValue({
+          outcome: { outcome: 'selected', optionId: 'proceed_once' },
+        });
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'call-shell-provenance',
+                    name: core.ToolNames.SHELL,
+                    args,
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the tests' }],
+        });
+
+        const request = vi.mocked(mockClient.requestPermission).mock
+          .calls[0]![0];
+        expect(request.toolCall.title).toBe(title);
+        if (machine) {
+          expect(request.toolCall._meta).toMatchObject({
+            toolName: core.ToolNames.SHELL,
+            titleIsMachine: true,
+          });
+        } else {
+          expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
+        }
+      },
+    );
+
     it('keeps the amend approval human-only in ACP', async () => {
       const command = 'git commit --amend --no-edit';
       const onConfirm = vi.fn();
@@ -49295,6 +49742,51 @@ describe('Session', () => {
             .calls[1]?.[1] as { message: Part[] };
           expect(textParts(continuation.message)).toEqual([
             'External stop hook feedback',
+          ]);
+        });
+
+        it('continues with a Stop hook additionalContext', async () => {
+          const messageBus = {
+            request: vi
+              .fn()
+              .mockResolvedValueOnce({
+                success: true,
+                output: {
+                  hookSpecificOutput: {
+                    hookEventName: 'Stop',
+                    additionalContext: 'Run the tests before finishing.',
+                  },
+                },
+              })
+              .mockResolvedValueOnce({ success: true, output: {} }),
+          };
+          mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
+          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+          mockConfig.hasHooksForEvent = vi
+            .fn()
+            .mockImplementation((eventName: string) => eventName === 'Stop');
+          mockChat.getHistory = vi
+            .fn()
+            .mockReturnValue([
+              { role: 'model', parts: [{ text: 'response text' }] },
+            ]);
+          mockChat.getLastModelMessageText = vi
+            .fn()
+            .mockReturnValue('response text');
+          mockChat.sendMessageStream = vi
+            .fn()
+            .mockResolvedValue(createEmptyStream());
+
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+          });
+
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+          const continuation = vi.mocked(mockChat.sendMessageStream).mock
+            .calls[1]?.[1] as { message: Part[] };
+          expect(textParts(continuation.message)).toEqual([
+            'Run the tests before finishing.',
           ]);
         });
 
@@ -54203,6 +54695,41 @@ describe('Session', () => {
       });
     });
 
+    it('stamps machine-title provenance on the permission frame', async () => {
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'executed',
+        returnDisplay: 'executed',
+      });
+      const tool = mockConfirmingTool('write_file', execute);
+      tool.displayName = 'WriteFile';
+      const invocation = tool.build();
+      invocation.getDescription.mockReturnValue('Writing to مجلد/ملف.ts');
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      vi.mocked(mockClient.requestPermission).mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+      await (session as unknown as ToolCallInternals).runToolCalls(
+        new AbortController().signal,
+        'machine-title-prompt',
+        [
+          {
+            id: 'machine-title-call',
+            name: 'write_file',
+            args: { file_path: 'مجلد/ملف.ts', content: 'x' },
+          },
+        ],
+      );
+      const request = vi.mocked(mockClient.requestPermission).mock
+        .calls[0]?.[0];
+      expect(request?.toolCall).toMatchObject({
+        toolCallId: 'machine-title-call',
+        title: 'Writing to مجلد/ملف.ts',
+        _meta: { toolName: 'write_file', titleIsMachine: true },
+      });
+    });
+
     it('executes an approved tool even if timing notification fails', async () => {
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
       const execute = vi.fn().mockResolvedValue({
@@ -54698,6 +55225,89 @@ describe('Session', () => {
         mockConfig.getToolMode = vi
           .fn()
           .mockReturnValue(core.ToolMode.CodeModeOnly);
+      });
+
+      it.each(['success', 'error'] as const)(
+        'records the union of overlapping Code Mode tool durations on %s',
+        async (status) => {
+          let now = Date.now();
+          vi.spyOn(Date, 'now').mockImplementation(() => now);
+          const log = vi
+            .spyOn(core, 'logToolCall')
+            .mockImplementation(() => {});
+          const started = [deferred(), deferred()];
+          const release = [deferred(), deferred()];
+          const tools = ['read_a', 'read_b'].map((name, index) =>
+            nestedTool(name, core.Kind.Read, async () => {
+              started[index].resolve();
+              await release[index].promise;
+              if (index === 1) throw new Error('nested failure');
+              return output(name);
+            }),
+          );
+          await runCode(tools, async (runtime, signal) => {
+            now += 10;
+            const first = runtime.dispatch(tools[0].name, {}, signal);
+            await started[0].promise;
+            now += 10;
+            const second = runtime.dispatch(tools[1].name, {}, signal);
+            const finished = Promise.allSettled([first, second]);
+            await started[1].promise;
+            now += 20;
+            release[0].resolve();
+            await first;
+            now += 10;
+            release[1].resolve();
+            await finished;
+            now += 5;
+            if (status === 'error') throw new Error('exec failure');
+            return 'done';
+          });
+
+          const events = log.mock.calls.map(([, event]) => event);
+          expect(events).toHaveLength(3);
+          expect(events).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                call_id: 'exec-parent:code:1',
+                status: 'success',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent:code:2',
+                status: 'error',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent',
+                status,
+                duration_ms: 55,
+                duration_overlap_ms: 40,
+                duration_attributed_ms: 15,
+              }),
+            ]),
+          );
+        },
+      );
+
+      it('records zero overlap when Code Mode calls no tools', async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const log = vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+        await runCode([], async () => {
+          now += 5_000;
+          return 'done';
+        });
+
+        expect(log).toHaveBeenCalledWith(
+          mockConfig,
+          expect.objectContaining({
+            call_id: 'exec-parent',
+            status: 'success',
+            duration_overlap_ms: 0,
+            duration_attributed_ms: 5_000,
+          }),
+        );
       });
 
       it('overlaps safe calls and keeps reversed results and persistence with their call IDs', async () => {
@@ -55834,6 +56444,7 @@ describe('Session', () => {
       expect(timing?.started_at_ms).toBeGreaterThanOrEqual(before);
       expect(timing?.started_at_ms).toBeLessThanOrEqual(Date.now());
       expect(timing?.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(timing).not.toHaveProperty('duration_overlap_ms');
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({
@@ -68754,6 +69365,176 @@ describe('Session', () => {
       };
       expect(internals.cronQueue).toEqual([
         expect.objectContaining({ taskId: 'old-recurring-cron' }),
+      ]);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('retains bound and unbound same-id cron prompts while a guard waits', async () => {
+      let fireCron!: (job: {
+        id?: string;
+        prompt: string;
+        cronExpr?: string;
+        boundSessionId?: string;
+      }) => void;
+      const scheduler = {
+        hasPendingWork: true,
+        enableDurable: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn(
+          (
+            callback: (job: {
+              id?: string;
+              prompt: string;
+              cronExpr?: string;
+              boundSessionId?: string;
+            }) => void,
+          ) => {
+            fireCron = callback;
+          },
+        ),
+        stop: vi.fn(),
+        list: vi.fn().mockReturnValue([]),
+        getExitSummary: vi.fn().mockReturnValue(undefined),
+      };
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+      mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+      rebuildSessionWithGuard();
+      const execute = installPendingTodoTool();
+      execute.mockImplementation(async () => {
+        mockBackgroundTaskRegistry.getAll.mockReturnValue([
+          {
+            id: 'guard-agent',
+            isBackgrounded: true,
+            status: 'running',
+            notified: false,
+          },
+        ]);
+        return {
+          llmContent: JSON.stringify(pendingTodos),
+          returnDisplay: {
+            type: 'todo_list',
+            todos: pendingTodos,
+            changes: {},
+          },
+        };
+      });
+      queuePendingTodoThenNaturalStops();
+      await runGuardPrompt();
+      expect(scheduler.start).toHaveBeenCalled();
+
+      fireCron({
+        id: 'shared-cron',
+        prompt: 'bound task prompt',
+        boundSessionId: 'session-a',
+        cronExpr: '* * * * *',
+      });
+      fireCron({
+        id: 'shared-cron',
+        prompt: 'unbound task prompt',
+        cronExpr: '* * * * *',
+      });
+
+      const internals = session as unknown as {
+        cronQueue: Array<{
+          taskId?: string;
+          taskSessionId?: string | null;
+          prompt: string;
+        }>;
+      };
+      expect(internals.cronQueue).toHaveLength(2);
+      expect(internals.cronQueue.map((item) => item.prompt)).toEqual([
+        'bound task prompt',
+        'unbound task prompt',
+      ]);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('retains a same-owner wakeup while coalescing only same-source cron fires', async () => {
+      let fireCron!: (job: {
+        id?: string;
+        prompt: string;
+        cronExpr?: string;
+        boundSessionId?: string;
+      }) => void;
+      const scheduler = {
+        hasPendingWork: true,
+        enableDurable: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn(
+          (
+            callback: (job: {
+              id?: string;
+              prompt: string;
+              cronExpr?: string;
+              boundSessionId?: string;
+            }) => void,
+          ) => {
+            fireCron = callback;
+          },
+        ),
+        stop: vi.fn(),
+        list: vi.fn().mockReturnValue([]),
+        getExitSummary: vi.fn().mockReturnValue(undefined),
+      };
+      mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+      mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+      rebuildSessionWithGuard();
+      const execute = installPendingTodoTool();
+      execute.mockImplementation(async () => {
+        mockBackgroundTaskRegistry.getAll.mockReturnValue([
+          {
+            id: 'guard-agent',
+            isBackgrounded: true,
+            status: 'running',
+            notified: false,
+          },
+        ]);
+        return {
+          llmContent: JSON.stringify(pendingTodos),
+          returnDisplay: {
+            type: 'todo_list',
+            todos: pendingTodos,
+            changes: {},
+          },
+        };
+      });
+      queuePendingTodoThenNaturalStops();
+      await runGuardPrompt();
+      expect(scheduler.start).toHaveBeenCalled();
+
+      fireCron({
+        id: 'shared-owner-and-id',
+        prompt: 'session wakeup',
+        cronExpr: '@wakeup',
+      });
+      fireCron({
+        id: 'shared-owner-and-id',
+        prompt: 'first cron prompt',
+        cronExpr: '* * * * *',
+      });
+      fireCron({
+        id: 'shared-owner-and-id',
+        prompt: 'latest cron prompt',
+        cronExpr: '* * * * *',
+      });
+
+      const internals = session as unknown as {
+        cronQueue: Array<{
+          taskId?: string;
+          taskSessionId?: string | null;
+          prompt: string;
+          source: 'cron' | 'loop';
+        }>;
+      };
+      expect(internals.cronQueue).toEqual([
+        expect.objectContaining({
+          prompt: 'session wakeup',
+          source: 'loop',
+          taskSessionId: null,
+        }),
+        expect.objectContaining({
+          prompt: 'latest cron prompt',
+          source: 'cron',
+          taskSessionId: null,
+        }),
       ]);
       expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
     });

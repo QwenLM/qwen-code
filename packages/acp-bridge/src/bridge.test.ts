@@ -3189,6 +3189,8 @@ describe('createAcpSessionBridge', () => {
           expect(params).toMatchObject({
             purpose: 'text',
             prompt: 'say hello',
+            modelPolicy: 'fast-only',
+            reasoningEffort: 'none',
           });
           return await completion.promise;
         }
@@ -3203,6 +3205,7 @@ describe('createAcpSessionBridge', () => {
       'say hello',
       new AbortController().signal,
       undefined,
+      { modelPolicy: 'fast-only', reasoningEffort: 'none' },
     );
     const first = stream[Symbol.asyncIterator]().next();
 
@@ -20360,6 +20363,9 @@ describe('createAcpSessionBridge', () => {
       try {
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const sessionDir = `session-${encodeURIComponent(session.sessionId)}`;
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(false);
         await fsp.mkdir(path.join(fallbackRoot, sessionDir), {
           recursive: true,
         });
@@ -20375,6 +20381,13 @@ describe('createAcpSessionBridge', () => {
         );
         expect(read?.data.toString()).toBe('legacy attachment');
         expect(read?.mimeType).toBe('text/plain');
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
+        await bridge.closeSession(session.sessionId);
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
       } finally {
         await bridge.shutdown();
         await fsp.rm(mainRoot, { recursive: true, force: true });
@@ -20468,6 +20481,8 @@ describe('createAcpSessionBridge', () => {
           _meta: {
             'qwen.daemon.attachmentContext':
               expect.stringContaining('"absolutePath":'),
+            'qwen.daemon.attachmentPath':
+              expect.stringMatching(/[/\\]notes\.txt$/),
           },
           resource: {
             uri: 'attachment:///notes.txt',

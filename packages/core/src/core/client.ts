@@ -4025,6 +4025,7 @@ export class LlmClient {
     try {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
+      const owner = this.config.getProjectMemoryOwner?.();
       const mcResult = microcompactHistory(
         this.getHistoryShallow(),
         lastCompletionTimestamp,
@@ -4032,7 +4033,7 @@ export class LlmClient {
         {
           ...opts,
           preserveReadFileResult: (filePath) =>
-            isManagedMemoryPath(filePath, projectRoot, targetDir),
+            isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
         },
       );
       if (!mcResult.meta) {
@@ -6287,6 +6288,7 @@ export class LlmClient {
           : undefined;
 
         const stopOutput = hookOutput as StopHookOutput | undefined;
+        const stopContinuation = stopOutput?.getContinuationReason();
 
         // This should happen regardless of the hook's decision
         if (stopOutput?.systemMessage) {
@@ -6296,8 +6298,8 @@ export class LlmClient {
           };
         }
 
-        if (goalPermit && stopOutput?.isBlockingDecision()) {
-          const continueReason = stopOutput.getEffectiveReason();
+        if (goalPermit && stopContinuation !== undefined) {
+          const continueReason = stopContinuation;
           const { iterationCount, reasons, cap, capped } =
             this.nextStopHookBlock(prompt_id, continueReason);
 
@@ -6380,16 +6382,17 @@ export class LlmClient {
           }
         }
 
-        // A blocking Stop hook forces continuation. `continue: false` without
-        // a block lets the turn end.
-        if (!goalPermit && stopOutput?.isBlockingDecision()) {
+        // A blocking Stop hook, or one that returns `additionalContext`,
+        // forces continuation. `continue: false` without a block lets the
+        // turn end.
+        if (!goalPermit && stopContinuation !== undefined) {
           // Check if aborted before continuing
           if (signal.aborted) {
             endCurrentInteraction('cancelled');
             return turn;
           }
 
-          const continueReason = stopOutput.getEffectiveReason();
+          const continueReason = stopContinuation;
 
           // Track stop hook iterations
           const { iterationCount, reasons, cap, capped } =

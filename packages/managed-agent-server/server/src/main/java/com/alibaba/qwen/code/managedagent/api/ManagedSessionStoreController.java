@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.BlockRecoveryRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.PublishToolResultRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.RecoveryStateReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.RenewWriterRequest;
@@ -22,11 +24,13 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionModelConfigs;
+import com.alibaba.qwen.code.managedagent.session.HarnessEventIngest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -36,10 +40,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -65,6 +69,8 @@ public class ManagedSessionStoreController {
     private final JdbcSessionResourceObjects resourceObjects;
     @Autowired
     private ManagedSessionModelConfigs modelConfigs;
+    @Autowired
+    private HarnessEventIngest eventIngest;
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
     @Value("${qwen.managed-agent.action-parking.enabled:false}")
@@ -95,7 +101,8 @@ public class ManagedSessionStoreController {
     @Transactional
     public ResponseEntity<Object> modelConfig(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
-            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers) {
+            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers,
+            HttpServletResponse response) {
         var authority = lifecycleAuthority(headers);
         if (request.kind() != null && !"legacy-close".equals(request.kind())) {
             throw new ManagedAgentException(400, "invalid_model_config_query", "Invalid model configuration query.");
@@ -108,12 +115,15 @@ public class ManagedSessionStoreController {
             store.authorizeLifecycle(tenant.tenantId(), sessionId, writerToken, owner, authority);
         }
         var config = modelConfigs.read(tenant.tenantId(), sessionId, request.expectedDigest());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(Map.of("digest", config.digest(), "config", config.wireValue()));
+        // TenantContextFilter pre-sets no-store on /internal/managed-session-store/v1/ paths;
+        // setHeader replaces it instead of ResponseEntity.cacheControl() appending a duplicate header.
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResponseEntity.ok(Map.of("digest", config.digest(), "config", config.wireValue()));
     }
 
     @PostMapping("/user-messages:claim")
-    @Transactional
+    // The claim joins this transaction, so it sets the queue's isolation level.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
@@ -229,6 +239,18 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody BlockRecoveryRequest request) {
         return store.blockRecovery(tenant.tenantId(), sessionId,
                 writerToken, request);
+    }
+
+    // Not transactional: authentication commits before the events are
+    // recorded, each in the stream consumer's own transactions.
+    @PostMapping("/events:ingest")
+    public IngestReceipt ingestEvents(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER)
+                    String writerToken,
+            @Valid @RequestBody IngestEventsRequest request) {
+        return eventIngest.ingest(tenant.tenantId(), sessionId, writerToken,
+                request);
     }
 
     @PostMapping({"/transactions:commit", "/transactions:commit-v2"})

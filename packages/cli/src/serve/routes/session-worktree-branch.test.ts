@@ -88,8 +88,13 @@ function makeFixture() {
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: true,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const app = express();
   app.use(express.json());
   const registry = createWorkspaceRegistry([runtime]);

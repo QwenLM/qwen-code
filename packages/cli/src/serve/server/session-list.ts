@@ -29,6 +29,7 @@ import {
   GROUP_COLOR_OPTIONS,
   type SessionGroupCatalog,
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   isPromptLedgerTerminalRecord,
@@ -140,11 +141,15 @@ export interface WorkspaceSessionInfoResult {
 export interface ListWorkspaceSessionsReadOptions {
   /** Merge live bridge state into persisted summaries. */
   mergeLive?: boolean;
+  /** Explicitly control whether prompt-time reads may persist sidecars. */
+  allowSidecarWrite?: boolean;
   /** Paginate the combined persisted/live catalog, including unfiltered reads. */
   paginateMerged?: boolean;
   includeGroups?: boolean;
   /** Runtime root owned by the selected managed workspace. */
   runtimeBaseDir?: string;
+  /** Resolved `worktree.root` setting (or fail-closed sentinel) for this workspace. */
+  worktreeRoot?: string;
   /** Aborts this caller's wait without cancelling other shared waiters. */
   signal?: AbortSignal;
   /** Optional retirement-fence probe for search results that lack a bridge parameter. */
@@ -153,9 +158,11 @@ export interface ListWorkspaceSessionsReadOptions {
 
 interface ResolvedListWorkspaceSessionsReadOptions {
   mergeLive?: boolean;
+  allowSidecarWrite?: boolean;
   paginateMerged?: boolean;
   includeGroups?: boolean;
   runtimeBaseDir: string;
+  worktreeRoot?: string;
   signal?: AbortSignal;
 }
 
@@ -591,7 +598,11 @@ export async function enrichWorktreeSidecars(
             sessionService,
             sessionId,
             sessionService.getProjectRoot(),
-            { quiet: true, runtimeRoots: await getRuntimeRoots() },
+            {
+              quiet: true,
+              runtimeRoots: await getRuntimeRoots(),
+              worktreeRoot: sessionService.getWorktreeRoot?.(),
+            },
           );
           if (
             candidate &&
@@ -641,7 +652,11 @@ export async function enrichWorktreeSidecars(
             sessionService,
             sessionId,
             sessionService.getProjectRoot(),
-            { quiet: true, runtimeRoots: await getRuntimeRoots() },
+            {
+              quiet: true,
+              runtimeRoots: await getRuntimeRoots(),
+              worktreeRoot: sessionService.getWorktreeRoot?.(),
+            },
           );
           if (
             candidate &&
@@ -863,8 +878,7 @@ async function enrichPromptContinuation(
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
     // The ledger reads are synchronous; yield periodically so a large
-    // catalog scan does not stall the daemon's event loop (the async PR
-    // sidecar enrichment interleaves naturally).
+    // result does not stall the daemon's event loop.
     if (++scanned % 64 === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       signal?.throwIfAborted();
@@ -924,6 +938,15 @@ function toSummary(item: {
   };
 }
 
+function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
+  return (
+    session.hasActivePrompt ||
+    session.activeWorkState === 'active' ||
+    session.hasRunningBackgroundTasks === true ||
+    Boolean(session.backgroundTurn)
+  );
+}
+
 /**
  * Merges a live session's summary onto its persisted counterpart for a session
  * that exists in both. The persisted record owns identity/immutable facts
@@ -977,12 +1000,7 @@ function mergeLiveSessionSummary(
   // Work in flight supersedes the persisted cut-off evidence: the running
   // turn owns the transcript tail now, so a fresh catalog read of a running
   // session must not carry the continuation hint.
-  if (
-    merged.hasActivePrompt ||
-    merged.activeWorkState === 'active' ||
-    merged.hasRunningBackgroundTasks ||
-    merged.backgroundTurn
-  ) {
+  if (hasActiveSessionWork(merged)) {
     delete merged.needsContinuation;
   }
   // The live entry only knows PR bindings from this daemon lifetime while the
@@ -1164,6 +1182,7 @@ function readPersistedSidecars(
       const readSignal = controller.signal;
       readSignal.throwIfAborted();
       const rows = new Map([[session.sessionId, { ...session }]]);
+      await enrichPromptContinuation(rows, service, archiveState, readSignal);
       await enrichWorktreeSidecars(
         rows,
         service,
@@ -1300,6 +1319,8 @@ async function enrichCatalogPage(
     if (details.artifactCount !== undefined)
       session.artifactCount = details.artifactCount;
     if (details.goal !== undefined) session.goal = details.goal;
+    if (details.needsContinuation !== undefined)
+      session.needsContinuation = details.needsContinuation;
   }
 }
 
@@ -1348,12 +1369,6 @@ async function loadAllPersistedSummaries(
   } while (cursor !== undefined);
   const bySessionId = new Map(
     sessions.map((session) => [session.sessionId, session]),
-  );
-  await enrichPromptContinuation(
-    bySessionId,
-    sessionService,
-    archiveState,
-    signal,
   );
   signal.throwIfAborted();
   return {
@@ -1584,7 +1599,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
   readOptions: ResolvedListWorkspaceSessionsReadOptions,
 ): Promise<ListWorkspaceSessionsResult> {
   const archiveState = options.archiveState ?? 'active';
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const organizationService = createSessionOrganizationService(workspaceCwd);
   readOptions.signal?.throwIfAborted();
   const snapshot = await organizationService.readSnapshot();
@@ -1843,7 +1862,11 @@ async function listWorkspaceSessionsByMetadataForResponse(
   readOptions: ResolvedListWorkspaceSessionsReadOptions,
 ): Promise<ListWorkspaceSessionsResult> {
   const archiveState = options.archiveState ?? 'active';
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const bySessionId = new Map<string, BridgeSessionSummary>();
   const persisted = await listAllPersistedSummaries(
     sessionService,
@@ -2069,6 +2092,7 @@ export async function listWorkspaceSessionsForResponse(
   readOptions: ListWorkspaceSessionsReadOptions = {},
 ): Promise<ListWorkspaceSessionsResult> {
   readOptions.signal?.throwIfAborted();
+  const archiveState = options?.archiveState ?? 'active';
   const runtimeBaseDir = new Storage(
     workspaceCwd,
     readOptions.runtimeBaseDir,
@@ -2080,11 +2104,17 @@ export async function listWorkspaceSessionsForResponse(
         ...(readOptions.mergeLive !== undefined
           ? { mergeLive: readOptions.mergeLive }
           : {}),
+        ...(readOptions.allowSidecarWrite !== undefined
+          ? { allowSidecarWrite: readOptions.allowSidecarWrite }
+          : {}),
         ...(readOptions.paginateMerged !== undefined
           ? { paginateMerged: readOptions.paginateMerged }
           : {}),
         ...(readOptions.includeGroups !== undefined
           ? { includeGroups: readOptions.includeGroups }
+          : {}),
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
           : {}),
         ...(readOptions.signal !== undefined
           ? { signal: readOptions.signal }
@@ -2096,10 +2126,33 @@ export async function listWorkspaceSessionsForResponse(
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
       result.sessions,
-      new SessionService(workspaceCwd, { runtimeBaseDir }),
-      options?.archiveState ?? 'active',
+      new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
+          : {}),
+      }),
+      archiveState,
       readOptions,
     );
+  }
+  if (
+    archiveState === 'active' &&
+    readOptions.mergeLive !== false &&
+    !result.liveMergeFailed
+  ) {
+    // A prompt can start and write its admission while the page is enriched.
+    for (const session of result.sessions) {
+      if (!session.needsContinuation) continue;
+      try {
+        const live = bridge.getSessionSummary(session.sessionId);
+        if (live.workspaceCwd === workspaceCwd && hasActiveSessionWork(live)) {
+          delete session.needsContinuation;
+        }
+      } catch (error) {
+        if (!(error instanceof SessionNotFoundError)) throw error;
+      }
+    }
   }
   return result;
 }
@@ -2108,10 +2161,23 @@ async function enrichPromptTimes(
   sessions: BridgeSessionSummary[],
   service: SessionService,
   archiveState: SessionArchiveState,
-  readOptions: Pick<ListWorkspaceSessionsReadOptions, 'signal'>,
+  readOptions: Pick<
+    ListWorkspaceSessionsReadOptions,
+    'signal' | 'mergeLive' | 'allowSidecarWrite'
+  >,
   preferCache = false,
 ): Promise<void> {
   let nextIndex = 0;
+  const allowSidecarWrite =
+    readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  const promptReadOptions =
+    preferCache || readOptions.signal || !allowSidecarWrite
+      ? {
+          ...(preferCache ? { preferCache: true } : {}),
+          ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
+        }
+      : undefined;
   await Promise.all(
     Array.from({ length: Math.min(2, sessions.length) }, async () => {
       while (nextIndex < sessions.length) {
@@ -2119,10 +2185,12 @@ async function enrichPromptTimes(
         const session = sessions[nextIndex++]!;
         try {
           session.lastUserPromptAt = await waitForQuestionTime(
-            preferCache
-              ? service.getLastUserPromptAt(session.sessionId, archiveState, {
-                  preferCache: true,
-                })
+            promptReadOptions
+              ? service.getLastUserPromptAt(
+                  session.sessionId,
+                  archiveState,
+                  promptReadOptions,
+                )
               : service.getLastUserPromptAt(session.sessionId, archiveState),
             readOptions.signal,
           );
@@ -2198,7 +2266,11 @@ async function listWorkspaceSessionsForResponseInRuntime(
   }
   const isFirstPage = persistedCursor === undefined;
 
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const archiveState = options?.archiveState ?? 'active';
   const persisted = await sessionService.listSessions({
     cursor: persistedCursor,
@@ -2301,7 +2373,10 @@ export async function listLiveWorkspaceSessionsForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
   options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
-  readOptions: { runtimeBaseDir?: string; signal?: AbortSignal } = {},
+  readOptions: {
+    runtimeBaseDir?: string;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<ListWorkspaceSessionsResult> {
   const runtimeBaseDir = new Storage(
     workspaceCwd,
@@ -2387,7 +2462,11 @@ export async function searchWorkspaceSessionsForResponse(
     readOptions.runtimeBaseDir,
   ).getRuntimeBaseDir();
   return Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, async () => {
-    const sessionService = new SessionService(workspaceCwd);
+    const sessionService = new SessionService(workspaceCwd, {
+      ...(readOptions.worktreeRoot !== undefined
+        ? { worktreeRoot: readOptions.worktreeRoot }
+        : {}),
+    });
     const hits = await sessionService.searchSessionContent(query, {
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }
@@ -2464,9 +2543,13 @@ export async function searchWorkspaceSessionsForResponse(
 export async function getWorkspaceSessionInfoForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
-  options: { includeLive?: boolean } = {},
+  options: { includeLive?: boolean; worktreeRoot?: string } = {},
 ): Promise<WorkspaceSessionInfoResult> {
-  const counts = await new SessionService(workspaceCwd).getSessionInfoCounts({
+  const counts = await new SessionService(workspaceCwd, {
+    ...(options.worktreeRoot !== undefined
+      ? { worktreeRoot: options.worktreeRoot }
+      : {}),
+  }).getSessionInfoCounts({
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
   });
   return {

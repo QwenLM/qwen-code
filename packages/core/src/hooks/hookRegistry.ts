@@ -6,37 +6,50 @@
 
 import type { HookDefinition, HookConfig } from './types.js';
 import {
+  getHookKey,
   HookEventName,
   HooksConfigSource,
+  HookType,
   HOOKS_CONFIG_FIELDS,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
 } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
 const debugLogger = createDebugLogger('HOOK_REGISTRY');
 
-export function hasUnsupportedCommandHookArgs(
+/**
+ * A command hook whose `args` is set but is not a list of strings. It is
+ * skipped rather than run through the shell, which would split and expand
+ * what its author wrote to be passed verbatim.
+ */
+export function hasInvalidCommandHookArgs(
   config: Record<string, unknown>,
 ): boolean {
   const args = config['args'];
   return (
     config['type'] === 'command' &&
     args !== undefined &&
-    !(Array.isArray(args) && args.length === 0)
+    !isCommandHookArgs(args)
   );
 }
 
 /**
  * The identity the registry uses to spot a duplicate hook within one source,
- * event, matcher and `sequential` setting: the hook's name when it has one,
+ * event, matcher and `sequential` setting: the invocation for exec-form
+ * commands (including the name when set), otherwise the hook's name,
  * otherwise its full command, URL, function id or prompt. Exported so a
  * listing read straight from settings collapses the same entries the registry
  * would.
  */
 export function hookRegistryIdentity(config: HookConfig): string {
+  if (config.type === HookType.Command && isCommandHookArgs(config.args)) {
+    return getHookKey(config);
+  }
   if (config.name) return config.name;
-  if (config.type === 'command')
-    return (config as { command?: string }).command || 'unknown-command';
+  if (config.type === HookType.Command)
+    return config.command || 'unknown-command';
   if (config.type === 'http')
     return (config as { url?: string }).url || 'unknown-url';
   if (config.type === 'function')
@@ -279,9 +292,12 @@ export class HookRegistry {
   private getHookName(
     entry: HookRegistryEntry | { config: HookConfig },
   ): string {
+    const config = entry.config;
+    if (config.type === HookType.Command) {
+      return config.name || config.command || 'unknown-command';
+    }
     const identity = this.getHookIdentity(entry);
     // Truncate prompt identities for display
-    const config = entry.config;
     if (!config.name && config.type === 'prompt') {
       return identity.length > 30 ? identity.slice(0, 30) + '...' : identity;
     }
@@ -479,11 +495,24 @@ export class HookRegistry {
       return false;
     }
 
-    if (hasUnsupportedCommandHookArgs(raw)) {
+    if (hasInvalidCommandHookArgs(raw)) {
       this.warn(
-        `${where} uses "args", which Qwen Code does not support yet, and was skipped.`,
+        `${where} has an "args" that is not a list of strings and was skipped.`,
       );
       return false;
+    }
+    if (config.type === HookType.Command && config.args !== undefined) {
+      if (!isNonBlankHookCommand(config.command)) {
+        this.warn(
+          `${where} has a non-string or blank "command" for exec form and was skipped.`,
+        );
+        return false;
+      }
+      if (/\s/.test(config.command) && !/[\\/]/.test(config.command)) {
+        this.warn(
+          `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
+        );
+      }
     }
 
     const ignored = Object.entries({

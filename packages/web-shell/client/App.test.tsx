@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
   createRef,
+  useEffect,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -10,6 +11,12 @@ import {
 import { createRoot, type Root } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import { DAEMON_APPROVAL_MODES } from './test/sidebarHarness';
+import {
+  createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+  isScheduledTaskCancellation,
+} from './utils/scheduledTaskManualRun';
+import { hasPendingLocalCommands } from './utils/message-deletion';
 const notificationScrollToBottom = vi.hoisted(() => vi.fn());
 const messageListScrollToMessage = vi.hoisted(() =>
   vi.fn((_messageId: string, _callId?: string) => true),
@@ -84,7 +91,10 @@ import type { ArtifactPanel } from './components/artifacts/ArtifactPanel';
 import type { WebShellSettingsOptions } from './settings';
 import type { WebShellModelManagementOptions } from './modelManagement';
 import type { WebShellModelPickerOptions } from './model-picker';
-import { DEFAULT_SESSION_ACTION_ITEMS } from './components/sidebar/WebShellSidebar';
+import {
+  DEFAULT_SESSION_ACTION_ITEMS,
+  type WebShellSidebarPrimaryNavItem,
+} from './components/sidebar/WebShellSidebar';
 import type { Message } from './adapters/types';
 import type {
   TurnOutputFileChange,
@@ -96,9 +106,11 @@ import type {
 } from './voice/voice-workspace-target';
 import type {
   ChatHeaderRenderInfo,
+  WebShellArtifactCustomization,
   WebShellAssistantFeedbackOptions,
   WebShellComposerToolbarRenderInfo,
 } from './customization';
+import { getTranslator } from './i18n';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
 import { createStatsMessageData } from './components/messages/StatsMessage';
 import { serializeStatusMessage } from './components/messages/StatusMessage';
@@ -112,6 +124,11 @@ import { HotkeySetter } from './live/HotkeySetter';
 import { TOUCH_COMPOSER_QUERY } from './hooks/useIsTouchComposer';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
+import type { ComposerIntegrations } from './components/composer/composer-integrations';
+import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
+import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
+import type { DaemonStatusCardRenderers } from './components/messages/daemon-status-cards-context';
 
 vi.mock('./components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -289,6 +306,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
   displayName: string | undefined;
@@ -367,6 +385,7 @@ type ChatEditorTestProps = {
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header';
   liveVoicePortalContainer?: HTMLElement | null;
+  composerIntegrations?: ComposerIntegrations;
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
   skillsLoadError?: boolean;
@@ -399,7 +418,9 @@ type ChatEditorTestProps = {
   }) => void;
   onInputTextChange?: (text: string) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
+  onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
+  addMenuScopeKey?: string;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
   commands?: Array<{ name: string }>;
@@ -471,6 +492,30 @@ type ChatEditorTestProps = {
   onOpenContextUsage?: () => void;
   contextUsageControls?: ContextUsageControls;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
+};
+
+type MockComposerHandle = {
+  clear: () => void;
+  addTags: (tags: unknown, options?: unknown) => void;
+  hasAttachments: () => boolean;
+  hasInput: () => boolean;
+  insertText: (text: string) => void;
+  getText: () => string;
+  setText: (text: string) => void;
+  restoreImages: (
+    images: readonly { data: string; media_type: string }[],
+  ) => void;
+  restoreFiles: (
+    files: readonly { name: string; media_type: string; text: string }[],
+  ) => void;
+  restoreInputAnnotations: (
+    inputAnnotations: readonly DaemonInputAnnotation[],
+  ) => void;
+  retainDraftDuringSessionCreation: <T>(
+    operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
+  ) => Promise<T>;
+  submit: (input?: { text?: string }) => void;
+  focus: () => void;
 };
 
 type AddWorkspaceDialogTestProps = {
@@ -609,6 +654,16 @@ const {
         available: true,
         pullRequests: [],
       }),
+      workspaceGitHubResolvePullRequest: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/workspace',
+        status: 'error',
+        reason: 'failed',
+      }),
+      updateSessionMetadata: vi.fn().mockResolvedValue({
+        sessionId: 'session-1',
+        prs: [],
+      }),
     })),
     workspaceVoice: rootWorkspaceVoice,
     workspaceById: vi.fn(() => ({
@@ -621,6 +676,7 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
       available: true,
@@ -767,6 +823,10 @@ const {
     clearSession: vi.fn().mockResolvedValue(undefined),
     releaseSession: vi.fn().mockResolvedValue(undefined),
     renameSession: vi.fn().mockResolvedValue(undefined),
+    bindSessionPr: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
     recapSession: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       recap: null,
@@ -800,6 +860,10 @@ const {
     forkSession: vi.fn().mockResolvedValue({ launched: false }),
     sendShellCommand: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
+    cancelTask: vi.fn(
+      (...args: Parameters<typeof mockWorkspace.client.sessionTaskCancel>) =>
+        mockWorkspace.client.sessionTaskCancel(...args),
+    ),
     getStats: vi.fn().mockResolvedValue({}),
     getContextUsage: vi.fn().mockResolvedValue({}),
     readAttachment: vi.fn().mockResolvedValue({
@@ -845,6 +909,51 @@ const {
     getStats: vi.fn().mockResolvedValue({}),
     getContextUsage: vi.fn().mockResolvedValue(paneContextFixture),
   };
+  const mockWorkspaceActions = {
+    setUiLanguage: vi.fn().mockImplementation(async (language: string) => ({
+      language,
+      outputLanguage: null,
+      refresh: { runtimes: 1, sessions: 1, failed: 0 },
+    })),
+    readWorkspaceFile: vi.fn().mockResolvedValue({
+      content: '',
+      truncated: false,
+    }),
+    stat: vi.fn().mockResolvedValue({
+      kind: 'stat',
+      path: '',
+      type: 'file',
+      sizeBytes: 0,
+      modifiedMs: 0,
+    }),
+    loadSkillsStatus,
+    loadProviders: vi.fn().mockResolvedValue({ current: null }),
+    getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
+    signOutSubscription: vi.fn().mockResolvedValue(undefined),
+    loadPreflight: vi.fn().mockResolvedValue(null),
+    loadEnv: vi.fn().mockResolvedValue(null),
+    loadMcpStatus: vi.fn().mockResolvedValue({ servers: [] }),
+    loadMcpTools: vi.fn().mockResolvedValue([]),
+    loadMcpResources: vi.fn().mockResolvedValue([]),
+    addWorkspace: vi.fn(),
+    addScratchWorkspace: vi.fn(),
+    suggestWorkspacePaths: vi.fn(),
+    pickWorkspaceDirectory: vi.fn(),
+    listScheduledTasks: vi.fn(),
+    listAutofixPrWatches: vi.fn().mockResolvedValue({
+      available: true,
+      watches: [],
+    }),
+    updateScheduledTask: vi.fn(),
+    deleteScheduledTask: vi.fn(),
+    runScheduledTask: vi.fn(),
+    assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    deleteModel: vi.fn().mockResolvedValue(undefined),
+    unarchiveSession: vi.fn().mockResolvedValue(undefined),
+    controlGoal: vi.fn().mockResolvedValue({
+      snapshot: { v: 2, activity: 'idle', goal: null },
+    }),
+  };
   return {
     mockCollectSystemInfo,
     mockConnection: connection,
@@ -861,48 +970,11 @@ const {
       brandSettled: false,
       status: 'connected' as 'connected' | 'error',
       client: workspaceClient,
+      actions: mockWorkspaceActions,
       refreshCapabilities: vi.fn(),
       refreshBrand: vi.fn(),
     },
-    mockWorkspaceActions: {
-      setUiLanguage: vi.fn().mockImplementation(async (language: string) => ({
-        language,
-        outputLanguage: null,
-        refresh: { runtimes: 1, sessions: 1, failed: 0 },
-      })),
-      readWorkspaceFile: vi.fn().mockResolvedValue({
-        content: '',
-        truncated: false,
-      }),
-      stat: vi.fn().mockResolvedValue({
-        kind: 'stat',
-        path: '',
-        type: 'file',
-        sizeBytes: 0,
-        modifiedMs: 0,
-      }),
-      loadSkillsStatus,
-      loadProviders: vi.fn().mockResolvedValue({ current: null }),
-      getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
-      signOutSubscription: vi.fn().mockResolvedValue(undefined),
-      loadPreflight: vi.fn().mockResolvedValue(null),
-      loadEnv: vi.fn().mockResolvedValue(null),
-      loadMcpStatus: vi.fn().mockResolvedValue({ servers: [] }),
-      loadMcpTools: vi.fn().mockResolvedValue([]),
-      loadMcpResources: vi.fn().mockResolvedValue([]),
-      addWorkspace: vi.fn(),
-      addScratchWorkspace: vi.fn(),
-      suggestWorkspacePaths: vi.fn(),
-      pickWorkspaceDirectory: vi.fn(),
-      listScheduledTasks: vi.fn(),
-      updateScheduledTask: vi.fn(),
-      deleteScheduledTask: vi.fn(),
-      deleteModel: vi.fn().mockResolvedValue(undefined),
-      unarchiveSession: vi.fn().mockResolvedValue(undefined),
-      controlGoal: vi.fn().mockResolvedValue({
-        snapshot: { v: 2, activity: 'idle', goal: null },
-      }),
-    },
+    mockWorkspaceActions,
     mockMcp: {
       ensureRuntime: vi.fn().mockResolvedValue({}),
       runtimeStatus: vi.fn().mockResolvedValue({
@@ -938,6 +1010,7 @@ const {
       clear: vi.fn(),
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
+      latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
       turnChoices:
@@ -952,6 +1025,7 @@ const {
       notices: [] as import('./daemon/session/types').DaemonSessionNotice[],
       dismissNotice: vi.fn(),
       ownerVersion: 0,
+      workspaceRuntime: undefined as typeof mockWorkspace | undefined,
       recoveryVersion: 0,
       prompt: 'hello',
       inputAnnotations: undefined as DaemonInputAnnotation[] | undefined,
@@ -987,6 +1061,9 @@ const {
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
+      latestArtifactCustomization: undefined as
+        | WebShellArtifactCustomization
+        | undefined,
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
@@ -1006,6 +1083,7 @@ const {
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
+      latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1014,6 +1092,7 @@ const {
             promptLabel?: string,
           ) => void)
         | undefined,
+      daemonStatusCards: undefined as DaemonStatusCardRenderers | undefined,
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
         | undefined,
@@ -1022,6 +1101,7 @@ const {
         | WebShellAssistantFeedbackOptions
         | undefined,
       latestMessageListProps: null as {
+        sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
         turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
         messages?: Array<{
@@ -1115,9 +1195,19 @@ const {
       latestAskUserQuestionOnError: null as
         | ((error: unknown, fallback: string) => void)
         | null,
+      latestAskUserQuestionOnConfirm: null as
+        | ((
+            id: string,
+            selectedOption: string,
+            answers?: Record<string, string>,
+          ) => boolean | void | Promise<boolean | void>)
+        | null,
       latestAskUserQuestionOnAskDetails: null as (() => void) | null,
       latestBackgroundTasksRefreshTrigger: null as number | null,
       backgroundTasks: [] as DaemonSessionTaskStatus[],
+      sessionScheduledTasks: undefined as
+        | readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[]
+        | undefined,
       latestMonitorDetailsOnOpen: null as
         | ((tool: {
             callId: string;
@@ -1219,6 +1309,35 @@ const {
         };
         currentSessionSchedulingAvailable?: boolean;
         autofixPrWatchesAvailable?: boolean;
+        shouldRefuseManualRun?: (task: {
+          recurring: boolean;
+          sessionId: string | null;
+          sessionMode?: 'persistent' | 'per_run';
+        }) => boolean;
+        isTaskDeleted?: (task: {
+          id: string;
+          workspaceId?: string;
+          sessionId?: string | null;
+        }) => boolean;
+        onTaskDeleted?: (task: {
+          id: string;
+          workspaceId?: string;
+          sessionId?: string | null;
+        }) => void;
+        onError?: (error: unknown, fallback: string) => void;
+      } | null,
+      autofixCtx: null as {
+        startInNewSession?: (request: {
+          prompt: string;
+          workspaceCwd?: string;
+          sessionTitle?: string;
+        }) => Promise<void>;
+        startInSession?: (request: {
+          prompt: string;
+          sessionId: string;
+          workspaceCwd?: string;
+          failureFallback?: string;
+        }) => Promise<void>;
       } | null,
       latestPrWatchesProps: null as {
         onRunPrompt?: (
@@ -1227,6 +1346,16 @@ const {
           workspaceCwd?: string,
         ) => Promise<void>;
         onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+        onStartWatch?: (request: {
+          prompt: string;
+          workspaceCwd?: string;
+          sessionTitle?: string;
+        }) => Promise<void>;
+        onError?: (
+          error: unknown,
+          fallback: string,
+          includeErrorContext?: boolean,
+        ) => void;
       } | null,
       latestGoalsProps: null as {
         onCreateGoal?: (
@@ -1334,12 +1463,17 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     useActions: () => mockSessionActions,
     useConnection: () => mockConnection,
     useDaemonSessionOwnerGuard: () => ownerGuard,
-    useDaemonFollowupSuggestion: () => ({
-      followupState: null,
-      clear: mockFollowup.clear,
-      onAcceptFollowup: mockFollowup.onAcceptFollowup,
-      onDismissFollowup: mockFollowup.onDismissFollowup,
-    }),
+    useDaemonFollowupSuggestion: (options?: {
+      onAccept?: (suggestion: string) => void;
+    }) => {
+      mockFollowup.latestOnAccept = options?.onAccept;
+      return {
+        followupState: null,
+        clear: mockFollowup.clear,
+        onAcceptFollowup: mockFollowup.onAcceptFollowup,
+        onDismissFollowup: mockFollowup.onDismissFollowup,
+      };
+    },
     useSessionNotices: () => ({
       notices: testState.notices,
       dismissNotice: testState.dismissNotice,
@@ -1397,7 +1531,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       release: vi.fn(),
     }),
     useTranscriptStore: () => mockStore,
-    useWorkspace: () => mockWorkspace,
+    useWorkspace: () => testState.workspaceRuntime ?? mockWorkspace,
     useWorkspaceActions: () => mockWorkspaceActions,
     useMcp: () => mockMcp,
     useWorkspaceEventSignals: () => testState.workspaceEventSignals,
@@ -1490,8 +1624,20 @@ vi.mock('./hooks/useBackgroundTasks', () => ({
     _taskActivityActive: boolean,
     _connected: boolean,
     refreshTrigger = 0,
+    _workflowsEnabled: boolean,
+    onScheduledTasks?: (
+      tasks: readonly import('@qwen-code/sdk/daemon').DaemonSessionScheduledTaskStatus[],
+    ) => void,
+    scheduledTaskActivityKey = '',
   ) => {
     testState.latestBackgroundTasksRefreshTrigger = refreshTrigger;
+    // Mirror the real channel only when scheduling activity is present; the
+    // default fixture must not invent an always-on fetch or empty snapshot.
+    useEffect(() => {
+      if (scheduledTaskActivityKey && testState.sessionScheduledTasks) {
+        onScheduledTasks?.(testState.sessionScheduledTasks);
+      }
+    }, [onScheduledTasks, scheduledTaskActivityKey]);
     return testState.backgroundTasks;
   },
 }));
@@ -1565,6 +1711,41 @@ vi.mock('./daemon/session/DaemonSessionProvider', async (importOriginal) => {
   };
 });
 
+// This harness renders App without a DaemonWorkspaceProvider; the overload
+// pause hook reads the workspace status resource, so stub it here with a
+// per-test controllable state (default unpaused, reset in beforeEach).
+const overloadPauseStub = vi.hoisted(() => ({
+  paused: false,
+  pollOverloaded: false,
+  loadAdmission: undefined as
+    | {
+        enabled: boolean;
+        overloaded: boolean;
+        reason: string | null;
+        loadRatio: number;
+        eventLoopLagP99Ms: number;
+        sampledAtMs: number;
+      }
+    | undefined,
+  refusalMessage: undefined as string | undefined,
+}));
+
+vi.mock('./daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
+  OVERLOAD_REFUSAL_TTL_MS: 15_000,
+  useDaemonOverloadPause: (options?: {
+    refusal?: { message: string; expiresAt: number } | null;
+  }) => {
+    const refusal = options?.refusal ?? null;
+    const reactiveActive = refusal !== null && Date.now() < refusal.expiresAt;
+    return {
+      paused: overloadPauseStub.paused || reactiveActive,
+      pollOverloaded: overloadPauseStub.pollOverloaded,
+      loadAdmission: overloadPauseStub.loadAdmission,
+      refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
+    };
+  },
+}));
+
 vi.mock('./components/ChatEditor', async () => {
   const React = await import('react');
   const { useWebShellCustomization } = await import('./customization');
@@ -1573,36 +1754,14 @@ vi.mock('./components/ChatEditor', async () => {
     ChatEditor: React.memo(
       React.forwardRef(function ChatEditor(
         props: ChatEditorTestProps,
-        ref: React.ForwardedRef<{
-          clear: () => void;
-          addTags: (tags: unknown, options?: unknown) => void;
-          hasAttachments: () => boolean;
-          hasInput: () => boolean;
-          insertText: (text: string) => void;
-          getText: () => string;
-          setText: (text: string) => void;
-          restoreImages: (
-            images: readonly { data: string; media_type: string }[],
-          ) => void;
-          restoreFiles: (
-            files: readonly {
-              name: string;
-              media_type: string;
-              text: string;
-            }[],
-          ) => void;
-          restoreInputAnnotations: (
-            inputAnnotations: readonly DaemonInputAnnotation[],
-          ) => void;
-          submit: (input?: { text?: string }) => void;
-          focus: () => void;
-        }>,
+        ref: React.ForwardedRef<MockComposerHandle>,
       ) {
         testState.chatEditorRenderCount += 1;
         testState.latestChatEditorProps = props;
         const { onAttachmentsChange } = props;
         const customization = useWebShellCustomization();
         testState.latestModelPicker = customization.modelPicker;
+        testState.latestArtifactCustomization = customization.artifact;
         React.useEffect(() => {
           onAttachmentsChange?.(
             Boolean(
@@ -1614,44 +1773,52 @@ vi.mock('./components/ChatEditor', async () => {
         React.useLayoutEffect(() => {
           testState.onChatEditorLayout?.(props);
         });
-        React.useImperativeHandle(ref, () => ({
-          clear: () => {
-            testState.prompt = '';
-            testState.promptImages = undefined;
-            props.onInputTextChange?.('');
-            editorClear();
-          },
-          hasAttachments: () =>
-            Boolean(
-              testState.promptImages?.length ||
-                testState.inputAnnotations?.length,
-            ),
-          hasInput: () => testState.prompt.trim().length > 0,
-          addTags: editorAddTags,
-          insertText: editorInsertText,
-          getText: () => testState.prompt,
-          setText: (text) => {
-            testState.prompt = text;
-          },
-          restoreImages: editorRestoreImages,
-          restoreFiles: editorRestoreFiles,
-          restoreInputAnnotations: editorRestoreInputAnnotations,
-          submit: (input) => {
-            const accepted = props.onSubmit(
-              input?.text ?? testState.prompt,
-              testState.promptImages,
-              undefined,
-              editorCommit,
-              testState.inputAnnotations
-                ? { inputAnnotations: testState.inputAnnotations }
-                : undefined,
-            );
-            if (accepted) editorCommit();
-          },
-          // The panel focus effect calls editorRef.current?.focus() when a panel
-          // closes with no pending approval (e.g. resuming a session).
-          focus: editorFocus,
-        }));
+        const latestPropsRef = React.useRef(props);
+        latestPropsRef.current = props;
+        const handleRef = React.useRef<MockComposerHandle | null>(null);
+        if (!handleRef.current) {
+          handleRef.current = {
+            clear: () => {
+              testState.prompt = '';
+              testState.promptImages = undefined;
+              latestPropsRef.current.onInputTextChange?.('');
+              editorClear();
+            },
+            hasAttachments: () =>
+              Boolean(
+                testState.promptImages?.length ||
+                  testState.inputAnnotations?.length,
+              ),
+            hasInput: () => testState.prompt.trim().length > 0,
+            addTags: editorAddTags,
+            insertText: editorInsertText,
+            getText: () => testState.prompt,
+            setText: (text) => {
+              testState.prompt = text;
+            },
+            restoreImages: editorRestoreImages,
+            restoreFiles: editorRestoreFiles,
+            restoreInputAnnotations: editorRestoreInputAnnotations,
+            retainDraftDuringSessionCreation: async (operation) =>
+              operation(() => {}),
+            submit: (input) => {
+              const accepted = latestPropsRef.current.onSubmit(
+                input?.text ?? testState.prompt,
+                testState.promptImages,
+                undefined,
+                editorCommit,
+                testState.inputAnnotations
+                  ? { inputAnnotations: testState.inputAnnotations }
+                  : undefined,
+              );
+              if (accepted) editorCommit();
+            },
+            // The panel focus effect calls editorRef.current?.focus() when a
+            // panel closes with no pending approval (e.g. resuming a session).
+            focus: editorFocus,
+          };
+        }
+        React.useImperativeHandle(ref, () => handleRef.current!, []);
         return React.createElement(
           'div',
           {
@@ -1734,6 +1901,9 @@ vi.mock('./components/TranscriptViewport', async () => {
   const { useInteractionBlocker } = await import('./interactionBlockContext');
   const { useSubagentDetails } = await import('./subagentDetailsContext');
   const { useOpenTurnCalls } = await import('./turnCallsContext');
+  const { useDaemonStatusCards } = await import(
+    './components/messages/daemon-status-cards-context'
+  );
   const { useWebShellCustomization } = await import('./customization');
   function InteractionBlockerProbe() {
     const registerInteractionBlocker = useInteractionBlocker();
@@ -1786,6 +1956,7 @@ vi.mock('./components/TranscriptViewport', async () => {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
       testState.openTurnCalls = useOpenTurnCalls();
+      testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
       // the hostOwnsArtifactPreview value App derives from onRightPanelOpen.
       testState.capturedHostOwnsArtifactPreview =
@@ -2065,6 +2236,9 @@ vi.mock('./components/dialogs/DialogShell', async (importOriginal) => {
 
 vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
   const React = await import('react');
+  const autofixContext = await import(
+    './components/autofixPr/AutofixPrContext'
+  );
   const actual =
     await importOriginal<
       typeof import('./components/sidebar/WebShellSidebar')
@@ -2127,6 +2301,8 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
+      primaryNav?: { items?: readonly string[] };
+      layout?: 'single' | 'rail';
       projectFeaturesEnabled?: boolean;
       canOpenSessionsOverview?: boolean;
       canOpenSplitView?: boolean;
@@ -2137,6 +2313,9 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      // The real menu is not rendered here, so capture the context App provides
+      // to let tests drive the production in-session dispatch and its catch.
+      testState.autofixCtx = autofixContext.useAutofixPrOptional();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -2149,6 +2328,10 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
             props.showSessionSourceSwitch,
           ),
           'data-show-live': String(props.showLive),
+          'data-primary-nav-items': JSON.stringify(
+            props.primaryNav?.items ?? [],
+          ),
+          'data-sidebar-layout': props.layout,
           'data-project-features-enabled': String(props.projectFeaturesEnabled),
           'data-has-open-agents': String(Boolean(props.onOpenAgents)),
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
@@ -2551,12 +2734,14 @@ vi.doMock('./components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onReturnToInput?: (text?: string) => void;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -2569,13 +2754,15 @@ vi.doMock('./components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
-      showPhrase,
       trailing,
+      onCancel,
+      cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
-      showPhrase?: boolean;
       trailing?: import('react').ReactNode;
+      onCancel?: () => void;
+      cancelArmed?: boolean;
     }) =>
       React.createElement(
         'div',
@@ -2583,8 +2770,14 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
-          'data-show-phrase': String(showPhrase !== false),
+          'data-has-cancel': String(typeof onCancel === 'function'),
+          'data-cancel-armed': String(cancelArmed === true),
         },
+        React.createElement('button', {
+          'data-testid': 'streaming-cancel-click',
+          onClick: onCancel,
+          disabled: !onCancel,
+        }),
         testState.renderStreamingTrailing ? trailing : null,
       ),
   };
@@ -2641,7 +2834,28 @@ vi.doMock('./components/dialogs/ApprovalModeDialog', async () => {
 mockComponent('./components/dialogs/ResumeDialog', 'ResumeDialog');
 mockComponent('./components/dialogs/ToolsDialog', 'ToolsDialog');
 mockComponent('./components/tools/ToolsManagerPage', 'ToolsManagerPage');
-mockComponent('./components/skills/SkillsManagerPage', 'SkillsManagerPage');
+vi.doMock('./components/skills/SkillsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    SkillsManagerPage: (props: {
+      onClose?: () => void;
+      onUseSkill?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'skills-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-use-skill',
+            onClick: () => props.onUseSkill?.('my-skill'),
+          },
+          'Use skill',
+        ),
+      ),
+  };
+});
 vi.doMock('./components/dialogs/DaemonStatusDialog', async () => {
   const React = await import('react');
   return {
@@ -3047,7 +3261,12 @@ vi.doMock('./components/dialogs/ScheduledTasksDialog', async () => {
   const React = await import('react');
   return {
     ScheduledTasksDialog: (props: {
-      onRunPrompt?: (prompt: string, sessionId: string | null) => Promise<void>;
+      onRunPrompt?: (
+        prompt: string,
+        sessionId: string | null,
+        workspaceCwd?: string,
+        isStale?: () => boolean,
+      ) => Promise<void>;
       workspaces?: Array<{ id: string; cwd: string }>;
       lockedWorkspace?: { id: string; cwd: string; primary: boolean };
       currentSession?: {
@@ -3055,6 +3274,7 @@ vi.doMock('./components/dialogs/ScheduledTasksDialog', async () => {
         pendingInteractionCount?: number;
       };
       currentSessionSchedulingAvailable?: boolean;
+      onError?: (error: unknown, fallback: string) => void;
     }) => {
       testState.latestScheduledTasksProps = props;
       return React.createElement('div');
@@ -3067,6 +3287,11 @@ vi.doMock('./components/dialogs/AutofixPrWatchesDialog', async () => {
     AutofixPrWatchesDialog: (props: {
       onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
       onOpenSession?: (sessionId: string) => void;
+      onStartWatch?: (request: {
+        prompt: string;
+        workspaceCwd?: string;
+        sessionTitle?: string;
+      }) => Promise<void>;
     }) => {
       testState.latestPrWatchesProps = props;
       return React.createElement('div');
@@ -3173,7 +3398,28 @@ mockComponent(
   'ReleaseSessionDialog',
 );
 mockComponent('./components/dialogs/RewindDialog', 'RewindDialog');
-mockComponent('./components/agents/AgentsManagerPage', 'AgentsManagerPage');
+vi.doMock('./components/agents/AgentsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    AgentsManagerPage: (props: {
+      onClose?: () => void;
+      onMentionAgent?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'agents-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-mention-agent',
+            onClick: () => props.onMentionAgent?.('helper-agent'),
+          },
+          'Mention agent',
+        ),
+      ),
+  };
+});
 mockComponent('./components/messages/MemoryMessage', 'MemoryMessage');
 vi.doMock('./components/messages/AuthMessage', async () => {
   const React = await import('react');
@@ -3226,12 +3472,18 @@ vi.doMock('./components/messages/AskUserQuestion', async () => {
   return {
     AskUserQuestion: (props: {
       keyboardActive?: boolean;
+      onConfirm: (
+        id: string,
+        selectedOption: string,
+        answers?: Record<string, string>,
+      ) => boolean | void | Promise<boolean | void>;
       onError: (error: unknown, fallback: string) => void;
       onAskDetails?: () => void;
     }) => {
       testState.latestAskUserQuestionKeyboardActive =
         props.keyboardActive ?? null;
       testState.askUserKeyboardActiveHistory.push(props.keyboardActive ?? null);
+      testState.latestAskUserQuestionOnConfirm = props.onConfirm;
       testState.latestAskUserQuestionOnError = props.onError;
       testState.latestAskUserQuestionOnAskDetails = props.onAskDetails ?? null;
       return React.createElement('div', { 'data-web-shell-ask-panel': '' });
@@ -4720,6 +4972,130 @@ describe('task activity key', () => {
     ).toContain('report.html');
   });
 
+  it('keeps a pressed close affordance for a restored zero-artifact artifacts tab', async () => {
+    // App-layer witness for the artifactsTabActive join: with an empty live
+    // list the count term is 0, so only (rightPanelOpen && artifactsTabActive)
+    // keeps the entry visible. The restore arm reopens the persisted tab while
+    // artifacts is still [] (cold load, or artifacts since deleted); the entry
+    // is then the header's only close affordance. Mutating artifactsTabActive
+    // to false or a wrong id prefix reddens this case.
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_artifacts'],
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({ artifacts: [] });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'artifacts:session-1',
+          tabs: [
+            {
+              id: 'artifacts:session-1',
+              kind: 'artifacts',
+              title: 'Artifacts',
+              sessionId: 'session-1',
+            },
+          ],
+        },
+      }),
+    );
+    const { container } = renderApp();
+    await vi.waitFor(async () => {
+      await flush();
+      const entry = container.querySelector('[data-web-shell-artifacts-entry]');
+      expect(entry).not.toBeNull();
+      expect(entry!.getAttribute('aria-pressed')).toBe('true');
+    });
+    expect(
+      container.querySelector('[data-testid="artifacts-list-empty"]'),
+    ).not.toBeNull();
+    // One click closes the panel. With the count still 0 and the panel closed,
+    // the entry's render condition no longer holds, so it hides entirely rather
+    // than lingering as a pressed-false zero entry.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-artifacts-entry]')
+        ?.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="artifacts-list-empty"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-artifacts-entry]'),
+    ).toBeNull();
+  });
+
+  it('does not show the artifacts entry for an unrelated restored tab at zero artifacts', async () => {
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_artifacts'],
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({ artifacts: [] });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review:stored',
+          tabs: [
+            { id: 'review:stored', kind: 'review', title: 'Stored review' },
+          ],
+        },
+      }),
+    );
+    const { container } = renderApp();
+    await flush();
+    await flush();
+    expect(
+      container.querySelector('[role="tab"][title="Stored review"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-artifacts-entry]'),
+    ).toBeNull();
+  });
+
+  it('does not show the artifacts entry for an inactive artifacts tab at zero artifacts', async () => {
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_artifacts'],
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({ artifacts: [] });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review:stored',
+          tabs: [
+            {
+              id: 'artifacts:session-1',
+              kind: 'artifacts',
+              title: 'Artifacts',
+              sessionId: 'session-1',
+            },
+            { id: 'review:stored', kind: 'review', title: 'Stored review' },
+          ],
+        },
+      }),
+    );
+    const { container } = renderApp();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector('[role="tab"][title="Stored review"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[role="tab"][title="Artifacts"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-web-shell-artifacts-entry]'),
+    ).toBeNull();
+  });
+
   it('does not restore a persisted artifacts tab when the host hides the artifacts entry', async () => {
     mockConnection.capabilities = {
       ...mockConnection.capabilities,
@@ -4889,6 +5265,7 @@ describe('task activity key', () => {
   });
 
   it('exposes the artifact count and opener to a custom chat header', async () => {
+    const t = getTranslator('en');
     mockConnection.capabilities = {
       ...mockConnection.capabilities,
       features: ['session_artifacts'],
@@ -4946,18 +5323,37 @@ describe('task activity key', () => {
       ),
     ).toBeNull();
 
-    // The artifacts tab serializes into the persisted right-panel state.
+    // The artifacts tab serializes into the persisted right-panel state with
+    // the exact shape parsePersistedArtifactPanelTab accepts: a string id and
+    // title (the common gate) plus kind and sessionId. A kind-only assertion
+    // would stay green for a serialize arm that dropped id/title, yet the tab
+    // would vanish on every reload; pin the fields the restore arm reads.
     await vi.waitFor(async () => {
       await flush();
       const rawState = JSON.parse(
         window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
           '{}',
-      ) as Record<string, { tabs?: Array<{ kind?: string }> }>;
-      expect(
-        Object.values(rawState).some((entry) =>
-          entry.tabs?.some((tab) => tab.kind === 'artifacts'),
-        ),
-      ).toBe(true);
+      ) as Record<
+        string,
+        {
+          activeTabId?: string;
+          tabs?: Array<{
+            id?: string;
+            kind?: string;
+            title?: string;
+            sessionId?: string;
+          }>;
+        }
+      >;
+      const entry = Object.values(rawState).find((candidate) =>
+        candidate.tabs?.some((tab) => tab.kind === 'artifacts'),
+      );
+      const tab = entry?.tabs?.find((item) => item.kind === 'artifacts');
+      expect(tab).toBeDefined();
+      expect(tab!.id).toBe('artifacts:session-1');
+      expect(tab!.title).toBe(t('environment.artifacts'));
+      expect(tab!.sessionId).toBe('session-1');
+      expect(entry!.activeTabId).toBe('artifacts:session-1');
     });
 
     // A second click toggles the right panel closed.
@@ -6499,6 +6895,1779 @@ describe('task activity key', () => {
     expect(
       container.querySelector('button[title="Daily report"]'),
     ).not.toBeNull();
+  });
+
+  const verifyRestoredSource = async (
+    source: 'wakeup' | undefined,
+    expectedCron: string | undefined,
+    owner: string,
+  ) => {
+    const taskId = 'shared-restore-source';
+    const cron = {
+      id: taskId,
+      source: 'cron' as const,
+      cronExpr: '0 9 * * *',
+      prompt: 'Wrong cron sibling',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_000,
+      expiresAt: null,
+      lastFiredAt: null,
+      nextRunAt: null,
+    };
+    const wakeup = {
+      ...cron,
+      source: 'wakeup' as const,
+      cronExpr: '@wakeup',
+      prompt: 'Restore the wakeup, not the cron',
+      recurring: false,
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: owner,
+      tasks: [],
+      scheduledTasks: [cron, wakeup],
+    });
+    const tabId = `scheduled-task:${owner}:saved-shared-source`;
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: tabId,
+          tabs: [
+            {
+              id: tabId,
+              kind: 'scheduled_task',
+              title: 'Restore by persistent source identity',
+              toolCallId: 'saved-tool-call-without-scheduled-prefix',
+              taskId,
+              taskScope: 'session',
+              ...(source ? { taskSource: source } : {}),
+              sourceSessionId: owner,
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await vi.waitFor(() => {
+      expect(mockWorkspace.client.sessionTasks).toHaveBeenCalled();
+    });
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    expect(mockWorkspace.client.sessionTasks.mock.calls[0]?.[0]).toBe(owner);
+    const scheduledTabs = testState.latestArtifactPanelProps?.tabs.filter(
+      (tab) => tab.kind === 'scheduled_task',
+    );
+    expect(scheduledTabs).toHaveLength(expectedCron ? 1 : 0);
+    if (expectedCron) {
+      expect(
+        scheduledTabs?.[0]?.kind === 'scheduled_task' && scheduledTabs[0].task,
+      ).toMatchObject({
+        id: taskId,
+        cron: '@wakeup',
+        prompt: wakeup.prompt,
+        toolCallId: `scheduled:session:wakeup:${taskId}`,
+      });
+      await vi.waitFor(() => {
+        const saved = JSON.parse(
+          window.localStorage.getItem(
+            'qwen-code-web-shell-right-panel-state',
+          ) ?? '{}',
+        ) as Record<string, { tabs?: Array<Record<string, unknown>> }>;
+        expect(
+          Object.values(saved).some((state) =>
+            state.tabs?.some(
+              (tab) => tab.taskId === taskId && tab.taskSource === 'wakeup',
+            ),
+          ),
+        ).toBe(true);
+      });
+    }
+  };
+
+  it('preserves wakeup source when the same id also has a cron', async () => {
+    await verifyRestoredSource('wakeup', '@wakeup', 'wakeup-source-restorer');
+  });
+
+  it('does not restore an arbitrary source for a legacy ambiguous reference', async () => {
+    await verifyRestoredSource(
+      undefined,
+      undefined,
+      'legacy-ambiguous-restorer',
+    );
+  });
+
+  it('normalizes a legacy primary owner identity without changing its task route', async () => {
+    const ownedTask = {
+      id: 'durable:legacy-primary',
+      name: 'Legacy primary',
+      cron: '0 9 * * *',
+      prompt: 'Legacy primary prompt',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary-id',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspaceActions.updateScheduledTask.mockResolvedValue({
+      ...ownedTask,
+      enabled: false,
+    });
+    mockWorkspaceActions.deleteScheduledTask.mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'scheduled-task:session-1:legacy-call',
+          tabs: [
+            {
+              id: 'scheduled-task:session-1:legacy-call',
+              kind: 'scheduled_task',
+              title: 'Legacy primary task',
+              toolCallId: 'scheduled:durable:durable:legacy-primary',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary-id',
+            },
+          ],
+        },
+      }),
+    );
+    const renderChatHeader = vi.fn(() => null);
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      const tab = testState.latestArtifactPanelProps?.tabs.find(
+        (candidate) => candidate.kind === 'scheduled_task',
+      );
+      expect(tab?.kind === 'scheduled_task' && tab.task.workspaceId).toBe(
+        undefined,
+      );
+    });
+    expect(
+      testState.latestArtifactPanelProps?.tabs.find(
+        (candidate) =>
+          candidate.kind === 'scheduled_task' &&
+          candidate.id === 'scheduled-task:session-1:legacy-call',
+      )?.workspaceId,
+    ).toBe('primary-id');
+    expect(mockWorkspaceActions.listScheduledTasks).toHaveBeenCalledWith(
+      undefined,
+    );
+    const openScheduledTasks =
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks;
+    expect(openScheduledTasks).toBeTypeOf('function');
+    await act(async () => {
+      openScheduledTasks?.();
+    });
+    const envRow = () =>
+      container.querySelector('[data-testid="environment-scheduled-task"]');
+    await vi.waitFor(async () => {
+      await flush();
+      expect(envRow()).not.toBeNull();
+    });
+    expect(container.textContent).toContain('Legacy primary prompt');
+    await act(async () => {
+      envRow()
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Disable"]')
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        Array.from(
+          container.querySelectorAll(
+            '[role="group"][aria-label="Scheduled tasks"] button',
+          ),
+        ).some((button) => button.textContent?.trim() === 'Enable'),
+      ).toBe(true);
+    });
+    await act(async () => {
+      envRow()
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Delete"]')
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain('has been deleted');
+    });
+    expect(container.textContent).toContain('Legacy primary prompt');
+    expect(container.textContent).not.toContain(
+      'Scheduled task workspace owner no longer matches',
+    );
+  });
+
+  it('does not restore a missing-owner secondary from a legacy primary', async () => {
+    mockConnection.workspaceCwd = '/secondary';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/primary',
+      workspaces: undefined,
+    } as typeof mockWorkspace.capabilities;
+    testState.messages = [
+      {
+        id: 'legacy-secondary-creation',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'legacy-secondary-call',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: '0 10 * * *',
+              prompt: 'legacy secondary original',
+              recurring: true,
+              durable: true,
+            },
+            rawOutput: {
+              returnDisplay:
+                'Scheduled recurring job durable-legacy-unknown (0 10 * * *).',
+            },
+          },
+        ],
+      },
+    ];
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([
+      {
+        id: 'durable-legacy-unknown',
+        name: 'Wrong primary record',
+        cron: '0 10 * * *',
+        prompt: 'primary must not be borrowed',
+        recurring: true,
+        enabled: true,
+        createdAt: 1_700_000_000_000,
+        lastFiredAt: null,
+        nextRunAt: null,
+        sessionId: 'session-1',
+        runs: [],
+      },
+    ]);
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/secondary\0session-1': {
+          open: true,
+          activeTabId: 'scheduled-task:session-1:legacy-secondary-call',
+          tabs: [
+            {
+              id: 'scheduled-task:session-1:legacy-secondary-call',
+              kind: 'scheduled_task',
+              title: 'Secondary without an owner ID',
+              toolCallId: 'scheduled:durable:durable-legacy-unknown',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/secondary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(mockWorkspaceActions.listScheduledTasks).not.toHaveBeenCalled();
+    });
+    expect(container.textContent).toContain(
+      'This workspace may have been removed or the link is no longer valid.',
+    );
+    expect(container.textContent).toContain('Secondary without an owner ID');
+    expect(container.textContent).not.toContain('primary must not be borrowed');
+  });
+
+  it('preserves the secondary workspace identity on restored durable history', async () => {
+    mockConnection.workspaceCwd = '/tmp/secondary';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary',
+          cwd: '/tmp/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([]);
+    testState.messages = [
+      {
+        id: 'secondary-durable-creation',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'cron-create-secondary',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: '0 12 * * *',
+              prompt: 'secondary history prompt',
+              recurring: true,
+              durable: true,
+            },
+            rawOutput: {
+              returnDisplay:
+                'Scheduled recurring job durable-secondary-backend (0 12 * * *).',
+            },
+          },
+        ],
+      },
+    ];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/secondary\0session-1': {
+          open: true,
+          activeTabId: 'scheduled-task:session-1:cron-create-secondary',
+          tabs: [
+            {
+              id: 'scheduled-task:session-1:cron-create-secondary',
+              kind: 'scheduled_task',
+              title: 'Secondary historical task',
+              toolCallId: 'cron-create-secondary',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/tmp/secondary',
+              workspaceId: 'secondary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp();
+    await vi.waitFor(async () => {
+      await flush();
+      const tab = testState.latestArtifactPanelProps?.tabs.find(
+        (item) => item.kind === 'scheduled_task',
+      );
+      expect(tab?.kind === 'scheduled_task' && tab.task).toMatchObject({
+        id: 'durable-secondary-backend',
+        workspaceId: 'secondary',
+        prompt: 'secondary history prompt',
+      });
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain('secondary history prompt');
+    });
+    expect(mockWorkspaceActions.listScheduledTasks).toHaveBeenCalledWith(
+      'secondary',
+    );
+    expect(container.textContent).not.toContain(
+      'Scheduled task workspace owner no longer matches',
+    );
+  });
+
+  it('restores an environment durable task without a transcript call and preserves its owner', async () => {
+    const ownedTask = {
+      id: 'durable:environment',
+      name: 'Owned environment task',
+      cron: '15 8 * * *',
+      prompt: 'Prompt from the owning session',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      events: [],
+      hasMore: false,
+    });
+    const renderChatHeader = vi.fn(() => null);
+    const options = {
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    } as const;
+    const first = renderApp(options);
+    await flush();
+    await act(async () => {
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        first.container.querySelector(
+          '[data-testid="environment-scheduled-task"] button',
+        ),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      first.container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button',
+        )
+        ?.click();
+    });
+    await vi.waitFor(() => {
+      const state = JSON.parse(
+        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+          '{}',
+      )['/tmp/project\0session-1'];
+      expect(state?.tabs?.[0]).toMatchObject({
+        kind: 'scheduled_task',
+        toolCallId: 'scheduled:durable:durable:environment',
+      });
+    });
+    first.unmount();
+
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    const second = renderApp(options);
+    await vi.waitFor(async () => {
+      await flush();
+      const tab = testState.latestArtifactPanelProps?.tabs.find(
+        (item) => item.kind === 'scheduled_task',
+      );
+      expect(tab?.kind === 'scheduled_task' && tab.task.prompt).toBe(
+        ownedTask.prompt,
+      );
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(second.container.textContent).toContain(ownedTask.prompt);
+      expect(second.container.textContent).toContain(ownedTask.cron);
+    });
+    expect(second.container.textContent).toContain(ownedTask.name);
+    const modernPersisted = JSON.parse(
+      window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+        '{}',
+    )['/tmp/project\0session-1'];
+    expect(modernPersisted.tabs[0]).toMatchObject({
+      taskId: ownedTask.id,
+      taskScope: 'durable',
+    });
+    second.unmount();
+
+    delete modernPersisted.tabs[0].taskId;
+    delete modernPersisted.tabs[0].taskScope;
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({ '/tmp/project\0session-1': modernPersisted }),
+    );
+    const legacy = renderApp(options);
+    await vi.waitFor(async () => {
+      await flush();
+      expect(legacy.container.textContent).toContain(ownedTask.prompt);
+      expect(legacy.container.textContent).toContain(ownedTask.cron);
+    });
+    expect(mockWorkspaceActions.listScheduledTasks).toHaveBeenCalledWith(
+      undefined,
+    );
+    legacy.unmount();
+
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([
+      {
+        ...ownedTask,
+        name: 'Foreign environment task',
+        prompt: 'Prompt from a foreign session',
+        sessionId: 'foreign-session',
+      },
+    ]);
+    const foreign = renderApp(options);
+    await vi.waitFor(async () => {
+      await flush();
+      const tab = testState.latestArtifactPanelProps?.tabs.find(
+        (item) => item.id === modernPersisted.tabs[0].id,
+      );
+      expect(tab?.kind).toBe('pending');
+      expect(tab?.kind === 'pending' && tab.loadError).toEqual(
+        expect.any(String),
+      );
+    });
+    expect(
+      testState.latestArtifactPanelProps?.tabs.some(
+        (item) => item.kind === 'scheduled_task',
+      ),
+    ).toBe(false);
+    expect(foreign.container.textContent).not.toContain(
+      'Prompt from a foreign session',
+    );
+  });
+
+  it('does not refresh durable tasks from an unregistered workspace', async () => {
+    mockConnection.workspaceCwd = '/tmp/unregistered-workspace';
+    testState.messages = [
+      {
+        id: 'scheduled-intent-unregistered',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'cron-create-unregistered',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: '0 9 * * *',
+              prompt: 'must remain unread',
+              recurring: true,
+              durable: true,
+            },
+          },
+        ],
+      },
+    ];
+    const renderChatHeader = vi.fn(() => null);
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    });
+    await flush();
+    const openScheduledTasks =
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks;
+    expect(openScheduledTasks).toBeTypeOf('function');
+    await act(async () => {
+      openScheduledTasks?.();
+    });
+    await flush();
+    expect(mockWorkspaceActions.listScheduledTasks).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('must remain unread');
+  });
+
+  it.each([
+    {
+      label: 'explicit empty workspaces',
+      workspaceCwd: '/primary',
+      primaryCwd: '/primary',
+      workspaces: [],
+    },
+    {
+      label: 'secondary missing id',
+      workspaceCwd: '/secondary',
+      primaryCwd: '/primary',
+      workspaces: [
+        { id: '', cwd: '/secondary', primary: false, trusted: true },
+      ],
+    },
+    {
+      label: 'duplicate cwd',
+      workspaceCwd: '/secondary',
+      primaryCwd: '/primary',
+      workspaces: [
+        { id: 'a', cwd: '/secondary', primary: false, trusted: true },
+        { id: 'b', cwd: '/secondary', primary: false, trusted: true },
+      ],
+    },
+    {
+      label: 'duplicate workspace id',
+      workspaceCwd: '/primary',
+      primaryCwd: '/primary',
+      workspaces: [
+        { id: 'shared-id', cwd: '/primary', primary: true, trusted: true },
+        { id: 'shared-id', cwd: '/secondary', primary: false, trusted: true },
+      ],
+    },
+    {
+      label: 'inconsistent primary marker',
+      workspaceCwd: '/secondary',
+      primaryCwd: '/primary',
+      workspaces: [
+        { id: 'primary', cwd: '/primary', primary: true, trusted: true },
+        { id: 'secondary', cwd: '/secondary', primary: true, trusted: true },
+      ],
+    },
+  ])(
+    'refuses scheduled-task reads for $label registrations',
+    async ({ workspaceCwd, primaryCwd, workspaces }) => {
+      mockConnection.workspaceCwd = workspaceCwd;
+      mockWorkspace.capabilities = {
+        workspaceCwd: primaryCwd,
+        workspaces,
+      } as typeof mockWorkspace.capabilities;
+      testState.messages = [
+        {
+          id: 'scheduled-intent-ambiguous-workspace',
+          role: 'tool_group',
+          tools: [
+            {
+              callId: 'cron-create-ambiguous-workspace',
+              toolName: 'cron_create',
+              status: 'completed',
+              args: {
+                cron: '0 9 * * *',
+                prompt: 'ambiguous registration must not be used',
+                recurring: true,
+                durable: true,
+              },
+            },
+          ],
+        },
+      ];
+      const renderChatHeader = vi.fn(() => null);
+      renderApp({
+        environmentPanel: { items: ['scheduledTasks'] },
+        renderChatHeader,
+      });
+      await flush();
+      const openScheduledTasks =
+        renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks;
+      expect(openScheduledTasks).toBeTypeOf('function');
+      await act(async () => {
+        openScheduledTasks?.();
+      });
+      await flush();
+      expect(mockWorkspaceActions.listScheduledTasks).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not restore an explicit empty workspace registry through primary', async () => {
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [],
+    } as typeof mockWorkspace.capabilities;
+    const liveTask = {
+      id: 'legacy-primary-restore',
+      name: 'Legacy primary restoration',
+      cron: '0 9 * * *',
+      prompt: 'empty registrations must not borrow primary',
+      recurring: true,
+      enabled: true,
+      createdAt: 1,
+      lastFiredAt: null,
+      nextRunAt: Date.now() + 60_000,
+      sessionId: 'session-1',
+      sessionMode: 'persistent' as const,
+      gate: null,
+      runs: [],
+    };
+    testState.messages = [
+      {
+        id: 'scheduled-create-empty-registry',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'create-legacy-primary-restore',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: liveTask.cron,
+              prompt: liveTask.prompt,
+              recurring: true,
+              durable: true,
+            },
+            rawOutput: `Scheduled recurring job ${liveTask.id} (${liveTask.cron}).`,
+          },
+        ],
+      },
+    ];
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([liveTask]);
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'scheduled-task:legacy-primary-restore',
+          tabs: [
+            {
+              id: 'scheduled-task:legacy-primary-restore',
+              kind: 'scheduled_task',
+              title: 'Legacy primary restoration',
+              toolCallId: 'create-legacy-primary-restore',
+              taskId: liveTask.id,
+              taskScope: 'durable',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'old-primary-id',
+            },
+          ],
+        },
+      }),
+    );
+    renderApp({ environmentPanel: { items: ['scheduledTasks'] } });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestArtifactPanelProps?.tabs.length).toBeGreaterThan(
+        0,
+      );
+    });
+    expect(
+      mockWorkspaceActions.listScheduledTasks.mock.calls.some(
+        ([workspaceId]) => workspaceId === undefined,
+      ),
+    ).toBe(false);
+  });
+
+  it('normalizes a durable owner after its workspace is re-registered', async () => {
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'new-id', cwd: '/secondary', primary: false, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const liveDurable = {
+      id: 'task-replaced-owner',
+      name: 'Task with replaced owner',
+      cron: '0 9 * * *',
+      prompt: 'still runnable at new owner',
+      recurring: true,
+      enabled: true,
+      createdAt: 1,
+      lastFiredAt: null,
+      nextRunAt: Date.now() + 60_000,
+      sessionId: 'session-1',
+      sessionMode: 'persistent' as const,
+      gate: null,
+      runs: [],
+    };
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([liveDurable]);
+    mockWorkspaceActions.updateScheduledTask.mockResolvedValue({
+      ...liveDurable,
+      enabled: false,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'scheduled-task:replace-owner',
+          tabs: [
+            {
+              id: 'scheduled-task:replace-owner',
+              kind: 'scheduled_task',
+              title: 'Task with replaced owner',
+              toolCallId: 'call-replace-owner',
+              taskId: liveDurable.id,
+              taskScope: 'durable',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/secondary',
+              workspaceId: 'old-id',
+            },
+          ],
+        },
+      }),
+    );
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestArtifactPanelProps?.tabs[0]?.workspaceId).toBe(
+        'new-id',
+      );
+    });
+    const toggle = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Disable',
+    );
+    expect(toggle).toBeDefined();
+    expect(toggle?.disabled).toBe(false);
+    await act(async () => {
+      toggle?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockWorkspaceActions.updateScheduledTask).toHaveBeenCalledWith(
+      liveDurable.id,
+      { enabled: false },
+      'new-id',
+      'session-1',
+    );
+  });
+
+  it('shares an Environment-confirmed session stop across detail instances', async () => {
+    const task = {
+      id: 'cron-cross-detail-stop',
+      source: 'cron' as const,
+      cronExpr: '0 9 * * *',
+      prompt: 'Stop through the environment',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      expiresAt: null,
+      lastFiredAt: null,
+      nextRunAt: Date.now() + 60_000,
+    };
+    testState.sessionScheduledTasks = [task];
+    testState.messages = [
+      {
+        id: 'scheduled-intent-cross-detail-stop',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'cron-create-cross-detail-stop',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: task.cronExpr,
+              prompt: task.prompt,
+              recurring: true,
+            },
+            rawOutput: `Scheduled recurring job ${task.id} (${task.cronExpr}).`,
+          },
+        ],
+      },
+    ];
+    const { container, rerender } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector('[data-testid="environment-scheduled-task"]'),
+      ).not.toBeNull();
+    });
+    const row = () =>
+      container.querySelector('[data-testid="environment-scheduled-task"]');
+    act(() => row()?.querySelector('button')?.click());
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain('Stop task');
+    });
+
+    await act(async () => {
+      row()
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')
+        ?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockWorkspace.client.sessionTaskCancel).toHaveBeenCalledWith(
+      task.id,
+      'cron',
+      'cron',
+    );
+    expect(container.textContent).toContain(
+      'This session-scoped scheduled task is no longer active.',
+    );
+    expect(testState.latestArtifactPanelProps?.activeTabId).not.toBeNull();
+    testState.captureArtifactPanelOnly = true;
+    rerender();
+    await flush();
+    testState.captureArtifactPanelOnly = false;
+    rerender();
+    await flush();
+    expect(container.textContent).toContain(
+      'This session-scoped scheduled task is no longer active.',
+    );
+  });
+
+  it('scopes same-id Environment tabs and stop confirmations by task source', async () => {
+    const taskId = 'shared-app-scheduled-task';
+    const cronTask = {
+      id: taskId,
+      source: 'cron' as const,
+      cronExpr: '0 9 * * *',
+      prompt: 'Cron source prompt',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_000,
+      expiresAt: null,
+      lastFiredAt: null,
+      nextRunAt: null,
+    };
+    const wakeupTask = {
+      ...cronTask,
+      source: 'wakeup' as const,
+      cronExpr: '@wakeup',
+      prompt: 'Wakeup source prompt',
+      recurring: false,
+      createdAt: 2_000,
+    };
+    testState.sessionScheduledTasks = [cronTask, wakeupTask];
+    testState.messages = [
+      {
+        id: 'scheduled-intent-shared-sources',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'cron-create-shared-sources',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: cronTask.cronExpr,
+              prompt: cronTask.prompt,
+              recurring: true,
+            },
+            rawOutput: `Scheduled recurring job ${taskId} (${cronTask.cronExpr}).`,
+          },
+        ],
+      },
+    ];
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelectorAll(
+          '[data-testid="environment-scheduled-task"]',
+        ),
+      ).toHaveLength(2);
+    });
+    const environmentRows = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-scheduled-task"]',
+        ),
+      );
+    const openRow = async (prompt: string) => {
+      const row = environmentRows().find((candidate) =>
+        candidate.textContent?.includes(prompt),
+      );
+      expect(row).toBeDefined();
+      await act(async () => {
+        row?.querySelector<HTMLButtonElement>('button')?.click();
+        await flush();
+      });
+    };
+
+    await openRow(cronTask.prompt);
+    const cronTabId = `scheduled-task:session-1:scheduled:session:cron:${taskId}`;
+    expect(testState.latestArtifactPanelProps?.activeTabId).toBe(cronTabId);
+    expect(
+      testState.latestArtifactPanelProps?.tabs.find(
+        (tab) => tab.id === cronTabId,
+      ),
+    ).toMatchObject({
+      kind: 'scheduled_task',
+      sourceSessionId: 'session-1',
+      task: { toolCallId: `scheduled:session:cron:${taskId}` },
+    });
+
+    await openRow(wakeupTask.prompt);
+    const wakeupTabId = `scheduled-task:session-1:scheduled:session:wakeup:${taskId}`;
+    expect(testState.latestArtifactPanelProps?.activeTabId).toBe(wakeupTabId);
+    expect(testState.latestArtifactPanelProps?.tabs).toHaveLength(2);
+    expect(
+      testState.latestArtifactPanelProps?.tabs.find(
+        (tab) => tab.id === wakeupTabId,
+      ),
+    ).toMatchObject({
+      kind: 'scheduled_task',
+      sourceSessionId: 'session-1',
+      task: { toolCallId: `scheduled:session:wakeup:${taskId}` },
+    });
+
+    const notifyStopped =
+      testState.latestArtifactPanelProps?.onSessionScheduledTaskStopped;
+    expect(notifyStopped).toBeTypeOf('function');
+    act(() => {
+      Reflect.apply(notifyStopped!, undefined, [taskId, 'session-1', 'wakeup']);
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(environmentRows()).toHaveLength(1);
+      expect(environmentRows()[0]?.textContent).toContain(cronTask.prompt);
+      expect(container.textContent).toContain(
+        'This session-scoped scheduled task is no longer active.',
+      );
+    });
+  });
+
+  it('retires an environment row immediately after a direct detail deletion without awaiting refresh', async () => {
+    const ownedTask = {
+      id: 'durable:detail-delete',
+      name: 'Delete from the detail',
+      cron: '15 8 * * *',
+      prompt: 'Delete this task from its detail',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    const pendingList = Promise.withResolvers<(typeof ownedTask)[]>();
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspaceActions.deleteScheduledTask.mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const renderChatHeader = vi.fn(() => null);
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    });
+    await flush();
+    await act(async () => {
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector(
+          '[data-testid="environment-scheduled-task"] button',
+        ),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        Array.from(
+          container.querySelectorAll(
+            '[role="group"][aria-label="Scheduled tasks"] button',
+          ),
+        ).some((button) => button.textContent?.trim() === 'Edit'),
+      ).toBe(true);
+    });
+
+    mockWorkspaceActions.listScheduledTasks.mockImplementation(
+      () => pendingList.promise,
+    );
+    const readsBeforeDelete =
+      mockWorkspaceActions.listScheduledTasks.mock.calls.length;
+    const openDelete = Array.from(
+      container.querySelectorAll(
+        '[role="group"][aria-label="Scheduled tasks"] button',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Delete');
+    act(() => openDelete?.click());
+    const confirmDelete = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.trim() === 'Delete')
+      .at(-1);
+    await act(async () => {
+      confirmDelete?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockWorkspaceActions.deleteScheduledTask).toHaveBeenCalledWith(
+      ownedTask.id,
+      undefined,
+      ownedTask.sessionId,
+    );
+    expect(
+      mockWorkspaceActions.listScheduledTasks.mock.calls.length,
+    ).toBeGreaterThan(readsBeforeDelete);
+    expect(
+      container.querySelector('[data-testid="environment-scheduled-task"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('has been deleted');
+    await act(async () => {
+      pendingList.resolve([]);
+      await Promise.resolve();
+    });
+    await flush();
+
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+    expect(
+      testState.latestScheduledTasksProps?.isTaskDeleted?.(ownedTask),
+    ).toBe(true);
+    expect(
+      testState.latestScheduledTasksProps?.isTaskDeleted?.({
+        ...ownedTask,
+        sessionId: 'another-owner',
+      }),
+    ).toBe(false);
+  });
+
+  it('keeps a confirmed detail deletion after an Environment update lands first', async () => {
+    const ownedTask = {
+      id: 'durable:live-during-delete',
+      name: 'Delete while another update lands',
+      cron: '15 8 * * *',
+      prompt: 'A live update arrives before delete settles',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    let finishDelete: (() => void) | undefined;
+    const pendingList = Promise.withResolvers<(typeof ownedTask)[]>();
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspaceActions.updateScheduledTask.mockResolvedValue({
+      ...ownedTask,
+      enabled: false,
+    });
+    mockWorkspaceActions.deleteScheduledTask.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDelete = resolve;
+        }),
+    );
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const renderChatHeader = vi.fn(() => null);
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    });
+    await flush();
+    await act(async () => {
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector(
+          '[data-testid="environment-scheduled-task"] button',
+        ),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        Array.from(
+          container.querySelectorAll(
+            '[role="group"][aria-label="Scheduled tasks"] button',
+          ),
+        ).some((button) => button.textContent?.trim() === 'Edit'),
+      ).toBe(true);
+    });
+
+    mockWorkspaceActions.listScheduledTasks.mockImplementation(
+      () => pendingList.promise,
+    );
+    const openDelete = Array.from(
+      container.querySelectorAll(
+        '[role="group"][aria-label="Scheduled tasks"] button',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Delete');
+    act(() => openDelete?.click());
+    const confirmDelete = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.trim() === 'Delete')
+      .at(-1);
+    await act(async () => {
+      confirmDelete?.click();
+      await Promise.resolve();
+    });
+    expect(finishDelete).toBeTypeOf('function');
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button[aria-label="Disable"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="environment-scheduled-task"]')
+        ?.getAttribute('data-enabled'),
+    ).toBe('false');
+
+    await act(async () => {
+      finishDelete?.();
+      await Promise.resolve();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector('[data-testid="environment-scheduled-task"]'),
+      ).toBeNull();
+    });
+    expect(container.textContent).toContain('has been deleted');
+    await act(async () => {
+      pendingList.resolve([]);
+      await Promise.resolve();
+    });
+    await flush();
+  });
+
+  it('keeps scheduled-task error context localized without hiding the cause', async () => {
+    const { getTranslator, loadLanguage } = await import('./i18n');
+    await loadLanguage('ru');
+    expect(getTranslator('ru')('scheduledTasks.error.toggleFailed')).toBe(
+      'Не удалось обновить задачу',
+    );
+    const ownedTask = {
+      id: 'durable:localized-error',
+      name: 'Localized scheduled task failure',
+      cron: '15 8 * * *',
+      prompt: 'A scheduled task',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspaceActions.updateScheduledTask.mockRejectedValue(
+      new Error('backend_refused_update'),
+    );
+    const renderChatHeader = vi.fn(() => null);
+    const onToast = vi.fn();
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+      language: 'ru',
+      onToast,
+    });
+    await flush();
+    await act(async () => {
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector('[data-testid="environment-scheduled-task"]'),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button[aria-label="Отключить"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(mockWorkspaceActions.updateScheduledTask).toHaveBeenCalled();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Не удалось обновить задачу: backend_refused_update',
+      );
+    });
+  });
+
+  it('synchronizes durable environment mutations into an already open detail', async () => {
+    const ownedTask = {
+      id: 'durable:environment-sync',
+      name: 'Synchronized environment task',
+      cron: '15 8 * * *',
+      prompt: 'Prompt owned by both panels',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([ownedTask]);
+    mockWorkspaceActions.updateScheduledTask.mockImplementation(async () => ({
+      ...ownedTask,
+      enabled: false,
+    }));
+    mockWorkspaceActions.deleteScheduledTask.mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const renderChatHeader = vi.fn(() => null);
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      renderChatHeader,
+    });
+    await flush();
+    await act(async () => {
+      renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(
+        container.querySelector(
+          '[data-testid="environment-scheduled-task"] button',
+        ),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button',
+        )
+        ?.click();
+    });
+    const detailButton = (label: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[role="group"][aria-label="Scheduled tasks"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === label);
+    await vi.waitFor(async () => {
+      await flush();
+      expect(detailButton('Disable')).not.toBeNull();
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button[aria-label="Disable"]',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(detailButton('Enable')).not.toBeNull();
+    });
+    expect(mockWorkspaceActions.updateScheduledTask).toHaveBeenCalledWith(
+      ownedTask.id,
+      { enabled: false },
+      undefined,
+      ownedTask.sessionId,
+    );
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="environment-scheduled-task"] button[aria-label="Delete"]',
+        )
+        ?.click();
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain('has been deleted');
+    });
+    expect(detailButton('Edit')?.disabled).toBe(true);
+    expect(detailButton('Enable')?.disabled).toBe(true);
+    expect(detailButton('Delete')?.disabled).toBe(true);
+    expect(
+      container.querySelectorAll('[data-testid="environment-scheduled-task"]'),
+    ).toHaveLength(0);
+  });
+
+  it('restores a stopped session task from its original creation record', async () => {
+    const taskId = 'cron-cancelled-history';
+    const prompt = 'History preserved after the schedule was stopped';
+    testState.messages = [
+      {
+        id: 'original-stop-history',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'cron-create-original-history',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: { cron: '*/5 * * * *', prompt, recurring: true },
+            rawOutput: {
+              returnDisplay: `Scheduled recurring job ${taskId} (*/5 * * * *).`,
+            },
+          },
+        ],
+      },
+    ];
+    testState.sessionScheduledTasks = [];
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 1_000,
+      tasks: [],
+      scheduledTasks: [],
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'saved-stopped-cron',
+          tabs: [
+            {
+              id: 'saved-stopped-cron',
+              kind: 'scheduled_task',
+              title: 'Stopped cron',
+              toolCallId: `scheduled:session:${taskId}`,
+              taskId,
+              taskScope: 'session',
+              sourceSessionId: 'session-1',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp({ environmentPanel: { items: ['scheduledTasks'] } });
+    await vi.waitFor(async () => {
+      await flush();
+      const tab = testState.latestArtifactPanelProps?.tabs.find(
+        (item) => item.kind === 'scheduled_task',
+      );
+      expect(tab?.kind === 'scheduled_task' && tab.task.prompt).toBe(prompt);
+    });
+    expect(mockSessionActions.getTasks).toHaveBeenCalled();
+    expect(mockWorkspace.client.sessionTasks).not.toHaveBeenCalled();
+  });
+
+  it('surfaces consumed one-shot and recurring revalidation AbortErrors through App toasts', async () => {
+    const oneShotTask = {
+      id: 'durable:oneshot-toast',
+      name: 'One-shot toast',
+      cron: '0 9 * * *',
+      prompt: 'One-shot prompt',
+      recurring: false,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    const recurringTask = {
+      ...oneShotTask,
+      id: 'durable:recurring-toast',
+      name: 'Recurring toast',
+      prompt: 'Recurring prompt',
+      recurring: true,
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockConnection.workspaceCwd = '/tmp/project';
+    testState.messages = [
+      {
+        id: 'seed-task',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'call-1',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: '0 9 * * *',
+              prompt: 'Recurring prompt',
+              recurring: true,
+              durable: true,
+            },
+            resultDisplay: {
+              id: recurringTask.id,
+              humanSchedule: 'Daily at 09:00',
+              recurring: true,
+              durable: true,
+            },
+          },
+        ],
+      },
+    ];
+    const onToast = vi.fn();
+    let recurringRevalidationRead = false;
+    mockWorkspaceActions.listScheduledTasks.mockImplementation(async () =>
+      recurringRevalidationRead ? [] : [oneShotTask, recurringTask],
+    );
+    mockWorkspaceActions.runScheduledTask.mockResolvedValue(oneShotTask);
+    mockSessionActions.loadSession.mockResolvedValue(undefined);
+    mockSessionActions.sendPrompt
+      .mockRejectedValueOnce(
+        createScheduledTaskCancellation('Bound run target was replaced'),
+      )
+      .mockImplementationOnce(async (_prompt: string, options: unknown) => {
+        recurringRevalidationRead = true;
+        const opts = options as {
+          beforeDispatch?: () => void | Promise<void>;
+        };
+        try {
+          await opts.beforeDispatch?.();
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            return { stopReason: 'cancelled' };
+          }
+          throw error;
+        }
+      });
+
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+      onToast,
+    });
+    const findRow = (label: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-scheduled-task"]',
+        ),
+      ).find((el) => el.textContent?.includes(label));
+    await vi.waitFor(async () => {
+      await flush();
+      expect(findRow('One-shot toast')).toBeDefined();
+      expect(findRow('Recurring toast')).toBeDefined();
+    });
+
+    await act(async () => {
+      findRow('One-shot toast')
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Run now"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'The task was deleted but the prompt could not be delivered — it never ran. Recreate it to try again.',
+      ),
+    );
+    expect(
+      onToast.mock.calls.some(([, msg]) =>
+        String(msg).includes('Bound run target was replaced'),
+      ),
+    ).toBe(false);
+
+    onToast.mockClear();
+    await act(async () => {
+      findRow('Recurring toast')
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Run now"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith('error', 'Failed to record the run'),
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(2);
+
+    // Non-AbortError constructed inside useSessionScheduledTasks / scheduledTaskManualRun
+    // must use App's real translator instead of leaking raw i18n keys.
+    onToast.mockClear();
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValueOnce([
+      { ...recurringTask, enabled: false },
+    ]);
+    await act(async () => {
+      findRow('Recurring toast')
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Run now"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith('error', 'Failed to record the run'),
+    );
+    expect(
+      onToast.mock.calls.some(([, msg]) =>
+        String(msg).includes('scheduledTasks.error.'),
+      ),
+    ).toBe(false);
+
+    onToast.mockClear();
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      testState.latestScheduledTasksProps?.onError?.(
+        createScheduledTaskCancellation('Bound run runtime was replaced'),
+        'Dialog consumed warning',
+      );
+    });
+    await vi.waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith('error', 'Dialog consumed warning'),
+    );
+
+    // Empty-message Error must fall back cleanly to the localized fallback
+    // rather than producing a blank toast or trailing colon.
+    onToast.mockClear();
+    await act(async () => {
+      testState.latestScheduledTasksProps?.onError?.(
+        new Error(''),
+        'Dialog empty-error fallback',
+      );
+    });
+    await vi.waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Dialog empty-error fallback',
+      ),
+    );
+  });
+
+  it('preserves secondary workspaceCwd on EnvironmentPanel manual run and isolates primary deletion scope', async () => {
+    const secondaryTask = {
+      id: 'shared-task-id',
+      name: 'Secondary bound task',
+      cron: '0 9 * * *',
+      prompt: 'Secondary task prompt',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: null,
+      nextRunAt: null,
+      sessionId: 'session-1',
+      runs: [],
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      workspaces: [
+        {
+          id: 'ws-primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockConnection.workspaceCwd = '/work/secondary';
+    testState.messages = [
+      {
+        id: 'seed-secondary',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'call-sec',
+            toolName: 'cron_create',
+            status: 'completed',
+            args: {
+              cron: '0 9 * * *',
+              prompt: 'Secondary task prompt',
+              recurring: true,
+              durable: true,
+            },
+            resultDisplay: {
+              id: secondaryTask.id,
+              humanSchedule: 'Daily at 09:00',
+              recurring: true,
+              durable: true,
+            },
+          },
+        ],
+      },
+    ];
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([secondaryTask]);
+    mockWorkspaceActions.runScheduledTask.mockResolvedValue(secondaryTask);
+    mockSessionActions.loadSession.mockResolvedValue(undefined);
+    mockSessionActions.sendPrompt.mockImplementation(
+      async (_prompt: string, options: unknown) => {
+        const opts = options as {
+          beforeDispatch?: () => void | Promise<void>;
+          onAdmitted?: (admission: { promptId: string }) => void;
+        };
+        await opts.beforeDispatch?.();
+        opts.onAdmitted?.({ promptId: 'p-sec-1' });
+      },
+    );
+
+    const { container } = renderApp({
+      environmentPanel: { items: ['scheduledTasks'] },
+    });
+    const envRow = () =>
+      container.querySelector('[data-testid="environment-scheduled-task"]');
+    await vi.waitFor(async () => {
+      await flush();
+      expect(envRow()).not.toBeNull();
+    });
+
+    mockSessionActions.loadSession.mockClear();
+    await act(async () => {
+      envRow()
+        ?.querySelector<HTMLButtonElement>('button[aria-label="Run now"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith(
+        'session-1',
+        expect.objectContaining({
+          workspaceCwd: '/work/secondary',
+          sessionContext: { kind: 'workspace', cwd: '/work/secondary' },
+        }),
+      ),
+    );
+
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+    const primarySameIdTask = {
+      id: secondaryTask.id,
+      sessionId: 'session-1',
+      workspaceId: undefined,
+    };
+    await act(async () => {
+      testState.latestScheduledTasksProps?.onTaskDeleted?.(primarySameIdTask);
+    });
+    await flush();
+    expect(
+      testState.latestScheduledTasksProps?.isTaskDeleted?.(primarySameIdTask),
+    ).toBe(false);
+    expect(
+      testState.latestScheduledTasksProps?.isTaskDeleted?.({
+        id: secondaryTask.id,
+        sessionId: 'session-1',
+        workspaceId: 'ws-secondary',
+      }),
+    ).toBe(false);
   });
 
   it.each([
@@ -9080,6 +11249,199 @@ describe('task activity key', () => {
     expect(mockSessionActions.getTaskRuntime).not.toHaveBeenCalled();
   });
 
+  it('hydrates an evicted background shell tab from sessionTaskRuntime with its readable description', async () => {
+    const evictedShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_evicted_1',
+      label: 'Capture review-pr completion (stage 1)',
+      description: 'Capture review-pr completion (stage 1)',
+      command: 'sleep 590 # intentional-sleep\ngh run view 123',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 601_000,
+      runtimeMs: 600_000,
+      exitCode: 0,
+      toolUseId: 'call_stage1',
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'nested-session',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'nested-session',
+      taskId: 'bg_evicted_1',
+      runtime: { outputTail: '{"status":"in_progress"}\n' },
+      task: evictedShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:nested-session:bg_evicted_1',
+          tabs: [
+            {
+              id: 'shell:nested-session:bg_evicted_1',
+              kind: 'shell',
+              title: 'Capture review-pr completion (stage 1)',
+              taskId: 'bg_evicted_1',
+              sessionId: 'nested-session',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'nested-session',
+      'bg_evicted_1',
+    );
+    const restored = testState.latestArtifactPanelProps?.tabs.find(
+      (tab) => tab.kind === 'shell',
+    );
+    expect(restored).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 1)',
+      task: evictedShell,
+    });
+  });
+
+  it('hydrates a current-session evicted background shell tab from sessionTaskRuntime', async () => {
+    const evictedShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_evicted_current',
+      label: 'Capture review-pr completion (stage 2)',
+      description: 'Capture review-pr completion (stage 2)',
+      command: 'sleep 590 && gh run view',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 601_000,
+      runtimeMs: 600_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_evicted_current',
+      runtime: { outputTail: 'ok' },
+      task: evictedShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_evicted_current',
+          tabs: [
+            {
+              id: 'shell:bg_evicted_current',
+              kind: 'shell',
+              title: 'Capture review-pr completion (stage 2)',
+              taskId: 'bg_evicted_current',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_evicted_current',
+    );
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(
+      tabs.find((tab) => tab.id === 'shell:bg_evicted_current'),
+    ).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 2)',
+      task: evictedShell,
+    });
+  });
+
+  it('rejects a mismatched task id returned by sessionTaskRuntime when hydrating the active evicted shell tab', async () => {
+    const wrongShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_different_id',
+      label: 'Wrong task',
+      description: 'Wrong task',
+      command: 'echo wrong',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 2_000,
+      runtimeMs: 1_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_missing',
+      runtime: { outputTail: 'wrong' },
+      task: wrongShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_missing',
+          tabs: [
+            {
+              id: 'shell:bg_missing',
+              kind: 'shell',
+              title: 'Missing shell',
+              taskId: 'bg_missing',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_missing',
+    );
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(tabs.find((tab) => tab.id === 'shell:bg_missing')?.kind).toBe(
+      'pending',
+    );
+  });
+
   it('does not restart current-session task restoration on transcript updates', async () => {
     const tasks =
       deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
@@ -9664,6 +12026,57 @@ describe('task activity key', () => {
     expect(sidebarShell?.className).not.toContain('chatViewHidden');
     expect(contextShell?.getAttribute('aria-hidden')).toBeNull();
     expect(contextShell?.className).not.toContain('chatViewHidden');
+  });
+
+  it('labels the fullscreen right panel dialog in Chinese under zh-CN', async () => {
+    const task: DaemonSessionMonitorTaskStatus = {
+      kind: 'monitor',
+      id: 'monitor-zh-1',
+      label: 'monitor-label',
+      description: 'watch server log',
+      status: 'running',
+      startTime: 1_000,
+      runtimeMs: 5_000,
+      command: 'tail -f server.log',
+      eventCount: 3,
+      lastEventTime: 5_000,
+      droppedLines: 0,
+      toolUseId: 'monitor-call',
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 6_000,
+      tasks: [task],
+    });
+    mockConnection.capabilities.features = ['session_monitor_tool_correlation'];
+    const { container } = renderApp({ language: 'zh-CN' });
+    await flush();
+
+    await act(async () => {
+      await testState.latestMonitorDetailsOnOpen?.({
+        callId: 'monitor-call',
+        toolName: 'monitor',
+        status: 'completed',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    const enterFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="全屏"]',
+    );
+    expect(enterFullscreen).not.toBeNull();
+    await act(async () => {
+      enterFullscreen?.click();
+      await Promise.resolve();
+    });
+
+    const fullscreenOverlay = document.querySelector(
+      '[class*="artifactPanelFullscreen"]',
+    );
+    expect(fullscreenOverlay?.getAttribute('role')).toBe('dialog');
+    expect(fullscreenOverlay?.getAttribute('aria-label')).toBe('右侧面板');
   });
 
   it('merges a reopened monitor into its existing tab', async () => {
@@ -10656,7 +13069,7 @@ describe('artifact panel fullscreen', () => {
       testState.latestChatEditorProps?.onSelectMode?.('yolo');
       await expect(
         testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
-      ).rejects.toThrow('still pending');
+      ).rejects.toThrow('Approval was not accepted');
     });
     expect(mockSessionActions.submitPermission).not.toHaveBeenCalled();
     expect(testState.latestToolApprovalDisabled).toBe(true);
@@ -10746,7 +13159,7 @@ describe('artifact panel fullscreen', () => {
     await act(async () => {
       await expect(
         testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
-      ).rejects.toThrow('permission failed');
+      ).rejects.toThrow('Approval was not accepted');
     });
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(false);
     await act(async () => testState.latestChatEditorProps?.onTogglePlan?.());
@@ -10782,7 +13195,7 @@ describe('artifact panel fullscreen', () => {
     act(() => testState.latestChatEditorProps?.onSelectMode?.('yolo'));
     await act(async () => {
       permission.reject(new Error('old owner failed'));
-      await expect(submission).rejects.toThrow('old owner failed');
+      await expect(submission).rejects.toThrow('Approval was not accepted');
     });
     expect(testState.latestChatEditorProps?.modeControlsDisabled).toBe(true);
     await act(async () => {
@@ -10847,11 +13260,10 @@ describe('artifact panel fullscreen', () => {
       'proceed_once',
     );
     expect(submission).toBeInstanceOf(Promise);
-    await expect(submission).rejects.toBe(failure);
+    await expect(submission).rejects.toThrow('Approval was not accepted');
     expect(mockSessionActions.submitPermission).toHaveBeenCalledWith(
       'req-1',
       'proceed_once',
-      undefined,
     );
   });
 
@@ -11195,6 +13607,78 @@ describe('artifact panel fullscreen', () => {
     );
     expect(drawerAside).not.toBeNull();
     expect(drawerAside!.contains(document.activeElement)).toBe(true);
+  });
+
+  it('returns focus to the artifacts entry when the floating drawer closes', async () => {
+    // openArtifactsListPanel records the focused trigger so the drawer's
+    // onCloseAutoFocus can return focus to it. Deleting that call leaves every
+    // suite green but drops focus to BODY on close; this pins the restore.
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_artifacts'],
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({
+      artifacts: [
+        {
+          id: 'report',
+          kind: 'html',
+          storage: 'workspace',
+          source: 'tool',
+          status: 'available',
+          title: 'report',
+          workspacePath: 'report.html',
+          clientRetained: false,
+          createdAt: '2026-09-07T00:00:00.000Z',
+          updatedAt: '2026-09-07T00:00:00.000Z',
+        },
+      ],
+    });
+    const { container } = renderApp();
+    await flush();
+    const entry = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-artifacts-entry]',
+    );
+    expect(entry).not.toBeNull();
+    entry!.focus();
+    expect(document.activeElement).toBe(entry);
+
+    await act(async () => {
+      entry!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector(
+        '[data-web-shell-portal-root] aside[aria-label="Right panel"]',
+      ),
+    ).not.toBeNull();
+    expect(entry).not.toBe(document.activeElement);
+
+    // Close with the drawer's own toggle (the header entry is overlaid).
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-portal-root] aside button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector(
+        '[data-web-shell-portal-root] aside[aria-label="Right panel"]',
+      ),
+    ).toBeNull();
+    expect(document.activeElement).toBe(entry);
   });
 
   it('keeps the dock animation suppressed across a fullscreen floating interlude', async () => {
@@ -13434,6 +15918,86 @@ describe('App /send', () => {
     expect(editorCommit).not.toHaveBeenCalled();
   });
 
+  it('refuses a new /send child while paused without clearing the draft', async () => {
+    overloadPauseStub.paused = true;
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = '/send independent work';
+
+    await clickSubmit(container);
+
+    expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('/send independent work');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+  });
+
+  it('still allows /send to an explicitly selected target while paused', async () => {
+    overloadPauseStub.paused = true;
+    mockWorkspace.client.sendToSubSession.mockResolvedValue({
+      sessionId: 'target-session',
+    });
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/send --session-id target-session hello';
+
+    await clickSubmit(container);
+    await vi.waitFor(() => {
+      expect(
+        mockWorkspace.client.sendToSubSession,
+      ).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        { prompt: 'hello', targetSessionId: 'target-session' },
+        'client-1',
+      );
+    });
+    expect(editorCommit).toHaveBeenCalledOnce();
+  });
+
+  it('turns a real /send overload into a reactive warning and pause', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    mockWorkspace.client.sendToSubSession.mockRejectedValue(
+      new DaemonHttpError(
+        503,
+        {
+          error: 'System overloaded (cpu_load)',
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.8,
+          eventLoopLagP99Ms: 24,
+        },
+        'System overloaded (cpu_load)',
+      ),
+    );
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = '/send independent work';
+
+    await clickSubmit(container);
+    await vi.waitFor(() => {
+      expect(toasts).toEqual([['warning', 'System overloaded (cpu_load)']]);
+    });
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('/send independent work');
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(true);
+  });
+
   it('offers a stable selector for a colliding workspace name and honors the lock', async () => {
     const { container } = renderApp({ lockedWorkspaceCwd: callerCwd });
     await flush();
@@ -13672,6 +16236,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
   mockConnection.currentMode = 'default';
@@ -13698,6 +16263,7 @@ beforeEach(() => {
   mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
   mockConnection.standaloneSession = undefined;
   testState.ownerVersion = 0;
+  testState.workspaceRuntime = undefined;
   testState.recoveryVersion = 0;
   testState.workspaceEventSignals = {
     artifactsVersion: 0,
@@ -13751,11 +16317,28 @@ beforeEach(() => {
       available: true,
       pullRequests: [],
     }),
+    workspaceGitHubResolvePullRequest: vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace',
+      status: 'error',
+      reason: 'failed',
+    }),
+    updateSessionMetadata: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
   }));
   mockWorkspace.client.workspaceById.mockClear();
   mockWorkspace.client.sessionStatus.mockReset();
   mockWorkspace.client.sessionStatus.mockResolvedValue({
     workspaceCwd: '/tmp/project',
+  });
+  mockWorkspace.client.sessionSupportedCommands.mockReset();
+  mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    availableCommands: [],
+    availableSkills: [],
   });
   mockWorkspace.client.startLive.mockReset();
   mockWorkspace.client.startLive.mockResolvedValue({
@@ -13856,6 +16439,13 @@ beforeEach(() => {
   mockPaneSessionActions.getContextUsage.mockResolvedValue(paneContextFixture);
   mockWorkspace.client.sessionTaskCancel.mockReset();
   mockWorkspace.client.sessionTaskCancel.mockResolvedValue({ cancelled: true });
+  mockWorkspace.client.sessionTaskRuntime.mockReset();
+  mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    taskId: '',
+    runtime: null,
+  });
   mockWorkspace.client.renameStandaloneSession.mockReset();
   mockWorkspace.client.renameStandaloneSession.mockResolvedValue(undefined);
   mockWorkspace.client.unarchiveStandaloneSessions.mockReset();
@@ -13897,6 +16487,7 @@ beforeEach(() => {
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
   testState.latestModelPicker = undefined;
+  testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
@@ -13905,9 +16496,11 @@ beforeEach(() => {
   testState.latestTaskChipsOnSelectTask = null;
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
+  testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
+  testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
   testState.latestBtwMessageProps = null;
@@ -13926,9 +16519,11 @@ beforeEach(() => {
   testState.latestTodoPanelOnOpen = null;
   testState.latestTasksStatusProps = null;
   testState.latestAskUserQuestionOnError = null;
+  testState.latestAskUserQuestionOnConfirm = null;
   testState.latestAskUserQuestionOnAskDetails = null;
   testState.latestBackgroundTasksRefreshTrigger = null;
   testState.backgroundTasks = [];
+  testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
   testState.settings = [];
   testState.settingsLoading = false;
@@ -13944,6 +16539,10 @@ beforeEach(() => {
   testState.latestSettingsPresentation = undefined;
   testState.latestModelManagement = null;
   testState.latestScheduledTasksProps = null;
+  overloadPauseStub.paused = false;
+  overloadPauseStub.pollOverloaded = false;
+  overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.refusalMessage = undefined;
   testState.latestPrWatchesProps = null;
   testState.latestGoalsProps = null;
   testState.latestArtifactLibraryProps = null;
@@ -13986,6 +16585,7 @@ beforeEach(() => {
     requiresRestart: false,
   });
   mockFollowup.clear.mockClear();
+  mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
   }
@@ -14005,6 +16605,10 @@ beforeEach(() => {
   mockSessionActions.clearSession.mockResolvedValue(undefined);
   mockSessionActions.releaseSession.mockResolvedValue(undefined);
   mockSessionActions.renameSession.mockResolvedValue(undefined);
+  mockSessionActions.bindSessionPr.mockResolvedValue({
+    sessionId: 'session-1',
+    prs: [],
+  });
   mockSessionActions.recapSession.mockResolvedValue({
     sessionId: 'session-1',
     recap: null,
@@ -14097,6 +16701,9 @@ beforeEach(() => {
   mockWorkspaceActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockWorkspaceActions.listAutofixPrWatches
+    .mockReset()
+    .mockResolvedValue({ available: true, watches: [] });
   mockWorkspaceActions.loadPreflight.mockResolvedValue(null);
   mockWorkspaceActions.loadEnv.mockResolvedValue(null);
   mockCollectSystemInfo.mockImplementation(() => ({
@@ -14117,8 +16724,14 @@ beforeEach(() => {
   mockWorkspaceActions.suggestWorkspacePaths.mockReset();
   mockWorkspaceActions.pickWorkspaceDirectory.mockReset();
   mockWorkspaceActions.listScheduledTasks.mockReset();
+  mockWorkspaceActions.listScheduledTasks.mockResolvedValue([]);
   mockWorkspaceActions.updateScheduledTask.mockReset();
   mockWorkspaceActions.deleteScheduledTask.mockReset();
+  mockWorkspaceActions.runScheduledTask.mockReset();
+  mockWorkspaceActions.assertScheduledTaskOwnerSelection.mockReset();
+  mockWorkspaceActions.assertScheduledTaskOwnerSelection.mockResolvedValue(
+    undefined,
+  );
   mockWorkspaceActions.deleteModel.mockReset();
   mockWorkspaceActions.deleteModel.mockResolvedValue(undefined);
   mockMcp.initialize.mockClear();
@@ -14854,6 +17467,9 @@ describe('App live transcript boundary', () => {
       { id: 'assistant', role: 'assistant', content: 'ab' },
     ]);
     expect(testState.latestMessageListProps?.transcriptBlockCount).toBe(2);
+    expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
+      DaemonTranscriptViewport,
+    );
     expect(testState.snapshotCallOptions).toContainEqual({
       structuralOnly: true,
     });
@@ -15977,6 +18593,33 @@ describe('App session workflow', () => {
   });
 });
 
+describe('App composer ready callback', () => {
+  it('notifies once per editor handle when the callback identity changes', async () => {
+    const onComposerReady = vi.fn();
+    const { rerender } = renderApp({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+    rerender({ onComposerReady: (api) => onComposerReady(api) });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies a callback supplied after the editor is already mounted', async () => {
+    const { rerender } = renderApp();
+    await flush();
+    const onComposerReady = vi.fn();
+    rerender({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+  });
+});
+
 describe('App composer footer renderer', () => {
   it('passes composer state and keeps the header, composer, and footers ordered', async () => {
     const composerFooterProps: WebShellComposerToolbarRenderInfo[] = [];
@@ -16437,50 +19080,27 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     );
   });
 
-  it.each([false, true, undefined])(
-    'applies loading phrase visibility (%s) before host customization',
-    async (enabled) => {
-      testState.sessionHasActivePrompt = true;
-      testState.settings =
-        enabled === undefined
-          ? []
-          : [
-              {
-                key: 'ui.accessibility.enableLoadingPhrases',
-                type: 'boolean',
-                label: 'Enable Loading Phrases',
-                category: 'UI',
-                requiresRestart: true,
-                default: true,
-                values: { effective: enabled },
-              },
-            ];
-      const loadingPhrases = () => ['Custom loading phrase'];
-      const { container, rerender } = renderApp({ loadingPhrases });
-      await flush();
-      const status = () =>
-        container.querySelector('[data-testid="streaming-status"]');
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled !== false),
-      );
-      testState.settings = [
-        {
-          key: 'ui.accessibility.enableLoadingPhrases',
-          type: 'boolean',
-          label: 'Enable Loading Phrases',
-          category: 'UI',
-          requiresRestart: true,
-          default: true,
-          values: { effective: enabled === false },
-        },
-      ];
-      rerender({ loadingPhrases });
-      await flush();
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled === false),
-      );
-    },
-  );
+  it('ignores deprecated loadingPhrases prop and legacy enableLoadingPhrases setting', async () => {
+    testState.sessionHasActivePrompt = true;
+    testState.settings = [
+      {
+        key: 'ui.accessibility.enableLoadingPhrases',
+        type: 'boolean',
+        label: 'Enable Loading Phrases (deprecated)',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        values: { effective: true },
+      },
+    ];
+    const loadingPhrases = vi.fn(() => ['Custom loading phrase']);
+    const { container } = renderApp({ loadingPhrases });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
+    expect(loadingPhrases).not.toHaveBeenCalled();
+  });
 
   it('keeps the indicator mounted and composer running through a silent gap', async () => {
     const composerFooterProps: WebShellComposerToolbarRenderInfo[] = [];
@@ -16545,9 +19165,35 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     rerender();
     await flush();
 
+    // The status line carries the same cancel affordance as the composer.
+    const status = () =>
+      document.querySelector('[data-testid="streaming-status"]');
+    expect(status()?.getAttribute('data-has-cancel')).toBe('true');
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('false');
+
     pressEscape(); // arm the two-press cancel
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     pressEscape(); // confirm it
     expect(mockSessionActions.cancel).toHaveBeenCalled();
+  });
+
+  it('cancels the turn when the status-line stop is clicked', async () => {
+    testState.streamingState = 'responding';
+    renderApp();
+    await flush();
+
+    const button = document.querySelector(
+      '[data-testid="streaming-cancel-click"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.hasAttribute('disabled')).toBe(false);
+    editorFocus.mockClear();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalled();
+    // The status line unmounts on settle; focus returns to the editor.
+    expect(editorFocus).toHaveBeenCalled();
   });
 });
 
@@ -17888,6 +20534,704 @@ describe('App read-only local commands mid-turn', () => {
     );
   });
 
+  it('runs /pr <number> immediately while streaming without queueing or splitting the active turn', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const resolvePr = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/project',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'merged',
+    });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+      ],
+    };
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    expect(accepted).toBe(true);
+    expect(resolvePr).toHaveBeenCalledWith('16865', undefined, undefined);
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+    expect(mockStore.dispatch).toHaveBeenCalledWith([
+      expect.objectContaining({
+        type: 'status',
+        promptId: expect.stringMatching(/^local-command:echo:/),
+        clearActiveText: false,
+        text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
+      }),
+    ]);
+    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+      '/tmp/project',
+    );
+    expect(hasPendingLocalCommands(mockStore)).toBe(false);
+  });
+
+  it('echoes the local user message when /pr runs while idle', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+    renderApp({});
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(mockStore.appendLocalUserMessage).toHaveBeenCalledWith(
+      '/pr',
+      undefined,
+      expect.objectContaining({
+        source: 'local_command',
+        localCommandId: expect.stringMatching(/^local-command:echo:/),
+      }),
+    );
+  });
+
+  it('binds to the original captured sessionId and suppresses UI dispatch if the user switches sessions mid-resolve', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    let resolvePending!: (value: unknown) => void;
+    const resolvePr = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+      ],
+    };
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(resolvePr).toHaveBeenCalled();
+      });
+    });
+
+    // Simulate switching to session-2 before gh resolves.
+    mockConnection.sessionId = 'session-2';
+    testState.ownerVersion += 1;
+    mockStore.dispatch.mockClear();
+
+    await act(async () => {
+      resolvePending({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    // Must write ONLY to the captured session-1, never session-2, and must not
+    // dispatch status into session-2's transcript.
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('lists bound PRs on bare /pr while streaming without queueing', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+        },
+      ],
+    });
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'Bound PRs: #42 (open)\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(accepted).toBe(true);
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('skips the local user echo for /pr during a silent active-prompt gap', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'idle';
+      testState.sessionHasActivePrompt = true;
+      rerender({});
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not intercept /pr when shadowed by a custom command or disabled via slashCommands.disabled', async () => {
+    for (const commands of [
+      [
+        {
+          name: 'pr',
+          description: 'Custom PR workflow',
+          source: 'skill-dir-command' as const,
+        },
+      ],
+      [
+        {
+          name: 'help',
+          description: 'Help',
+          source: 'builtin-command' as const,
+        },
+      ],
+    ]) {
+      mockSessionActions.sendPrompt.mockClear();
+      mockConnection.commands = commands;
+      renderApp({});
+      await flush();
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('/pr 42');
+        await flush();
+      });
+
+      expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr 42',
+        expect.anything(),
+      );
+    }
+  });
+
+  it('does not intercept /pr when hidden by hiddenSlashCommands', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ hiddenSlashCommands: ['pr'] });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await flush();
+    });
+
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/pr 42',
+      expect.anything(),
+    );
+  });
+
+  it('falls through to prompt creation for /pr on a session-less New chat draft instead of blocking with noSession toast', async () => {
+    const onToast = vi.fn();
+    mockConnection.sessionId = undefined;
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-created';
+      return { sessionId: 'session-created' };
+    });
+
+    renderApp({ onToast });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await vi.waitFor(() => {
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+          '/pr 42',
+          expect.anything(),
+        );
+      });
+    });
+
+    expect(mockSessionActions.createSession).toHaveBeenCalledTimes(1);
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it('refuses /pr with images, files, or inputAnnotations with an error toast and preserves the draft', async () => {
+    const onToast = vi.fn();
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ onToast });
+    await flush();
+
+    const cases: Array<
+      [
+        string,
+        Parameters<
+          NonNullable<typeof testState.latestChatEditorProps>['onSubmit']
+        >,
+      ]
+    > = [
+      ['image', ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]]],
+      [
+        'file',
+        [
+          '/pr 16865',
+          undefined,
+          [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
+        ],
+      ],
+      [
+        'inputAnnotation',
+        [
+          '/pr 16865',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 6,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        ],
+      ],
+    ];
+
+    for (const [_label, args] of cases) {
+      onToast.mockClear();
+      let accepted: boolean | void;
+      await act(async () => {
+        accepted = testState.latestChatEditorProps?.onSubmit(...args);
+        await flush();
+      });
+      expect(accepted).toBe(false);
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before /pr.',
+      );
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    }
+  });
+
+  it('lets host onSlashCommand override built-in /pr before direct execution', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const onSlashCommand = vi.fn(() => true);
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ onSlashCommand });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await flush();
+    });
+
+    expect(onSlashCommand).toHaveBeenCalledWith({
+      command: 'pr',
+      args: '42',
+      input: '/pr 42',
+    });
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    for (const kind of ['standalone', 'live'] as const) {
+      mockSessionActions.sendPrompt.mockClear();
+      updateSessionMetadata.mockClear();
+      mockConnection.sessionContext = { kind };
+      mockConnection.workspaceCwd =
+        kind === 'standalone' ? '/tmp/project' : '/tmp/live-session';
+
+      renderApp({});
+      await flush();
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '/pr https://github.com/o/r/pull/42',
+        );
+        await flush();
+      });
+
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr https://github.com/o/r/pull/42',
+        expect.anything(),
+      );
+    }
+  });
+
+  it('forwards the session managed worktree path and sessionId from App state to workspaceGitHubResolvePullRequest', async () => {
+    const worktreePath = '/tmp/project/.qwen/worktrees/feat-pr';
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.capabilities = {
+      features: [
+        'workspace_github_pr_resolve',
+        'workspace_qualified_rest_core',
+        'session_worktree_handoff_v1',
+      ],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    const resolvePr = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/project',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'open',
+    });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'open',
+        },
+      ],
+    });
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'feat-pr' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    // Initial mount populates App's sessionWorktree; the in-command status
+    // response omits `worktree` so this pins App's `worktreePath:
+    // sessionWorktree?.path` forwarding rather than executeDirectPrCommand's
+    // status fallback.
+    mockWorkspace.client.sessionStatus
+      .mockResolvedValueOnce({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        worktree: { slug: 'feat-pr', path: worktreePath, branch: 'feat-pr' },
+        prs: [],
+      })
+      .mockResolvedValue({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        prs: [],
+      });
+
+    renderApp({});
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    expect(resolvePr).toHaveBeenCalledWith('16865', worktreePath, 'session-1');
+  });
+
   it('runs /about immediately while streaming and skips the echo', async () => {
     const { rerender } = renderApp({});
     await flush();
@@ -18461,6 +21805,168 @@ describe('App session callbacks', () => {
     ]);
   });
 
+  it.each([{ completion: false }, { completion: true }])(
+    'publishes branch success only after switch completion: $completion',
+    async ({ completion: result }) => {
+      const switchCompletion = deferred<boolean>();
+      mockSessionActions.branchSession.mockResolvedValue({
+        sessionId: 'branch-1',
+        displayName: 'Historical branch',
+        switchStarted: true,
+        switchCompleted: switchCompletion.promise,
+      });
+      renderApp();
+      await flush();
+
+      const request =
+        testState.latestMessageListProps?.onBranchSession?.('checkpoint-1');
+      expect(request).toBeInstanceOf(Promise);
+      const expectedStatus = [
+        expect.objectContaining({
+          type: 'status',
+          text: expect.stringContaining('Historical branch') as string,
+        }),
+      ];
+      expect(mockStore.dispatch).not.toHaveBeenCalledWith(expectedStatus);
+
+      switchCompletion.resolve(result);
+      await act(async () => {
+        await request;
+      });
+      if (result) {
+        expect(mockStore.dispatch).toHaveBeenCalledExactlyOnceWith(
+          expectedStatus,
+        );
+      } else {
+        expect(mockStore.dispatch).not.toHaveBeenCalledWith(expectedStatus);
+        expect(
+          sessionCatalogController.invalidateWorkspace,
+        ).toHaveBeenCalledWith('/tmp/project');
+      }
+    },
+  );
+
+  it.each([
+    { scenario: 'switch is refused', switchStarted: true, completion: false },
+    {
+      scenario: 'switch is aborted and never starts',
+      switchStarted: false,
+      completion: false,
+    },
+    { scenario: 'switch completes', switchStarted: true, completion: true },
+  ])(
+    'surfaces branch source warnings when the $scenario',
+    async ({ switchStarted, completion }) => {
+      const switchCompletion = deferred<boolean>();
+      mockSessionActions.branchSession.mockResolvedValue({
+        sessionId: 'branch-1',
+        displayName: 'Historical branch',
+        switchStarted,
+        ...(switchStarted ? { switchCompleted: switchCompletion.promise } : {}),
+        sourceWarnings: ['Session sources could not be copied.'],
+      });
+      const onToast = vi.fn();
+      renderApp({ onToast });
+      await flush();
+
+      const request =
+        testState.latestMessageListProps?.onBranchSession?.('checkpoint-1');
+      switchCompletion.resolve(completion);
+      await act(async () => {
+        await request;
+      });
+
+      expect(onToast).toHaveBeenCalledWith(
+        'warning',
+        'Session sources could not be copied.',
+      );
+      const switched = [
+        expect.objectContaining({
+          type: 'status',
+          text: expect.stringContaining('Historical branch') as string,
+        }),
+      ];
+      if (completion) {
+        expect(mockStore.dispatch).toHaveBeenCalledWith(switched);
+      } else {
+        expect(mockStore.dispatch).not.toHaveBeenCalledWith(switched);
+      }
+    },
+  );
+
+  it.each([
+    [
+      'worktree is unsupported',
+      () =>
+        Promise.resolve({
+          v: 2,
+          workspaceCwd: '/tmp/project',
+          branch: 'main',
+          worktreeSupported: false,
+        }),
+    ],
+    ['worktree preflight fails', () => Promise.reject(new Error('offline'))],
+  ])(
+    'returns and awaits the fallback branch request when %s',
+    async (_scenario, preflight) => {
+      Object.assign(mockWorkspace.capabilities, {
+        features: ['session_branch_worktree'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/tmp/project',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      });
+      const workspaceGit = vi.fn(preflight);
+      mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+        workspaceGit,
+        workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      }));
+      const branch = deferred<{
+        sessionId: string;
+        displayName: string;
+        switchStarted: boolean;
+      }>();
+      mockSessionActions.branchSession.mockReturnValue(branch.promise);
+      renderApp();
+      await flush();
+
+      const request = testState.latestMessageListProps?.onBranchSession?.(
+        'checkpoint-fallback',
+      );
+      expect(request).toBeInstanceOf(Promise);
+      if (!(request instanceof Promise)) {
+        throw new Error('Expected the pending branch request');
+      }
+      let settled = false;
+      void request.then(() => {
+        settled = true;
+      });
+      await act(async () => {
+        await vi.waitFor(() => {
+          expect(mockSessionActions.branchSession).toHaveBeenCalledWith({
+            atRecordId: 'checkpoint-fallback',
+          });
+        });
+        await Promise.resolve();
+      });
+      expect(settled).toBe(false);
+
+      branch.resolve({
+        sessionId: 'branch-fallback',
+        displayName: 'Fallback branch',
+        switchStarted: false,
+      });
+      await act(async () => {
+        await request;
+      });
+      expect(settled).toBe(true);
+    },
+  );
+
   it('does not report a concurrent branch request as a failure', async () => {
     const branch = deferred<{
       sessionId: string;
@@ -18519,6 +22025,9 @@ describe('App session callbacks', () => {
     expect(mockStore.dispatch).not.toHaveBeenCalledWith([
       expect.objectContaining({ type: 'status' }),
     ]);
+    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+      '/tmp/project',
+    );
   });
 
   it('refreshes the source catalog after a late worktree activation failure', async () => {
@@ -18564,6 +22073,52 @@ describe('App session callbacks', () => {
       'error',
       'The branched session was created, but its worktree could not be opened automatically. Reopen it from the session list.',
     );
+  });
+
+  it('refreshes the source catalog after a published worktree overload', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    let rejectBranch!: (error: unknown) => void;
+    mockSessionActions.branchSession.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectBranch = reject;
+      }),
+    );
+    const { rerender } = renderApp();
+    await flush();
+
+    let request: void | Promise<void>;
+    act(() => {
+      request =
+        testState.latestMessageListProps?.onBranchSession?.('checkpoint-1');
+    });
+    act(() => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.workspaceCwd = '/tmp/other-project';
+      rerender();
+    });
+    await act(async () => {
+      rejectBranch(
+        new DaemonHttpError(
+          503,
+          {
+            error: 'System overloaded (cpu_load)',
+            code: 'system_overloaded',
+            sessionId: 'branch-1',
+            loadRatio: 2.8,
+            eventLoopLagP99Ms: 27,
+          },
+          'System overloaded (cpu_load)',
+        ),
+      );
+      await request;
+    });
+
+    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+      '/tmp/project',
+    );
+    expect(
+      sessionCatalogController.invalidateWorkspace,
+    ).not.toHaveBeenCalledWith('/tmp/other-project');
   });
 
   it('reloads the transcript when a historical checkpoint becomes stale', async () => {
@@ -18729,6 +22284,13 @@ describe('App session callbacks', () => {
       user: 0,
       workspace: 0,
     });
+    expect(testState.latestChatEditorProps?.composerIntegrations).toBe(
+      DAEMON_COMPOSER_INTEGRATIONS,
+    );
+    expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
+      DaemonTranscriptViewport,
+    );
+    expect(testState.daemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
   });
 
   it('keeps primary Voice model reads and writes on legacy routes', async () => {
@@ -19519,9 +23081,18 @@ describe('App session callbacks', () => {
         sessionId: 'session-1',
         sessionName: 'Session One',
         workspaceCwd: '/tmp/project',
-        items: ['title', 'environment', 'rightPanel', 'artifacts'],
+        items: [
+          'title',
+          'environment',
+          'rightPanel',
+          'scheduledTasks',
+          'artifacts',
+        ],
         environmentPanelOpen: false,
         rightPanelOpen: false,
+        artifactCount: 0,
+        artifactsTabActive: false,
+        onOpenArtifacts: expect.any(Function),
         onEnvironmentPanelOpenChange: expect.any(Function),
         onRightPanelOpenChange: expect.any(Function),
       }),
@@ -19559,7 +23130,7 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(mockSessionActions.getStats).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
   });
 
   it('exposes context usage to a custom chat header only when opted in', async () => {
@@ -19610,7 +23181,7 @@ describe('App session callbacks', () => {
     await flush();
     for (const label of [
       'Context Usage',
-      'Session token usage',
+      'Session usage and time',
       'Context Usage',
     ]) {
       await act(async () => {
@@ -19651,7 +23222,7 @@ describe('App session callbacks', () => {
       container.querySelector('button[aria-label="Close Context Usage"]'),
     ).toBeNull();
     expect(
-      container.querySelector('button[aria-label="Close Token Usage"]'),
+      container.querySelector('button[aria-label="Close Usage & Time"]'),
     ).toBeNull();
   });
 
@@ -19771,7 +23342,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -19782,7 +23353,7 @@ describe('App session callbacks', () => {
 
     expect(mockSessionActions.getStats).toHaveBeenCalled();
     // Docked right panel on the main chat view renders in the container.
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
     expect(container.textContent).toContain('qwen-plus::hybrid');
     expect(
       JSON.parse(
@@ -19792,7 +23363,7 @@ describe('App session callbacks', () => {
     ).toContainEqual({
       id: 'token-usage:session-1',
       kind: 'token_usage',
-      title: 'Token Usage',
+      title: 'Usage & Time',
       sessionId: 'session-1',
     });
 
@@ -23662,7 +27233,7 @@ describe('App session callbacks', () => {
       ),
     ).toBeNull();
     expect(
-      header?.querySelector('button[aria-label="Session token usage"]'),
+      header?.querySelector('button[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(
       header?.querySelector('button[aria-label="Context Usage"]'),
@@ -24734,12 +28305,18 @@ describe('App session callbacks', () => {
         '[data-testid="environment-panel"]:not([hidden])',
       ),
     ).not.toBeNull();
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     testState.backgroundTasks = [{ ...shell, runtimeMs: 8000 }];
     rerender();
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     act(() => shellButton?.click());
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     expect(container.textContent).toContain('/tmp/project');
     expect(testState.latestBackgroundTasksRefreshTrigger).toBe(3);
   });
@@ -30601,6 +34178,176 @@ describe('App session callbacks', () => {
       5_000,
     );
     expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('prepares a session for a session-required Skills menu without submitting', async () => {
+    mockConnection.sessionId = undefined;
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['session-skill'],
+      availableCommands: [
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          input: { hint: '<request>' },
+        },
+      ],
+    });
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The real connection hook commits the allocated id before attach resolves.
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestChatEditorProps?.skills).toEqual([
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          argumentHint: '<request>',
+        },
+      ]);
+    });
+    // Every read targets the session the menu prepared, never the workspace
+    // catalog; the identity transition may read more than once.
+    expect(
+      new Set(
+        mockWorkspace.client.sessionSupportedCommands.mock.calls.map(
+          ([sessionId]) => sessionId,
+        ),
+      ),
+    ).toEqual(new Set(['session-1']));
+    expect(mockWorkspaceActions.loadSkillsStatus).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).toBe(
+      menuScopeBefore,
+    );
+  });
+
+  it('reuses the session a Skills menu is preparing for a prompt sent meanwhile', async () => {
+    mockConnection.sessionId = undefined;
+    const created = Promise.withResolvers<void>();
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.createSession.mockImplementation(async () => {
+      await created.promise;
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The menu's creation is still in flight when the prompt arrives.
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await act(async () => created.resolve());
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalled();
+    });
+  });
+
+  it('drops a session Skills read that resolves after the composer switched sessions', async () => {
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    const stale = deferred<{
+      v: number;
+      sessionId: string;
+      availableSkills: string[];
+      availableCommands: Array<{ name: string; description: string }>;
+    }>();
+    mockWorkspace.client.sessionSupportedCommands.mockImplementation(
+      (sessionId: string) =>
+        sessionId === 'session-1'
+          ? stale.promise
+          : Promise.resolve({
+              v: 1,
+              sessionId,
+              availableSkills: ['fresh-skill'],
+              availableCommands: [
+                { name: 'fresh-skill', description: 'Fresh' },
+              ],
+            }),
+    );
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    mockConnection.sessionId = 'session-2';
+    rerender({ skillsRequireSession: true });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+      ).toEqual(['fresh-skill']),
+    );
+    stale.resolve({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['stale-skill'],
+      availableCommands: [{ name: 'stale-skill', description: 'Stale' }],
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+    ).toEqual(['fresh-skill']);
+  });
+
+  it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
+    mockConnection.skills = undefined;
+    const skills = [{ name: 'review', description: 'Review', status: 'ok' }];
+    mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({ skills });
+    const { rerender } = renderApp({ renderFooter: () => null });
+    await flush();
+    await vi.waitFor(() =>
+      expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce(),
+    );
+    // A footer-only host never prepares a session merely by mounting.
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
+    mockConnection.sessionId = 'session-2';
+    rerender({ renderFooter: () => null });
+    await flush();
+    expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce();
+    expect(
+      mockWorkspace.client.sessionSupportedCommands,
+    ).not.toHaveBeenCalled();
+    // Only the first allocation keeps the key; a real session switch remounts
+    // the menu onto the new session's items.
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).not.toBe(
+      menuScopeBefore,
+    );
   });
 
   it('shows command refresh failures and clears them on retry', async () => {
@@ -37273,7 +41020,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persist: true },
+      { persistIfUnset: true },
     );
   });
 
@@ -37298,7 +41045,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persist: !standalone },
+        { persistIfUnset: !standalone },
       );
     },
   );
@@ -37421,7 +41168,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -37541,7 +41288,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persist: true },
+          { persistIfUnset: true },
         );
       }
     },
@@ -44551,6 +48298,76 @@ describe('App session callbacks', () => {
     expect(testState.latestSessionOverviewProps?.manageLiveState).toBe(false);
   });
 
+  it('clears a removed current session without allocating during overload', async () => {
+    overloadPauseStub.paused = true;
+    const onSessionIdChange = vi.fn();
+    const { container } = renderApp({ onSessionIdChange });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await testState.latestSessionOverviewProps?.onCurrentSessionRemoved?.({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+      });
+    });
+
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(onSessionIdChange).toHaveBeenCalledWith(undefined);
+    expect(
+      container.querySelector('[data-testid="session-overview-panel"]'),
+    ).not.toBeNull();
+  });
+
+  it('clears a removed standalone session during pause without a workspace cwd', async () => {
+    overloadPauseStub.paused = true;
+    mockConnection.sessionId = 'standalone-old';
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockConnection.workspaceCwd = '';
+    mockWorkspace.capabilities = {
+      features: ['standalone_sessions_v1'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const onSessionIdChange = vi.fn();
+    const { container } = renderApp({ onSessionIdChange });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(testState.latestSessionOverviewProps).not.toBeNull();
+    await act(async () => {
+      await testState.latestSessionOverviewProps?.onCurrentSessionRemoved?.({
+        sessionId: 'standalone-old',
+        workspaceCwd: '',
+      });
+    });
+
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(onSessionIdChange).toHaveBeenCalledWith(undefined);
+  });
+
   it('clears a legacy current session without a connection workspace cwd', async () => {
     mockConnection.workspaceCwd = '';
     mockWorkspace.capabilities = {
@@ -44815,6 +48632,34 @@ describe('App session callbacks', () => {
     expect(
       container.querySelector('[data-testid="session-overview-panel"]'),
     ).not.toBeNull();
+  });
+
+  it('leaves the Session Overview during overload without creating a new task', async () => {
+    overloadPauseStub.paused = true;
+    const onSessionIdChange = vi.fn();
+    const { container } = renderApp({ onSessionIdChange });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    onSessionIdChange.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="panel-back"]')
+        ?.click();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(onSessionIdChange).not.toHaveBeenCalledWith(undefined);
   });
 
   it('starts a new session when leaving the Session Overview with Back', async () => {
@@ -45615,7 +49460,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -45627,7 +49472,7 @@ describe('App session callbacks', () => {
     expect(mockPaneSessionActions.getStats).toHaveBeenCalled();
     // The right panel (floating drawer on split view) opened with the token
     // usage tab and its live data, portaled into document.body.
-    expect(document.body.textContent).toContain('Token Usage');
+    expect(document.body.textContent).toContain('Usage & Time');
     expect(document.body.textContent).toContain('qwen-plus::hybrid');
     expect(document.body.textContent).toContain('600K');
 
@@ -46526,7 +50371,7 @@ describe('App session callbacks', () => {
       actions!.querySelector('[aria-label="Mobile access"]'),
     ).not.toBeNull();
     expect(
-      actions!.querySelector('[aria-label="Session token usage"]'),
+      actions!.querySelector('[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(actions!.querySelector('[aria-label="Context Usage"]')).toBeNull();
   });
@@ -46872,7 +50717,6 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.submitPermission).toHaveBeenCalledWith(
       'req-1',
       'proceed_once',
-      undefined,
     );
   });
 
@@ -46946,7 +50790,6 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.submitPermission).toHaveBeenCalledWith(
       'req-1',
       'proceed_once',
-      undefined,
     );
   });
 
@@ -47797,6 +51640,90 @@ describe('App session callbacks', () => {
     expect(swipe(drawer)).toBe(false);
     // The page behind the drawer must stay locked.
     expect(swipe(document.body)).toBe(true);
+  });
+
+  it('allows touch scrolling and preserves the sidebar drawer on Escape while a session action sheet or dropdown menu is open', async () => {
+    const shellRef = createRef<WebShellApi>();
+    const { container } = renderApp({ sidebar: true, shellRef });
+    await flush();
+
+    await act(async () => {
+      shellRef.current?.openSessionDrawer();
+      await Promise.resolve();
+    });
+    const drawer = container.querySelector(
+      '[data-sidebar-shell][role="dialog"]',
+    );
+    expect(drawer).not.toBeNull();
+
+    // Simulate a portaled SessionActionSheet and DropdownMenu mounted outside
+    // [data-sidebar-shell].
+    const sheet = document.createElement('div');
+    sheet.setAttribute('data-web-shell-session-action-sheet', '');
+    sheet.setAttribute('data-state', 'open');
+    const sheetChild = document.createElement('div');
+    sheet.appendChild(sheetChild);
+    const menu = document.createElement('div');
+    menu.setAttribute('data-slot', 'dropdown-menu-content');
+    menu.setAttribute('data-state', 'open');
+    const menuChild = document.createElement('div');
+    menu.appendChild(menuChild);
+    document.body.append(sheet, menu);
+
+    try {
+      const swipe = (target: EventTarget | null) => {
+        const event = new Event('touchmove', {
+          bubbles: true,
+          cancelable: true,
+        });
+        target?.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+
+      expect(swipe(sheet)).toBe(false);
+      expect(swipe(sheetChild)).toBe(false);
+      expect(swipe(menu)).toBe(false);
+      expect(swipe(menuChild)).toBe(false);
+
+      // Escape fired from the underlying sidebar trigger must not close the
+      // mobile sidebar drawer while the session action sheet or dropdown menu
+      // is open.
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      sheet.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      // Once every overlay is gone, Escape closes the sidebar drawer itself.
+      menu.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).toBeNull();
+    } finally {
+      sheet.remove();
+      menu.remove();
+    }
   });
 
   it('keeps the real session search scrollable and dismissible over the drawer', async () => {
@@ -49889,6 +53816,29 @@ describe('App session callbacks', () => {
     ).not.toBeNull();
   });
 
+  it('keeps an explicitly opened scheduled-tasks page when its rail entry is omitted', async () => {
+    const { container } = renderApp(
+      { sidebar: { primaryNav: { items: ['newTask'] } } },
+      undefined,
+      false,
+      true,
+    );
+    await flush();
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="scheduled-tasks-page"]'),
+    ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="sidebar"]')
+        ?.getAttribute('data-active-page'),
+    ).toBe('scheduledTasks');
+    expect(window.location.pathname).toBe('/scheduled-tasks');
+  });
+
   it('dismisses the Scheduled Tasks page when an approval becomes pending', async () => {
     // The scheduled-tasks fullPage overlay covers the chat footer where the
     // approval renders, so an approval must close it too (like the panel).
@@ -51961,9 +55911,117 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast, onLanguageResolved });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup, expectedToast) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -51991,10 +56049,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -52750,6 +56805,8 @@ describe('App session callbacks', () => {
     ['/language ui en --project', 'en', 'workspace'],
     ['/language ui --global ru', 'ru', 'user'],
     ['/language ui ru --global', 'ru', 'user'],
+    ['/language ui --project ar', 'ar', 'workspace'],
+    ['/language ui ar --global', 'ar', 'user'],
     ['/language ui zh-TW', 'zh-TW', 'user'],
   ])(
     'accepts UI language scope flags in %s',
@@ -56184,6 +60241,757 @@ describe('App PR watches from another context', () => {
       vi.clearAllTimers();
     },
   );
+
+  it('starts /autofix-pr in a fresh trusted workspace session and refuses untrusted targets', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'untrusted',
+          cwd: '/tmp/untrusted',
+          primary: false,
+          trusted: false,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+
+    const { container, rerender } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const onStartWatch = testState.latestPrWatchesProps?.onStartWatch;
+    expect(typeof onStartWatch).toBe('function');
+
+    let untrustedErr: unknown;
+    await act(async () => {
+      try {
+        await onStartWatch!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/99',
+          workspaceCwd: '/tmp/untrusted',
+          sessionTitle: 'Autofix PR #99',
+        });
+      } catch (err) {
+        untrustedErr = err;
+      }
+    });
+    expect(untrustedErr).toBeInstanceOf(Error);
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'new-autofix-session',
+    });
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+    let settled = false;
+    let startError: unknown;
+    let startPromise!: Promise<void>;
+    await act(async () => {
+      startPromise = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      })
+        .then(() => {
+          settled = true;
+        })
+        .catch((err) => {
+          startError = err;
+        });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await startPromise;
+    expect(startError).toBeUndefined();
+    expect(settled).toBe(true);
+    expect(mockSessionActions.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/tmp/project',
+        sessionContext: { kind: 'workspace', cwd: '/tmp/project' },
+      }),
+    );
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/42',
+      expect.any(Object),
+    );
+  });
+
+  it('exposes onStartWatch when primary is untrusted but a trusted secondary workspace exists', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/untrusted-primary',
+          primary: true,
+          trusted: false,
+          kind: 'ordinary',
+        },
+        {
+          id: 'secondary',
+          cwd: '/tmp/trusted-secondary',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(typeof testState.latestPrWatchesProps?.onStartWatch).toBe(
+      'function',
+    );
+  });
+
+  it('disarms the carried autofix manual title when the new-session latch times out and rejects on unmount', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'stuck-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+
+    const { container, unmount } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const onStartWatch = testState.latestPrWatchesProps!.onStartWatch!;
+
+    let timeoutErr: unknown;
+    await act(async () => {
+      const p = onStartWatch({
+        prompt: '/autofix-pr https://github.com/o/r/pull/55',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #55',
+      }).catch((err) => {
+        timeoutErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(31_000);
+      await p;
+    });
+    expect(timeoutErr).toBeInstanceOf(Error);
+
+    // Subsequent ordinary send on a fresh draft must NOT inherit the timed-out title.
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'ordinary-session',
+    });
+    mockSessionActions.renameSession.mockClear();
+    testState.prompt = 'ordinary question';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.renameSession).not.toHaveBeenCalledWith(
+      'Autofix PR #55',
+    );
+
+    // Unmounting while a latch waits rejects with AbortError instead of hanging.
+    mockConnection.sessionId = 'stuck-again';
+    let unmountErr: unknown;
+    let unmountPromise!: Promise<void>;
+    await act(async () => {
+      unmountPromise = onStartWatch({
+        prompt: '/autofix-pr https://github.com/o/r/pull/56',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #56',
+      }).catch((err) => {
+        unmountErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    unmount();
+    await unmountPromise;
+    expect(unmountErr).toBeInstanceOf(DOMException);
+    expect((unmountErr as DOMException).name).toBe('AbortError');
+    vi.useRealTimers();
+  });
+
+  it('rejects a waiting autofix start with AbortError when runTaskManually supersedes it, preserves winning title on same-PR supersede, and localizes timeout error', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'new-autofix-session',
+    });
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+
+    const { container, rerender } = renderApp({ language: 'zh-CN' });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onStartWatch, onRunPrompt } = testState.latestPrWatchesProps!;
+
+    // R2-1: runTaskManually superseding a waiting onStartWatch rejects it immediately with AbortError.
+    let supersededByBoundErr: unknown;
+    let firstWaiting!: Promise<void>;
+    await act(async () => {
+      firstWaiting = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/40',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #40',
+      }).catch((err) => {
+        supersededByBoundErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      void onRunPrompt!(
+        '/autofix-pr stop 12',
+        'other-session',
+        '/tmp/project',
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await firstWaiting;
+    expect(supersededByBoundErr).toBeInstanceOf(DOMException);
+    expect((supersededByBoundErr as DOMException).name).toBe('AbortError');
+
+    // R2-6 + R2-8: superseding a waiting start for the SAME PR #42 rejects the
+    // first with AbortError without clearing the winning run's carried title
+    // and without showing a failure toast.
+    mockConnection.sessionId = 'existing-session';
+    mockSessionActions.renameSession.mockClear();
+    let firstSamePrErr: unknown;
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        firstSamePrErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      p2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await p1;
+    expect(firstSamePrErr).toBeInstanceOf(DOMException);
+    expect((firstSamePrErr as DOMException).name).toBe('AbortError');
+    expect(document.body.textContent).not.toContain(
+      'superseded by another run',
+    );
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await p2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+
+    // R2-9: timeout rejects with localized zh-CN copy instead of raw English.
+    mockConnection.sessionId = 'stuck-zh';
+    rerender();
+    let zhTimeoutErr: unknown;
+    await act(async () => {
+      const p = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/91',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #91',
+      }).catch((err) => {
+        zhTimeoutErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(31_000);
+      await p;
+    });
+    expect(zhTimeoutErr).toBeInstanceOf(Error);
+    expect((zhTimeoutErr as Error).message).toBe('启动 /autofix-pr 失败');
+    expect((zhTimeoutErr as Error).message).not.toContain('Timed out');
+
+    // B2 concurrency: if Run 1's clearSession resolves AFTER Run 2 starts,
+    // Run 1 aborts without clobbering Run 2's latch or carried title.
+    let resolveClear1!: () => void;
+    mockSessionActions.clearSession
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClear1 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    mockSessionActions.renameSession.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+    mockConnection.sessionId = 'slow-clear';
+    rerender();
+
+    let slowRun1Err: unknown;
+    let slowRun1!: Promise<void>;
+    let fastRun2!: Promise<void>;
+    await act(async () => {
+      slowRun1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        slowRun1Err = err;
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fastRun2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42 --once',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveClear1();
+      await slowRun1;
+    });
+    expect(slowRun1Err).toBeInstanceOf(DOMException);
+    expect((slowRun1Err as DOMException).name).toBe('AbortError');
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await fastRun2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/42 --once',
+      expect.any(Object),
+    );
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('reports an in-session autofix start refused because another run is dispatching', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    // Dispatch the first run but never admit it: `dispatchStarted` is set before
+    // the prompt is enqueued and the entry only clears at admission, so the next
+    // click is refused rather than superseding a waiting attempt.
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    await act(async () => {
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/81 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await flush();
+
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/82 --in-place --watch',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+      });
+    });
+    await flush();
+
+    // The refusal is an AbortError, which the generic sink discards; only the
+    // abort-aware sink surfaces it. Reverting the sink makes this go silent.
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    // Directly observe what startInSession dispatched, not just its error path.
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/81 --in-place --watch',
+      expect.anything(),
+    );
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+
+    // A resume carries its own copy, so a refused resume must not read as a
+    // failed start. Reverting the fallback read to the constant would mislabel
+    // exactly this case.
+    toasts.length = 0;
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr resume 103',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+        failureFallback: 'Could not resume the watch',
+      });
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toContain('Could not resume the watch');
+    expect(toasts.map(([, m]) => m)).not.toContain(
+      'Could not start /autofix-pr',
+    );
+  });
+
+  it('wires the PR watches page to the abort-aware error sink so a dropped row action is reported', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onError } = testState.latestPrWatchesProps!;
+    expect(typeof onError).toBe('function');
+
+    act(() => {
+      onError!(
+        createScheduledTaskDrop('superseded by another run'),
+        'Could not stop the watch',
+      );
+    });
+    await flush();
+
+    // The generic sink discards every AbortError, which would leave a stop that
+    // never reached the daemon looking like it worked.
+    expect(toasts.map(([, m]) => m)).toContain('Could not stop the watch');
+    // At the 2-argument sink the tag selects the localized copy, so the toast is
+    // exactly the fallback and never leaks the producer's internal text.
+    expect(
+      toasts.every(([, m]) => !m.includes('superseded by another run')),
+    ).toBe(true);
+
+    // Also exercise the clause where it is observable: with error context
+    // requested, both tagged abort kinds yield the localized copy, whereas an
+    // untagged AbortError appends its message.
+    toasts.length = 0;
+    act(() => {
+      onError!(
+        createScheduledTaskCancellation('Another run is already dispatching'),
+        'Could not stop the watch',
+        true,
+      );
+      onError!(
+        createScheduledTaskDrop('superseded by another run'),
+        'Could not stop the watch',
+        true,
+      );
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toEqual([
+      'Could not stop the watch',
+      'Could not stop the watch',
+    ]);
+
+    toasts.length = 0;
+    act(() => {
+      onError!(
+        new DOMException('revalidation failed', 'AbortError'),
+        'Could not stop the watch',
+        true,
+      );
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toEqual([
+      'Could not stop the watch: revalidation failed',
+    ]);
+  });
+
+  it('stays silent when a waiting in-session autofix start is superseded by a later bound run', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    // Keep the replay catching up on the very session being targeted, so the
+    // first bound run stays latched and no navigation replaces its target. A
+    // later bound run therefore drops it rather than replacing it.
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.catchingUp = true;
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    let superseded!: Promise<void>;
+    await act(async () => {
+      superseded = Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      // A second bound run arriving while the first still waits drops it.
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/78 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await superseded;
+
+    // A deliberately dropped attempt must emit NO toast at all: deleting the
+    // drop early-return, or untagging its producer, surfaces a failure toast
+    // (with or without a `: <reason>` suffix).
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+  });
+
+  it('stays silent when a dedicated-session start supersedes a waiting in-session autofix start', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.catchingUp = true;
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    expect(typeof startInSession).toBe('function');
+    expect(typeof startInNewSession).toBe('function');
+
+    let superseded!: Promise<void>;
+    await act(async () => {
+      superseded = Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/79 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      // Drive the second drop producer in startAutofixPrInNewSession directly.
+      void Promise.resolve(
+        startInNewSession!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/80',
+          workspaceCwd: '/tmp/project',
+          sessionTitle: 'Autofix PR #80',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await superseded;
+
+    // Untagging the sibling drop producer in startAutofixPrInNewSession makes
+    // startInSession report a failed start (with `: superseded by another run`)
+    // and turns this empty-toast assertion red.
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+  });
+
+  it('reports a dedicated-session autofix start refused while an in-session start is dispatching', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    expect(typeof startInSession).toBe('function');
+    expect(typeof startInNewSession).toBe('function');
+
+    // Enter dispatchStarted=true via an in-session run that never admits.
+    await act(async () => {
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/83 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Now the dedicated-session start hits the "already dispatching" refusal
+    // and must surface a toast instead of silently returning on AbortError.
+    await act(async () => {
+      await startInNewSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/84',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #84',
+      });
+    });
+    await flush();
+
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+  });
 });
 
 describe('App /goal command', () => {
@@ -57800,6 +62608,160 @@ describe('App workflow history entry', () => {
   });
 });
 
+it('gates the scheduled-task entry on the host environment section with live data', async () => {
+  testState.messages = [
+    {
+      id: 'scheduled-config-activity',
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'scheduled-config-create',
+          toolName: 'cron_create',
+          status: 'completed',
+          args: {
+            cron: '*/5 * * * *',
+            prompt: 'Check the release pipeline',
+            recurring: true,
+          },
+          rawOutput: {
+            returnDisplay: 'Created scheduled task (id: cron-config-visible)',
+          },
+        },
+      ],
+    },
+  ];
+  testState.sessionScheduledTasks = [
+    {
+      id: 'cron-config-visible',
+      source: 'cron',
+      cronExpr: '*/5 * * * *',
+      prompt: 'Check the release pipeline',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_000,
+      expiresAt: null,
+      lastFiredAt: null,
+      nextRunAt: Date.now() + 60_000,
+    },
+  ];
+
+  const excludedHeader = vi.fn(() => null);
+  const excluded = renderApp({
+    environmentPanel: { items: ['environment'] },
+    renderChatHeader: excludedHeader,
+  });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(
+      excludedHeader.mock.calls.some(
+        ([props]) => props.scheduledTaskCount === 1,
+      ),
+    ).toBe(true);
+  });
+  expect(
+    excludedHeader.mock.lastCall?.[0].onOpenScheduledTasks,
+  ).toBeUndefined();
+  excluded.unmount();
+
+  const includedHeader = vi.fn(() => null);
+  const included = renderApp({
+    environmentPanel: { items: ['scheduledTasks'] },
+    renderChatHeader: includedHeader,
+  });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(
+      includedHeader.mock.calls.some(
+        ([props]) => props.scheduledTaskCount === 1,
+      ),
+    ).toBe(true);
+  });
+  expect(includedHeader.mock.lastCall?.[0].onOpenScheduledTasks).toEqual(
+    expect.any(Function),
+  );
+  await act(async () => {
+    includedHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+  });
+  await flush();
+  const manageAll = Array.from(
+    included.container.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((button) => button.textContent === 'Manage all');
+  expect(manageAll).toBeDefined();
+  await act(async () => {
+    manageAll?.click();
+  });
+  await flush();
+  expect(testState.latestScheduledTasksProps).not.toBeNull();
+});
+
+it('does not offer an unreachable scheduled-task opener in the cockpit', async () => {
+  testState.settings = [sessionWorkflowSetting()];
+  testState.messages = [
+    {
+      id: 'cockpit-scheduled-config-activity',
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'cockpit-scheduled-config-create',
+          toolName: 'cron_create',
+          status: 'completed',
+          args: {
+            cron: '*/5 * * * *',
+            prompt: 'Check the release pipeline',
+            recurring: true,
+          },
+          rawOutput: {
+            returnDisplay:
+              'Created scheduled task (id: cockpit-cron-config-visible)',
+          },
+        },
+      ],
+    },
+  ];
+  testState.sessionScheduledTasks = [
+    {
+      id: 'cockpit-cron-config-visible',
+      source: 'cron',
+      cronExpr: '*/5 * * * *',
+      prompt: 'Check the release pipeline',
+      recurring: true,
+      enabled: true,
+      createdAt: 1_000,
+      expiresAt: null,
+      lastFiredAt: null,
+      nextRunAt: Date.now() + 60_000,
+    },
+  ];
+  window.history.replaceState(null, '', '/');
+  const renderChatHeader = vi.fn(() => null);
+  const { container } = renderApp({
+    environmentPanel: { items: ['scheduledTasks'] },
+    renderChatHeader,
+  });
+  await flush();
+  await act(async () => {
+    renderChatHeader.mock.lastCall?.[0].onOpenScheduledTasks?.();
+  });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(
+      container.querySelector('[data-testid="environment-scheduled-task"]'),
+    ).not.toBeNull();
+  });
+  window.history.pushState(null, '', '/?view=cockpit');
+  act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+  await flush();
+  expect(
+    container.querySelector('[data-testid="cockpit-page"]'),
+  ).not.toBeNull();
+  expect(
+    container.querySelector('[data-testid="environment-scheduled-task"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('[data-web-shell-scheduled-tasks-entry]'),
+  ).toBeNull();
+});
+
 describe('App manual-run orchestration (scheduled tasks)', () => {
   // Drives App's real runTaskManually / enqueueManualRun / tryFireBoundRun via
   // the onRunPrompt prop the (captured) ScheduledTasksDialog mock receives.
@@ -57811,6 +62773,8 @@ describe('App manual-run orchestration (scheduled tasks)', () => {
       prompt: string,
       sessionId: string | null,
       workspaceCwd?: string,
+      isStale?: () => boolean,
+      beforeTaskDispatch?: () => void | Promise<void>,
     ) => Promise<void>
   > {
     mockConnection.goalState ??= {
@@ -58212,6 +63176,748 @@ describe('App manual-run orchestration (scheduled tasks)', () => {
     });
   });
 
+  it.each([{ deleted: true }, { deleted: false }])(
+    'R21 scheduling replay checks confirmed deletion ($deleted)',
+    async ({ deleted }) => {
+      admitOnSend();
+      const restore = deferred<void>();
+      const { container, rerender } = renderApp();
+      await flush();
+      const run = await openRunHandler(container);
+      mockSessionActions.loadSession.mockImplementationOnce(async () => {
+        mockConnection.sessionId = 'bound-session';
+        mockConnection.catchingUp = true;
+        await restore.promise;
+      });
+      let stale = false;
+      let runError: unknown;
+      let runRecordings = 0;
+
+      act(() => {
+        void run('do the thing', 'bound-session', undefined, () => stale).then(
+          () => {
+            runRecordings += 1;
+          },
+          (error) => {
+            runError = error;
+          },
+        );
+      });
+      await flush();
+      stale = deleted;
+      await act(async () => {
+        mockConnection.catchingUp = false;
+        rerender({});
+        restore.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      if (deleted) {
+        expect((runError as Error | undefined)?.name).toBe('AbortError');
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+        expect(runRecordings).toBe(0);
+      } else {
+        expect(runError).toBeUndefined();
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+        expect(runRecordings).toBe(1);
+      }
+    },
+  );
+
+  it.each([
+    {
+      title: 'A-B-A navigation',
+      steps: [
+        {
+          sessionId: 'other-session',
+          workspaceCwd: '/repo/owner',
+          catchingUp: true,
+        },
+        {
+          sessionId: 'bound-session',
+          workspaceCwd: '/repo/owner',
+          catchingUp: false,
+        },
+      ],
+    },
+    {
+      title: 'a workspace change',
+      steps: [
+        {
+          sessionId: 'bound-session',
+          workspaceCwd: '/repo/other',
+          catchingUp: false,
+        },
+      ],
+    },
+  ])(
+    'cancels a first binding during $title before restore',
+    async ({ steps }) => {
+      const restore = deferred<void>();
+      const { container, rerender } = renderApp();
+      await flush();
+      const run = await openRunHandler(container);
+      mockSessionActions.loadSession.mockImplementationOnce(
+        async () => restore.promise,
+      );
+      let runError: unknown;
+      act(() => {
+        void run('do the thing', 'bound-session', '/repo/owner').catch(
+          (error) => {
+            runError = error;
+          },
+        );
+      });
+      await flush();
+
+      for (const step of steps) {
+        testState.ownerVersion += 1;
+        await act(async () => {
+          mockConnection.sessionId = step.sessionId;
+          mockConnection.workspaceCwd = step.workspaceCwd;
+          mockConnection.catchingUp = step.catchingUp;
+          rerender({});
+          await Promise.resolve();
+        });
+      }
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      await act(async () => {
+        restore.resolve();
+        await Promise.resolve();
+      });
+
+      await vi.waitFor(() => {
+        expect((runError as Error | undefined)?.name).toBe('AbortError');
+      });
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reads the latest runtime during an incomplete first restore', async () => {
+    const restore = deferred<void>();
+    const { container, rerender } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(
+      async () => restore.promise,
+    );
+    let runError: unknown;
+    let records = 0;
+    act(() => {
+      void run('do the thing', 'bound-session', '/repo/owner').then(
+        () => {
+          records += 1;
+        },
+        (error) => {
+          runError = error;
+        },
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      testState.workspaceRuntime = {
+        ...mockWorkspace,
+        client: Object.create(mockWorkspace.client) as never,
+      };
+      mockConnection.sessionId = 'bound-session';
+      mockConnection.workspaceCwd = '/repo/owner';
+      mockConnection.catchingUp = false;
+      rerender({});
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect((runError as Error | undefined)?.name).toBe('AbortError');
+    });
+    expect(isScheduledTaskCancellation(runError)).toBe(true);
+    expect(records).toBe(0);
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      restore.resolve();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      nextSessionId: 'bound-session',
+      nextWorkspaceCwd: '/repo/owner',
+      admitted: true,
+    },
+    {
+      nextSessionId: 'other-session',
+      nextWorkspaceCwd: '/repo/owner',
+      admitted: false,
+    },
+    {
+      nextSessionId: 'bound-session',
+      nextWorkspaceCwd: '/repo/other',
+      admitted: false,
+    },
+    {
+      nextSessionId: 'bound-session',
+      nextWorkspaceCwd: '/repo/owner',
+      viaOtherSession: true,
+      admitted: false,
+    },
+    {
+      nextSessionId: 'bound-session',
+      nextWorkspaceCwd: '/repo/owner',
+      runtimeChanged: true,
+      admitted: false,
+    },
+    {
+      nextSessionId: 'bound-session',
+      nextWorkspaceCwd: '/repo/owner',
+      runtimeChanged: true,
+      replaceOwner: false,
+      admitted: false,
+    },
+  ])(
+    'follows a re-attached SDK owner only within the original session/workspace ($admitted)',
+    async ({
+      nextSessionId,
+      nextWorkspaceCwd,
+      viaOtherSession,
+      runtimeChanged,
+      replaceOwner,
+      admitted,
+    }) => {
+      admitOnSend();
+      const restore = deferred<void>();
+      const { container, rerender } = renderApp();
+      await flush();
+      const run = await openRunHandler(container);
+      mockSessionActions.loadSession.mockImplementationOnce(async () => {
+        mockConnection.sessionId = 'bound-session';
+        mockConnection.workspaceCwd = '/repo/owner';
+        mockConnection.catchingUp = true;
+        await restore.promise;
+      });
+      let runError: unknown;
+      let runRecordings = 0;
+
+      act(() => {
+        void run(
+          'do the thing',
+          'bound-session',
+          '/repo/owner',
+          () => false,
+        ).then(
+          () => {
+            runRecordings += 1;
+          },
+          (error) => {
+            runError = error;
+          },
+        );
+      });
+      await flush();
+      await act(async () => {
+        restore.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      if (viaOtherSession) {
+        await act(async () => {
+          mockConnection.sessionId = 'other-session';
+          mockConnection.workspaceCwd = '/repo/owner';
+          mockConnection.catchingUp = true;
+          rerender({});
+          await Promise.resolve();
+        });
+      }
+      if (runtimeChanged) {
+        mockWorkspace.client = Object.create(mockWorkspace.client) as never;
+      }
+      if (replaceOwner !== false) testState.ownerVersion += 1;
+      await act(async () => {
+        mockConnection.sessionId = nextSessionId;
+        mockConnection.workspaceCwd = nextWorkspaceCwd;
+        mockConnection.catchingUp = false;
+        rerender({});
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      if (admitted) {
+        expect(runError).toBeUndefined();
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+        expect(runRecordings).toBe(1);
+      } else {
+        await vi.waitFor(() => {
+          expect((runError as Error | undefined)?.name).toBe('AbortError');
+        });
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+        expect(runRecordings).toBe(0);
+      }
+    },
+  );
+
+  it.each([{ deleted: true }, { deleted: false }])(
+    'R21 checks deletion during unbound admission preflight ($deleted)',
+    async ({ deleted }) => {
+      admitOnSend();
+      const { container } = renderApp();
+      await flush();
+      const run = await openRunHandler(container);
+      let stale = false;
+      let outcome: unknown;
+      await act(async () => {
+        const settlement = run('unbound', null, undefined, () => stale).then(
+          () => null,
+          (error) => error,
+        );
+        stale = deleted;
+        outcome = await settlement;
+      });
+
+      if (deleted) {
+        expect((outcome as Error | null)?.message).toBe(
+          'Run was cancelled before it started',
+        );
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      } else {
+        expect(outcome).toBeNull();
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each([
+    { nextWorkspaceCwd: '/tmp/project', admitted: true },
+    { nextWorkspaceCwd: '/repo/other', admitted: false },
+  ])(
+    'rebinds a scheduled admission owner only inside the same scope ($admitted)',
+    async ({ nextWorkspaceCwd, admitted }) => {
+      const preflight = deferred<void>();
+      const onSubmitBefore = vi.fn(async () => preflight.promise);
+      const { container, rerender } = renderApp({ onSubmitBefore });
+      admitOnSend();
+      await flush();
+      const run = await openRunHandler(container);
+      let runError: unknown;
+      let records = 0;
+      await act(async () => {
+        void run('do the thing', 'session-1', undefined, () => false).then(
+          () => {
+            records += 1;
+          },
+          (error) => {
+            runError = error;
+          },
+        );
+        await vi.waitFor(() => expect(onSubmitBefore).toHaveBeenCalledOnce());
+      });
+
+      testState.ownerVersion += 1;
+      await act(async () => {
+        mockConnection.workspaceCwd = nextWorkspaceCwd;
+        rerender({});
+        await Promise.resolve();
+      });
+      await act(async () => {
+        preflight.resolve();
+        await Promise.resolve();
+      });
+
+      if (admitted) {
+        expect(runError).toBeUndefined();
+        expect(records).toBe(1);
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+      } else {
+        await vi.waitFor(() =>
+          expect((runError as Error | undefined)?.name).toBe('AbortError'),
+        );
+        expect(records).toBe(0);
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('rejects a stale revalidation after its original scope is cleared', async () => {
+    const { container, rerender } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    interface InterceptedOptions {
+      beforeAdmission?: () => void | Promise<void>;
+      beforeDispatch?: () => void | Promise<void>;
+      onAdmitted?: () => void;
+    }
+    const rawCallbacks: InterceptedOptions[] = [];
+    let admitted = 0;
+    mockSessionActions.sendPrompt.mockImplementation(
+      async (_prompt: string, options: unknown) => {
+        const opts = options as InterceptedOptions;
+        rawCallbacks.push(opts);
+        await opts.beforeAdmission?.();
+        await opts.beforeDispatch?.();
+        admitted += 1;
+        opts.onAdmitted?.();
+      },
+    );
+    const revalidation = deferred<void>();
+    const remoteRevalidation = vi.fn(async () => revalidation.promise);
+    let deleted = false;
+    let settlement!: Promise<unknown>;
+    await act(async () => {
+      settlement = run(
+        'do the thing',
+        'session-1',
+        '/tmp/project',
+        () => deleted,
+        remoteRevalidation,
+      ).catch((error) => error);
+      await vi.waitFor(() => expect(remoteRevalidation).toHaveBeenCalledOnce());
+    });
+
+    await act(async () => {
+      deleted = true;
+      mockConnection.workspaceCwd = '/repo/other';
+      deleted = false;
+      rerender({});
+      await Promise.resolve();
+    });
+    expect(rawCallbacks).toHaveLength(1);
+    revalidation.resolve();
+
+    const result = await settlement;
+    expect(isScheduledTaskCancellation(result)).toBe(true);
+    expect(admitted).toBe(0);
+  });
+
+  it('does not revive a cancelled run after owner reattachment', async () => {
+    const restore = deferred<void>();
+    const { container, rerender } = renderApp();
+    admitOnSend();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.workspaceCwd = '/repo/owner';
+      mockConnection.catchingUp = true;
+      await restore.promise;
+    });
+    let settlement!: Promise<unknown>;
+    act(() => {
+      settlement = run(
+        'do the thing',
+        'session-2',
+        '/repo/owner',
+        () => false,
+      ).catch((error) => error);
+    });
+    await flush();
+    testState.ownerVersion += 1;
+
+    testState.prompt = '/resume session-3';
+    await clickSubmit(container);
+    await vi.waitFor(() => {
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-3', {
+        workspaceCwd: undefined,
+      });
+    });
+    const result = await settlement;
+    expect(isScheduledTaskCancellation(result)).toBe(true);
+
+    await act(async () => {
+      restore.resolve();
+      mockConnection.catchingUp = false;
+      rerender({});
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('blocks queued admission after a pending run is cancelled', async () => {
+    const { container } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.workspaceCwd = '/repo/owner';
+    });
+    const rawCallbacks: Array<{
+      beforeDispatch?: () => void | Promise<void>;
+    }> = [];
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_prompt: string, options: unknown) => {
+        const opts = options as {
+          beforeDispatch?: () => void | Promise<void>;
+        };
+        rawCallbacks.push(opts);
+        try {
+          await opts.beforeDispatch?.();
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            return { stopReason: 'cancelled' };
+          }
+          throw error;
+        }
+        return undefined;
+      },
+    );
+    const revalidation = deferred<void>();
+    const remoteRevalidation = vi.fn(async () => revalidation.promise);
+    let settlement!: Promise<unknown>;
+    act(() => {
+      settlement = run(
+        'do the thing',
+        'session-2',
+        '/repo/owner',
+        () => false,
+        remoteRevalidation,
+      ).catch((error) => error);
+    });
+    await vi.waitFor(() => expect(remoteRevalidation).toHaveBeenCalledOnce());
+
+    testState.prompt = '/resume session-3';
+    await clickSubmit(container);
+    await vi.waitFor(() => {
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-3', {
+        workspaceCwd: undefined,
+      });
+    });
+    revalidation.resolve();
+
+    const result = await settlement;
+    expect(isScheduledTaskCancellation(result)).toBe(true);
+    expect(rawCallbacks).toHaveLength(1);
+  });
+
+  it('does not cancel an already-dispatched bound run when navigating before onAdmitted', async () => {
+    const { container } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.workspaceCwd = '/repo/owner';
+    });
+    const admitGate = deferred<void>();
+    let admissionStarted = false;
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_prompt: string, options: unknown) => {
+        const opts = options as {
+          beforeDispatch?: () => void | Promise<void>;
+          onAdmissionStarted?: () => void;
+          onAdmitted?: (admission: { promptId: string }) => void;
+        };
+        opts.onAdmissionStarted?.();
+        admissionStarted = true;
+        await opts.beforeDispatch?.();
+        await admitGate.promise;
+        opts.onAdmitted?.({ promptId: 'prompt-in-flight' });
+        return undefined;
+      },
+    );
+
+    let firstOutcome: unknown = 'pending';
+    let firstPromise!: Promise<void>;
+    act(() => {
+      firstPromise = run('record me', 'session-2', '/repo/owner', () => false)
+        .then(() => {
+          firstOutcome = 'recorded';
+        })
+        .catch((error) => {
+          firstOutcome = error;
+        });
+    });
+    await vi.waitFor(() => expect(admissionStarted).toBe(true));
+
+    // Navigating away after the HTTP POST is already in flight must not cancel
+    // the dispatching run, and an incoming second bound run must be refused
+    // instead of killing it.
+    testState.prompt = '/resume session-3';
+    await clickSubmit(container);
+    await vi.waitFor(() => {
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-3', {
+        workspaceCwd: undefined,
+      });
+    });
+    const secondOutcome = await run(
+      'incoming',
+      'session-4',
+      '/repo/owner',
+    ).catch((error) => error);
+    expect(isScheduledTaskCancellation(secondOutcome)).toBe(true);
+
+    admitGate.resolve();
+    await firstPromise;
+    expect(firstOutcome).toBe('recorded');
+  });
+
+  it('keeps a pending bound run alive when re-opening its own target session without a workspace cwd', async () => {
+    admitOnSend();
+    const { container, rerender } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    const initialLoad = deferred<void>();
+    mockSessionActions.loadSession
+      .mockReturnValueOnce(initialLoad.promise)
+      .mockResolvedValueOnce(undefined);
+
+    let outcome: unknown = 'pending';
+    let running!: Promise<void>;
+    act(() => {
+      running = run('keep me', 'session-2', '/repo/owner', () => false)
+        .then(() => {
+          outcome = 'admitted';
+        })
+        .catch((error) => {
+          outcome = error;
+        });
+    });
+    await vi.waitFor(() =>
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith(
+        'session-2',
+        expect.objectContaining({ workspaceCwd: '/repo/owner' }),
+      ),
+    );
+
+    // /resume session-2 opens the exact same target session with workspaceCwd: undefined.
+    testState.prompt = '/resume session-2';
+    await clickSubmit(container);
+    await vi.waitFor(() =>
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-2', {
+        workspaceCwd: undefined,
+      }),
+    );
+
+    mockConnection.sessionId = 'session-2';
+    mockConnection.workspaceCwd = '/repo/owner';
+    await act(async () => {
+      initialLoad.resolve();
+      rerender();
+      await Promise.resolve();
+    });
+    await running;
+
+    expect(outcome).toBe('admitted');
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      'keep me',
+      expect.any(Object),
+    );
+  });
+
+  it('R21 binds a live stale guard to the raw dispatch hooks', async () => {
+    const { container } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    const options: unknown[] = [];
+    mockSessionActions.sendPrompt.mockImplementation((...args: unknown[]) => {
+      options.push(args[1]);
+      return Promise.resolve();
+    });
+    let stale = false;
+    const beforeTaskDispatch = vi.fn(async () => undefined);
+    let settlement!: Promise<unknown>;
+    await act(async () => {
+      settlement = run(
+        'unbound',
+        null,
+        undefined,
+        () => stale,
+        beforeTaskDispatch,
+      ).catch((error) => error);
+      await vi.waitFor(() =>
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1),
+      );
+    });
+    const callbacks = options[0] as Record<string, () => unknown>;
+    expect(callbacks).toMatchObject({
+      beforeDispatch: expect.any(Function),
+      onAdmissionStarted: expect.any(Function),
+    });
+
+    await expect(callbacks.beforeDispatch()).resolves.toBeUndefined();
+    expect(beforeTaskDispatch).toHaveBeenCalledOnce();
+    stale = true;
+    await expect(callbacks.beforeDispatch()).rejects.toThrow(
+      /before prompt admission/,
+    );
+    expect(callbacks.onAdmissionStarted).toThrow(/before prompt admission/);
+    await expect(settlement).resolves.toEqual(expect.any(Error));
+  });
+
+  it('R21 forwards the live stale guard through detached creation', async () => {
+    const { container, rerender } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    const create = deferred<{ sessionId: string }>();
+    const detachedClient = {
+      sessionId: 'session-1',
+      updateMetadata: vi.fn(async () => ({})),
+      setModel: vi.fn(async () => ({})),
+      setConfigOption: vi.fn(async () => ({})),
+      close: vi.fn(async () => {}),
+      detach: vi.fn(async () => {}),
+      client: { setSessionApprovalMode: vi.fn(async () => ({ mode: 'plan' })) },
+    };
+    mockSessionActions.createSession.mockImplementationOnce(
+      async (options?: { navigationOutcome?: { bound: boolean } }) => {
+        const result = await create.promise;
+        if (options?.navigationOutcome) {
+          options.navigationOutcome.bound = false;
+        }
+        return { ...result, ...detachedClient };
+      },
+    );
+    const sendOptions: Array<Record<string, () => unknown> | undefined> = [];
+    mockSessionActions.sendDetachedPrompt.mockImplementationOnce(
+      (_session: unknown, _text: string, options?: unknown) => {
+        sendOptions.push(options as Record<string, () => unknown> | undefined);
+        return Promise.resolve({ promptId: 'detached-prompt' });
+      },
+    );
+    act(() => {
+      mockConnection.sessionId = undefined;
+      mockConnection.displayName = undefined;
+      rerender({});
+    });
+    let stale = false;
+    const beforeTaskDispatch = vi.fn(async () => undefined);
+    let settlement!: Promise<unknown>;
+    act(() => {
+      settlement = run(
+        'manual detached',
+        null,
+        undefined,
+        () => stale,
+        beforeTaskDispatch,
+      ).catch((error) => error);
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(mockSessionActions.createSession).toHaveBeenCalled();
+      });
+    });
+    act(() => {
+      mockConnection.sessionId = 'session-2';
+      testState.ownerVersion += 1;
+      rerender({});
+    });
+    await act(async () => {
+      create.resolve({ sessionId: 'session-1' });
+      await create.promise;
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(mockSessionActions.sendDetachedPrompt).toHaveBeenCalled();
+      });
+    });
+    const beforeDetachedDispatch = sendOptions[0]?.beforeDetachedDispatch;
+    expect(beforeDetachedDispatch).toEqual(expect.any(Function));
+    await expect(beforeDetachedDispatch?.()).resolves.toBeUndefined();
+    expect(beforeTaskDispatch).toHaveBeenCalledOnce();
+    stale = true;
+    await expect(beforeDetachedDispatch?.()).rejects.toThrow(
+      /before prompt admission/,
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    await expect(settlement).resolves.toEqual(expect.any(Error));
+  });
+
   it("restores a bound run's session in the workspace it is given", async () => {
     // A watch or task of another workspace: restoring its session from this
     // conversation's workspace would be refused.
@@ -58306,6 +64012,325 @@ describe('App manual-run orchestration (scheduled tasks)', () => {
     );
   });
 
+  it('cancels a pending bound run with a structured cancellation when New Chat is clicked', async () => {
+    const onToast = vi.fn();
+    const { container } = renderApp({ onToast });
+    await flush();
+    const run = await openRunHandler(container);
+    const restore = deferred<void>();
+    mockSessionActions.loadSession.mockReturnValueOnce(restore.promise);
+    mockSessionActions.clearSession.mockImplementationOnce(async () => {
+      restore.reject(new DOMException('Session cleared', 'AbortError'));
+    });
+
+    let settlement!: Promise<unknown>;
+    await act(async () => {
+      settlement = run('scheduled work', 'session-bound').catch(
+        (error) => error,
+      );
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith(
+        'session-bound',
+        expect.any(Object),
+      ),
+    );
+
+    const newSessionBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'new session');
+    expect(newSessionBtn).toBeDefined();
+    await act(async () => {
+      newSessionBtn?.click();
+      await Promise.resolve();
+    });
+
+    const result = await settlement;
+    expect(isScheduledTaskCancellation(result)).toBe(true);
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it('blocks an unbound manual run from dispatching after switching away from the initiating session', async () => {
+    mockConnection.sessionId = 'session-a';
+    mockConnection.workspaceCwd = '/tmp/project';
+    const { container, rerender } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    const revalidation = deferred<void>();
+    const rawOptions: Array<{ beforeDispatch?: () => void | Promise<void> }> =
+      [];
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      (_prompt: string, options: unknown) => {
+        rawOptions.push(
+          options as { beforeDispatch?: () => void | Promise<void> },
+        );
+        return new Promise<void>(() => {});
+      },
+    );
+
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = run(
+        'unbound scheduled task',
+        null,
+        undefined,
+        () => false,
+        () => revalidation.promise,
+      );
+      pending.catch(() => {});
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(rawOptions[0]?.beforeDispatch).toBeDefined());
+
+    const guard = Promise.resolve(rawOptions[0]!.beforeDispatch!());
+    guard.catch(() => {});
+
+    // Switch to another session while the unbound task's revalidation is in flight.
+    mockConnection.sessionId = 'session-b';
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await flush();
+    revalidation.resolve();
+
+    await expect(guard).rejects.toSatisfy(isScheduledTaskCancellation);
+
+    // Even if beforeTaskDispatch itself throws a revalidation error (e.g.
+    // owner/candidate mismatch) after the user already switched away, the
+    // rejection must still be classified as a structured cancellation so no
+    // error toast leaks into the destination session.
+    const failedRevalidation = deferred<void>();
+    mockConnection.sessionId = 'session-a';
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    const runAgain = await openRunHandler(container);
+    const secondOptions: Array<{
+      beforeDispatch?: () => void | Promise<void>;
+    }> = [];
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      (_prompt: string, options: unknown) => {
+        secondOptions.push(
+          options as { beforeDispatch?: () => void | Promise<void> },
+        );
+        return new Promise<void>(() => {});
+      },
+    );
+    let secondPending!: Promise<void>;
+    await act(async () => {
+      secondPending = runAgain(
+        'unbound scheduled task 2',
+        null,
+        undefined,
+        () => false,
+        async () => {
+          await failedRevalidation.promise;
+          throw new DOMException('Failed to record the run', 'AbortError');
+        },
+      );
+      secondPending.catch(() => {});
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(secondOptions[0]?.beforeDispatch).toBeDefined(),
+    );
+    const secondGuard = Promise.resolve(secondOptions[0]!.beforeDispatch!());
+    secondGuard.catch(() => {});
+    mockConnection.sessionId = 'session-b';
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await flush();
+    failedRevalidation.resolve();
+    await expect(secondGuard).rejects.toSatisfy(isScheduledTaskCancellation);
+
+    // Unbound run started when connection.sessionId is initially undefined
+    // (e.g. /scheduled-tasks full page allocating a new session) must allow
+    // admission start before React commits the allocated session, enter
+    // beforeTaskDispatch, and then convert any revalidation rejection after
+    // switching to session-b into a structured cancellation with no toast.
+    const allocatedRevalidation = deferred<void>();
+    let enteredAllocatedRevalidation = false;
+    let admissionStartError: unknown = null;
+    mockConnection.sessionId = undefined;
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    const runFromEmpty = await openRunHandler(container);
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'allocated-session',
+      workspaceCwd: '/tmp/project',
+    });
+    const thirdOptions: Array<{
+      beforeDispatch?: () => void | Promise<void>;
+      onAdmissionStarted?: () => void;
+    }> = [];
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      (_prompt: string, options: unknown) => {
+        const opts = options as {
+          beforeDispatch?: () => void | Promise<void>;
+          onAdmissionStarted?: () => void;
+        };
+        thirdOptions.push(opts);
+        try {
+          opts.onAdmissionStarted?.();
+        } catch (error) {
+          admissionStartError = error;
+          return Promise.reject(error);
+        }
+        return new Promise<void>(() => {});
+      },
+    );
+    let thirdPending!: Promise<void>;
+    await act(async () => {
+      thirdPending = runFromEmpty(
+        'unbound from empty page',
+        null,
+        undefined,
+        () => false,
+        async () => {
+          enteredAllocatedRevalidation = true;
+          await allocatedRevalidation.promise;
+          throw new DOMException('Failed to record the run', 'AbortError');
+        },
+      );
+      thirdPending.catch(() => {});
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(thirdOptions[0]?.beforeDispatch).toBeDefined(),
+    );
+    expect(admissionStartError).toBeNull();
+    const thirdGuard = Promise.resolve(thirdOptions[0]!.beforeDispatch!());
+    thirdGuard.catch(() => {});
+    await vi.waitFor(() => expect(enteredAllocatedRevalidation).toBe(true));
+    mockConnection.sessionId = 'session-b';
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await flush();
+    allocatedRevalidation.resolve();
+    await expect(thirdGuard).rejects.toSatisfy(isScheduledTaskCancellation);
+
+    // Clicking New Chat while POST /session is in flight (detached outcome with
+    // connection.sessionId still undefined) must cancel the detached dispatch.
+    const createForNewChat = deferred<{ sessionId: string }>();
+    mockConnection.sessionId = undefined;
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    const runBeforeNewChat = await openRunHandler(container);
+    mockSessionActions.createSession.mockImplementationOnce(
+      async (options?: { navigationOutcome?: { bound: boolean } }) => {
+        const created = await createForNewChat.promise;
+        if (options?.navigationOutcome) {
+          options.navigationOutcome.bound = false;
+        }
+        return {
+          ...created,
+          updateMetadata: vi.fn(async () => ({})),
+          setModel: vi.fn(async () => ({})),
+          setConfigOption: vi.fn(async () => ({})),
+          close: vi.fn(async () => {}),
+          detach: vi.fn(async () => {}),
+          client: {
+            setSessionApprovalMode: vi.fn(async () => ({ mode: 'plan' })),
+          },
+        };
+      },
+    );
+    let detachedGuardError: unknown = null;
+    mockSessionActions.sendDetachedPrompt.mockImplementationOnce(
+      async (_session: unknown, _text: string, options?: unknown) => {
+        const opts = options as {
+          onAdmissionStarted?: () => void;
+          beforeDetachedDispatch?: () => void | Promise<void>;
+        };
+        opts.onAdmissionStarted?.();
+        await opts.beforeDetachedDispatch?.();
+        return { promptId: 'unexpected-detached' };
+      },
+    );
+    let newChatSettlement!: Promise<unknown>;
+    await act(async () => {
+      newChatSettlement = runBeforeNewChat(
+        'unbound before new chat',
+        null,
+        undefined,
+        () => false,
+        async () => {},
+      ).catch((error) => {
+        detachedGuardError = error;
+        return error;
+      });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(mockSessionActions.createSession).toHaveBeenCalled(),
+    );
+    const newSessionBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'new session');
+    expect(newSessionBtn).toBeDefined();
+    await act(async () => {
+      newSessionBtn?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      createForNewChat.resolve({ sessionId: 'detached-after-new-chat' });
+      await createForNewChat.promise;
+    });
+    await newChatSettlement;
+    expect(isScheduledTaskCancellation(detachedGuardError)).toBe(true);
+
+    // Navigating to another session while attachSession() is still pending
+    // (before onAdmissionStarted runs) must also classify the rejection as a
+    // structured cancellation instead of leaking a raw attach error.
+    const createForSwitch = deferred<{ sessionId: string }>();
+    mockConnection.sessionId = undefined;
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    const runBeforeSwitch = await openRunHandler(container);
+    mockSessionActions.createSession.mockImplementationOnce(async () => {
+      await createForSwitch.promise;
+      throw new DOMException(
+        'Session load superseded by a newer request',
+        'AbortError',
+      );
+    });
+    let switchSettlement!: Promise<unknown>;
+    await act(async () => {
+      switchSettlement = runBeforeSwitch(
+        'unbound before switch',
+        null,
+        undefined,
+        () => false,
+        async () => {},
+      ).catch((error) => error);
+      await Promise.resolve();
+    });
+    testState.prompt = '/resume session-b';
+    await clickSubmit(container);
+    await vi.waitFor(() =>
+      expect(mockSessionActions.loadSession).toHaveBeenCalledWith(
+        'session-b',
+        expect.any(Object),
+      ),
+    );
+    createForSwitch.resolve({ sessionId: 'superseded-session' });
+    expect(isScheduledTaskCancellation(await switchSettlement)).toBe(true);
+  });
+
   it('does not apply the catch-up timeout while restore is pending', async () => {
     const { container } = renderApp();
     await flush();
@@ -58355,6 +64380,52 @@ describe('App manual-run orchestration (scheduled tasks)', () => {
       vi.advanceTimersByTime(1);
     });
     expect((err as Error | undefined)?.message).toMatch(/session replay/);
+  });
+
+  it('bounds waiting when the restored session never finishes loading its transcript', async () => {
+    const { container } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'loading-session';
+      mockConnection.loadingTranscript = true;
+    });
+    vi.useFakeTimers();
+    let err: unknown;
+    await act(async () => {
+      void run('do the thing', 'loading-session').catch((error) => {
+        err = error;
+      });
+      await Promise.resolve();
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(29_999));
+    expect(err).toBeUndefined();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect((err as Error | undefined)?.message).toMatch(/session replay/);
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('clears a pending bound run when the App unmounts', async () => {
+    const { container, unmount } = renderApp();
+    await flush();
+    const run = await openRunHandler(container);
+    mockSessionActions.loadSession.mockImplementationOnce(async () => {
+      mockConnection.sessionId = 'loading-session';
+      mockConnection.loadingTranscript = true;
+    });
+    vi.useFakeTimers();
+    let err: unknown;
+    await act(async () => {
+      void run('do the thing', 'loading-session').catch((error) => {
+        err = error;
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      unmount();
+      await Promise.resolve();
+    });
+    expect((err as Error | undefined)?.name).toBe('AbortError');
   });
 
   it('"create via chat" starts a fresh session and primes the composer', async () => {
@@ -58520,6 +64591,25 @@ describe('artifact customization plumbing', () => {
     await flush();
     const composer = container.querySelector('[data-web-shell-composer]');
     expect(composer?.getAttribute('data-artifact-image-renderer')).toBe('true');
+  });
+
+  it('keeps shallow-equal artifact customization stable and forwards renderer changes', async () => {
+    const renderActions = () => null;
+    const artifact = { renderActions };
+    const { rerender } = renderApp({ artifact });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    rerender({ artifact: { renderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    const nextRenderActions = () => false;
+    rerender({ artifact: { renderActions: nextRenderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization?.renderActions).toBe(
+      nextRenderActions,
+    );
   });
 });
 
@@ -59239,6 +65329,305 @@ describe('settings-derived theme and language (#11955)', () => {
     expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledTimes(1);
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(onLanguageResolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('Arabic RTL layout', () => {
+  it('sets dir="rtl" and lang="ar" on the shell and portal roots', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.getAttribute('lang')).toBe('ar');
+    expect(root?.getAttribute('dir')).toBe('rtl');
+    expect(portal?.getAttribute('lang')).toBe('ar');
+    expect(portal?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('opens the floating right panel drawer from the left edge in Arabic RTL mode', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const drawerContent = document.querySelector<HTMLElement>(
+        '[data-web-shell-portal-root] [data-slot="drawer-content"]',
+      );
+      expect(drawerContent).not.toBeNull();
+      expect(drawerContent?.getAttribute('data-vaul-drawer-direction')).toBe(
+        'left',
+      );
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('mirrors docked right-panel pointer drag resize deltas in Arabic RTL mode', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1400,
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const separator = container.querySelector<HTMLElement>(
+        '[role="separator"][aria-orientation="vertical"]',
+      );
+      expect(separator).not.toBeNull();
+      expect(separator?.getAttribute('aria-valuenow')).toBe('320');
+      if (!separator!.setPointerCapture) {
+        separator!.setPointerCapture = () => {};
+        separator!.hasPointerCapture = () => false;
+        separator!.releasePointerCapture = () => {};
+      }
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 300,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 450 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 450 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('470');
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 450,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 350 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 350 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('370');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The five full-page headers share one back control; four of them paint an
+  // inline SVG rather than the shared icon, so each needs its own mirror.
+  it('mirrors the back arrow on every full page in Arabic', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    // Below the rail breakpoint, where the back button is the way out.
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 700,
+    });
+    mockConnection.supportedCommands = { workflowsEnabled: true };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+    };
+    try {
+      const { container } = renderApp({
+        language: 'ar',
+        sidebar: { showLive: true, primaryNav: { items: ['live'] } },
+      });
+      await flush();
+
+      const expectMirroredBack = (page: string) => {
+        const arrow = container.querySelector(
+          `[data-testid="${page}"] [class*="fullPageBack"] svg`,
+        );
+        expect(arrow).not.toBeNull();
+        expect(arrow!.getAttribute('class') ?? '').toContain(
+          'rtl:-scale-x-100',
+        );
+      };
+      const submit = async (command: string) => {
+        testState.prompt = command;
+        await clickSubmit(container);
+        await flush();
+      };
+
+      await submit('/schedule');
+      expectMirroredBack('scheduled-tasks-page');
+
+      await submit('/workflows');
+      expectMirroredBack('workflow-runs-page');
+
+      await submit('/goal');
+      expectMirroredBack('goals-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('pr-watches-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-live"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('live-settings-page');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The in-place panel header paints its own inline chevron instead of the
+  // shared icon, so the five full-page mirrors above never reach it.
+  it('mirrors the in-place panel back chevron in Arabic', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const arrow = container.querySelector('[data-testid="panel-back"] svg');
+    expect(arrow).not.toBeNull();
+    expect(arrow!.getAttribute('class') ?? '').toContain('rtl:-scale-x-100');
+  });
+});
+
+describe('Web Shell sidebar entry settings', () => {
+  const allEntries: readonly WebShellSidebarPrimaryNavItem[] = [
+    'newTask',
+    'prWatches',
+    'goals',
+    'artifacts',
+    'channels',
+  ];
+
+  const sidebarSetting = (
+    key: string,
+    effective: boolean,
+  ): DaemonSettingDescriptor => ({
+    key,
+    type: 'boolean',
+    label: key,
+    category: 'UI',
+    requiresRestart: false,
+    default: true,
+    values: { effective },
+  });
+
+  const sidebar = (container: HTMLElement) =>
+    container.querySelector('[data-testid="sidebar"]')!;
+
+  const navItems = (container: HTMLElement) =>
+    JSON.parse(sidebar(container).getAttribute('data-primary-nav-items')!);
+
+  const renderWithEntries = async (
+    items: readonly WebShellSidebarPrimaryNavItem[],
+  ) => {
+    const rendered = renderApp({ sidebar: { primaryNav: { items } } });
+    await flush();
+    return rendered;
+  };
+
+  it('keeps every entry while the switches are unset', async () => {
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it.each([
+    ['ui.sidebar.showPrWatches', 'prWatches'],
+    ['ui.sidebar.showGoals', 'goals'],
+    ['ui.sidebar.showArtifacts', 'artifacts'],
+  ])('hides only the entry that %s turns off', async (key, item) => {
+    testState.settings = [sidebarSetting(key, false)];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(
+      allEntries.filter((entry) => entry !== item),
+    );
+  });
+
+  it('keeps every entry when the switches are explicitly on', async () => {
+    testState.settings = [
+      sidebarSetting('ui.sidebar.showPrWatches', true),
+      sidebarSetting('ui.sidebar.showGoals', true),
+      sidebarSetting('ui.sidebar.showArtifacts', true),
+    ];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it('drops the rail when the settings hide its only entry', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', false)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual([]);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe(
+      'single',
+    );
+  });
+
+  it('keeps the rail while its only entry is shown', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', true)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual(['goals']);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe('rail');
   });
 });
 
@@ -62154,6 +68543,757 @@ describe('upstream embedded transport reproduction', () => {
   });
 });
 
+describe('overload pause guards in App', () => {
+  const armOverload = () => {
+    overloadPauseStub.paused = true;
+    overloadPauseStub.pollOverloaded = true;
+    overloadPauseStub.loadAdmission = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 2.5,
+      eventLoopLagP99Ms: 20,
+      sampledAtMs: 1_000,
+    };
+  };
+
+  it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {
+    armOverload();
+    mockConnection.sessionId = null;
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    toasts.length = 0;
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('!ls');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(false);
+    expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('refuses a paused shell command before a session-less busy draft can queue it', async () => {
+    armOverload();
+    mockConnection.sessionId = null;
+    testState.streamingState = 'waiting';
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    toasts.length = 0;
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('!ls');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(false);
+    expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('refuses /branch before allocating a restored branch while paused', async () => {
+    armOverload();
+    mockConnection.sessionId = 'source-session';
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    toasts.length = 0;
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/branch feature-x');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(false);
+    expect(mockSessionActions.branchSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('refuses checkpoint activation while paused instead of guessing runtime reuse', async () => {
+    armOverload();
+    mockConnection.sessionId = 'source-session';
+    Object.assign(mockWorkspace.capabilities, {
+      features: ['session_branch_worktree'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    });
+    const workspaceGit = vi.fn().mockResolvedValue({
+      v: 2,
+      workspaceCwd: '/tmp/project',
+      branch: 'main',
+      worktreeSupported: true,
+    });
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      workspaceGit,
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+    }));
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    toasts.length = 0;
+    workspaceGit.mockClear();
+
+    await act(async () => {
+      await testState.latestMessageListProps?.onBranchSession?.('checkpoint-1');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(workspaceGit).not.toHaveBeenCalled();
+    expect(mockSessionActions.branchSession).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="radio"]')).toBeNull();
+    expect(toasts).toEqual([
+      ['warning', expect.stringContaining('Host load ratio 2.50')],
+    ]);
+  });
+
+  it('keeps the draft when overload begins during async preflight', async () => {
+    mockConnection.sessionId = undefined;
+    const beforeSubmit = deferred<void>();
+    const onSubmitBefore = vi.fn(() => beforeSubmit.promise);
+    const toasts: Array<[string, string]> = [];
+    const { rerender } = renderApp({
+      onSubmitBefore,
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = 'preserve this preflight draft';
+    let submitted: void | boolean | Promise<boolean | void>;
+    act(() => {
+      submitted = testState.latestChatEditorProps?.onSubmit(
+        'preserve this preflight draft',
+      );
+    });
+    await vi.waitFor(() => {
+      expect(onSubmitBefore).toHaveBeenCalledOnce();
+    });
+
+    await act(async () => {
+      armOverload();
+      rerender();
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => {
+      beforeSubmit.resolve();
+      await submitted;
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('preserve this preflight draft');
+    expect(toasts).toEqual([
+      ['warning', expect.stringContaining('Host load ratio 2.50')],
+    ]);
+  });
+
+  it('refuses an ordinary first prompt while paused and preserves the draft', async () => {
+    armOverload();
+    mockConnection.sessionId = undefined;
+    const toasts: Array<[string, string]> = [];
+    const onSubmitBefore = vi.fn();
+    const { container } = renderApp({
+      onSubmitBefore,
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = 'first prompt under overload';
+    toasts.length = 0;
+
+    await clickSubmit(container);
+    await flush();
+
+    expect(onSubmitBefore).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('first prompt under overload');
+    expect(toasts).toEqual([
+      ['warning', expect.stringContaining('Host load ratio 2.50')],
+    ]);
+  });
+
+  it('returns false for an ordinary first prompt while paused', async () => {
+    armOverload();
+    mockConnection.sessionId = undefined;
+    const onSubmitBefore = vi.fn();
+    const toasts: Array<[string, string]> = [];
+    renderApp({
+      onSubmitBefore,
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = 'ordinary first prompt';
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = await testState.latestChatEditorProps?.onSubmit(
+        'ordinary first prompt',
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(false);
+    expect(onSubmitBefore).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('ordinary first prompt');
+    expect(toasts).toEqual([
+      ['warning', expect.stringContaining('Host load ratio 2.50')],
+    ]);
+  });
+
+  it('keeps /fork on the existing ACP runtime while paused', async () => {
+    armOverload();
+    mockConnection.sessionId = 'source-session';
+    mockSessionActions.forkSession.mockResolvedValue({
+      launched: true,
+      description: 'write tests',
+    });
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    toasts.length = 0;
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/fork write tests');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(true);
+    expect(mockSessionActions.forkSession).toHaveBeenCalledWith('write tests');
+    expect(toasts.every(([tone]) => tone !== 'warning')).toBe(true);
+  });
+
+  it('refuses /goal set from an empty draft with one warning toast and no noSession error', async () => {
+    armOverload();
+    mockConnection.sessionId = null;
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    toasts.length = 0;
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit(
+        '/goal set keep tests green',
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(accepted).toBe(false);
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('rejects a paused unbound manual run with an already-dispatched overload error and one warning toast', async () => {
+    armOverload();
+    mockConnection.sessionId = null;
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+    const props = testState.latestScheduledTasksProps;
+    const handler = props?.onRunPrompt;
+    if (!handler || !props) throw new Error('ScheduledTasksProps not captured');
+    expect(
+      props.shouldRefuseManualRun?.({
+        recurring: false,
+        sessionId: null,
+        sessionMode: 'persistent',
+      }),
+    ).toBe(true);
+    toasts.length = 0;
+
+    let caught: unknown;
+    try {
+      await handler('check status', null);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe(
+      'System overloaded — new tasks paused',
+    );
+    expect(
+      (caught as Error & { _alreadyDispatched?: boolean })._alreadyDispatched,
+    ).toBe(true);
+    // Forward the caught error to ScheduledTasksDialog's onError (reportError)
+    // as handleRunNow's catch does: _alreadyDispatched must suppress a second
+    // error-toned toast.
+    props.onError(caught, 'Failed to run task');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('pauses on a structured cold scheduled-task overload without an error toast', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+    const onError = testState.latestScheduledTasksProps?.onError;
+    expect(onError).toBeTypeOf('function');
+
+    await act(async () => {
+      onError!(
+        new DaemonHttpError(
+          503,
+          {
+            error: 'System overloaded (cpu_load)',
+            code: 'system_overloaded',
+          },
+          'POST /scheduled-tasks/task-1/run: System overloaded (cpu_load)',
+        ),
+        'Failed to run task',
+      );
+      await Promise.resolve();
+    });
+
+    expect(toasts).toEqual([
+      [
+        'warning',
+        'POST /scheduled-tasks/task-1/run: System overloaded (cpu_load)',
+      ],
+    ]);
+    const newSession = container.querySelector<HTMLButtonElement>(
+      '[data-testid="new-session"]',
+    );
+    expect(newSession).not.toBeNull();
+    toasts.length = 0;
+    await act(async () => {
+      newSession!.click();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(toasts).toEqual([
+      [
+        'warning',
+        'POST /scheduled-tasks/task-1/run: System overloaded (cpu_load)',
+      ],
+    ]);
+  });
+
+  it('refuses createNewSession at the App root with a warning toast while paused', async () => {
+    armOverload();
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    toasts.length = 0;
+
+    const btn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="new-session"]',
+    );
+    expect(btn).not.toBeNull();
+    await act(async () => {
+      btn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('refuses an explicit ordinary workspace creation while paused', async () => {
+    armOverload();
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    toasts.length = 0;
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="new-session-primary-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toEqual([
+      ['warning', expect.stringContaining('Host load ratio 2.50')],
+    ]);
+  });
+
+  it('does not let an inherited recovery retry bypass overload pause', async () => {
+    armOverload();
+    mockConnection.sessionId = 'session-1';
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockConnection.standaloneSession = {
+      creationRecovery: { state: 'absent', sessionId: 'session-1' },
+    };
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    mockWorkspace.client.getStandaloneSession.mockRejectedValue(
+      new DaemonHttpError(
+        404,
+        {
+          error: 'Standalone session not found',
+          code: 'standalone_session_not_found',
+        },
+        'Standalone session not found',
+      ),
+    );
+    const { container } = renderApp();
+    await flush();
+
+    await act(async () => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find((button) => button.textContent?.trim() === 'Check status')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button'),
+        ).some(
+          (button) =>
+            button.textContent?.trim() === 'Start a fresh conversation',
+        ),
+      ).toBe(true);
+    });
+
+    const retry = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.textContent?.trim() === 'Start a fresh conversation',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      retry?.click();
+      await Promise.resolve();
+    });
+
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('pauses creation reactively when a system_overloaded create_session notice arrives', async () => {
+    testState.notices = [
+      {
+        id: 'overload-1',
+        severity: 'error',
+        category: 'user_action',
+        operation: 'create_session',
+        code: 'system_overloaded',
+        message: 'System overloaded (cpu_load: load ratio 3.00)',
+        createdAt: Date.now(),
+      },
+    ];
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    toasts.length = 0;
+
+    const btn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="new-session"]',
+    );
+    expect(btn).not.toBeNull();
+    await act(async () => {
+      btn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toBe(
+      'System overloaded (cpu_load: load ratio 3.00)',
+    );
+  });
+
+  it.each([
+    'branch_session',
+    'fork_session',
+    'load_session',
+    'resume_session',
+  ] as const)(
+    'reactively pauses creation on a %s overload notice',
+    async (operation) => {
+      const message = `System overloaded (cpu_load: ${operation})`;
+      testState.notices = [
+        {
+          id: `overload-${operation}`,
+          severity: 'error',
+          category: 'user_action',
+          operation,
+          code: 'system_overloaded',
+          message,
+          createdAt: Date.now(),
+        },
+      ];
+      const toasts: Array<[string, string]> = [];
+      const { container } = renderApp({
+        onToast: (tone, msg) => toasts.push([tone, msg]),
+      });
+      await flush();
+      toasts.length = 0;
+
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="new-session"]',
+      );
+      // Native disabled styling is owned by WebShellSidebar and its
+      // dedicated UI tests; this lightweight sidebar mock drives App handlers.
+      expect(btn).not.toBeNull();
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+      expect(toasts).toEqual([['warning', message]]);
+    },
+  );
+
+  it('refuses @-mention from a session-less draft with one warning toast and no noSession error', async () => {
+    armOverload();
+    mentionApiSpy.mockClear();
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['agent_collaboration_v1'],
+      workspaces: [
+        { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes('/agent/agents')
+        ? {
+            agents: [
+              {
+                id: 'a1',
+                name: 'helper',
+                enabled: true,
+                status: 'idle',
+                waiting: 0,
+              },
+            ],
+          }
+        : url.includes('/agent/squads')
+          ? { squads: [] }
+          : {};
+      return { ok: true, json: async () => body } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const toasts: Array<[string, string]> = [];
+    try {
+      renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+      await flush();
+      toasts.length = 0;
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('@helper please review');
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(mentionApiSpy).not.toHaveBeenCalled();
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]?.[0]).toBe('warning');
+      expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses New side task while paused with one warning toast and no createSideTaskSession call', async () => {
+    armOverload();
+    mockConnection.sessionId = 'parent-session-1';
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_side_task', 'scheduled_task_session_reuse'],
+    } as typeof mockConnection.capabilities;
+    mockWorkspace.client.createSideTaskSession.mockClear();
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    toasts.length = 0;
+
+    const panelProps = testState.latestArtifactPanelProps;
+    expect(panelProps).not.toBeNull();
+    expect(panelProps?.overloadPaused).toBe(true);
+
+    await act(async () => {
+      panelProps?.onCreateSideTask?.();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
+    expect(
+      testState.latestArtifactPanelProps?.tabs.some(
+        (tab) => tab.kind === 'side_task',
+      ),
+    ).toBe(false);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    expect(toasts[0]?.[1]).toContain('Host load ratio 2.50');
+  });
+
+  it('guards the low-level side-task creation retry and preserves the boolean API', async () => {
+    armOverload();
+    mockConnection.sessionId = 'parent-session-1';
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.capabilities = {
+      ...mockConnection.capabilities,
+      features: ['session_side_task'],
+    } as typeof mockConnection.capabilities;
+    mockWorkspace.client.createSideTaskSession.mockClear();
+    const toasts: Array<[string, string]> = [];
+    const shellRef = createRef<WebShellApi>();
+    const { container } = renderApp({
+      shellRef,
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    toasts.length = 0;
+
+    let created: boolean | undefined;
+    act(() => {
+      created = shellRef.current?.createSideTask();
+    });
+    expect(created).toBe(false);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+    toasts.length = 0;
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    const createSession =
+      testState.latestArtifactPanelProps?.onCreateSideTaskSession;
+    expect(createSession).toBeTypeOf('function');
+    await act(async () => {
+      let caught: unknown;
+      try {
+        await createSession?.('retry-tab', 'parent-session-1', 'Retry task');
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ _alreadyDispatched: true });
+      testState.latestArtifactPanelProps?.onError?.(
+        caught,
+        'sideTask.createFailed',
+      );
+    });
+
+    expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.[0]).toBe('warning');
+  });
+
+  it('pins live-session reuse and per-run refusal in the one-shot predicate', async () => {
+    armOverload();
+    mockConnection.sessionId = 'live-session';
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/schedule';
+    await clickSubmit(container);
+    await flush();
+
+    const predicate =
+      testState.latestScheduledTasksProps?.shouldRefuseManualRun;
+    expect(predicate).toBeTypeOf('function');
+    const unbound = {
+      recurring: false,
+      sessionId: null,
+      sessionMode: 'persistent' as const,
+    };
+    expect(predicate?.(unbound)).toBe(false);
+    expect(predicate?.({ ...unbound, sessionId: 'live-session' })).toBe(false);
+    expect(predicate?.({ ...unbound, sessionId: 'another-live-session' })).toBe(
+      true,
+    );
+    mockConnection.status = 'disconnected';
+    expect(predicate?.({ ...unbound, sessionId: 'live-session' })).toBe(true);
+    mockConnection.status = 'connected';
+    mockConnection.loadingTranscript = true;
+    expect(predicate?.({ ...unbound, sessionId: 'live-session' })).toBe(true);
+    mockConnection.loadingTranscript = false;
+    expect(predicate?.({ ...unbound, sessionMode: 'per_run' })).toBe(true);
+
+    mockConnection.sessionId = null;
+    expect(predicate?.(unbound)).toBe(true);
+  });
+});
+
 describe('App workspace artifact library wiring (R2-1 & R2-4)', () => {
   it('gates the sidebar Artifacts entry on workspace_artifact_library, mounts the full page, and reconciles /artifacts when capability is absent (R2-4)', async () => {
     const { container, rerender, unmount } = renderApp();
@@ -62430,5 +69570,863 @@ describe('App workspace artifact library wiring (R2-1 & R2-4)', () => {
     });
     await flush();
     expect(onToast).toHaveBeenCalledWith('error', 'session deleted mid-jump');
+  });
+});
+
+describe('App main chat ChatSurface convergence (slice 2f.3)', () => {
+  it('renders main chat through ChatSurface, routes AskUserQuestion submit and dismiss, and preserves single-report permission diagnostics', async () => {
+    const onToast = vi.fn();
+    testState.blocks = [
+      makePendingPermissionBlock({
+        requestId: 'ask-main-1',
+        toolName: 'ask_user_question',
+        rawInput: {
+          questions: [{ question: 'Choose', options: [{ label: 'Alpha' }] }],
+        },
+        options: [
+          {
+            optionId: 'allow-once',
+            label: 'Submit',
+            raw: { kind: 'allow_once' },
+          },
+          {
+            optionId: 'reject-once',
+            label: 'Ignore',
+            raw: { kind: 'reject_once' },
+          },
+        ],
+      }),
+    ];
+    mockSessionActions.submitPermission.mockResolvedValue(true);
+    const { container, rerender } = renderApp({ onToast });
+    await flush();
+
+    // Main chat renders through ChatSurface with the display:contents class.
+    const surface = container.querySelector('[data-testid="chat-surface"]');
+    expect(surface).not.toBeNull();
+    expect(surface?.className).toContain('chatSurface');
+
+    // AskUserQuestion submit routes through ChatSurface -> controller.respondQuestion.
+    await act(async () => {
+      const accepted = await testState.latestAskUserQuestionOnConfirm?.(
+        'ask-main-1',
+        'allow-once',
+        { '0': 'Alpha' },
+      );
+      expect(accepted).toBe(true);
+    });
+    expect(mockSessionActions.submitPermission).toHaveBeenCalledWith(
+      'ask-main-1',
+      'allow-once',
+      { '0': 'Alpha' },
+    );
+
+    // AskUserQuestion dismiss routes through controller.respondApproval.
+    testState.blocks = [
+      makePendingPermissionBlock({
+        requestId: 'ask-main-2',
+        toolName: 'ask_user_question',
+        rawInput: {
+          questions: [{ question: 'Choose', options: [{ label: 'Beta' }] }],
+        },
+        options: [
+          {
+            optionId: 'allow-once',
+            label: 'Submit',
+            raw: { kind: 'allow_once' },
+          },
+          {
+            optionId: 'reject-once',
+            label: 'Ignore',
+            raw: { kind: 'reject_once' },
+          },
+        ],
+      }),
+    ];
+    rerender();
+    await flush();
+    await act(async () => {
+      const accepted = await testState.latestAskUserQuestionOnConfirm?.(
+        'ask-main-2',
+        'reject-once',
+      );
+      expect(accepted).toBe(true);
+    });
+    expect(mockSessionActions.submitPermission).toHaveBeenCalledWith(
+      'ask-main-2',
+      'reject-once',
+    );
+
+    // Failed ToolApproval preserves the original daemon error in a single toast
+    // and re-arms via rejection; mode-lock surfaces localized mode.changePending.
+    onToast.mockClear();
+    mockConnection.currentMode = 'plan';
+    mockConnection.planExecutionMode = 'yolo';
+    testState.blocks = [makePlanPermissionBlock()];
+    rerender();
+    await flush();
+    const transportErr = new Error('daemon says: plan conflict');
+    mockSessionActions.respondToPermission.mockRejectedValueOnce(transportErr);
+    await act(async () => {
+      await expect(
+        testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
+      ).rejects.toThrow('Approval was not accepted');
+    });
+    expect(onToast).toHaveBeenCalledTimes(1);
+    expect(onToast).toHaveBeenCalledWith('error', 'daemon says: plan conflict');
+
+    onToast.mockClear();
+    const modeDeferred = deferred<{
+      mode: string;
+      planExecutionMode: string;
+    }>();
+    mockSessionActions.setApprovalMode.mockReturnValueOnce(
+      modeDeferred.promise,
+    );
+    await act(async () => {
+      testState.latestChatEditorProps?.onSelectMode?.('yolo');
+      await expect(
+        testState.latestToolApprovalOnConfirm?.('req-1', 'restore_previous'),
+      ).rejects.toThrow('Approval was not accepted');
+    });
+    expect(onToast).toHaveBeenCalledTimes(1);
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      'A mode change or plan confirmation is pending. Try again when it finishes.',
+    );
+    await act(async () => {
+      modeDeferred.resolve({ mode: 'plan', planExecutionMode: 'yolo' });
+    });
+  });
+});
+
+describe('App mobile composer collapse', () => {
+  function enableTouchComposer() {
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === TOUCH_COMPOSER_QUERY || matchMedia(query).matches,
+    }));
+  }
+
+  const seedMessage = {
+    role: 'user' as const,
+    content: 'seeded message',
+  };
+
+  function seedPopulatedMessages() {
+    testState.messages = [seedMessage];
+  }
+
+  function composerWrapper(container: HTMLElement): HTMLElement {
+    const composer = container.querySelector('[data-web-shell-composer]');
+    expect(composer).not.toBeNull();
+    return composer!.parentElement!;
+  }
+
+  it('omits onCollapseComposer on desktop, empty mobile sessions (with or without sessionId), and simple composerVariant', async () => {
+    // Desktop (non-touch) populated session -> no collapse callback or FAB.
+    seedPopulatedMessages();
+    const desktop = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      desktop.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    desktop.unmount();
+
+    // Touch empty session without sessionId -> no collapse callback.
+    enableTouchComposer();
+    testState.messages = [];
+    mockConnection.sessionId = undefined;
+    const emptyMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    emptyMobile.unmount();
+
+    // Touch session WITH a sessionId but zero messages (F1) -> no collapse callback.
+    mockConnection.sessionId = 'session-empty-with-id';
+    testState.messages = [];
+    const emptyWithIdMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      emptyWithIdMobile.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    emptyWithIdMobile.unmount();
+
+    // Touch populated session with composerVariant="simple" -> no collapse callback.
+    mockConnection.sessionId = 'session-1';
+    seedPopulatedMessages();
+    const simpleMobile = renderApp({ composerVariant: 'simple' });
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    simpleMobile.unmount();
+  });
+
+  it('collapses composer without unmounting, updates draft dot and bottom inset, and expands without focusing', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    const firstCollapseCallback =
+      testState.latestChatEditorProps?.onCollapseComposer;
+    expect(firstCollapseCallback).toBeDefined();
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBe(
+      firstCollapseCallback,
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    // Collapse idle composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe('Show input');
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    const footer = expandButton!.closest('div[style]') as HTMLElement | null;
+    expect(footer).not.toBeNull();
+    expect(
+      footer!.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer!.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Unsent draft text toggles the draft indicator dot and accessible label.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('unsent prompt');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe(
+      'Show input (unsent draft)',
+    );
+
+    // Clearing whitespace-only text clears the dot; attachments re-enable it.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('   ');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onAttachmentsChange?.(true);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+
+    // Expanding restores the composer without pulling focus (no soft keyboard).
+    editorFocus.mockClear();
+    act(() => {
+      expandButton!.click();
+    });
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(editorFocus).not.toHaveBeenCalled();
+  });
+
+  it('shows a direct Stop button while running, omits it when idle, respects sessionHasActivePrompt and preparing disabled state, and suspends during approvals', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Idle collapsed composer must NOT render a Stop button.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+
+    // sessionHasActivePrompt alone (with streamingState === 'idle') renders Stop.
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).not.toBeNull();
+
+    // Streaming ('responding') renders Stop and invokes cancel on click.
+    testState.sessionHasActivePrompt = false;
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    const stopButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(stopButton).not.toBeNull();
+    expect(stopButton!.disabled).toBe(false);
+    expect(stopButton!.getAttribute('aria-label')).toBe('Stop');
+    act(() => {
+      stopButton!.click();
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalledOnce();
+
+    // While preparing a prompt (e.g. pending /plan mode transition),
+    // Stop stays disabled and clicking does not issue a duplicate cancel.
+    mockSessionActions.cancel.mockClear();
+    mockSessionActions.setApprovalMode.mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    testState.streamingState = 'idle';
+    testState.sessionHasActivePrompt = false;
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/plan build a plan');
+    });
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    const preparingStop = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(preparingStop).not.toBeNull();
+    expect(preparingStop!.disabled).toBe(true);
+    act(() => {
+      preparingStop!.click();
+    });
+    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+
+    // Pending approval temporarily hides the floating cluster without erasing
+    // the collapsed preference; once the approval clears, collapsed mode resumes.
+    testState.streamingState = 'responding';
+    testState.blocks = [
+      {
+        id: 'perm-1',
+        kind: 'permission',
+        requestId: 'req-collapse-1',
+        status: 'pending',
+        title: 'Run shell command',
+        toolName: 'run_shell_command',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    ];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    testState.blocks = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+  });
+
+  it('auto-expands on session switch, clearing to zero messages, and rising-edge blocking alerts while still allowing re-collapse', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Collapse, then clear all messages on the same sessionId -> auto-expands
+    // and removes Hide input while empty.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    testState.messages = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+
+    // Restore messages so the session is populated again -> stays expanded,
+    // Hide input returns, and switching sessions auto-expands after collapsing.
+    seedPopulatedMessages();
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Collapse again, then trigger runtimeStopped rising edge -> auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.runtimeStopped = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // User can still collapse again to read history while runtimeStopped stays true.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+
+    // Queued prompts show the draft dot; editing a non-existent id stays
+    // collapsed, while editing an existing queued prompt auto-expands.
+    mockConnection.runtimeStopped = false;
+    testState.queuedPrompts = [{ id: 1, text: 'queued follow-up' }];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
+      void onEdit?.(999);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
+      void onEdit?.(1);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('keeps expanded typing zero-rerender, syncs draft dot on collapse, and auto-expands on follow-up accept, skill use, and actionable recovery', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const ComposerFooter = vi.fn(() => <div data-testid="custom-footer" />);
+    const { container, rerender } = renderApp({
+      renderFooter: ComposerFooter,
+    });
+    await flush();
+
+    // Typing while expanded must not rerender App / footer.
+    const rendersBeforeTyping = ComposerFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('typed while open');
+    });
+    await flush();
+    expect(ComposerFooter).toHaveBeenCalledTimes(rendersBeforeTyping);
+
+    // Collapsing immediately reads composerTextRef and shows the draft dot.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-web-shell-collapsed-composer-expand]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Show input (unsent draft)');
+
+    // Accepting a follow-up suggestion auto-expands the collapsed composer.
+    expect(mockFollowup.latestOnAccept).toBeDefined();
+    act(() => {
+      mockFollowup.latestOnAccept?.('suggested follow-up');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Opening Skills while collapsed and clicking Use skill closes the panel
+    // and auto-expands the composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/skills');
+    });
+    await flush();
+    const useSkillButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-use-skill"]',
+    );
+    expect(useSkillButton).not.toBeNull();
+    act(() => {
+      useSkillButton!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Rising edge of actionable session recovery auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    mockConnection.context = {
+      sessionId: 'session-1',
+      state: {},
+      recovery: {
+        kind: 'degraded_history',
+        canContinue: true,
+      },
+    } as typeof mockConnection.context;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('auto-expands on cancelled-turn take-back, artifact file reference, agent mention, task-chip return, and pop queued prompt', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    testState.blocks = [
+      { id: 'u0', kind: 'user', text: 'first' },
+      { id: 'a0', kind: 'assistant', text: 'answer' },
+    ];
+    let settleSend: (result: { stopReason: string }) => void = () => {};
+    mockSessionActions.sendPrompt.mockImplementation(
+      (
+        text: string,
+        options?: {
+          onAdmissionStarted?: () => void;
+          onAdmitted?: (info: { promptId: string }) => void;
+        },
+      ) => {
+        testState.blocks = [
+          ...testState.blocks,
+          { id: 'u1', kind: 'user', text, promptId: 'http-prompt-collapse' },
+        ];
+        options?.onAdmissionStarted?.();
+        options?.onAdmitted?.({ promptId: 'http-prompt-collapse' });
+        return new Promise((resolve) => {
+          settleSend = resolve;
+        });
+      },
+    );
+    mockSessionActions.cancel.mockImplementation(async () => {
+      settleSend({ stopReason: 'cancelled' });
+      await Promise.resolve();
+      testState.blocks = [
+        ...testState.blocks,
+        { id: 'c1', kind: 'prompt_cancelled' },
+      ];
+    });
+    mockSessionActions.getRewindSnapshots.mockResolvedValue({ snapshots: [] });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [
+        {
+          id: 'shell-1',
+          kind: 'local_shell',
+          label: 'npm run build',
+          status: 'running',
+          command: 'npm run build',
+        },
+      ],
+    });
+
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // 1. Cancelling an empty turn from the collapsed Stop button expands the
+    // composer when takeBackCancelledPrompt restores the prompt text.
+    testState.prompt = '';
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('restore me');
+      await Promise.resolve();
+    });
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-stop]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    testState.streamingState = 'idle';
+    rerender();
+    await act(async () => {
+      for (const listener of testState.promptSettledListeners) {
+        listener({
+          sessionId: 'session-1',
+          promptId: 'http-prompt-collapse',
+          outcome: 'cancelled',
+          originatorClientId: mockConnection.clientId,
+        });
+      }
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.prompt).toBe('restore me');
+
+    // 2. Referencing a file from ArtifactPanel while collapsed auto-expands.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestArtifactPanelProps?.onReferenceFile).toBeDefined();
+    act(() => {
+      testState.latestArtifactPanelProps?.onReferenceFile?.('src/example.ts');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(editorAddTags).toHaveBeenCalled();
+
+    // 3. Mentioning an agent from AgentsManagerPage while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/agents');
+    });
+    await flush();
+    const mentionBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-mention-agent"]',
+    );
+    expect(mentionBtn).not.toBeNull();
+    act(() => {
+      mentionBtn!.click();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 4. Returning to input from ComposerTaskChips while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestTaskChipsOnReturnToInput).not.toBeNull();
+    act(() => {
+      testState.latestTaskChipsOnReturnToInput?.('follow up on shell');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 5. Popping the last queued prompt (ArrowUp / onPopQueuedMessages) stays
+    // collapsed when nothing is popped, and auto-expands when an entry is popped.
+    testState.queuedPrompts = [{ id: 7, text: 'queued tail' }];
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(false);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(true);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('hides ComposerUsageStats while collapsed and avoids double 56px inset when a /btw card is active', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    mockWorkspace.client.sessionStats.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      sessionStartTimeMs: 1000,
+      durationMs: 42000,
+      promptCount: 2,
+      models: {
+        qwen: {
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 2000 },
+          tokens: {
+            prompt: 800,
+            candidates: 400,
+            total: 1200,
+            cached: 400,
+            thoughts: 0,
+            tool: 0,
+          },
+        },
+      },
+      tools: {
+        totalCalls: 0,
+        totalSuccess: 0,
+        totalFail: 0,
+        totalDurationMs: 0,
+        byName: {},
+      },
+      files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
+      sources: [],
+    });
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-btw',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [shell],
+    });
+
+    const { container } = renderApp({
+      header: { items: ['title', 'tokenUsage'] },
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
+    );
+
+    // Collapsing hides ComposerUsageStats and sets bottom inset to 56px.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-composer-usage]'),
+    ).toBeNull();
+    const footer = container
+      .querySelector('[data-web-shell-collapsed-composer-expand]')!
+      .closest('div[style]') as HTMLElement;
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Opening a /btw card while collapsed keeps the 56px collapsed inset on
+    // .btwPanel and drops MessageList's bottom-panel-inset to 0px so the gap
+    // is never applied twice.
+    await act(async () => {
+      testState.latestTaskChipsOnExplainTask?.(shell);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.querySelector('[class*="btwPanel"]')).not.toBeNull();
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('0px');
+
+    // Expanding restores ComposerUsageStats.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
+    );
   });
 });

@@ -540,14 +540,11 @@ export class SessionApiHistoryAccumulator {
     return [...this.completedToolCallIds];
   }
 
-  finish(options: BuildApiHistoryOptions = {}): Content[] {
-    return this.finishSession(options).apiHistory;
-  }
-
   /**
-   * The same projection as {@link finish}, plus how many TRAILING entries of
-   * the returned history came from records the recorder stamped as cold
-   * system-injected background notifications, persisted before any turn ran.
+   * Project the accumulated records into API history, plus how many TRAILING
+   * entries of the returned history came from records the recorder stamped as
+   * cold system-injected background notifications, persisted before any turn
+   * ran.
    *
    * This is the authoritative provenance signal that `Content` cannot carry
    * (its type comes from `@google/genai`). Session recovery uses it to tell a
