@@ -127,7 +127,13 @@ for (const requestedModule of modules) {
         `${path.join(module, 'src', 'test', 'java', ...className.split('.'))}.java`,
         'utf8',
       );
-      if (!source.includes(annotation)) {
+      const header = source
+        .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+        .split('{', 1)[0];
+      const gate = header.match(
+        /^\s*@EnabledIfSystemProperty\s*\(\s*named\s*=\s*"([^"]+)"\s*,\s*matches\s*=\s*"true"\s*\)/m,
+      );
+      if (gate?.[1] !== property) {
         failed = true;
         console.error(
           `::error::${module}: ${name} is listed as opt-in but no longer carries ${annotation}`,

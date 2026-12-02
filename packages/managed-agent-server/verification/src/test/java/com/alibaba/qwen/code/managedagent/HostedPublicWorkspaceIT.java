@@ -75,6 +75,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -3724,17 +3725,10 @@ class HostedPublicWorkspaceIT {
                 worker.destroyForcibly();
                 worker.onExit().get(5, TimeUnit.SECONDS);
                 if (index == 1) {
-                    // register() already pins CONFIG_REF, so the saved binding only
-                    // goes stale when the row names another execution config.
-                    jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                            + " AND workspace_id = ?", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, tenant, "workspace-" + index);
-                    String failedTurn = request("POST", "/v1/agents/sessions/" + session + "/events",
-                            Map.of("type", "agent.session.input.message", "input",
-                                    List.of(Map.of("type", "input_text", "text", "G0_AGAIN"))),
-                            "after-crash", "actor", 202).path("turn_id").asText();
-                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> assertThat(jdbc.queryForObject(
-                            "SELECT status FROM ma_turn WHERE session_id = ? AND turn_id = ?",
-                            String.class, session, failedTurn)).isEqualTo("FAILED"));
+                    // Let the Broker observe the dead worker before close on this surface.
+                    var broker = spring.getBean(EmbeddedRuntimeBroker.class);
+                    assertThatThrownBy(() -> broker.warm(session).toCompletableFuture().join())
+                            .isInstanceOf(CompletionException.class);
                 }
                 assertThat(jdbc.queryForObject("SELECT binding_state FROM ma_runtime_binding WHERE binding_id = ?",
                         String.class, binding)).isEqualTo(index == 0 ? "READY" : "LOST");
@@ -3771,8 +3765,6 @@ class HostedPublicWorkspaceIT {
             assertThat(request("POST", route, body, "close", "actor", 202)
                     .path(webShell ? "operationId" : "id").asText()).isEqualTo(operation);
             if (crash) {
-                jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                        + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
                 String nextSession = request("POST", "/v1/agents/sessions",
                         Map.of("agent_id", "qwen-code", "input", List.of(Map.of("type", "input_text", "text", "G0_FILES")),
                                 "workspace", Map.of("workspace_id", "workspace-" + index, "cwd_relative", "child")),

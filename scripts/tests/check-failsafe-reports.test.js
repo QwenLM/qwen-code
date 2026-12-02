@@ -226,7 +226,7 @@ describe('check-failsafe-reports', () => {
     );
     writeFileSync(
       java,
-      '@EnabledIfSystemProperty(named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+      '@EnabledIfSystemProperty(\n    named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
     );
     const exempt = check('non-hosted', dir);
     expect(exempt.output).toContain(
@@ -234,9 +234,20 @@ describe('check-failsafe-reports', () => {
     );
     expect(exempt.status).toBe(0);
 
-    // Drift guard: a class that lost its gate is unconditional again and must
-    // return to the roster instead of being skipped silently.
-    writeFileSync(java, 'class ManagedSqlPerformanceMySqlIT {}\n');
+    // A passing report leaves annotation drift as the only reason to fail.
+    writeFileSync(
+      join(
+        dir,
+        'target',
+        'failsafe-reports',
+        'TEST-com.example.ManagedSqlPerformanceMySqlIT.xml',
+      ),
+      '<testsuite><properties/><testcase name="passes"/></testsuite>',
+    );
+    writeFileSync(
+      java,
+      '// @EnabledIfSystemProperty(named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+    );
     const drifted = check('non-hosted', dir);
     expect(drifted.output).toContain(
       'is listed as opt-in but no longer carries',
