@@ -66,6 +66,7 @@ describe('ci-build-cache', () => {
 
   it('rebuilds everything when a shared build input changes', () => {
     expect(changedBy('package.json')).toEqual(workspaces.map((w) => w.name));
+    expect(changedBy('pnpm-lock.yaml')).toEqual(workspaces.map((w) => w.name));
     expect(changedBy('scripts/build_package.js')).toEqual(
       workspaces.map((w) => w.name),
     );
@@ -77,6 +78,9 @@ describe('ci-build-cache', () => {
     expect(changedBy('scripts/tests/build.test.js')).toEqual([]);
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
+    expect(changedBy('CONTRIBUTING.md')).toEqual([]);
+    expect(changedBy('HOSTED_SHELL_UNICODE_E2E.md')).toEqual([]);
+    expect(changedBy('SECURITY.md')).toEqual([]);
   });
 
   it('rebuilds everything when nothing was stored', () => {
