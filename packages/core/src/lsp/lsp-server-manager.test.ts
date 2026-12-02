@@ -274,6 +274,22 @@ describe('LspServerManager', () => {
     expect(handle.pushedDiagnostics?.size).toBe(0);
   });
 
+  it('clears pushed diagnostics on a crash-restart reset', () => {
+    const manager = createTrustedManager();
+    const handle = registerHandle(manager);
+    handle.pushedDiagnostics!.set('file:///workspace/main.cpp', {
+      diagnostics: [],
+    });
+
+    (
+      manager as unknown as {
+        resetHandle(target: LspServerHandle): void;
+      }
+    ).resetHandle(handle);
+
+    expect(handle.pushedDiagnostics?.size).toBe(0);
+  });
+
   it('contains TypeScript warmup callback failures without marking the handle warm', async () => {
     const manager = createTrustedManager();
     const warmupFile = path.resolve('main.ts');

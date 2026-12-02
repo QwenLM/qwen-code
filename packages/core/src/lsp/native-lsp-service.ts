@@ -31,6 +31,7 @@ import type { EventEmitter } from 'events';
 import {
   DEFAULT_LSP_DOCUMENT_OPEN_DELAY_MS,
   DEFAULT_LSP_DOCUMENT_RETRY_DELAY_MS,
+  DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES,
   DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS,
   DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS,
 } from './constants.js';
@@ -1119,6 +1120,9 @@ export class NativeLspService {
       handle.textDocumentSync,
     );
     if (!previous && !openClose) {
+      // This server never receives a document notification, so no lifecycle
+      // can prove a cached push current after a disk edit.
+      this.clearPushedDiagnostics(handle, uri);
       return { sent: false, opened: false };
     }
     let filePath: string;
@@ -2313,9 +2317,15 @@ export class NativeLspService {
       }
       const entry: LspPushedDiagnostics = {
         diagnostics: params.diagnostics,
-        version: params.version,
       };
+      pushed.delete(params.uri);
       pushed.set(params.uri, entry);
+      if (pushed.size > DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES) {
+        const oldest = pushed.keys().next().value;
+        if (oldest !== undefined) {
+          pushed.delete(oldest);
+        }
+      }
       const waiters = this.pushedDiagnosticsWaiters
         .get(connection)
         ?.get(params.uri);
@@ -2346,6 +2356,12 @@ export class NativeLspService {
     uri: string,
   ): Promise<LspPushedDiagnostics | undefined> {
     const pushed = this.ensurePushedDiagnosticsTracking(serverName, handle);
+    if (!this.openedDocuments.get(serverName)?.has(uri)) {
+      // A report for a document the client never delivered has no lifecycle
+      // to invalidate it, so it cannot be trusted as current.
+      pushed.delete(uri);
+      return Promise.resolve(undefined);
+    }
     const cached = pushed.get(uri);
     if (cached) {
       return Promise.resolve(cached);
@@ -2876,11 +2892,15 @@ export class NativeLspService {
             // through a string prefix match on the raw URI.
             let replayed = 0;
             let unusable = 0;
+            const opened = this.openedDocuments.get(name);
             const pushed = handle.pushedDiagnostics;
             if (pushed) {
               for (const [pushedUri, entry] of pushed) {
                 if (results.length >= limit) {
                   break;
+                }
+                if (!opened?.has(pushedUri)) {
+                  continue;
                 }
                 let filePath: string;
                 try {

@@ -619,18 +619,14 @@ export function resolveTextDocumentSync(
   return { change, openClose };
 }
 
-/**
- * The latest diagnostics a server pushed for one document on the active
- * connection. `version` is the document version the server reported, when it
- * reports one; servers may omit it.
- */
+/** The latest diagnostics a server pushed for one document on the active connection. */
 export interface LspPushedDiagnostics {
   diagnostics: unknown[];
-  version?: number | null;
 }
 
 export interface LspPublishDiagnosticsParams extends LspPushedDiagnostics {
   uri: string;
+  version?: number | null;
 }
 
 /** Validate the shape of a `textDocument/publishDiagnostics` notification. */

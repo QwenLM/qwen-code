@@ -33,6 +33,9 @@ export const DEFAULT_LSP_DOCUMENT_OPEN_DELAY_MS = 200;
  */
 export const DEFAULT_LSP_PUSH_DIAGNOSTICS_TIMEOUT_MS = 2000;
 
+/** Maximum pushed-diagnostic reports retained per server connection. */
+export const DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES = 1000;
+
 /** Default timeout for command existence check in milliseconds */
 export const DEFAULT_LSP_COMMAND_CHECK_TIMEOUT_MS = 2000;
 

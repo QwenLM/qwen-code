@@ -87,19 +87,24 @@ cache; when the cache has no report and the server can own the file, the query
 waits a bounded time for the matching notification instead of sampling after a
 fixed delay. A server the file provably excludes reads only an already-cached
 report and pays no wait. Silence is not a clean report, so an empty cache
-leaves the existing unsupported refusal intact. Every other pull failure still rejects: the cache
-never hides a crash, timeout or malformed report.
+leaves the existing unsupported refusal intact. Every other pull failure still
+rejects: the cache never hides a crash, timeout or malformed report.
 
-The cache is connection-local. `didOpen`, `didChange`, `didClose`, stop,
-restart and reconnect discard the affected entries, and a report whose version
-does not match the delivered document is ignored. `workspaceDiagnostics`
-replays cached reports from `-32601` servers after parsing each URI with
+Only a document the client delivered can answer from the cache. A report for a
+URI with no open document has no lifecycle that could invalidate it after a
+disk edit, so it is dropped when read. A server that supports no open/close
+notification also drops the entry before the no-notification return. Reports
+whose version does not match the delivered document are ignored when received.
+The cache is connection-local and capped at 1000 entries; a new entry evicts
+the oldest. `didOpen`, `didChange`, `didClose`, stop, restart and reconnect
+discard the affected entries. `workspaceDiagnostics` replays cached reports
+for delivered documents from `-32601` servers after parsing each URI with
 `fileURLToPath()` and checking the normalized path against the workspace; it
 never uses a raw URI prefix match and never claims a complete workspace. Before
 replaying, it waits a bounded time for tracked documents that have no cached
 report yet. A non-empty pushed report whose entries all fail normalization is a
-failure, not a clean workspace. The result covers documents the server has
-already pushed, not files it never opened or analyzed.
+failure, not a clean workspace. The result covers documents the client opened,
+not files the server merely analyzed.
 
 ## Boundaries
 
