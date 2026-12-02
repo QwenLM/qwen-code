@@ -886,7 +886,8 @@ class HostedWorkspaceToolTurnIT {
                 tenant, sessionId, checkpointId, tenant, sessionId);
         String phase = mapper.readTree(checkpoint).path("continuation").path("phase").asText();
         if (applied) {
-            assertThat(phase).isEqualTo("turn_settled");
+            // Settling the recovered Turn also commits its next-Turn-ready checkpoint.
+            assertThat(phase).isEqualTo("before_model");
         } else if (fault.startsWith("result-")) {
             assertThat(phase).isEqualTo("await_runtime");
         } else {
