@@ -358,4 +358,7 @@ Harness pool design
 [简体中文](../../docs/design/2026-11-26-managed-agent-helm-harness-pool.zh-CN.md);
 pull-only mode:
 [English](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md) |
-[简体中文](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md).
+[简体中文](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md);
+unified Pull (P6):
+[English](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md) |
+[简体中文](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
