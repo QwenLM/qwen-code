@@ -3,7 +3,11 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptState,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import { extractPendingPermission } from './transcriptAdapter';
+import {
+  extractPendingPermission,
+  isAskUserPermissionBlock,
+} from './transcriptAdapter';
+import { isAskUserPermission } from '../utils/askUserPermission';
 
 function state(blocks: DaemonTranscriptBlock[]): DaemonTranscriptState {
   return {
@@ -268,6 +272,63 @@ describe('extractPendingPermission', () => {
     expect(result?.toolName).toBe('agent');
   });
 
+  it.each([true, false])(
+    'extracts title provenance (%s) from toolCall._meta',
+    (titleIsMachine) => {
+      const permission = {
+        id: 'perm-machine',
+        kind: 'permission',
+        sessionId: 'session-1',
+        requestId: 'request-machine',
+        resolved: undefined,
+        title: 'Writing to مجلد/ملف.ts',
+        options: [{ optionId: 'allow', label: 'Allow', raw: {} }],
+        toolCall: {
+          toolCallId: 'call-machine',
+          kind: 'edit',
+          _meta: { toolName: 'write_file', titleIsMachine },
+          rawInput: { file_path: 'مجلد/ملف.ts' },
+        },
+        preview: { kind: 'generic' },
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      } as DaemonTranscriptBlock;
+
+      const result = extractPendingPermission(state([permission]).blocks);
+      expect(result?.titleIsMachine).toBe(titleIsMachine);
+    },
+  );
+
+  it('ignores absent or non-boolean title provenance in toolCall._meta', () => {
+    for (const meta of [
+      { toolName: 'write_file' },
+      { titleIsMachine: 'yes' },
+    ]) {
+      const permission = {
+        id: 'perm-machine',
+        kind: 'permission',
+        sessionId: 'session-1',
+        requestId: 'request-machine',
+        resolved: undefined,
+        title: 'Writing to مجلد/ملف.ts',
+        options: [{ optionId: 'allow', label: 'Allow', raw: {} }],
+        toolCall: {
+          toolCallId: 'call-machine',
+          _meta: meta,
+          rawInput: {},
+        },
+        preview: { kind: 'generic' },
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      } as DaemonTranscriptBlock;
+
+      const result = extractPendingPermission(state([permission]).blocks);
+      expect(result).not.toHaveProperty('titleIsMachine');
+    }
+  });
+
   it('extracts the plan body from exit-plan permission content', () => {
     const permission = {
       id: 'perm-plan',
@@ -345,5 +406,72 @@ describe('extractPendingPermission', () => {
 
     const result = extractPendingPermission(state([permission]).blocks);
     expect(result?.toolCallId).toBeUndefined();
+  });
+});
+
+describe('isAskUserPermissionBlock', () => {
+  const permissionBlock = (
+    toolCall: Record<string, unknown>,
+    resolved?: unknown,
+  ): DaemonTranscriptBlock =>
+    ({
+      id: 'perm-classify',
+      kind: 'permission',
+      requestId: 'req-classify',
+      sessionId: 'session-classify',
+      title: 'permission',
+      resolved,
+      options: [],
+      toolCall,
+      preview: { kind: 'generic' },
+      createdAt: 1,
+      updatedAt: 1,
+    }) as DaemonTranscriptBlock;
+
+  it.each([
+    [{ rawInput: { questions: [{ question: 'Q?' }] } }, true],
+    [{ input: { questions: [{ question: 'Q?' }] } }, true],
+    [{ args: { questions: [{ question: 'Q?' }] } }, true],
+    [
+      {
+        rawInput: { questions: [{ question: 'Q?' }] },
+        _meta: { toolName: 'ask_user_question' },
+      },
+      true,
+    ],
+    [{ rawInput: {} }, false],
+    [
+      {
+        rawInput: { questions: [{ question: 'Q?' }] },
+        _meta: { toolName: 'some_other_tool' },
+      },
+      false,
+    ],
+    [
+      {
+        kind: 'switch_mode',
+        _meta: { toolName: 'exit_plan_mode' },
+        rawInput: {},
+      },
+      false,
+    ],
+  ] as Array<[Record<string, unknown>, boolean]>)(
+    'classifies %j as question=%s and matches the canonical extraction',
+    (toolCall, expected) => {
+      const block = permissionBlock(toolCall);
+      expect(isAskUserPermissionBlock(block)).toBe(expected);
+      expect(isAskUserPermissionBlock(block)).toBe(
+        isAskUserPermission(extractPendingPermission([block])),
+      );
+    },
+  );
+
+  it('returns false for a resolved permission, like the canonical extraction', () => {
+    const block = permissionBlock(
+      { rawInput: { questions: [{ question: 'Q?' }] } },
+      { outcome: 'selected' },
+    );
+    expect(isAskUserPermissionBlock(block)).toBe(false);
+    expect(isAskUserPermission(extractPendingPermission([block]))).toBe(false);
   });
 });

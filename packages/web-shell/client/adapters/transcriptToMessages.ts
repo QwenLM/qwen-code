@@ -5,6 +5,10 @@
  */
 
 import { readReportedArtifacts } from './reported-artifacts.js';
+import {
+  splitInsightSegments,
+  type ParsedInsight,
+} from '@qwen-code/qwen-code-core/utils/insight-segments.js';
 import { isAskUserQuestionToolName } from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,
@@ -33,6 +37,7 @@ import type {
   DaemonUserMessage,
 } from './messageTypes.js';
 import {
+  backgroundShellTaskId,
   isActiveToolStatus,
   isSubAgentToolCall,
   projectTerminalBackgroundAgentTool,
@@ -577,6 +582,39 @@ export function transcriptBlocksToDaemonMessages(
   let needsNewContentMessage = false;
   let previousPromptId: string | undefined;
   const backgroundTurns = new Map<string, DaemonBackgroundTurn>();
+  const shellLaunchByTaskId = new Map<
+    string,
+    { toolUseId: string; description?: string; startedAt?: number }
+  >();
+  for (const block of blocks) {
+    if (block.kind !== 'tool' || block.status === 'failed') continue;
+    const resolvedName = resolveToolCallName(block.toolName, block.rawInput);
+    if (!resolvedName) continue;
+    const rawOutText =
+      typeof block.rawOutput === 'string'
+        ? block.rawOutput
+        : typeof getRecord(block.rawOutput)?.['output'] === 'string'
+          ? (getRecord(block.rawOutput)?.['output'] as string)
+          : undefined;
+    const shellTaskId = rawOutText
+      ? backgroundShellTaskId({
+          callId: block.toolCallId,
+          toolName: resolvedName,
+          status: 'completed',
+          rawOutput: rawOutText,
+        })
+      : undefined;
+    if (!shellTaskId) continue;
+    const rawDesc = getString(
+      getToolArgs(block, safeToolProjection),
+      'description',
+    )?.trim();
+    shellLaunchByTaskId.set(shellTaskId, {
+      toolUseId: block.toolCallId,
+      ...(rawDesc ? { description: rawDesc } : {}),
+      startedAt: block.serverTimestamp ?? block.clientReceivedAt,
+    });
+  }
   const loadedToolIds = new Set(
     blocks.flatMap((block) =>
       block.kind === 'tool' ? [block.toolCallId] : [],
@@ -665,25 +703,54 @@ export function transcriptBlocksToDaemonMessages(
       !('parentToolCallId' in block && block.parentToolCallId) &&
       !backgroundTurns.has(backgroundTurn.turnId)
     ) {
-      backgroundTurns.set(backgroundTurn.turnId, backgroundTurn);
       const turnTeammate = teammateByTask.get(
         'taskId' in backgroundTurn && typeof backgroundTurn.taskId === 'string'
           ? backgroundTurn.taskId
           : '',
       );
+      const backgroundTask = backgroundTasksByExecution.get(
+        backgroundTurn.turnId,
+      );
+      const shellLaunch =
+        backgroundTurn.kind === 'shell'
+          ? shellLaunchByTaskId.get(backgroundTurn.taskId)
+          : undefined;
+      const resolvedLabel =
+        backgroundTurn.label ??
+        shellLaunch?.description ??
+        getString(backgroundTask, 'description') ??
+        getString(backgroundTask, 'commandLabel');
+      const resolvedToolUseId =
+        backgroundTurn.toolUseId ?? shellLaunch?.toolUseId;
+      const effectiveTurn: DaemonBackgroundTurn =
+        resolvedLabel !== backgroundTurn.label ||
+        resolvedToolUseId !== backgroundTurn.toolUseId
+          ? {
+              ...backgroundTurn,
+              ...(resolvedLabel ? { label: resolvedLabel } : {}),
+              ...(resolvedToolUseId ? { toolUseId: resolvedToolUseId } : {}),
+            }
+          : backgroundTurn;
+      const durationMs =
+        shellLaunch?.startedAt !== undefined &&
+        effectiveTurn.startedAt > shellLaunch.startedAt
+          ? effectiveTurn.startedAt - shellLaunch.startedAt
+          : undefined;
+      backgroundTurns.set(effectiveTurn.turnId, effectiveTurn);
       messages.push({
-        id: `background-turn:${backgroundTurn.turnId}`,
+        id: `background-turn:${effectiveTurn.turnId}`,
         role: 'system',
         variant: 'info',
         source: 'background_notification_turn_started',
-        content: backgroundTurn.label ?? backgroundTurn.kind,
+        content: effectiveTurn.label ?? effectiveTurn.kind,
         data: {
-          ...backgroundTurn,
-          backgroundTask: backgroundTasksByExecution.get(backgroundTurn.turnId),
+          ...effectiveTurn,
+          backgroundTask,
+          ...(durationMs !== undefined ? { durationMs } : {}),
         },
         ...(turnTeammate ? { teammate: turnTeammate } : {}),
-        backgroundTurn,
-        timestamp: backgroundTurn.startedAt,
+        backgroundTurn: effectiveTurn,
+        timestamp: effectiveTurn.startedAt,
         sourceBlockIds: [block.id],
       });
       currentAssistantIdx = null;
@@ -1108,20 +1175,25 @@ export function transcriptBlocksToDaemonMessages(
 
       case 'thought': {
         const textBlock = block as DaemonTextTranscriptBlock;
-        const parentSubAgent = textBlock.parentToolCallId
-          ? toolsByCallId.get(textBlock.parentToolCallId)
+        const { parentToolCallId } = textBlock;
+        const parentSubAgent = parentToolCallId
+          ? toolsByCallId.get(parentToolCallId)
           : undefined;
         if (parentSubAgent) {
           appendSubContent(parentSubAgent, textBlock.text, block.id);
           break;
         }
-        const target =
+        const previousThinking =
           currentThinkingIdx !== null
             ? messages[currentThinkingIdx]
             : undefined;
+        const target =
+          previousThinking?.role === 'thinking' &&
+          previousThinking.parentToolCallId === parentToolCallId
+            ? previousThinking
+            : undefined;
         if (
           target &&
-          target.role === 'thinking' &&
           !needsNewContentMessage &&
           textBlock.segmentId === undefined
         ) {
@@ -1137,6 +1209,7 @@ export function transcriptBlocksToDaemonMessages(
             id: block.id,
             role: 'thinking',
             content: textBlock.text,
+            ...(parentToolCallId ? { parentToolCallId } : {}),
             isStreaming: textBlock.streaming,
             timestamp: blockTime,
             sourceBlockIds: [block.id],
@@ -1320,6 +1393,11 @@ export function transcriptBlocksToDaemonMessages(
               permissionToolCall.endTime = permBlock.updatedAt;
             }
           }
+          // The approval's display title is a fallback, not a replacement
+          // for a real call title whose producer supplied provenance.
+          if (existingPermission.titleIsMachine !== undefined) {
+            permissionToolCall.title = undefined;
+          }
           mergeToolCall(existingPermission, permissionToolCall);
           if (
             isTerminalToolStatus(previousStatus) ||
@@ -1418,18 +1496,20 @@ export function transcriptBlocksToDaemonMessages(
           branchDisplayName && options.labels?.branchSuccess
             ? options.labels.branchSuccess(branchDisplayName)
             : statusBlock.text;
-        if (isIgnoredWebShellStatus(text)) break;
-        const todos = parsePlanTodos(text);
-        if (todos) {
-          messages.push({
-            id: block.id,
-            role: 'plan',
-            todos,
-            timestamp: blockTime,
-            sourceBlockIds: [block.id],
-          });
-          needsNewContentMessage = true;
-          break;
+        if (statusBlock.source !== 'stop_hook_notice') {
+          if (isIgnoredWebShellStatus(text)) break;
+          const todos = parsePlanTodos(text);
+          if (todos) {
+            messages.push({
+              id: block.id,
+              role: 'plan',
+              todos,
+              timestamp: blockTime,
+              sourceBlockIds: [block.id],
+            });
+            needsNewContentMessage = true;
+            break;
+          }
         }
         // Status blocks and the debug blocks that survive the filter above are
         // daemon-level diagnostics, not tool output. Keeping them in the main
@@ -1495,7 +1575,9 @@ export function transcriptBlocksToDaemonMessages(
 
   for (const tool of toolsByCallId.values()) {
     const permissionInfo = permissionToolInfoByCallId.get(tool.callId);
-    if (permissionInfo?.title) tool.title = permissionInfo.title;
+    if (tool.titleIsMachine === undefined && permissionInfo?.title) {
+      tool.title = permissionInfo.title;
+    }
     if (!Array.isArray(tool.args?.questions) && permissionInfo?.args) {
       tool.args = permissionInfo.args;
     }
@@ -1713,7 +1795,10 @@ function mergeToolCall(
   } = {},
 ): void {
   target.status = source.status ?? target.status;
-  target.title = source.title ?? target.title;
+  if (source.title !== undefined) {
+    target.title = source.title;
+    target.titleIsMachine = source.titleIsMachine;
+  }
   target.toolName = source.toolName ?? target.toolName;
   target.generatedUiToolCallId =
     source.generatedUiToolCallId ?? target.generatedUiToolCallId;
@@ -1820,6 +1905,7 @@ export function daemonToolBlockToToolCall(
     generatedUiToolCallId: block.toolCallId,
     toolName,
     title: block.title === block.toolName ? toolName : block.title,
+    titleIsMachine: block.titleIsMachine,
     status:
       (forceBackgroundPending ? 'pending' : statusMap[block.status]) ||
       (block.status as DaemonMessageToolCallStatus) ||
@@ -2238,139 +2324,6 @@ function getToolContentText(
 
 function isCancelledStatus(status: string): boolean {
   return status === 'cancelled' || status === 'canceled';
-}
-
-type ParsedInsight =
-  | {
-      type: 'insight_progress';
-      stage: string;
-      progress: number;
-      detail?: string;
-    }
-  | { type: 'insight_ready'; path: string }
-  | { type: 'insight_error'; error: string };
-
-type InsightSegment =
-  | { kind: 'text'; text: string }
-  | { kind: 'insight'; data: ParsedInsight };
-
-const INSIGHT_PREFIXES = [
-  '"insight_progress":',
-  '"insight_ready":',
-  '"insight_error":',
-];
-
-function parseInsightJson(json: string): ParsedInsight | null {
-  try {
-    const parsed = JSON.parse(json) as Record<string, unknown>;
-    const prog = getRecord(parsed['insight_progress']);
-    if (
-      prog &&
-      typeof prog['stage'] === 'string' &&
-      typeof prog['progress'] === 'number'
-    ) {
-      return {
-        type: 'insight_progress',
-        stage: prog['stage'] as string,
-        progress: prog['progress'] as number,
-        detail:
-          typeof prog['detail'] === 'string'
-            ? (prog['detail'] as string)
-            : undefined,
-      };
-    }
-    const ready = getRecord(parsed['insight_ready']);
-    if (ready && typeof ready['path'] === 'string') {
-      return { type: 'insight_ready', path: ready['path'] as string };
-    }
-    const insightError = getRecord(parsed['insight_error']);
-    if (insightError && typeof insightError['error'] === 'string') {
-      return { type: 'insight_error', error: insightError['error'] as string };
-    }
-  } catch {
-    // not valid JSON
-  }
-  return null;
-}
-
-// Balanced-braces JSON extractor. Handles string escapes but not standalone
-// arrays — sufficient for the insight protocol's object-only payloads.
-function extractJsonObject(text: string, start: number): string | null {
-  if (text[start] !== '{') return null;
-  let depth = 0;
-  let inString = false;
-  let escape = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]!;
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (ch === '\\' && inString) {
-      escape = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-    if (ch === '{') depth++;
-    else if (ch === '}') {
-      depth--;
-      if (depth === 0) return text.slice(start, i + 1);
-    }
-  }
-  return null;
-}
-
-export function splitInsightSegments(text: string): InsightSegment[] | null {
-  const segments: InsightSegment[] = [];
-  let lastIndex = 0;
-  let pos = 0;
-  let hasInsight = false;
-
-  while (pos < text.length) {
-    const braceIdx = text.indexOf('{', pos);
-    if (braceIdx === -1) break;
-
-    const afterBrace = text.slice(braceIdx + 1).trimStart();
-    const isInsight = INSIGHT_PREFIXES.some((p) => afterBrace.startsWith(p));
-    if (!isInsight) {
-      pos = braceIdx + 1;
-      continue;
-    }
-
-    const json = extractJsonObject(text, braceIdx);
-    if (!json) {
-      pos = braceIdx + 1;
-      continue;
-    }
-
-    const insight = parseInsightJson(json);
-    if (!insight) {
-      pos = braceIdx + 1;
-      continue;
-    }
-
-    hasInsight = true;
-    const before = text.slice(lastIndex, braceIdx).trim();
-    if (before) {
-      segments.push({ kind: 'text', text: before });
-    }
-    segments.push({ kind: 'insight', data: insight });
-    lastIndex = braceIdx + json.length;
-    pos = lastIndex;
-  }
-
-  if (!hasInsight) return null;
-
-  const after = text.slice(lastIndex).trim();
-  if (after) {
-    segments.push({ kind: 'text', text: after });
-  }
-
-  return segments.length > 0 ? segments : null;
 }
 
 /**
