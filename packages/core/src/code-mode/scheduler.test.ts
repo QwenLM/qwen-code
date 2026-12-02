@@ -33,6 +33,11 @@ import { UpdateGoalTool } from '../goals/goal-tools.js';
 import type { GoalRuntime } from '../goals/goal-runtime.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
+import * as toolLoggers from '../telemetry/loggers.js';
+import {
+  PROMPT_HOOK_ID,
+  recordPromptHookTiming,
+} from '../telemetry/tool-duration.js';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
@@ -414,6 +419,133 @@ describe('CodeModeOnly scheduler dispatch', () => {
     expect(completed).toHaveBeenCalledOnce();
     expect(fnResponse()?.response?.['output']).toContain('nested output');
   }, 10_000);
+
+  it.each([
+    { withChildren: false, batchApiMs: 0 },
+    { withChildren: true, batchApiMs: 0 },
+    { withChildren: true, batchApiMs: 15 },
+  ])(
+    'reports exec invocation timing (nested tools: $withChildren, measured batch hook: $batchApiMs ms)',
+    async ({ withChildren, batchApiMs }) => {
+      const sessionId = 'exec-timing-session';
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const logged = vi
+        .spyOn(toolLoggers, 'logToolCall')
+        .mockImplementation(() => {});
+      const started = deferred();
+      const release = deferred();
+      let runningChildren = 0;
+      const result = { llmContent: 'done', returnDisplay: 'done' };
+      const children = ['read_a', 'read_b'].map(
+        (name) =>
+          new MockTool({
+            name,
+            kind: Kind.Read,
+            execute: async () => {
+              if (++runningChildren === 2) started.resolve();
+              await release.promise;
+              return result;
+            },
+          }),
+      );
+      const messageBus = {
+        request: async (request: {
+          eventName: string;
+          input?: {
+            tool_name?: string;
+            tool_calls?: Array<{ tool_name: string }>;
+          };
+        }) => {
+          if (
+            request.eventName === 'PostToolUse' &&
+            request.input?.tool_name === ToolNames.EXEC
+          ) {
+            now += 50;
+          }
+          if (
+            request.eventName === 'PostToolBatch' &&
+            request.input?.tool_calls?.some(({ tool_name }) =>
+              tool_name.startsWith('read_'),
+            )
+          ) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            now += 25;
+            if (batchApiMs > 0) {
+              recordPromptHookTiming(sessionId, {
+                prompt_id: PROMPT_HOOK_ID,
+                duration_ms: batchApiMs,
+              });
+            }
+          }
+          return {
+            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+            correlationId: 'exec-attribution-test',
+            success: true,
+            output: {},
+          };
+        },
+      };
+      const { run, completed } = setup(
+        [
+          new MockTool({
+            name: ToolNames.EXEC,
+            execute: async () => {
+              now += 10;
+              if (withChildren) {
+                const runtime = getToolCallRuntime()!;
+                const signal = new AbortController().signal;
+                const nested = Promise.all(
+                  children.map(({ name }) =>
+                    runtime.dispatch(name, {}, signal),
+                  ),
+                );
+                await started.promise;
+                now += 30;
+                release.resolve();
+                await nested;
+              }
+              now += 5;
+              return result;
+            },
+          }),
+          ...children,
+        ],
+        {
+          exec: false,
+          configure: (config) => {
+            config.setMessageBus(messageBus as unknown as MessageBus);
+            vi.spyOn(config, 'getSessionId').mockReturnValue(sessionId);
+            vi.spyOn(config, 'hasHooksForEvent').mockReturnValue(true);
+          },
+        },
+      );
+
+      try {
+        await run('exec-timing', 'prompt-timing', '');
+        await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+        const events = logged.mock.calls.map(([, event]) => event);
+        const childEvents = events.slice(0, -1);
+        expect(childEvents.map((event) => event.duration_ms)).toEqual(
+          withChildren ? [30, 30] : [],
+        );
+        expect(
+          childEvents.every((event) => event.duration_overlap_ms === undefined),
+        ).toBe(true);
+        expect(events.at(-1)).toMatchObject({
+          call_id: 'exec-timing',
+          status: 'success',
+          duration_ms: withChildren ? 120 : 65,
+          duration_attributed_ms: 15,
+          duration_overlap_ms: withChildren ? 30 + batchApiMs : 0,
+        });
+      } finally {
+        release.resolve();
+        logged.mockRestore();
+        clock.mockRestore();
+      }
+    },
+  );
 
   it('records no nested code_mode result when the call is outside a Goal turn', async () => {
     const recordToolResult = vi.fn();

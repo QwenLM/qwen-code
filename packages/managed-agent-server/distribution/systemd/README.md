@@ -220,8 +220,8 @@ that detached descendants were reclaimed and is not a production process-tree
 profile. Recovery retains holds when the durable owner journal or stop proof is
 missing or uncertain.
 
-No other mode exists: content-only extension execution, which serves package
-content without running anything on the worker, is not wired yet (#17424). An
-external-workspace files-only deployment manages packages with
-`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` alone; the cache directory
-is required only for extension execution.
+External Workspace preflight requires `developer-process-group` when managed
+extension execution is enabled. It rejects other values, including `content-only`
+(#17424). To manage packages on a files-only external Workspace, set
+`QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED=true` and leave extension execution
+disabled. Only extension execution requires the cache directory.

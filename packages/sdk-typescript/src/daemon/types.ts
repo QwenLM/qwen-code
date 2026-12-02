@@ -3628,6 +3628,14 @@ export interface DaemonGeneratedAgentContent {
 /** Stateless generation events emitted by the resolved workspace runtime. */
 export type DaemonWorkspaceGenerationEvent = DaemonSessionGenerationEvent;
 
+export interface DaemonWorkspaceGenerationOptions {
+  workspaceId?: string;
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<ReasoningSelection, 'default'>;
+  signal?: AbortSignal;
+  clientId?: string;
+}
+
 /**
  * Body of `POST /workspace/agents/:agentType`. `name` / `level` /
  * `filePath` / `isBuiltin` are intentionally omitted — agent type
@@ -3988,6 +3996,7 @@ export interface DaemonSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface DaemonSessionMonitorTaskStatus {
@@ -4294,6 +4303,8 @@ export interface DaemonSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: DaemonSessionShellTaskRuntime | null;
+  /** Reconstructed terminal shell task metadata when evicted from memory. */
+  task?: DaemonSessionShellTaskStatus;
 }
 
 export interface DaemonSessionAgentsStatus {
@@ -4441,6 +4452,8 @@ export interface DaemonSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
@@ -6474,6 +6487,8 @@ export interface DaemonHookEventMeta {
 export interface DaemonCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;

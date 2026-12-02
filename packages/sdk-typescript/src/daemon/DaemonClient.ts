@@ -55,6 +55,7 @@ import type {
   DaemonCreateAgentRequest,
   DaemonArchiveSessionsResult,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
@@ -3296,14 +3297,30 @@ export class DaemonClient {
     }
   }
 
+  /** Explicit generation options require the workspace_generation_options feature. */
   async *generateWorkspaceContent(
     prompt: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: DaemonWorkspaceGenerationOptions,
   ): AsyncGenerator<DaemonWorkspaceGenerationEvent> {
+    const { workspaceId, modelPolicy, reasoningEffort, signal } = opts ?? {};
+    signal?.throwIfAborted();
+    if (
+      workspaceId !== undefined ||
+      modelPolicy !== undefined ||
+      reasoningEffort !== undefined
+    ) {
+      await this.requireCapability('workspace_generation_options');
+      signal?.throwIfAborted();
+    }
     yield* this.generateContentEvents(
       '/workspace/generate',
       'POST /workspace/generate',
-      { prompt },
+      {
+        prompt,
+        ...(workspaceId !== undefined && { workspaceId }),
+        ...(modelPolicy !== undefined && { modelPolicy }),
+        ...(reasoningEffort !== undefined && { reasoningEffort }),
+      },
       opts,
       parseSessionGenerationEvent,
       true,
