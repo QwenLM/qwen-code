@@ -452,28 +452,47 @@ describe('prAttention', () => {
       expect(fakeStorage.setItem).toHaveBeenCalledTimes(0);
       await Promise.resolve();
       expect(fakeStorage.setItem).toHaveBeenCalledTimes(1);
+      const flushedPayload = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      expect(Object.keys(flushedPayload)).toHaveLength(20);
+      expect(
+        flushedPayload[
+          canonicalPrAckKey('s-1', 'https://github.com/QwenLM/qwen-code/pull/1')
+        ]?.headSha,
+      ).toBe('a'.repeat(40));
+      expect(
+        flushedPayload[
+          canonicalPrAckKey(
+            's-20',
+            'https://github.com/QwenLM/qwen-code/pull/20',
+          )
+        ]?.headSha,
+      ).toBe('a'.repeat(40));
 
-      // Separate firstSightAt from updatedAt: back-filling headSha at 10:05 must not absorb a 10:03 comment.
+      // Separate firstSightAt from updatedAt: back-filling headSha (and explicit
+      // head-only clicks via acknowledgePrAttention, C1) at 10:05 must not
+      // advance firstSightAt and absorb a 10:03 comment.
       const noHeadNoComments = pr({
         number: 999,
         url: 'https://github.com/QwenLM/qwen-code/pull/999',
         activity: { observedAt: '2026-12-01T10:00:00Z', checks: 'passing' },
       });
       ensurePrAttentionBaseline('s-cutoff', noHeadNoComments);
+      ensurePrAttentionBaseline('s-cutoff-ack', noHeadNoComments);
 
       vi.setSystemTime(new Date('2026-12-01T10:05:00Z'));
-      ensurePrAttentionBaseline(
-        's-cutoff',
-        pr({
-          number: 999,
-          url: 'https://github.com/QwenLM/qwen-code/pull/999',
-          activity: {
-            observedAt: '2026-12-01T10:05:00Z',
-            headSha: 'a'.repeat(40),
-            checks: 'passing',
-          },
-        }),
-      );
+      const headOnlyAt1005 = pr({
+        number: 999,
+        url: 'https://github.com/QwenLM/qwen-code/pull/999',
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s-cutoff', headOnlyAt1005);
+      acknowledgePrAttention('s-cutoff-ack', headOnlyAt1005);
 
       vi.setSystemTime(new Date('2026-12-01T10:06:00Z'));
       const postFirstSightComment = pr({
@@ -491,6 +510,9 @@ describe('prAttention', () => {
           },
         },
       });
+      expect(
+        derivePrAttention('s-cutoff-ack', postFirstSightComment).hasNewComment,
+      ).toBe(true);
       expect(
         derivePrAttention('s-cutoff', postFirstSightComment).hasNewComment,
       ).toBe(true);
@@ -545,12 +567,23 @@ describe('prAttention', () => {
   });
 
   it('normalizes PR subpaths and prefers failingChecksTotal over capped names', () => {
+    const keyBase = canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42');
     expect(
       canonicalPrAckKey('s1', 'https://www.github.com/O/R/pull/42/files?w=1'),
-    ).toBe(canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42'));
+    ).toBe(keyBase);
     expect(canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42.diff')).toBe(
-      canonicalPrAckKey('s1', 'https://github.com/o/r/pull/42'),
+      keyBase,
     );
+    // Distinct sessions, PR numbers, and hosts never collide.
+    expect(canonicalPrAckKey('s2', 'https://github.com/o/r/pull/42')).not.toBe(
+      keyBase,
+    );
+    expect(canonicalPrAckKey('s1', 'https://github.com/o/r/pull/43')).not.toBe(
+      keyBase,
+    );
+    expect(
+      canonicalPrAckKey('s1', 'https://ghe.example.com/o/r/pull/42'),
+    ).not.toBe(keyBase);
 
     const state = derivePrAttention(
       's1',

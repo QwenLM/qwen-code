@@ -934,6 +934,7 @@ describe('observeWorkspacePrBindings', () => {
       [binding(42), binding(43)],
       makeDeps(view, { viewCommentActivity: comments }),
     );
+    expect(view).toHaveBeenCalledTimes(2);
     expect(comments).not.toHaveBeenCalled();
 
     let clock = Date.parse(T0);
@@ -949,6 +950,7 @@ describe('observeWorkspacePrBindings', () => {
       }),
       { deadline: Date.parse(T0) + 1_000 },
     );
+    expect(slowView).toHaveBeenCalledTimes(1);
     expect(comments).not.toHaveBeenCalled();
   });
 

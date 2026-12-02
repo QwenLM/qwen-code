@@ -2740,6 +2740,15 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('writes a UI baseline without recording an unsubscribed transition', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
+        // Seed a baselined open watch file with headSha so an accidental
+        // subscription would actually emit a state_change into `pending`.
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-09T00:00:00.000Z',
+          state: 'open',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        });
         fetchGitHubPullRequestsMock.mockResolvedValue({
           kind: 'ok',
           pullRequests: [pr(42, 'merged')],
@@ -2759,6 +2768,37 @@ describe('refreshWorkspaceSessionPrStates', () => {
           expect(stored.state.state).toBe('merged');
           expect(stored.state.pending).toBeUndefined();
         }
+      });
+    });
+
+    it('does not project activity from a legacy watch file lacking detailObservedAt', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-09T00:00:00.000Z',
+          state: 'open',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const saved = await readSessionPrs(prPath);
+        expect(saved?.[0]?.activity).toBeUndefined();
       });
     });
 
@@ -4912,11 +4952,19 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrDrainDeps,
     });
     try {
+      // Wait for `finally { scheduleNext() }` so every async fs commit of the
+      // tick finishes and re-arms the 5m timer before advancing fake time.
+      const waitTickSettled = (): Promise<void> =>
+        vi.waitFor(
+          () => {
+            expect(vi.getTimerCount()).toBe(1);
+          },
+          { timeout: SETTLE_WAIT_MS },
+        );
+
       await vi.advanceTimersByTimeAsync(60_000);
       await sweepDone(trustedRuntime, 1);
-      // Flush microtasks so `finally { scheduleNext() }` arms tick 2's timer.
-      await Promise.resolve();
-      await Promise.resolve();
+      await waitTickSettled();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
       // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
       expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
@@ -4925,11 +4973,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // the very next tick prunes the unbound watch file in watchDirA.
       drainingPresent = false;
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
-      });
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
       expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
         'absent',
       );
@@ -4937,9 +4987,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Switch watchDir to watchDirB -> next tick releases watchDirA/owner.pid (R3-4).
       currentDir = watchDirB;
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
-      });
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
       expect(existsSync(path.join(watchDirB, 'owner.pid'))).toBe(true);
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(false);
     } finally {
@@ -5013,32 +5067,48 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrDrainDeps,
     });
     try {
+      const waitTickSettled = (): Promise<void> =>
+        vi.waitFor(
+          () => {
+            expect(vi.getTimerCount()).toBe(1);
+          },
+          { timeout: SETTLE_WAIT_MS },
+        );
+
       // Tick 1 on watchDirA: baseline open/head-a/passing.
       await vi.advanceTimersByTimeAsync(60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
-      });
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
 
       // Switch to watchDirB (unsubscribed) while PR #42 advances head to 'b' and fails CI.
       currentDir = watchDirB;
       currentHead = 'b'.repeat(40);
       currentChecks = 'failing';
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
-      });
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
 
       // Switch back to watchDirA (subscribed): first tick refreshes watchDirA
       // to head-b/failing WITHOUT queuing stale gap transitions into pending.
       currentDir = watchDirA;
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
-      });
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
       const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
@@ -5051,9 +5121,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // changes normally (suppression applies only to the first switch tick).
       currentHead = 'c'.repeat(40);
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(4);
-      });
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(4);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await waitTickSettled();
       const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
       expect(afterNextTick.kind).toBe('state');
       if (afterNextTick.kind === 'state') {

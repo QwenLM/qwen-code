@@ -26,6 +26,7 @@ import * as ruPart6Stub from './i18n-ru-part6.transcript-stub';
 import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -1419,43 +1420,44 @@ describe('archived conversations catalog parity', () => {
   });
 });
 
-const PR_ATTENTION_KEYS = [
-  'sidebar.sessionPrConflict',
-  'sidebar.sessionPrCiFailed',
-  'sidebar.sessionPrCiFailedCount',
-  'sidebar.sessionPrCiFailedMore',
-  'sidebar.sessionPrApproved',
-  'sidebar.sessionPrChangesRequested',
-  'sidebar.sessionPrReviewRequired',
-  'sidebar.sessionPrNewComment',
-  'sidebar.sessionPrNewCommentAt',
-  'sidebar.sessionPrNewCommentBy',
-  'sidebar.sessionPrNewCommentByAt',
-  'sidebar.sessionPrCommentsUnavailable',
-  'sidebar.sessionPrCommentsSyncedAt',
-  'sidebar.sessionPrRemoteUpdate',
-  'sidebar.sessionPrRemoteUpdateSha',
-  'sidebar.sessionPrUpdatedAt',
-] as const;
+const PR_ATTENTION_KEYS = Object.keys(PR_ATTENTION_MESSAGES_EN) as Array<
+  keyof typeof PR_ATTENTION_MESSAGES_EN
+>;
 
 describe('PR attention catalog parity', () => {
-  it('carries every PR attention key in zh-CN, zh-TW, ru, and ar and keeps transcript stub empty (R1-9)', () => {
+  it('carries every PR attention key in zh-CN, zh-TW, ru, and ar, preserves interpolation placeholders, and keeps transcript stub empty (R1-9)', () => {
+    expect(PR_ATTENTION_KEYS.length).toBeGreaterThan(0);
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     const vars = {
-      count: 2,
+      count: '42',
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
     };
     for (const key of PR_ATTENTION_KEYS) {
+      const enRaw = PR_ATTENTION_MESSAGES_EN[key];
+      const expectedTokens =
+        typeof enRaw === 'string'
+          ? Array.from(
+              enRaw.matchAll(/\{(count|author|sha|time)\}/g),
+              (m) => vars[m[1] as keyof typeof vars],
+            )
+          : [];
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      for (const token of expectedTokens) {
+        expect(en).toContain(token);
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+        for (const token of expectedTokens) {
+          expect(translated).toContain(token);
+        }
+        expect(translated).not.toMatch(/\{(count|author|sha|time)\}/);
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }

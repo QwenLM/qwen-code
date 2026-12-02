@@ -2071,6 +2071,56 @@ describe('GitHub PR comment activity', () => {
       createdAt: '2026-12-01T10:00:00Z',
       author: 'reviewer',
     });
+
+    // Review body wins when its submittedAt is newer than conversation and
+    // inline comments, while an empty-body review still surfaces its inline comments.
+    const reviewBodyWins = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body-latest', '2026-12-01T09:00:00Z', 'lead'),
+              submittedAt: '2026-12-01T11:00:00Z',
+              body: 'Needs another pass',
+              state: 'CHANGES_REQUESTED',
+              comments: {
+                nodes: [comment('older-inline', '2026-12-01T09:30:00Z', 'bot')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(reviewBodyWins.latestComment).toEqual({
+      id: 'review-body-latest',
+      createdAt: '2026-12-01T11:00:00Z',
+      author: 'lead',
+    });
+
+    const emptyReviewWithInline = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [],
+          [
+            {
+              id: 'empty-review',
+              state: 'COMMENTED',
+              body: '   ',
+              submittedAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('inline-only', '2026-12-01T11:45:00Z', 'dev')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(emptyReviewWithInline.latestComment).toEqual({
+      id: 'inline-only',
+      createdAt: '2026-12-01T11:45:00Z',
+      author: 'dev',
+    });
   });
 
   it('ignores pending reviews, empty approvals, and malformed nodes', () => {

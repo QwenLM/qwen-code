@@ -1189,7 +1189,6 @@ export function startSessionPrRefreshTimer(deps: {
       // held by a live pid — its whole watch stays inert until this process
       // dies. No await separates the latch check from the assignment.
       if (stopped) return;
-      activeWatchDir = drainDeps.watchDir;
       // This session was just restored, so a Gone mark an earlier archive or
       // worktree loss left for it is stale. Without clearing it the drain keeps
       // filtering the recipient out until the rejoin horizon expires, and the
@@ -1206,7 +1205,12 @@ export function startSessionPrRefreshTimer(deps: {
       const watched = deps.workspaceRegistry
         .listAll()
         .filter((candidate) => candidate.trusted || candidate.primary);
-      await runPrWatchDrainTick(watched, drainDeps, prDrainState, true);
+      await runPrWatchDrainTick(watched, drainDeps, prDrainState, true, () => {
+        // Record ownership only when this process actually claimed the dir
+        // (mirrors observation's onClaimed guard, still before the first await
+        // so stopWatch waits on in-flight restores).
+        activeWatchDir = drainDeps.watchDir;
+      });
     },
   };
 }

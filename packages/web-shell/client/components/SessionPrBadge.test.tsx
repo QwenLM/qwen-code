@@ -363,6 +363,9 @@ describe('SessionPrBadge', () => {
       expect(anchor.getAttribute('aria-label')).toContain(
         'New comment by @octocat · 5 min ago',
       );
+      expect(anchor.getAttribute('aria-label')).toContain(
+        'Remote head bbbbbbb',
+      );
       expect(anchor.getAttribute('title')).toContain('CI / unit, CI / lint');
       expect(anchor.getAttribute('title')).toContain(
         'New comment by @octocat · 5 min ago',
@@ -421,6 +424,20 @@ describe('SessionPrBadge', () => {
       );
       expect(container.querySelector('a')?.getAttribute('title')).toContain(
         'Comments unavailable',
+      );
+
+      // When commentsObservedAt is older than observedAt, show its last-synced timestamp.
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:15:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      expect(container.querySelector('a')?.getAttribute('title')).toContain(
+        'Comments synced',
       );
     } finally {
       vi.useRealTimers();
