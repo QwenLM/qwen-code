@@ -2164,6 +2164,11 @@ export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
   { type: 'done' }
 >;
 
+export interface BridgeWorkspaceGenerationOptions {
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
+}
+
 /** A daemon-owned worker completion injected into its parent session. */
 /**
  * `SessionExternalRecordRequest` without `sessionId` (the bridge method takes
@@ -3550,6 +3555,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     prompt: string,
     signal: AbortSignal,
     originatorClientId: string | undefined,
+    options?: BridgeWorkspaceGenerationOptions,
   ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent>;
 
   /**
