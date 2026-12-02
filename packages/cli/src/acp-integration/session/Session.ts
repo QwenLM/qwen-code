@@ -7928,7 +7928,15 @@ export class Session implements SessionContext {
                   promptText,
                   pendingSend.signal,
                 ),
-              );
+              ).catch((error: unknown) => {
+                if (
+                  error === NEW_PROMPT_ABORT_REASON &&
+                  error === pendingSend.signal.reason
+                ) {
+                  throw new DOMException(error, 'AbortError');
+                }
+                throw error;
+              });
               if (reference) parts = [reference, ...parts];
             }
 

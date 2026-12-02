@@ -25,10 +25,11 @@ import type { WorkspaceAgent } from './types.js';
  * Trailing punctuation is left outside the capture so "ask @alice, then @bob."
  * resolves both names. A slash immediately after the token marks a scoped
  * package or repository such as `@scope/name`. A session reference consumes
- * its escaped title without producing an agent token.
+ * its escaped title without producing an agent token. An @ after an escaped
+ * space can still be part of the title, as in "Notes\ @Bob".
  */
 const MENTION_PATTERN =
-  /@session:(?:\\[\s\S]|[^\\,\s;!?()[\]{}])*|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+  /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
 
 /**
  * The agent a token names. Scripts without spaces run the name into the next
@@ -149,8 +150,10 @@ export function neutralizeMentions(
 ): string {
   return text.replace(
     MENTION_PATTERN,
-    (token: string, name: string, offset: number) =>
-      text[offset + token.length] !== '/' && agentForToken(agents, name)
+    (token: string, name: string | undefined, offset: number) =>
+      name !== undefined &&
+      text[offset + token.length] !== '/' &&
+      agentForToken(agents, name)
         ? `@${breaker}${token.slice(1)}`
         : token,
   );

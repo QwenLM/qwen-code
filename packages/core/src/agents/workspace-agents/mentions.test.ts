@@ -60,6 +60,13 @@ describe('parseMentions', () => {
       unknown: [],
     });
     expect(parseMentions('ask @session', roster).ids).toEqual(['ag_session']);
+    expect(parseMentions('@session: please review', roster).ids).toEqual([
+      'ag_session',
+    ]);
+    expect(parseMentions('对比@session:方案A然后@alice继续', roster)).toEqual({
+      ids: ['ag_alice'],
+      unknown: [],
+    });
   });
 
   it('reports an unmatched token so a typo is visible', () => {

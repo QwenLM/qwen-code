@@ -37,7 +37,7 @@ const ROSTER_TTL_MS = 5_000;
  */
 export function mentionTokens(text: string): string[] {
   const pattern =
-    /@session:(?:\\[\s\S]|[^\\,\s;!?()[\]{}])*|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+    /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
   return [...text.matchAll(pattern)]
     .filter((match) => text[(match.index ?? 0) + match[0].length] !== '/')
     .flatMap((match) => (match[1] ? [match[1].toLowerCase()] : []));
