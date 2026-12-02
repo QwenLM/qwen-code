@@ -262,7 +262,10 @@ function runGhGraphql(
  * {@link fetchGitHubPullRequests}. Numbers are looked up in chunks of
  * {@link GITHUB_PR_ISSUES_BATCH_SIZE}; a failing chunk fails the call.
  * `repo` names the repository explicitly (`[HOST/]OWNER/REPO`) for callers
- * whose workspace resolves none, and then needs no checkout either.
+ * whose workspace resolves none, and then needs no checkout either. Its host
+ * must be portless: this leg travels through `gh api --hostname`, which rejects
+ * a port, so a caller holding a `host:port/owner/repo` selector must decline
+ * this leg rather than spend a spawn on a query gh refuses.
  */
 export async function fetchGitHubPullRequestIssues(
   cwd: string,

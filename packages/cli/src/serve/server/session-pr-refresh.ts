@@ -441,7 +441,12 @@ async function bindingRepoWindow(
     const host = selector.slice(0, selector.indexOf('/'));
     let verdict = verdicts.get(host);
     if (verdict === undefined) {
-      verdict = await isAllowedPrSelectorHost(host, cwd, env);
+      // Stored text, no request in flight: the workspace's own remote is not
+      // a trust source here (a non-GitHub remote would receive gh's
+      // enterprise credential every tick).
+      verdict = await isAllowedPrSelectorHost(host, cwd, env, {
+        allowWorkspaceRemote: false,
+      });
       verdicts.set(host, verdict);
     }
     if (verdict) allowed.push(selector);
@@ -658,6 +663,7 @@ export async function refreshWorkspaceSessionPrStates(
     // stay frozen at its bind-time state forever. The bindings' own URLs name
     // the repository to query instead — one per sweep, on a rotating window so
     // a workspace bound to several repositories reaches them all.
+    //
     // Built on first need only: a workspace that resolves its own repository
     // never consults the host gate, so the healthy path pays nothing for this.
     let repoWindow: string[] | undefined;

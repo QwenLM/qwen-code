@@ -70,11 +70,17 @@ daemon 的 PR 状态 sweep（`packages/cli/src/serve/server/session-pr-refresh.t
 
 ### 主机信任闸
 
-`isAllowedPrSelectorHost(host, cwd, env)`（`pr-watch-gh-hosts.ts`）允许
-`github.com`、`GH_HOST` 覆盖、gh 自己配置里列出的主机
-（`readGhConfiguredHosts(..., { keepPort: true })`），或 workspace 自己的
-remote 主机；其余一律拒绝，fail-closed。它就是 resolve 路由的那道闸，被移到
-共享的 server 侧模块，使路由与 sweep 不会漂移。
+`isAllowedPrSelectorHost(host, cwd, env, options?)`（`pr-watch-gh-hosts.ts`）
+允许 `github.com`、`GH_HOST` 覆盖、gh 自己配置里列出的主机
+（`readGhConfiguredHosts(..., { keepPort: true })`），以及——除非传
+`allowWorkspaceRemote: false`——workspace 自己的 remote 主机；其余一律拒绝，
+fail-closed。它就是 resolve 路由的那道闸，被移到共享的 server 侧模块，使路由
+与 sweep 不会漂移。
+
+sweep 传 `allowWorkspaceRemote: false`。路由服务的是在飞请求，保留 remote 作
+为信任来源；sweep 从存储文本出发、没有在飞请求，而一个 remote 命名非 GitHub
+主机的检出，否则会让 `gh` 每 tick 把企业凭据递给那个主机。这样的 workspace 本
+就解析不出 GitHub 仓库，它的 remote 给不了 sweep 任何可用的东西。
 
 这道闸是必需的，不是优化：`gh` 会把持有的凭据发给 selector 命名的任何主机，
 而环境提供的 `GH_ENTERPRISE_TOKEN` 会发给**任意**主机。绑定 URL 是存储文本

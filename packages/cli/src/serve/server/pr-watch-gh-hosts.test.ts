@@ -358,4 +358,43 @@ describe('isAllowedPrSelectorHost', () => {
       false,
     );
   });
+
+  it('drops the workspace remote as a trust source when asked', async () => {
+    // The refresh sweep acts on stored text with no request in flight: a
+    // checkout whose remote names a non-GitHub host must not have gh present
+    // its enterprise credential there every tick.
+    const cwd = repoWithRemote('git@gitlab.example.com:o/r.git');
+    expect(
+      await isAllowedPrSelectorHost('gitlab.example.com', cwd, {
+        GH_ENTERPRISE_TOKEN: 'sekret',
+      }),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'gitlab.example.com',
+        cwd,
+        { GH_ENTERPRISE_TOKEN: 'sekret' },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(false);
+    // The explicit sources still apply with the remote dropped.
+    expect(
+      await isAllowedPrSelectorHost(
+        'github.com',
+        cwd,
+        {},
+        {
+          allowWorkspaceRemote: false,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        cwd,
+        { GH_HOST: 'ghe.corp.example' },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(true);
+  });
 });

@@ -162,11 +162,20 @@ function normalizeConfiguredHost(raw: string): string | undefined {
  * `host` is `normalizeWatchHost(new URL(url).host)`: lowercased, `www.`
  * stripped, a non-default port kept. Shared by the PR resolve route and the
  * refresh sweep's binding-derived repository so the two cannot drift.
+ *
+ * `allowWorkspaceRemote: false` drops the workspace's own remote as a trust
+ * source. The resolve route serves a live request and keeps it; the refresh
+ * sweep acts on stored text with no request in flight, and a checkout whose
+ * remote names a non-GitHub host would otherwise have gh present its
+ * enterprise credential to that host every tick. Such a workspace resolves no
+ * GitHub repository anyway, so its remote contributes nothing the sweep can
+ * use.
  */
 export async function isAllowedPrSelectorHost(
   host: string,
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
+  options?: { allowWorkspaceRemote?: boolean },
 ): Promise<boolean> {
   if (host === 'github.com') return true;
   const source = ghEnv(env);
@@ -178,6 +187,7 @@ export async function isAllowedPrSelectorHost(
   if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
     return true;
   }
+  if (options?.allowWorkspaceRemote === false) return false;
   try {
     const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
     if (remoteWebUrl) {

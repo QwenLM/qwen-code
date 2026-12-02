@@ -83,12 +83,19 @@ them, and keeps only those whose host passes the trust gate.
 
 ### Host trust gate
 
-`isAllowedPrSelectorHost(host, cwd, env)` (`pr-watch-gh-hosts.ts`) allows
-`github.com`, the `GH_HOST` override, a host gh's own configuration lists
-(`readGhConfiguredHosts(..., { keepPort: true })`), or the workspace's own
-remote host; everything else is refused, fail-closed. It is the resolve
-route's gate, moved to a shared server-side module so the route and the sweep
-cannot drift.
+`isAllowedPrSelectorHost(host, cwd, env, options?)` (`pr-watch-gh-hosts.ts`)
+allows `github.com`, the `GH_HOST` override, a host gh's own configuration
+lists (`readGhConfiguredHosts(..., { keepPort: true })`), and — unless
+`allowWorkspaceRemote: false` — the workspace's own remote host; everything
+else is refused, fail-closed. It is the resolve route's gate, moved to a
+shared server-side module so the route and the sweep cannot drift.
+
+The sweep passes `allowWorkspaceRemote: false`. The route serves a live
+request and keeps the remote as a trust source; the sweep acts on stored text
+with no request in flight, and a checkout whose remote names a non-GitHub
+host would otherwise have `gh` present its enterprise credential to that host
+every tick. Such a workspace resolves no GitHub repository anyway, so its
+remote contributes nothing the sweep can use.
 
 This gate is mandatory, not an optimisation: `gh` sends the credential it
 holds for whatever host a selector names, and an env-supplied

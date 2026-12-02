@@ -1519,8 +1519,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
   it('never addresses a host gh does not serve, however the binding spells it', async () => {
     // A binding URL is stored text and gh sends the credential it holds for
     // whatever host a selector names. A host outside github.com / GH_HOST /
-    // gh's own configuration / the workspace remote contributes no selector
-    // at all — not a retry, not a credential.
+    // gh's own configuration contributes no selector at all — not a retry,
+    // not a credential.
     await seedSession(SESSION_A);
     const prPath = sessionService.getPrSessionPathForArchiveState(
       SESSION_A,
@@ -1532,6 +1532,40 @@ describe('refreshWorkspaceSessionPrStates', () => {
       state: 'open',
     });
     fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('does not trust the workspace remote host when deriving a repository', async () => {
+    // A checkout whose remote names a non-GitHub host resolves no GitHub
+    // repository. The sweep acts on stored text with no request in flight, so
+    // it must not present gh's enterprise credential to that host every tick
+    // — the resolve route's live-request trust source is dropped here.
+    execSync('git init -q', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@gitlab.example.com:o/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitlab.example.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: workspaceCwd,
+    });
 
     const result = await refreshWorkspaceSessionPrStates(runtime);
 
