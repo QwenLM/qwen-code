@@ -2210,31 +2210,35 @@ export async function runBwrapRound({
   if (!artifactPathIntact) {
     // Remove any sandbox-authored boundary.json so a failed/drifted round
     // never leaves a guest-forged boundary declaration behind.
-    // R6-2: never follow a swapped artifact-dir symlink into an unapproved
-    // host directory; only unlink if the resolved target is within approved roots.
+    // R6-2 (fix-induced): ALWAYS resolve via realpathSync to catch both
+    // leaf AND intermediate symlink components; only unlink if the fully
+    // resolved path is within approved roots.
+    const cleanupRoots = [
+      realLauncher,
+      realPrClone,
+      ...approvedRoots.filter((r) => typeof r === 'string' && r.trim() !== ''),
+    ];
     let safeGuestBoundary = null;
     try {
-      const artSt = lstatSync(canonicalArtifact);
-      if (artSt.isDirectory()) {
-        safeGuestBoundary = join(canonicalArtifact, 'boundary.json');
-      } else if (artSt.isSymbolicLink()) {
-        const target = readlinkSync(canonicalArtifact);
-        const resolved = resolve(dirname(canonicalArtifact), target);
-        const realResolved = realpathSync(resolved);
-        if (
-          isPathWithinApprovedRoots(realResolved, [
-            realLauncher,
-            realPrClone,
-            ...approvedRoots.filter(
-              (r) => typeof r === 'string' && r.trim() !== '',
-            ),
-          ])
-        ) {
-          safeGuestBoundary = join(realResolved, 'boundary.json');
-        }
+      const realCurrent = realpathSync(canonicalArtifact);
+      if (isPathWithinApprovedRoots(realCurrent, cleanupRoots)) {
+        safeGuestBoundary = join(realCurrent, 'boundary.json');
       }
     } catch {
-      // Unreadable artifact path — skip cleanup (fail-closed: don't touch host).
+      // realpath failed (broken/dangling symlink) — try readlink for leaf
+      try {
+        const artSt = lstatSync(canonicalArtifact);
+        if (artSt.isSymbolicLink()) {
+          const target = readlinkSync(canonicalArtifact);
+          const resolved = resolve(dirname(canonicalArtifact), target);
+          const realResolved = realpathSync(resolved);
+          if (isPathWithinApprovedRoots(realResolved, cleanupRoots)) {
+            safeGuestBoundary = join(realResolved, 'boundary.json');
+          }
+        }
+      } catch {
+        // Unreadable — skip cleanup (fail-closed: don't touch host).
+      }
     }
     if (safeGuestBoundary) {
       try {

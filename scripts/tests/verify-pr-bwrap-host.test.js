@@ -2516,6 +2516,35 @@ describe.skipIf(!liveProbe.ok)(
       // follow the symlink into an unapproved directory).
       expect(existsSync(join(hostVictimDir, 'boundary.json'))).toBe(true);
 
+      // R6-2 (fix-induced): INTERMEDIATE symlink component — lstat follows
+      // intermediate dirs, so a swapped parent lets cleanup escape.
+      const hostVictim2 = join(root, 'host-victim-intermediate');
+      mkdirSync(join(hostVictim2, 'round'), { recursive: true });
+      writeFileSync(
+        join(hostVictim2, 'round', 'boundary.json'),
+        '{"mode":"container"}\n',
+      );
+      const interArt = join(prClone, 'inter-parent', 'round');
+      mkdirSync(interArt, { recursive: true });
+      const interOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-inter-r6'),
+        artifactDir: interArt,
+        prCloneDir: prClone,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          `rm -rf /work/inter-parent && ln -s ${JSON.stringify(hostVictim2)} /work/inter-parent`,
+        ],
+      });
+      expect(interOut.ok).toBe(false);
+      // Host victim's boundary.json must survive (realpath resolves the
+      // intermediate symlink and rejects it as outside approved roots).
+      expect(existsSync(join(hostVictim2, 'round', 'boundary.json'))).toBe(
+        true,
+      );
+
       // 3. requireSeccomp=false is refused fail-closed in runBwrapRound.
       const noSec = await runBwrapRound({
         contextPath: okCtx.path,
