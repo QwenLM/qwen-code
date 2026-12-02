@@ -1446,6 +1446,8 @@ describe('credential-free jobs on the disposable pool', () => {
       hasBaseFixture = true,
       usesRealFixture = false,
       fetchFails = false,
+      compareFailure,
+      layoutVariant = 'canonical',
       legacyLayout = false,
       inlinePin = legacyLayout,
       directoryTarget = false,
@@ -1546,11 +1548,17 @@ describe('credential-free jobs on the disposable pool', () => {
             "export const density = 'original density helper';\n",
           );
         }
+        const layoutCss =
+          layoutVariant === 'compact'
+            ? 'width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85);'
+            : layoutVariant === 'unknown'
+              ? 'width: 80%;'
+              : legacyLayout
+                ? 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.70);'
+                : 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);';
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
-          legacyLayout
-            ? 'width: 70%;'
-            : 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
+          layoutCss,
         );
         const inlineActions = inlinePin ? " ['pin'];" : ' [];';
         write(
@@ -1577,6 +1585,7 @@ describe('credential-free jobs on the disposable pool', () => {
         const captureRecipePaths = [
           '.github/workflows/web-shell-visuals.yml',
           '.github/scripts/ci-runner-routing.test.mjs',
+          '.github/scripts/ci/classify-profile.mjs',
           helperRelative,
           'docs/design/2026-11-07-ephemeral-container-runners.md',
           'docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md',
@@ -1707,6 +1716,23 @@ describe('credential-free jobs on the disposable pool', () => {
             join(head, '.git', 'objects.offline'),
           );
         }
+        if (compareFailure) {
+          const realGit = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v git'],
+            head,
+          );
+          assert.match(realGit, /^\/[\w./-]+$/, label);
+          const faultGitDir = join(root, 'fault-git-bin');
+          mkdirSync(faultGitDir, { recursive: true });
+          const option = compareFailure === 'e2e' ? '--name-only' : '--quiet';
+          writeFileSync(
+            join(faultGitDir, 'git'),
+            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'e2e' ? 2 : 128}\nfi\nexec "${realGit}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultGitDir}:${env.PATH}`;
+        }
         const stagingResult = spawnSync('bash', ['-euc', staging.run], {
           cwd: base,
           env,
@@ -1721,21 +1747,25 @@ describe('credential-free jobs on the disposable pool', () => {
         );
         assert.equal(
           hasHeadObject(),
-          !(legacyLayout || inlinePin) && !fetchFails,
-          `${label}: the compatible base obtains the PR head object before comparing`,
+          !fetchFails,
+          `${label}: the e2e compatibility comparison imports the PR head object`,
         );
+        const expectsUnknownBaseLayout =
+          layoutVariant === 'unknown' || (inlinePin && !legacyLayout);
         const shouldBackport =
           !headDeletesFixture &&
           !e2eSupportChange &&
-          !(legacyLayout || inlinePin) &&
+          !expectsUnknownBaseLayout &&
+          !legacyLayout &&
           !hasProductionDelta &&
           !runtimeDeltaPath &&
-          !fetchFails;
+          !fetchFails &&
+          !compareFailure;
         assert.equal(
           readFileSync(outputPath, 'utf8').trim(),
           [
             `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
-            `baseCurrentLayout=${legacyLayout || inlinePin ? 0 : 1}`,
+            `baseCurrentLayout=${expectsUnknownBaseLayout ? 'unknown' : legacyLayout ? 0 : 1}`,
           ].join('\n'),
           label,
         );
@@ -1744,6 +1774,12 @@ describe('credential-free jobs on the disposable pool', () => {
           statSync(join(base, fixture)).isFile()
             ? readFileSync(join(base, fixture), 'utf8')
             : undefined;
+        const expectedInjectedFixture =
+          e2eSupportChange || compareFailure === 'e2e'
+            ? hasBaseFixture
+              ? 'historical fixture'
+              : undefined
+            : scenarioContents;
         if (directoryTarget) {
           const target = join(base, fixture);
           assert.equal(statSync(target).isDirectory(), true, label);
@@ -1830,7 +1866,7 @@ describe('credential-free jobs on the disposable pool', () => {
             label,
           );
         } else if (!directoryTarget) {
-          if (usesRealFixture) {
+          if (usesRealFixture && expectedInjectedFixture !== undefined) {
             assert.equal(
               readFileSync(
                 join(
@@ -1856,25 +1892,34 @@ describe('credential-free jobs on the disposable pool', () => {
               `${label}: the new exec scenario must be injected with its exact head contents`,
             );
           }
-          assert.equal(stagedContents, scenarioContents, label);
+          if (expectedInjectedFixture !== undefined) {
+            assert.equal(stagedContents, expectedInjectedFixture, label);
+            assert.match(
+              stagedContents,
+              /const LEGACY_BASE_LAYOUT =\s*IS_BASE_CAPTURE &&\s*process\.env\.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT !== '1';/,
+              `${label}: injected legacy scenario must branch on observed base capability`,
+            );
+            assert.match(
+              stagedContents,
+              /LEGACY_BASE_LAYOUT\s*\?\s*Math\.min\(Math\.max\(390 \* 0\.7, 276\), 420\)/,
+              `${label}: injected legacy scenario must retain its original sidebar assertion`,
+            );
+            assert.equal(
+              [
+                ...stagedContents.matchAll(
+                  /if \(LEGACY_BASE_LAYOUT\) \{[\s\S]{0,400}?getByRole\('button', \{ name: 'Pin', exact: true \}\),\s*\)\.toBeVisible\(\);/g,
+                ),
+              ].length,
+              2,
+              `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+            );
+          }
+        }
+        if (layoutVariant === 'unknown') {
           assert.match(
             stagedContents,
-            /const LEGACY_BASE_LAYOUT =\s*IS_BASE_CAPTURE &&\s*process\.env\.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT !== '1';/,
-            `${label}: injected legacy scenario must branch on observed base capability`,
-          );
-          assert.match(
-            stagedContents,
-            /LEGACY_BASE_LAYOUT\s*\?\s*Math\.min\(Math\.max\(390 \* 0\.7, 276\), 420\)/,
-            `${label}: injected legacy scenario must retain its original sidebar assertion`,
-          );
-          assert.equal(
-            [
-              ...stagedContents.matchAll(
-                /if \(LEGACY_BASE_LAYOUT\) \{[\s\S]*?\.toBeVisible\(\);/g,
-              ),
-            ].length,
-            2,
-            `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+            /test\.skip\(\s*UNKNOWN_BASE_LAYOUT,/,
+            `${label}: an unknown base layout must explicitly skip the incompatible before scenario`,
           );
         }
         if (
@@ -1931,6 +1976,32 @@ describe('credential-free jobs on the disposable pool', () => {
             "export const density = 'original density helper';\n",
             `${label}: coupled e2e changes must preserve the base helpers`,
           );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes/,
+            `${label}: coupled inputs must explain why no head files were injected`,
+          );
+          if (headDeletesFixture) {
+            assert.equal(
+              existsSync(join(base, execFixture)),
+              false,
+              `${label}: a deleted target must not allow a coupled exec/helper mix into base`,
+            );
+          }
+        }
+        if (compareFailure) {
+          assert.match(
+            stagingOutput,
+            compareFailure === 'e2e'
+              ? /could not compare e2e inputs \(status 2\)/
+              : /could not compare the remaining runtime inputs \(status 128\)/,
+            `${label}: comparison failure must explain why the base was preserved`,
+          );
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? 'historical fixture' : undefined,
+            `${label}: comparison failure must leave the base scenario present and unchanged`,
+          );
         }
       } finally {
         rmSync(root, { recursive: true, force: true });
@@ -1975,8 +2046,26 @@ describe('credential-free jobs on the disposable pool', () => {
       hasActionSheet: true,
       hasTouchHook: true,
       hasProductionDelta: false,
+      headDeletesFixture: true,
+      e2eSupportChange: true,
+      label:
+        'deleting a scenario while changing helpers must preserve every base file',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
       e2eSupportChange: true,
       label: 'coupled e2e changes preserve the base scenario and helpers',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      hasBaseFixture: false,
+      label:
+        'coupled e2e changes must not inject a new scenario beside a stale helper',
     });
     for (const runtimeDeltaPath of [
       'package.json',
@@ -2031,8 +2120,28 @@ describe('credential-free jobs on the disposable pool', () => {
       hasActionSheet: true,
       hasTouchHook: true,
       hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact',
+      label:
+        'equivalent compact current-width syntax preserves current layout detection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an unknown base layout opts out of the incompatible before scenario',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
       inlinePin: true,
-      label: 'current width with legacy inline Pin preserves the base fixture',
+      label:
+        'ambiguous width and legacy inline Pin preserves the base fixture as unknown',
     });
     runStaging({
       hasActionSheet: false,
@@ -2062,6 +2171,22 @@ describe('credential-free jobs on the disposable pool', () => {
         legacyLayout: true,
         copyFails: true,
         label: 'a failed injection does not leave a partial base scenario',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        compareFailure: 'e2e',
+        label:
+          'an e2e comparison error preserves the base without injecting head files',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        compareFailure: 'repo',
+        label: 'a runtime comparison error preserves the base and its warning',
       });
     }
     // Both passes write to FIXED paths under runner.temp, which on the

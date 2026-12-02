@@ -513,29 +513,34 @@ contract and the PR has no Web Shell production-source
 delta outside this capture recipe, its meta-test and the accompanying
 runner-design notes and README. Runtime aliases can cross package boundaries,
 so every other repository input must match the installed base. Otherwise,
-the original before-side fixture stays untouched, and injection of missing
-scenarios is unchanged. The backport correction itself remains limited to that one scenario; coupled
+the original before-side fixture and its compatibility helpers stay untouched.
+Coupled e2e inputs are checked before any injection. A multi-file delta is
+accepted only when all its entries are additions of the supported scene/helper
+paths. Modified or unknown dependencies never mix a head scenario with stale
+base helpers, including when that scenario was previously missing. The backport correction itself remains limited to that one scenario; coupled
 helper revisions stay out of the base. The upstream
 `exec-tool-code-view.spec.ts` is injected only when it is missing from this
 base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 22 real cases using independently
+compatibility backport verified with 28 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
 conjunct in a mixed-width fixture, and verify complete spec/helper injection
-and temporary-file cleanup. Both staging copy paths reject a directory
+and temporary-file cleanup. Additional cases exercise compact current-width syntax, explicit unknown-layout skipping, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. Both staging copy paths reject a directory
 occupying the scenario path with a warning instead of silently moving the
 temporary file into it and leaving the intended scenario file absent.
 
 The before arm separately receives the base's layout and touch-menu
 signatures from staging. A base with the current layout but without the action
 sheet retains its legacy menu, with Pin moved there rather than rendered inline.
-A base that lacks the current layout, including
-when it lacks this scenario, retains the legacy width and inline-Pin checks.
-The current action-sheet integration uses the 85% and action-sheet checks. These
+Only a positively identified historical 70% layout with inline Pin retains the
+legacy width and inline-Pin checks. An unrecognized or mixed layout emits
+`unknown`, and that before scenario explicitly skips instead of asserting a
+guessed legacy layout; after captures still run. The identified current
+action-sheet integration retains the 85% and action-sheet checks. These
 contracts keep their screenshots, and Pin writes remain after-only. Each
 staging copy completes in a sibling temporary file before being renamed into
 place, so a mid-copy failure cannot truncate a usable base fixture or leave a

@@ -24,6 +24,13 @@ const LEGACY_BASE_LAYOUT =
   IS_BASE_CAPTURE && process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT !== '1';
 const LEGACY_BASE_MENU =
   IS_BASE_CAPTURE && process.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS !== '1';
+const UNKNOWN_BASE_LAYOUT =
+  IS_BASE_CAPTURE &&
+  process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT === 'unknown';
+test.skip(
+  UNKNOWN_BASE_LAYOUT,
+  'The historical base layout cannot be identified safely; keep the after-only preview.',
+);
 
 function createSessionListScenario() {
   return createSessionListDensityScenario();

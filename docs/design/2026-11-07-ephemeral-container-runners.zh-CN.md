@@ -391,17 +391,16 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 其元测试和配套 runner 设计说明、README 之外没有生产或
 运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
 否则仍保留原始 before
-场景。缺失场景的注入规则不变。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
-这是经过 22 个使用独立浅克隆 base 的用例验证的定向兼容修正，
+场景。联动 e2e 输入在任何注入之前校验：联合变化只有在每一项都是受支持场景/helper 的新增文件时才可接受。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
+这是经过 28 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
 capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
-独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。
+独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。额外场景覆盖等价紧凑 CSS、未知布局的显式安全跳过、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
 两条 staging 复制路径遇到场景位置已是目录时，都输出告警，不会把临时文件
 静默移入该目录而缺少目标场景文件。
 
 before 捕获分别读取 staging 上报的布局与菜单能力签名。具有当前布局但
-尚未接入触控 Action Sheet 的 base 保留 legacy menu，Pin 移入该菜单而不是 inline；缺少当前布局的 base，
-即使缺失此场景而需要注入，也保留旧版宽度和 inline Pin 检查。已接入
+尚未接入触控 Action Sheet 的 base 保留 legacy menu，Pin 移入该菜单而不是 inline；只有明确识别到的历史 70% 加 inline Pin 布局才保留旧版宽度和 inline Pin 检查。无法识别或混合的布局上报 `unknown`，相应 before 场景显式跳过，而不是猜测旧布局并执行错误断言；after 捕获仍会运行。已接入
 触控的 base 使用当前的 85% 和 Action Sheet 检查。契约检查仍保留截图，Pin
 写入仍只在 after 侧执行。staging 的每次复制先写入同目录临时文件，完成后再重命名替换，
 因此中途复制失败不会截断可用的 base 场景，也不会留下只写了一半的新场景；
