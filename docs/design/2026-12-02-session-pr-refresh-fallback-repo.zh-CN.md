@@ -66,9 +66,10 @@ daemon 的 PR 状态 sweep（`packages/cli/src/serve/server/session-pr-refresh.t
 
 `pullRequestRepoSelector(url)`（`session-pr-url.ts`）对 PR 形状的 URL 返回
 `host/owner/repo`，并**保留**非默认端口。它刻意不是身份键：`pullRequestKey`
-丢端口，因为身份比较（`canonicalSessionPrUrl`、`samePullRequest`、watch 文件
-键）必须把 `host:8443/o/r` 与 `host/o/r` 当同一个仓库。selector 只用于发起查
-询；所有比较仍用 `pullRequestKey`。
+丢端口，因为仓库身份比较（`samePullRequest`、watch 文件键、sweep 的
+`isForeign`）必须把 `host:8443/o/r` 与 `host/o/r` 当同一个仓库。selector 只用于
+发起查询。`canonicalSessionPrUrl` **不在其列**：它保留 `URL.origin`（含端口），
+并且是每次快照写入都要过的闸（见「约束」）。
 
 `bindingRepoWindow` 收集需要刷新的绑定（待刷新 state，以及没有 issue 快照的已
 合并绑定）的不同 selector，排序，只保留主机通过信任闸的那些。
@@ -131,8 +132,10 @@ closing issue 腿上，这样的槽位会被**跳过**并计入已消耗，于�
 空 issue 快照会让一条已合并绑定永久离开 sweep 与窗口。因此在轮转下，它只写给
 **closing issue 腿**本轮实际指向的那个仓库——绝不写给轮转尚未轮到的另一个仓
 库，也绝不写给「listing 服务过但 issue 查询根本够不到」的带端口仓库。那些绑定
-保持 `issues` 未定义，后续 sweep 仍能触达。能解析出自己 GitHub 仓库的
-workspace 沿用既有收敛规则，不变。
+保持 `issues` 未定义，后续 sweep 仍能触达。「窗口被咨询过但没有任何可指向的
+条目」也一样——主机全被拒、或条目全带端口：没有任何查询为任何仓库作答，因此
+什么都不收敛。能解析出自己 GitHub 仓库的 workspace 根本不咨询窗口，沿用既有收
+敛规则，不变。
 
 ### PR 文件路由
 
@@ -151,11 +154,13 @@ workspace 沿用既有收敛规则，不变。
 - `repoUnresolved`——workspace 解析不出仓库，且没有绑定 URL 命名一个 gh 可服务
   的仓库。按 workspace 一次，由解析成功的那轮 sweep 重新武装：
   `[serve] PR state refresh: <cwd> resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.`
-- `fallbackRepoFailed`——回退查询没有成功的那个 selector（改名、删除、不可达、
-  权限被撤）。按 **selector** 一次，且只有该 selector 自己成功才重新武装：轮转
-  在另一个仓库上成功说明不了这个仓库的任何事，所以一个死仓库不会每次轮回到它就
-  再记一遍。
-  `[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+- `fallbackRepoFailed`——回退查询没有成功的那个 **selector 与腿**（改名、删
+  除、不可达、权限被撤）。按 selector-and-leg 一次，且只有同一个
+  selector-and-leg 自己成功才重新武装：轮转在另一个仓库上成功说明不了这个仓库的
+  任何事；同一仓库的另一条腿也是独立事实——issue 腿成功既不能让失败的 listing
+  变得可再记，也不得在 listing 刚刷新过 state 时声称 state 陈旧。
+  listing 腿：`[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+  issue 腿：`[serve] PR state refresh: the closing-issue snapshot for <selector>, derived from <cwd>'s bindings, could not be refreshed; its bound PRs keep their last issue snapshot.`
 - `ignoredHosts`——推导窗口时被信任闸拒绝的主机。即使另一个绑定产出了 selector
   也要上报，否则那些绑定会在无查询、无日志的情况下冻结。按主机集合一次，集合变
   化时重新武装：
@@ -196,7 +201,8 @@ workspace 沿用既有收敛规则，不变。
   tick 才轮到它的仓库。窗口有序，且偏移只在真的跑了回退时推进，所以没有仓库会
   饿死。
 - 带端口的企业主机刷新 `state`，但不刷新 closing issue 快照。那里的已合并绑定
-  经由既有的结构性路径收敛成空快照，与本改动之前一致。
+  **不会**被收敛：issue 腿拒绝该槽位，`issues` 保持未定义，这些绑定继续留在轮转
+  里（见「收敛」）。「窗口没有任何可指向条目」时同理。
 - 主机闸从 workspace 的生效环境读 gh 配置。`hosts.yml` 不可读或不存在时得到的
   是空的「已配置主机集」，绝不是空的「允许集」：`github.com` 与 `GH_HOST` 仍然
   生效。

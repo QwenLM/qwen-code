@@ -77,11 +77,12 @@ fails, once per workspace per tick.
 
 `pullRequestRepoSelector(url)` (`session-pr-url.ts`) returns
 `host/owner/repo` for a PR-shaped URL, with a non-default port **kept**. It is
-deliberately not the identity key: `pullRequestKey` drops the port because
-identity comparisons (`canonicalSessionPrUrl`, `samePullRequest`, the watch
-file key) must treat `host:8443/o/r` and `host/o/r` as one repository. The
-selector only ever addresses a query; every comparison keeps using
-`pullRequestKey`.
+deliberately not the identity key: `pullRequestKey` drops the port because the
+repository-identity comparisons (`samePullRequest`, the watch file key, the
+sweep's `isForeign`) must treat `host:8443/o/r` and `host/o/r` as one
+repository. The selector only ever addresses a query.
+`canonicalSessionPrUrl` is **not** one of them: it keeps `URL.origin`, port
+included, and it is the gate every snapshot write passes (see Constraints).
 
 `bindingRepoWindow` collects the distinct selectors of the bindings that need
 refresh (pending states and merged bindings without an issue snapshot), sorts
@@ -159,8 +160,11 @@ window for good. Under the rotation it is therefore written only for the
 repository the **closing-issue leg** addressed this sweep — never for another
 repository whose turn has not come, and never for a port-bearing repository
 whose issues cannot be looked up at all. Those bindings keep `issues`
-undefined, so a later sweep still reaches them. A workspace that resolves its
-own GitHub repository keeps the pre-existing convergence rule unchanged.
+undefined, so a later sweep still reaches them. The same holds when the window
+was consulted but yielded nothing addressable at all — every host refused, or
+every entry port-bearing: no lookup answered for any repository, so nothing is
+converged. A workspace that resolves its own GitHub repository never consults
+the window and keeps the pre-existing convergence rule unchanged.
 
 ### The PR-files route
 
@@ -182,12 +186,15 @@ Three conditions are reported, each with its own latch:
   names one gh may serve. Once per workspace, re-armed by a sweep that resolves
   one:
   `[serve] PR state refresh: <cwd> resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.`
-- `fallbackRepoFailed` — the selector whose fallback query did not succeed
-  (renamed, deleted, unreachable, access revoked). Once per **selector**, and
-  only that selector's own success re-arms it: a rotation that succeeds against
-  a different repository says nothing about this one, so a dead repository
-  does not re-log every time the window returns to it.
-  `[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+- `fallbackRepoFailed` — the selector **and leg** whose fallback query did not
+  succeed (renamed, deleted, unreachable, access revoked). Once per
+  selector-and-leg, and only that same selector-and-leg's success re-arms it: a
+  rotation that succeeds against a different repository says nothing about this
+  one, and the other leg of the same repository is a separate fact — an
+  issue-leg success must not make a failing listing re-loggable, nor claim the
+  states are stale when the listing just refreshed them.
+  Listing leg: `[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+  Issue leg: `[serve] PR state refresh: the closing-issue snapshot for <selector>, derived from <cwd>'s bindings, could not be refreshed; its bound PRs keep their last issue snapshot.`
 - `ignoredHosts` — hosts the trust gate refused while deriving the window.
   Reported even when another binding yielded a selector, because those
   bindings otherwise freeze with no query and no log line. Once per host set,
@@ -235,8 +242,10 @@ nothing written, nothing logged, rotation slot spent.
   binding may wait ⌈n⌉ ticks for its repository's turn. The window is sorted
   and the offset advances only when a fallback ran, so no repository starves.
 - A port-bearing Enterprise host refreshes `state` but not its closing-issue
-  snapshot. Merged bindings there converge to an empty snapshot through the
-  pre-existing structural path, as they did before this change.
+  snapshot. Its merged bindings are **not** converged: the issue leg declines
+  the slot, `issues` stays undefined, and those bindings remain in the rotation
+  (see Convergence). The same holds when the window yields nothing addressable
+  at all.
 - The host gate reads gh's configuration from the workspace's effective
   environment. An unreadable or absent `hosts.yml` yields an empty configured
   set, never an empty allowed set: `github.com` and `GH_HOST` still apply.

@@ -784,6 +784,65 @@ describe('workspace GitHub PR routes', () => {
     );
   });
 
+  it('accepts an explicit default port on a configured host', async () => {
+    // The allowed set is built from URL.host, which elides :443. Comparing the
+    // raw slug token against it would refuse a spelling the project already
+    // treats as the same endpoint, while the resolve route accepts it.
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: '',
+      },
+    });
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([
+        runtime('primary', '/work/main', true, {
+          GH_HOST: 'ghe.corp.example',
+        }),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const response = await request(app).get(
+      '/workspaces/primary/github/prs/42/files?repo=ghe.corp.example%3A443%2Fo%2Fr',
+    );
+
+    expect(response.status).toBe(200);
+    expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
+      '/work/main',
+      42,
+      { GH_HOST: 'ghe.corp.example' },
+      'ghe.corp.example:443/o/r',
+    );
+  });
+
+  it('still refuses a non-default port on an unconfigured host', async () => {
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([
+        runtime('primary', '/work/main', true, {
+          GH_HOST: 'ghe.corp.example',
+        }),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const response = await request(app).get(
+      '/workspaces/primary/github/prs/42/files?repo=ghe.corp.example%3A8443%2Fo%2Fr',
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('invalid_pr_reference');
+    expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
+  });
+
   it('forwards the workspace effectiveEnv to the PR files helper', async () => {
     // A workspace whose GH_TOKEN comes from its overlay must run gh under that
     // identity, not the daemon host's; pin the env argument is the overlay.

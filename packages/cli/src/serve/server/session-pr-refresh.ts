@@ -225,20 +225,27 @@ export interface SessionPrRefreshResult {
    */
   repoUnresolved?: boolean;
   /**
-   * GitHub only: the selector whose fallback query did not succeed — the
-   * repository is renamed, deleted, unreachable, or the credential lost
+   * GitHub only: the selector and leg whose fallback query did not succeed —
+   * the repository is renamed, deleted, unreachable, or the credential lost
    * access. Distinct from `repoUnresolved` (nothing to address) and from a
-   * transient failure of the workspace's own repository. The timer logs it
-   * once per selector, so a dead repository in a rotation does not re-log
-   * every time the window comes back to it.
+   * transient failure of the workspace's own repository. The leg matters: a
+   * failed listing leaves PR states stale, while a failed closing-issue lookup
+   * leaves only the issue snapshot stale and may follow a listing that just
+   * refreshed those states. The timer logs once per selector-and-leg, so a dead
+   * repository in a rotation does not re-log every time the window returns to
+   * it, and an issue-leg failure never claims the states are stale.
    */
-  fallbackRepoFailed?: string;
+  fallbackRepoFailed?: ReadonlyArray<{
+    selector: string;
+    leg: 'list' | 'issues';
+  }>;
   /**
-   * GitHub only: the selector whose fallback query succeeded. The timer clears
-   * that selector's failure latch — and only that one, since a sweep addressing
-   * a different repository of the rotation says nothing about this one.
+   * GitHub only: the selector and leg whose fallback query succeeded. The timer
+   * clears that selector-and-leg's failure latch — and only that one, since a
+   * sweep addressing a different repository, or the other leg of the same
+   * repository, says nothing about this one.
    */
-  fallbackRepoOk?: string;
+  fallbackRepoOk?: ReadonlyArray<{ selector: string; leg: 'list' | 'issues' }>;
   /**
    * GitHub only: hosts the trust gate refused while deriving the window. Their
    * bindings stay at their last snapshot with no query, so the timer names them
@@ -650,8 +657,17 @@ export async function refreshWorkspaceSessionPrStates(
   let listedKeys: Set<string> | undefined;
   let fallbackRepo: string | undefined;
   let fallbackConsumed: number | undefined;
-  let fallbackRepoOk: string | undefined;
-  let fallbackRepoFailed: string | undefined;
+  const fallbackRepoOk: Array<{ selector: string; leg: 'list' | 'issues' }> =
+    [];
+  const fallbackRepoFailed: Array<{
+    selector: string;
+    leg: 'list' | 'issues';
+  }> = [];
+  // Whether the binding-derived window was consulted at all. Separates "this
+  // workspace's own repository served the sweep" from "the window was
+  // consulted and nothing in it was addressable" — the latter must not
+  // converge anything, because no lookup answered for any repository.
+  let fallbackWindowConsulted = false;
   // The repository the CLOSING-ISSUE leg actually addressed. Convergence is
   // scoped to it, not to the listing's: a port-bearing repository can be listed
   // but never looked up, and an empty snapshot is final.
@@ -737,6 +753,7 @@ export async function refreshWorkspaceSessionPrStates(
         runtime.env.effectiveEnv,
         assertGenerationOpen,
       );
+      fallbackWindowConsulted = true;
       if (repoWindow.ignoredHosts.length > 0) {
         ignoredHosts = repoWindow.ignoredHosts;
       }
@@ -773,8 +790,11 @@ export async function refreshWorkspaceSessionPrStates(
           // A named repository that itself cannot be resolved (renamed,
           // deleted, access revoked) is otherwise indistinguishable from a
           // rate limit: nothing written, nothing logged, slot spent.
-          if (result.kind !== 'ok') fallbackRepoFailed = pick.selector;
-          else fallbackRepoOk = pick.selector;
+          if (result.kind !== 'ok') {
+            fallbackRepoFailed.push({ selector: pick.selector, leg: 'list' });
+          } else {
+            fallbackRepoOk.push({ selector: pick.selector, leg: 'list' });
+          }
         }
       }
       if (result.kind === 'ok') {
@@ -857,8 +877,11 @@ export async function refreshWorkspaceSessionPrStates(
             );
       if (knownRepo !== undefined) {
         issuesRepoKey = selectorRepoKey(knownRepo);
-        if (issuesResult.kind !== 'ok') fallbackRepoFailed = knownRepo;
-        else fallbackRepoOk = knownRepo;
+        if (issuesResult.kind !== 'ok') {
+          fallbackRepoFailed.push({ selector: knownRepo, leg: 'issues' });
+        } else {
+          fallbackRepoOk.push({ selector: knownRepo, leg: 'issues' });
+        }
       } else if (
         fallbackRepo === undefined &&
         isStructuralRepoFailure(issuesResult)
@@ -903,8 +926,14 @@ export async function refreshWorkspaceSessionPrStates(
               pick.selector,
             );
             issuesRepoKey = addressed;
-            if (issuesResult.kind !== 'ok') fallbackRepoFailed = pick.selector;
-            else fallbackRepoOk = pick.selector;
+            if (issuesResult.kind !== 'ok') {
+              fallbackRepoFailed.push({
+                selector: pick.selector,
+                leg: 'issues',
+              });
+            } else {
+              fallbackRepoOk.push({ selector: pick.selector, leg: 'issues' });
+            }
           }
         }
       }
@@ -954,7 +983,7 @@ export async function refreshWorkspaceSessionPrStates(
       } else if (
         entry.merged &&
         (convergeMerged || isForeign(entry.url)) &&
-        (fallbackRepo === undefined ||
+        (!fallbackWindowConsulted ||
           (issuesRepoKey !== undefined &&
             pullRequestKey(entry.url)?.repo === issuesRepoKey))
       ) {
@@ -962,12 +991,16 @@ export async function refreshWorkspaceSessionPrStates(
         // snapshot (renders as none) retires it from the sweep. Open ones
         // stay pending for their state anyway.
         //
-        // Under the rotating fallback an empty snapshot is FINAL: the entry
-        // leaves `issueEntries` and the window for good. So it may only be
-        // written for the repository the closing-issue leg actually addressed
-        // — never for another repository of the rotation whose turn has not
-        // come, and never for a port-bearing repository the listing served but
-        // no issue lookup could reach.
+        // Once the binding-derived window has been consulted, an empty
+        // snapshot is FINAL: the entry leaves `issueEntries` and the window
+        // for good. So it may only be written for the repository the
+        // closing-issue leg actually addressed — never for another repository
+        // of the rotation whose turn has not come, never for a port-bearing
+        // repository the listing served but no issue lookup could reach, and
+        // never when the window yielded nothing addressable at all (every
+        // host refused, or every entry port-bearing). A workspace whose own
+        // repository served the sweep never consults the window and keeps the
+        // pre-existing rule.
         states.set(entry.number, { url: entry.url, issues: [] });
       }
     }
@@ -1025,12 +1058,12 @@ export async function refreshWorkspaceSessionPrStates(
       : {}),
     ...(fallbackRepo !== undefined ? { fallbackRepo } : {}),
     ...(repoUnresolved ? { repoUnresolved: true } : {}),
-    ...(fallbackRepoFailed !== undefined ? { fallbackRepoFailed } : {}),
-    // A failure wins over a success on the SAME selector: one leg answering
-    // does not make the other leg's failed query re-loggable next rotation.
-    ...(fallbackRepoOk !== undefined && fallbackRepoOk !== fallbackRepoFailed
-      ? { fallbackRepoOk }
-      : {}),
+    ...(fallbackRepoFailed.length > 0 ? { fallbackRepoFailed } : {}),
+    // Each outcome names its leg, so a listing failure and an issue-leg
+    // success on one selector are two distinct facts: the timer latches and
+    // re-arms them separately, and one leg answering never makes the other
+    // leg's failed query re-loggable.
+    ...(fallbackRepoOk.length > 0 ? { fallbackRepoOk } : {}),
     ...(ignoredHosts !== undefined ? { ignoredHosts } : {}),
     ...(listedKeys !== undefined ? { listedKeys } : {}),
   };
@@ -1302,19 +1335,22 @@ export function startSessionPrRefreshTimer(deps: {
           } else {
             repoUnresolvedWarned.delete(runtime.workspaceCwd);
           }
-          if (result.fallbackRepoFailed !== undefined) {
-            const key = `${runtime.workspaceCwd}\0${result.fallbackRepoFailed}`;
+          for (const { selector, leg } of result.fallbackRepoFailed ?? []) {
+            const key = `${runtime.workspaceCwd}\0${selector}\0${leg}`;
             if (!fallbackRepoFailedWarned.has(key)) {
               fallbackRepoFailedWarned.add(key);
               process.stderr.write(
-                `[serve] PR state refresh: ${result.fallbackRepoFailed}, derived from ${runtime.workspaceCwd}'s bindings, could not be queried; its bound PR states stay at their last snapshot.\n`,
+                leg === 'list'
+                  ? `[serve] PR state refresh: ${selector}, derived from ${runtime.workspaceCwd}'s bindings, could not be queried; its bound PR states stay at their last snapshot.\n`
+                  : `[serve] PR state refresh: the closing-issue snapshot for ${selector}, derived from ${runtime.workspaceCwd}'s bindings, could not be refreshed; its bound PRs keep their last issue snapshot.\n`,
               );
             }
           }
-          if (result.fallbackRepoOk !== undefined) {
-            // Only this selector's own success re-arms its latch.
+          for (const { selector, leg } of result.fallbackRepoOk ?? []) {
+            // Only this selector-and-leg's own success re-arms its latch: the
+            // other leg of the same repository is a separate fact.
             fallbackRepoFailedWarned.delete(
-              `${runtime.workspaceCwd}\0${result.fallbackRepoOk}`,
+              `${runtime.workspaceCwd}\0${selector}\0${leg}`,
             );
           }
           if (result.fallbackRepo === undefined) {

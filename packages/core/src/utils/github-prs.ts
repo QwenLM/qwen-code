@@ -381,11 +381,24 @@ export function isSafeGhRepoArg(repo: string): boolean {
  * A route applies the host trust gate only to a slug that actually names an
  * endpoint, so a malformed slug still gets the argv gate's own error rather
  * than a host refusal.
+ *
+ * Returned in the same spelling the trust gate's allowed set uses —
+ * `new URL(...).host`, lowercased with `www.` stripped — so an explicit default
+ * port (`host:443`) compares equal to the bare host instead of being refused,
+ * while a non-default port survives. Canonicalising here keeps any call site
+ * from reintroducing the raw slug token.
  */
 export function ghRepoArgHost(repo: string): string | undefined {
   if (!isSafeGhRepoArg(repo)) return undefined;
   const parts = repo.split('/');
-  return parts.length === 3 ? parts[0] : undefined;
+  if (parts.length !== 3) return undefined;
+  try {
+    return new URL(`https://${parts[0]}`).host
+      .toLowerCase()
+      .replace(/^www\./, '');
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -1290,7 +1290,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         updated: 1,
         fallbackRepoConsumed: 1,
         fallbackRepo: 'github.com/o/r',
-        fallbackRepoFailed: 'github.com/o/r',
+        fallbackRepoFailed: [{ selector: 'github.com/o/r', leg: 'issues' }],
       });
       // Nothing pending, so the listing leg never ran: the structural failure
       // retries against the repository the binding itself names, and the same
@@ -1339,7 +1339,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
       updated: 1,
       fallbackRepoConsumed: 1,
       fallbackRepo: 'github.com/o/r',
-      fallbackRepoOk: 'github.com/o/r',
+      fallbackRepoOk: [
+        { selector: 'github.com/o/r', leg: 'list' },
+        { selector: 'github.com/o/r', leg: 'issues' },
+      ],
     });
     expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
     expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
@@ -1658,8 +1661,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
 
     const result = await refreshWorkspaceSessionPrStates(runtime);
 
-    expect(result.fallbackRepoFailed).toBe('github.com/o/r');
-    expect(result.fallbackRepoOk).toBeUndefined();
+    expect(result.fallbackRepoFailed).toEqual([
+      { selector: 'github.com/o/r', leg: 'list' },
+    ]);
+    // The issue leg answered on the same selector: a separate fact, carried
+    // separately, and it must not re-arm the listing leg's latch.
+    expect(result.fallbackRepoOk).toEqual([
+      { selector: 'github.com/o/r', leg: 'issues' },
+    ]);
     expect(result.fallbackRepoConsumed).toBe(1);
     expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
   });
@@ -1934,6 +1943,60 @@ describe('refreshWorkspaceSessionPrStates', () => {
     for (const call of fetchGitHubPullRequestIssuesMock.mock.calls) {
       expect(call).toHaveLength(3);
     }
+  });
+
+  it('never converges a merged binding when the window yielded nothing addressable', async () => {
+    // Every host refused: no lookup answered for any repository, so writing a
+    // final empty snapshot would retire the binding and contradict the
+    // ignoredHosts line saying it stays at its last snapshot.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitea.internal/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.ignoredHosts).toEqual(['gitea.internal']);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('never converges a merged-only window made only of port-bearing selectors', async () => {
+    // The listing leg never ran here, so nothing justified the silence: the
+    // issue leg cannot address a port, and no lookup answered.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.repoUnresolved).toBeUndefined();
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
   });
 
   it('addresses the issue lookup once when the listing already named the repository', async () => {
@@ -3835,6 +3898,224 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         .filter((line) => line.includes('not configured to serve'));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('re-arms the refused-host warning when the refused set changes and reverts', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    const setRefused = (url: string) =>
+      upsertSessionPr(prPath, { number: 9, url, state: 'open' });
+    await setRefused('https://gitea.internal/x/y/pull/9');
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'open')] },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      const tick = async () => {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      };
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      await setRefused('https://another.internal/x/y/pull/9');
+      await tick();
+      await setRefused('https://gitea.internal/x/y/pull/9');
+      await tick();
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('not configured to serve'));
+      // Each change of set is a new fact, including a revert to a set already
+      // warned about: the stale key must have been dropped.
+      expect(warnings).toHaveLength(3);
+      expect(warnings[0]).toContain('gitea.internal');
+      expect(warnings[1]).toContain('another.internal');
+      expect(warnings[2]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('does not let an issue-leg success re-arm the listing leg latch on one selector', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    // The issue leg answers on the very selector whose listing keeps failing.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      for (let tick = 0; tick < 3; tick++) {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      }
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('names the closing-issue snapshot, not the PR states, when only the issue leg failed', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'merged')] },
+    );
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) =>
+        repo === undefined
+          ? { kind: 'repo_unresolved' as const }
+          : {
+              kind: 'failed' as const,
+              message: 'HTTP 502: Bad Gateway',
+              gitRoot: trustedCwd,
+            },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const lines = stderr.mock.calls.map((call) => String(call[0]));
+      const issueLines = lines.filter((line) =>
+        line.includes('closing-issue snapshot'),
+      );
+      expect(issueLines).toHaveLength(1);
+      expect(issueLines[0]).toContain('github.com/o/r');
+      // The listing succeeded, so no line may claim the states are stale.
+      expect(lines.filter((l) => l.includes('could not be queried'))).toEqual(
+        [],
+      );
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('prunes the diagnostic latches of a workspace removed from the registry', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    const runtimes: WorkspaceRuntime[] = [runtime];
+    const registry = {
+      listAll: () => runtimes,
+    } as unknown as WorkspaceRegistry;
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const count = (needle: string) =>
+        stderr.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes(needle)).length;
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // A tick with the workspace still registered must NOT drop the latch:
+      // a composite key matched as a whole cwd would be pruned every tick.
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // Remove the workspace for a tick so the prune runs, then re-add it: an
+      // unpruned latch would stay silent for a condition that never changed.
+      runtimes.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(10);
+      runtimes.push(runtime);
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(2);
+      expect(count('not configured to serve')).toBe(2);
     } finally {
       handle?.dispose();
       stderr.mockRestore();

@@ -417,8 +417,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       // keeps its own invalid_repo answer.
       const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
       if (repoHost !== undefined) {
+        // ghRepoArgHost already returns the URL-normalised spelling the gate's
+        // allowed set uses, so an explicit default port compares equal.
         const hostAllowed = await isAllowedPrSelectorHost(
-          normalizeWatchHost(repoHost),
+          repoHost,
           cwd,
           runtime.env.effectiveEnv,
         );
