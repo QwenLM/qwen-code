@@ -154,6 +154,29 @@ describe('qwen pr review runner routing', () => {
     }
   });
 
+  it('resolves trust only for triggers that can request a review', () => {
+    // The trust job checks out the DEFAULT branch, while a
+    // `pull_request_review` event runs this workflow file from the PR branch.
+    // Resolving on every review verdict (the bot's own included) therefore
+    // fails MODULE_NOT_FOUND for any PR that introduces a trust script and
+    // turns two checks red per review. Pin the request-shaped gate so the
+    // unconditional form cannot come back.
+    const trustIf = String(parse(workflow).jobs['review-trust'].if);
+    for (const event of [
+      'workflow_dispatch',
+      'pull_request_target',
+      'issue_comment',
+      'pull_request_review_comment',
+      'pull_request_review',
+    ]) {
+      expect(trustIf).toContain(`github.event_name == '${event}'`);
+    }
+    expect(trustIf).toContain(
+      "startsWith(github.event.review.body, '@qwen-code /review')",
+    );
+    expect(trustIf).not.toContain("github.event_name != 'issue_comment'");
+  });
+
   it('isolates the long-running review job on the schedule-sized review pool', () => {
     // Review and autofix use separate runner pools.
     const runsOn = String(parse(workflow).jobs['review-pr']['runs-on']);

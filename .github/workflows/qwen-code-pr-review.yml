@@ -245,8 +245,32 @@ jobs:
           echo "bot_login=${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}" >> "$GITHUB_OUTPUT"
 
   review-trust:
+    # Trust resolution only gates a review request, so it runs on the triggers
+    # that can start review-pr — never on a review verdict someone (or the
+    # bot) posts. On a `pull_request_review` event GitHub runs THIS workflow
+    # file from the PR's branch, while the job deliberately checks out the
+    # default branch; running it on every review made it resolve a trust
+    # script the default branch does not carry yet and fail
+    # MODULE_NOT_FOUND, so every review of a PR that introduces a trust
+    # script produced two red checks. KEEP IN SYNC with review-pr.if (event
+    # branches), and keep this filter a superset: a review-pr whose trust
+    # job was skipped never runs.
     if: |-
-      github.event_name != 'issue_comment' || github.event.issue.pull_request
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.state == 'open' &&
+        !github.event.pull_request.draft) ||
+       (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.issue.state == 'open' &&
+        startsWith(github.event.comment.body, '@qwen-code /review')) ||
+       (github.event_name == 'pull_request_review_comment' &&
+        github.event.pull_request.state == 'open' &&
+        startsWith(github.event.comment.body, '@qwen-code /review')) ||
+       (github.event_name == 'pull_request_review' &&
+        github.event.pull_request.state == 'open' &&
+        startsWith(github.event.review.body, '@qwen-code /review')))
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     permissions:
