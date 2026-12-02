@@ -360,54 +360,6 @@ describe('Session ID Support (E2E)', () => {
   });
 
   describe('Session ID Duplicate Detection', () => {
-    it('should reject duplicate sessionId with error', async () => {
-      // Generate a unique UUID for this test
-      const customSessionId = crypto.randomUUID();
-
-      // First query: create a session with the custom session ID
-      const q1 = query({
-        prompt: 'Say hello',
-        options: {
-          ...testOptions({ SANDBOX_SET_UID_GID: 'true' }),
-          cwd: testDir,
-          sessionId: customSessionId,
-        },
-      });
-
-      // Consume the first query to completion and close it
-      try {
-        for await (const _msg of q1) {
-          // consume
-        }
-      } finally {
-        await q1.close();
-      }
-      expect(fakeServer.requests.length).toBeGreaterThan(0);
-
-      // Second query: try to use the same session ID
-      // This should fail because the session ID is already in use
-      // CLI will exit with code 1 when detecting duplicate session ID
-      const q2 = query({
-        prompt: 'Say hello again',
-        options: {
-          ...testOptions({ SANDBOX_SET_UID_GID: 'true' }),
-          cwd: testDir,
-          sessionId: customSessionId,
-        },
-      });
-
-      // The error should be propagated and the iteration should throw
-      // When iterating over messages, if CLI exits with code 1 (duplicate session ID),
-      // the error should be thrown during iteration
-      await expect(async () => {
-        for await (const _msg of q2) {
-          // consume
-        }
-      }).rejects.toThrow(/CLI process exited with code 1/);
-
-      await q2.close();
-    });
-
     it('should throw error when CLI exits with non-zero code', async () => {
       // Generate a unique UUID for this test
       const customSessionId = crypto.randomUUID();
