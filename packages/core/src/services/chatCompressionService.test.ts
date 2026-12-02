@@ -4453,6 +4453,19 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     vi.restoreAllMocks();
   });
 
+  /** A summary stopped mid-snapshot, as a cut-off output ends. */
+  const CUT_SNAPSHOT =
+    '<state_snapshot><overall_goal>port the parser</overall_goal><current_task>fix the';
+
+  /**
+   * A request body's size as a transport sends it: the local mark on what
+   * the person typed is not sent.
+   */
+  const bodyChars = (contents: Content[]) =>
+    JSON.stringify(contents, (key, value: unknown) =>
+      key === 'partMetadata' ? undefined : value,
+    ).length;
+
   /**
    * Counts each request at `ratio` times the local char/4 estimate (a real
    * tokenizer bills dense CJK text well above it) and rejects
@@ -4480,8 +4493,19 @@ describe('issue #9455: compression requests fit the receiving window', () => {
        * rejecting the request.
        */
       stopAtWindow?: boolean;
-      /** The summary to answer with. */
-      summary?: string;
+      /**
+       * A gateway's limit on the request body, in the characters
+       * {@link bodyChars} counts: a larger body is refused with `rejection`
+       * before the model sees it.
+       */
+      payloadLimit?: { chars: number; rejection: () => Error };
+      /**
+       * Tokens the summary needs. A smaller `max_tokens` stops it there,
+       * mid-snapshot, and the usage reports the whole budget spent.
+       */
+      summaryTokens?: number;
+      /** The summary to answer with, or one chosen by the request. */
+      summary?: string | ((request: SentRequest) => string);
       /** Answer with no usage, as a provider that omits it does. */
       withoutUsage?: boolean;
       /**
@@ -4541,18 +4565,32 @@ describe('issue #9455: compression requests fit the receiving window', () => {
         o.outputCap ?? Infinity,
       );
       // A copy, so a later write into the caller's parts cannot show up here.
-      sent.push({
+      const request: SentRequest = {
         contents: structuredClone(contents),
         promptTokens,
         maxOutputTokens,
-      });
+      };
+      sent.push(request);
+      if (o.payloadLimit && bodyChars(contents) > o.payloadLimit.chars) {
+        throw o.payloadLimit.rejection();
+      }
+      if (o.summaryTokens !== undefined) {
+        const cut = o.summaryTokens > maxOutputTokens;
+        return {
+          text: cut ? CUT_SNAPSHOT : '<state_snapshot>summary</state_snapshot>',
+          usage: {
+            promptTokenCount: promptTokens,
+            candidatesTokenCount: Math.min(o.summaryTokens, maxOutputTokens),
+          },
+        };
+      }
       if (
         o.stopAtWindow &&
         promptTokens <= window &&
         promptTokens + maxOutputTokens > window
       ) {
         return {
-          text: '<state_snapshot><overall_goal>port the parser</overall_goal><current_task>fix the',
+          text: CUT_SNAPSHOT,
           usage: {
             promptTokenCount: promptTokens,
             candidatesTokenCount: window - promptTokens,
@@ -4572,7 +4610,9 @@ describe('issue #9455: compression requests fit the receiving window', () => {
         );
       }
       return {
-        text: o.summary ?? '<state_snapshot>summary</state_snapshot>',
+        text:
+          (typeof o.summary === 'function' ? o.summary(request) : o.summary) ??
+          '<state_snapshot>summary</state_snapshot>',
         usage: o.withoutUsage
           ? undefined
           : o.totalUsageOnly
@@ -4893,9 +4933,9 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       expect(requestText(sent[1]!)).toBe(plainCut(typed));
     });
 
-    // The fallback above fires only on all three of its conditions: each case
-    // below has one of them false, and sends the kept request alone (#9455
-    // R2-2, R3-3).
+    // The fallback fires only for a reply the checks after the send drop:
+    // each case below is kept by them, and sends the kept request alone
+    // (#9455 R2-2, R3-3).
     it('sends once when the kept reply counts its output only as total less prompt', async () => {
       const typed = ASCII.repeat(700);
       mockBackend({
@@ -4923,20 +4963,171 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       expect(requestText(sent[0]!)).toBe(typed);
     });
 
-    it('does not resend the plain cut for a kept reply that is only analysis', async () => {
+    // The kept request is tried as the cache-sharing request is: whatever
+    // fails it, a rejection or a reply the checks after the send drop, the
+    // plain cut is sent once in its place as main sends it, so keeping the
+    // text never fails a compaction the plain cut completes (#9455, review
+    // of 3c72d7a77f).
+    describe('a kept request that fails is replaced by the plain cut, sent once', () => {
       const typed = ASCII.repeat(700);
-      mockBackend({
-        summary: '<analysis>Only the reasoning came back.</analysis>',
-        withoutUsage: true,
+      const gateway413 = () =>
+        Object.assign(new Error('413 Request Entity Too Large'), {
+          status: 413,
+        });
+      const unreadable400 = () =>
+        Object.assign(
+          new Error(
+            '400 Request too large: the request exceeds the model limit',
+          ),
+          { status: 400 },
+        );
+      const ANALYSIS_ONLY =
+        '<analysis>Only the reasoning came back.</analysis>';
+      /** `answer` for the kept request, a whole snapshot for the plain cut. */
+      const keptAnswers =
+        (answer: string) =>
+        (request: SentRequest): string =>
+          requestText(request) === typed
+            ? answer
+            : '<state_snapshot>summary</state_snapshot>';
+
+      /** The plain cut's body and budget, from the same session unmarked. */
+      async function plainRequest() {
+        mockBackend();
+        await compressHistory(typedSession(typed, 12, 20_000, false), 64_000);
+        const [plain] = sent.splice(0);
+        return {
+          chars: bodyChars(plain!.contents),
+          maxOutputTokens: plain!.maxOutputTokens,
+        };
+      }
+
+      it.each([
+        ['a gateway 413', gateway413],
+        ['a 400 in wording no context-length pattern reads', unreadable400],
+      ])(
+        'after %s that only the larger kept body gets',
+        async (_label, rejection) => {
+          const plain = await plainRequest();
+          mockBackend({ payloadLimit: { chars: plain.chars, rejection } });
+          const result = await compressHistory(
+            typedSession(typed, 12, 20_000),
+            64_000,
+          );
+          expectCompressed(result);
+          expect(sent).toHaveLength(2);
+          expect(requestText(sent[0]!)).toBe(typed);
+          expect(requestText(sent[1]!)).toBe(plainCut(typed));
+          expect(sent[1]!.maxOutputTokens).toBe(plain.maxOutputTokens);
+        },
+      );
+
+      it('reports the plain cut’s own failure when it is refused too', async () => {
+        mockBackend({ alwaysReject: true, rejection: gateway413 });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expect(result.info.compressionStatus).toBe(
+          CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        );
+        expect(sent).toHaveLength(2);
+        expect(requestText(sent[0]!)).toBe(typed);
+        expect(requestText(sent[1]!)).toBe(plainCut(typed));
       });
-      const result = await compressHistory(
-        typedSession(typed, 12, 20_000),
-        64_000,
-      );
-      expect(result.info.compressionStatus).toBe(
-        CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
-      );
-      expect(sent).toHaveLength(1);
+
+      it('gives the plain cut the overflow retry a first send gets', async () => {
+        // The gateway refuses the kept body. The plain cut then overflows a
+        // server window below the configured one and is retried smaller, as
+        // main retries its first send.
+        const plain = await plainRequest();
+        mockBackend({
+          window: 25_000,
+          rejection: vllmRejection(25_000),
+          payloadLimit: { chars: plain.chars, rejection: gateway413 },
+        });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expectCompressed(result);
+        expect(sent.map(requestText)).toEqual([
+          typed,
+          plainCut(typed),
+          plainCut(typed),
+        ]);
+        expect(sent[2]!.maxOutputTokens).toBeLessThan(sent[1]!.maxOutputTokens);
+      });
+
+      it('after a context-length rejection that leaves no smaller request', async () => {
+        // The server states a window the reduced input does not fit. The
+        // plain cut is still sent once, as main sends it, and its own
+        // rejection is reported.
+        mockBackend({ window: 9_000, rejection: vllmRejection(9_000) });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expect(result.info.compressionStatus).toBe(
+          CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE,
+        );
+        expect(sent.map(requestText)).toEqual([typed, plainCut(typed)]);
+      });
+
+      it('when the kept reply spends its whole output budget', async () => {
+        // The summary needs 15,000 tokens: more than the kept budget, within
+        // the plain cut's.
+        const plain = await plainRequest();
+        mockBackend({ summaryTokens: 15_000 });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expectCompressed(result);
+        expect(sent).toHaveLength(2);
+        expect(requestText(sent[0]!)).toBe(typed);
+        expect(sent[0]!.maxOutputTokens).toBeLessThan(15_000);
+        expect(requestText(sent[1]!)).toBe(plainCut(typed));
+        expect(sent[1]!.maxOutputTokens).toBe(plain.maxOutputTokens);
+      });
+
+      it('when the kept reply ends inside a tag', async () => {
+        // Cut whatever the usage says; a snapshot left open with room in
+        // the window is kept (#15936 R4-8), so this one stops mid-tag.
+        mockBackend({
+          summary: keptAnswers(
+            '<state_snapshot><overall_goal>port the parser</overall_goal><current_ta',
+          ),
+        });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expectCompressed(result);
+        expect(sent.map(requestText)).toEqual([typed, plainCut(typed)]);
+      });
+
+      it('when the kept reply is only analysis', async () => {
+        mockBackend({ summary: keptAnswers(ANALYSIS_ONLY) });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expectCompressed(result);
+        expect(sent.map(requestText)).toEqual([typed, plainCut(typed)]);
+      });
+
+      it('and reports the plain cut’s own result when its reply fails too', async () => {
+        mockBackend({ summary: ANALYSIS_ONLY, withoutUsage: true });
+        const result = await compressHistory(
+          typedSession(typed, 12, 20_000),
+          64_000,
+        );
+        expect(result.info.compressionStatus).toBe(
+          CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
+        );
+        expect(sent.map(requestText)).toEqual([typed, plainCut(typed)]);
+      });
     });
 
     it('sends the plain cut when the request overflowed the payload limit', async () => {

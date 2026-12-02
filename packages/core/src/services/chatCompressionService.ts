@@ -133,6 +133,16 @@ interface ColdRequestSizing {
   outputTokens?: number;
 }
 
+/**
+ * The request that keeps what the person typed (#9455), and the plain cut it
+ * stands in for.
+ */
+interface KeptSend {
+  kept: Content[];
+  plain: Content[];
+  plainSizing: ColdRequestSizing;
+}
+
 type OverflowRetry =
   | { kind: 'retry'; history: Content[]; sizing: ColdRequestSizing }
   // The rejection was a context overflow, but no reduction fits the window.
@@ -592,20 +602,6 @@ function hasStateSnapshot(summary: string): boolean {
     start >= 0 &&
     end > start + startTag.length &&
     stripped.slice(start + startTag.length, end).trim().length > 0
-  );
-}
-
-/**
- * Whether `usage` gives no output count, the case in which the truncation
- * checks after a cold send read a local estimate of the summary instead.
- */
-function lacksOutputCount(usage: GenerateTextResult['usage']): boolean {
-  return (
-    usage?.candidatesTokenCount === undefined &&
-    !(
-      typeof usage?.totalTokenCount === 'number' &&
-      typeof usage?.promptTokenCount === 'number'
-    )
   );
 }
 
@@ -1167,11 +1163,11 @@ export class ChatCompressionService {
     // CJK runs far denser, so this keeps a request the server would accept
     // in its plain form from being rejected for the text kept, at any
     // density up to a token a character. The half bounds what the kept text
-    // costs the summary: a summary longer than the kept budget is dropped as
-    // truncated where `plain` would have fit it. Only the first send keeps
-    // the text; the retry sends the plain cut. The payload-overflow path
-    // never gets here: its input is the plain cut from the start, so the
-    // reduction leaves it no smaller.
+    // costs the summary. Only the first send keeps the text: when it fails,
+    // by a rejection or a reply the checks after the send drop, the plain
+    // cut is sent in its place (see `sendPlainCutInstead`). The
+    // payload-overflow path never gets here: its input is the plain cut
+    // from the start, so the reduction leaves it no smaller.
     const keepTypedText = (
       plain: Content[],
     ): { history: Content[]; sizing: ColdRequestSizing } | undefined => {
@@ -1519,14 +1515,7 @@ export class ChatCompressionService {
       let coldTextReduced = Boolean(opts.requestPayloadTooLarge);
       let coldHistory = slim.slimmedHistory;
       let coldSizing = initialSizing;
-      // The kept request (#9455) and the plain cut it stands in for.
-      let keptSend:
-        | {
-            kept: Content[];
-            plain: Content[];
-            plainSizing: ColdRequestSizing;
-          }
-        | undefined;
+      let keptSend: KeptSend | undefined;
       // A request that leaves its summary less than the minimum is reduced
       // first. Only one whose input then leaves no output room at all is not
       // sent: one that fits is sent with the room left, as before the
@@ -1578,7 +1567,26 @@ export class ChatCompressionService {
           };
         }
       }
-      for (;;) {
+      // The kept request is tried as the cache-sharing request above is:
+      // whatever fails it, a rejection or a reply the checks below drop, the
+      // plain cut is sent once in its place, sized as `main` sizes it and as a
+      // first send, so it gets the overflow retry `main` gives it. Keeping the
+      // text then never fails a compaction the plain cut completes. A reply
+      // those checks keep goes on as any other: the checks after them judge
+      // the compacted history, whichever request the summary came from.
+      const sendPlainCutInstead = (send: KeptSend, failure: string) => {
+        config
+          .getDebugLogger()
+          .warn(
+            `[chat-compression] the request keeping what the user typed ` +
+              `${failure}; sending the plain cut once instead.`,
+          );
+        coldHistory = send.plain;
+        coldSizing = send.plainSizing;
+        keptSend = undefined;
+        summaryResult = undefined;
+      };
+      coldSend: for (;;) {
         for (let attempt = 0; summaryResult === undefined; attempt++) {
           try {
             summaryResult = await runColdCompression(coldHistory, coldSizing);
@@ -1591,6 +1599,10 @@ export class ChatCompressionService {
                   ? { kind: 'too-large' }
                   : { kind: 'none' };
             if (retry.kind !== 'retry') {
+              if (keptSend !== undefined && coldHistory === keptSend.kept) {
+                sendPlainCutInstead(keptSend, `was refused: ${String(error)}`);
+                continue coldSend;
+              }
               const tooLarge = retry.kind === 'too-large';
               config
                 .getDebugLogger()
@@ -1667,70 +1679,203 @@ export class ChatCompressionService {
             }
           }
         }
-        // A kept request is sized below the summary ceiling. When its reply
-        // carries no output count and its summary no closed
-        // <state_snapshot>, the truncation check below drops that summary
-        // for the smaller budget, where the plain cut, sized at the ceiling,
-        // would keep it. The plain cut is sent once instead, so keeping the
-        // text never fails a compaction the plain cut completes.
-        if (
-          keptSend !== undefined &&
-          coldHistory === keptSend.kept &&
-          lacksOutputCount(summaryResult.usage) &&
-          stripAnalysisBlock(summaryResult.text).trim().length > 0 &&
-          !hasStateSnapshot(summaryResult.text)
-        ) {
-          config
-            .getDebugLogger()
-            .warn(
-              `[chat-compression] the kept request's summary has no output ` +
-                `count and no closed <state_snapshot>; sending the plain ` +
-                `cut once instead.`,
+        if (keptSend !== undefined && coldHistory === keptSend.kept) {
+          const { truncated, isSummaryEmpty } = judgeColdReply(summaryResult);
+          if (truncated !== undefined || isSummaryEmpty) {
+            sendPlainCutInstead(
+              keptSend,
+              isSummaryEmpty
+                ? 'came back with an empty summary'
+                : 'came back cut short',
             );
-          coldHistory = keptSend.plain;
-          coldSizing = keptSend.plainSizing;
-          keptSend = undefined;
-          summaryResult = undefined;
-          continue;
+            continue;
+          }
         }
         break;
       }
     }
-    const summary = stripCompactionTranscriptHint(summaryResult.text ?? '');
-    // Check the PROCESSED summary: postProcessSummary strips <analysis>
-    // blocks, so a response that is ONLY <analysis>...</analysis> (no
-    // <state_snapshot>) has a non-empty RAW body but strips to nothing. If
-    // we gated on the raw body, compaction would "succeed" and the agent
-    // would resume with `[Summary unavailable]` as its only context — total
-    // amnesia with green metrics. Treat strip-to-empty as an empty summary
-    // so it takes the COMPRESSION_FAILED_EMPTY_SUMMARY path (NOOP) instead.
-    const isSummaryEmpty =
-      !summary || stripAnalysisBlock(summary).trim().length === 0;
-    const compressionUsageMetadata = summaryResult.usage;
-    const compressionInputTokenCount =
-      compressionUsageMetadata?.promptTokenCount;
-    let compressionOutputTokenCount =
-      compressionUsageMetadata?.candidatesTokenCount;
-    // Local fallback estimates are NOT bounded by the requested budget (only
-    // provider-reported counts are), so the guard below keys its threshold
-    // to the count's provenance.
-    let outputCountIsEstimated = false;
-    if (
-      compressionOutputTokenCount === undefined &&
-      typeof compressionUsageMetadata?.totalTokenCount === 'number' &&
-      typeof compressionInputTokenCount === 'number'
-    ) {
-      compressionOutputTokenCount = Math.max(
-        0,
-        compressionUsageMetadata.totalTokenCount - compressionInputTokenCount,
+    /**
+     * What the checks after a cold send make of its reply: the summary, the
+     * counts they read, and the warning they drop it with as cut short, when
+     * they do. The kept request's fallback (#9455) reads the verdict the
+     * checks return on, so the two cannot disagree on which replies fail.
+     * Declared where the checks run; being a declaration, it is hoisted to
+     * the fallback in the send loop above.
+     */
+    function judgeColdReply(result: GenerateTextResult) {
+      const summary = stripCompactionTranscriptHint(result.text ?? '');
+      // Check the PROCESSED summary: postProcessSummary strips <analysis>
+      // blocks, so a response that is ONLY <analysis>...</analysis> (no
+      // <state_snapshot>) has a non-empty RAW body but strips to nothing. If
+      // we gated on the raw body, compaction would "succeed" and the agent
+      // would resume with `[Summary unavailable]` as its only context — total
+      // amnesia with green metrics. Treat strip-to-empty as an empty summary
+      // so it takes the COMPRESSION_FAILED_EMPTY_SUMMARY path (NOOP) instead.
+      const isSummaryEmpty =
+        !summary || stripAnalysisBlock(summary).trim().length === 0;
+      const compressionUsageMetadata = result.usage;
+      const compressionInputTokenCount =
+        compressionUsageMetadata?.promptTokenCount;
+      let compressionOutputTokenCount =
+        compressionUsageMetadata?.candidatesTokenCount;
+      // Local fallback estimates are NOT bounded by the requested budget (only
+      // provider-reported counts are), so the guard below keys its threshold
+      // to the count's provenance.
+      let outputCountIsEstimated = false;
+      if (
+        compressionOutputTokenCount === undefined &&
+        typeof compressionUsageMetadata?.totalTokenCount === 'number' &&
+        typeof compressionInputTokenCount === 'number'
+      ) {
+        compressionOutputTokenCount = Math.max(
+          0,
+          compressionUsageMetadata.totalTokenCount - compressionInputTokenCount,
+        );
+      }
+      if (compressionOutputTokenCount === undefined && !isSummaryEmpty) {
+        outputCountIsEstimated = true;
+        compressionOutputTokenCount = estimateSummaryOutputTokens(
+          summary,
+          slimmingConfig.imageTokenEstimate,
+        );
+      }
+
+      // Defensive guard: if the dedicated side-query hit the output budget it
+      // actually requested, the summary is likely truncated mid-content and
+      // unsafe to persist. Drop it and surface as a failure so the
+      // consecutive-failure breaker counts it —
+      // if the model consistently produces max-length summaries we want to stop
+      // trying after MAX_CONSECUTIVE_FAILURES strikes rather than burn an API
+      // call on every send. Reactive overflow still catches the catastrophic
+      // case. See docs/design/auto-compaction-threshold-redesign.md risk #2.
+      //
+      // Provider-reported counts compare against coldOutputBudget, not the
+      // fixed ceiling: since issue #7960's clamp the requested budget can sit
+      // below COMPACT_MAX_OUTPUT_TOKENS, and output can never exceed what was
+      // requested — comparing against the fixed ceiling would make this guard
+      // unreachable on every clamped request.
+      //
+      // Local estimates instead keep the pre-clamp fixed-ceiling threshold:
+      // unlike provider counts they can overshoot the budget purely from
+      // estimator error (the ±30% variance the margin documents), so comparing
+      // them against a clamped budget would convert that error into false
+      // truncation verdicts for complete summaries. The fixed ceiling
+      // preserves the pre-#7960 semantics for the usage-missing path. A
+      // request can be sent with a budget below minCompactionOutputTokens when
+      // the reduced input leaves only that much room (#15936 R3-7). A summary
+      // cut short by it is still dropped: a provider count reaches the clamped
+      // budget here, and a local estimate leaves the snapshot unclosed or
+      // missing, which the well-formedness check below drops.
+      //
+      // TODO(finish_reason): the current `>= budget` check is a heuristic that
+      // false-positives on legitimate summaries that happen to land exactly at
+      // the budget. The proper signal is `finish_reason === 'length'` (OpenAI) /
+      // `MAX_TOKENS` (Gemini), but `runSideQuery` doesn't surface it today.
+      // Plumb it through and tighten this guard when that's available.
+      //
+      // Reasoning is spent from the same output budget. A provider that
+      // reports it apart from the output count (Gemini) would otherwise show a
+      // budget with room left after spending it on thinking, so it is counted,
+      // once: where the output count already holds it, it is not added again.
+      // This check and the room check below read the same count (#15936 R8-2,
+      // R11-2).
+      const reportedOutputSpent = computeReportedOutputSpent(
+        compressionUsageMetadata,
       );
-    }
-    if (compressionOutputTokenCount === undefined && !isSummaryEmpty) {
-      outputCountIsEstimated = true;
-      compressionOutputTokenCount = estimateSummaryOutputTokens(
+      const reportedOutputExhausted =
+        typeof reportedOutputSpent === 'number' &&
+        reportedOutputSpent >= coldOutputBudget;
+      const outputSpentTokenCount = outputCountIsEstimated
+        ? compressionOutputTokenCount
+        : reportedOutputSpent;
+      const truncationThreshold = outputCountIsEstimated
+        ? COMPACT_MAX_OUTPUT_TOKENS
+        : coldOutputBudget;
+      const reachedThreshold =
+        reportedOutputExhausted ||
+        (!isSummaryEmpty &&
+          typeof outputSpentTokenCount === 'number' &&
+          outputSpentTokenCount >= truncationThreshold);
+      // The threshold comparison above cannot detect every cap-hit, so gate on
+      // snapshot well-formedness too: a complete summary closes the
+      // <state_snapshot> the directive asks for (the cache-sharing path gates
+      // on the same check).
+      // - A summary that opens <state_snapshot> and never closes it is kept
+      //   only when the server's own prompt and output counts show the window
+      //   had room left: then nothing cut it, a model can end without closing
+      //   the tag, and dropping it would only trip the failure breaker.
+      //   Otherwise it is dropped. A server can stop the output where its
+      //   window ends instead of rejecting `prompt + max_tokens > window`
+      //   (llama.cpp's server does); the count it reports then stays below the
+      //   budget requested, out of the threshold's reach. When a count is
+      //   missing (a reported prompt alone leaves the output a local
+      //   estimate), nothing shows the window was not filled (#15936 R4-8).
+      //   A summary without the tags is left alone here.
+      // - When the budget was clamped and the count is a local estimate, output
+      //   never exceeds the requested budget and the estimator tops out at
+      //   ~1.5x actual tokens, so below ~2/3 of the ceiling the estimate can
+      //   never reach the fixed threshold. That path also drops a summary
+      //   without a closed snapshot.
+      //   The room check reads the output count the threshold above read,
+      //   reasoning included (#15936 R8-2).
+      // - A summary that ends inside a tag was cut, whatever the usage says.
+      const usageShowsRoom =
+        !outputCountIsEstimated &&
+        typeof compressionInputTokenCount === 'number' &&
+        typeof outputSpentTokenCount === 'number' &&
+        compressionInputTokenCount + outputSpentTokenCount <
+          coldWindow - COMPACTION_BUDGET_SAFETY_MARGIN;
+      const cutMidSnapshot =
+        (!usageShowsRoom && hasUnclosedStateSnapshot(summary)) ||
+        endsInsideSnapshotOpening(summary) ||
+        endsInsideTag(summary);
+      const notWellFormed =
+        !isSummaryEmpty &&
+        (cutMidSnapshot ||
+          (outputCountIsEstimated &&
+            coldOutputBudget < COMPACT_MAX_OUTPUT_TOKENS &&
+            !hasStateSnapshot(summary)));
+      // A cache-sharing reply was taken only with a closed snapshot.
+      const truncated = usedCacheSharing
+        ? undefined
+        : reachedThreshold
+          ? `[chat-compression] summary output reached the truncation ` +
+            `threshold (${
+              reportedOutputExhausted ? coldOutputBudget : truncationThreshold
+            }); ` +
+            `dropping potentially-truncated result. This counts as a ` +
+            `compression failure for the per-chat circuit breaker.`
+          : !notWellFormed
+            ? undefined
+            : cutMidSnapshot
+              ? `[chat-compression] summary ends inside a tag, or opens ` +
+                `<state_snapshot> without closing it while the reported ` +
+                `usage does not show room left in the window; dropping ` +
+                `truncated result. This counts as a ` +
+                `compression failure for the per-chat circuit breaker.`
+              : `[chat-compression] summary lacks a closed <state_snapshot> ` +
+                `while the output budget was clamped (${coldOutputBudget}) ` +
+                `and the output count is a local estimate; dropping ` +
+                `potentially-truncated result. This counts as a compression ` +
+                `failure for the per-chat circuit breaker.`;
+      return {
         summary,
-        slimmingConfig.imageTokenEstimate,
-      );
+        isSummaryEmpty,
+        compressionInputTokenCount,
+        compressionOutputTokenCount,
+        outputCountIsEstimated,
+        truncated,
+      };
+    }
+    const {
+      summary,
+      isSummaryEmpty,
+      compressionInputTokenCount,
+      compressionOutputTokenCount,
+      outputCountIsEstimated,
+      truncated,
+    } = judgeColdReply(summaryResult);
+    if (outputCountIsEstimated) {
       config
         .getDebugLogger()
         .warn(
@@ -1739,76 +1884,8 @@ export class ChatCompressionService {
             `(${compressionOutputTokenCount}).`,
         );
     }
-
-    // Defensive guard: if the dedicated side-query hit the output budget it
-    // actually requested, the summary is likely truncated mid-content and
-    // unsafe to persist. Drop it and surface as a failure so the
-    // consecutive-failure breaker counts it —
-    // if the model consistently produces max-length summaries we want to stop
-    // trying after MAX_CONSECUTIVE_FAILURES strikes rather than burn an API
-    // call on every send. Reactive overflow still catches the catastrophic
-    // case. See docs/design/auto-compaction-threshold-redesign.md risk #2.
-    //
-    // Provider-reported counts compare against coldOutputBudget, not the
-    // fixed ceiling: since issue #7960's clamp the requested budget can sit
-    // below COMPACT_MAX_OUTPUT_TOKENS, and output can never exceed what was
-    // requested — comparing against the fixed ceiling would make this guard
-    // unreachable on every clamped request.
-    //
-    // Local estimates instead keep the pre-clamp fixed-ceiling threshold:
-    // unlike provider counts they can overshoot the budget purely from
-    // estimator error (the ±30% variance the margin documents), so comparing
-    // them against a clamped budget would convert that error into false
-    // truncation verdicts for complete summaries. The fixed ceiling
-    // preserves the pre-#7960 semantics for the usage-missing path. A
-    // request can be sent with a budget below minCompactionOutputTokens when
-    // the reduced input leaves only that much room (#15936 R3-7). A summary
-    // cut short by it is still dropped: a provider count reaches the clamped
-    // budget here, and a local estimate leaves the snapshot unclosed or
-    // missing, which the well-formedness check below drops.
-    //
-    // TODO(finish_reason): the current `>= budget` check is a heuristic that
-    // false-positives on legitimate summaries that happen to land exactly at
-    // the budget. The proper signal is `finish_reason === 'length'` (OpenAI) /
-    // `MAX_TOKENS` (Gemini), but `runSideQuery` doesn't surface it today.
-    // Plumb it through and tighten this guard when that's available.
-    //
-    // Reasoning is spent from the same output budget. A provider that
-    // reports it apart from the output count (Gemini) would otherwise show a
-    // budget with room left after spending it on thinking, so it is counted,
-    // once: where the output count already holds it, it is not added again.
-    // This check and the room check below read the same count (#15936 R8-2,
-    // R11-2).
-    const reportedOutputSpent = computeReportedOutputSpent(
-      compressionUsageMetadata,
-    );
-    const reportedOutputExhausted =
-      typeof reportedOutputSpent === 'number' &&
-      reportedOutputSpent >= coldOutputBudget;
-    const outputSpentTokenCount = outputCountIsEstimated
-      ? compressionOutputTokenCount
-      : reportedOutputSpent;
-    const truncationThreshold = outputCountIsEstimated
-      ? COMPACT_MAX_OUTPUT_TOKENS
-      : coldOutputBudget;
-    if (
-      !usedCacheSharing &&
-      (reportedOutputExhausted ||
-        (!isSummaryEmpty &&
-          typeof outputSpentTokenCount === 'number' &&
-          outputSpentTokenCount >= truncationThreshold))
-    ) {
-      const hitThreshold = reportedOutputExhausted
-        ? coldOutputBudget
-        : truncationThreshold;
-      config
-        .getDebugLogger()
-        .warn(
-          `[chat-compression] summary output reached the truncation ` +
-            `threshold (${hitThreshold}); ` +
-            `dropping potentially-truncated result. This counts as a ` +
-            `compression failure for the per-chat circuit breaker.`,
-        );
+    if (truncated !== undefined) {
+      config.getDebugLogger().warn(truncated);
       return {
         newHistory: null,
         info: {
@@ -1819,72 +1896,6 @@ export class ChatCompressionService {
           // apart from a capacity failure (output cap hit → raise cap or
           // shrink splitter input). isCompressionFailureStatus() treats both
           // as failures so the persistence behaviour is unchanged. (R5.2)
-          compressionStatus:
-            CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
-        },
-      };
-    }
-    // The threshold comparison above cannot detect every cap-hit, so gate on
-    // snapshot well-formedness too: a complete summary closes the
-    // <state_snapshot> the directive asks for (the cache-sharing path gates
-    // on the same check).
-    // - A summary that opens <state_snapshot> and never closes it is kept
-    //   only when the server's own prompt and output counts show the window
-    //   had room left: then nothing cut it, a model can end without closing
-    //   the tag, and dropping it would only trip the failure breaker.
-    //   Otherwise it is dropped. A server can stop the output where its
-    //   window ends instead of rejecting `prompt + max_tokens > window`
-    //   (llama.cpp's server does); the count it reports then stays below the
-    //   budget requested, out of the threshold's reach. When a count is
-    //   missing (a reported prompt alone leaves the output a local
-    //   estimate), nothing shows the window was not filled (#15936 R4-8).
-    //   A summary without the tags is left alone here.
-    // - When the budget was clamped and the count is a local estimate, output
-    //   never exceeds the requested budget and the estimator tops out at
-    //   ~1.5x actual tokens, so below ~2/3 of the ceiling the estimate can
-    //   never reach the fixed threshold. That path also drops a summary
-    //   without a closed snapshot.
-    //   The room check reads the output count the threshold above read,
-    //   reasoning included (#15936 R8-2).
-    // - A summary that ends inside a tag was cut, whatever the usage says.
-    const usageShowsRoom =
-      !outputCountIsEstimated &&
-      typeof compressionInputTokenCount === 'number' &&
-      typeof outputSpentTokenCount === 'number' &&
-      compressionInputTokenCount + outputSpentTokenCount <
-        coldWindow - COMPACTION_BUDGET_SAFETY_MARGIN;
-    const cutMidSnapshot =
-      (!usageShowsRoom && hasUnclosedStateSnapshot(summary)) ||
-      endsInsideSnapshotOpening(summary) ||
-      endsInsideTag(summary);
-    if (
-      !usedCacheSharing &&
-      !isSummaryEmpty &&
-      (cutMidSnapshot ||
-        (outputCountIsEstimated &&
-          coldOutputBudget < COMPACT_MAX_OUTPUT_TOKENS &&
-          !hasStateSnapshot(summary)))
-    ) {
-      config
-        .getDebugLogger()
-        .warn(
-          cutMidSnapshot
-            ? `[chat-compression] summary ends inside a tag, or opens ` +
-                `<state_snapshot> without closing it while the reported ` +
-                `usage does not show room left in the window; dropping ` +
-                `truncated result. This counts as a ` +
-                `compression failure for the per-chat circuit breaker.`
-            : `[chat-compression] summary lacks a closed <state_snapshot> ` +
-                `while the output budget was clamped (${coldOutputBudget}) ` +
-                `and the output count is a local estimate; dropping ` +
-                `potentially-truncated result. This counts as a compression ` +
-                `failure for the per-chat circuit breaker.`,
-        );
-      return {
-        newHistory: null,
-        info: {
-          originalTokenCount: originalHistoryTokenCount,
-          newTokenCount: originalHistoryTokenCount,
           compressionStatus:
             CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
         },
