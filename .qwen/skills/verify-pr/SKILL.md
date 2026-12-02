@@ -3118,18 +3118,23 @@ workflow globs). It must contain:
   do not reconstruct the pipeline by hand.
 
   The publish job hosts what you produce in the external assets repo, inlines
-  each image right after its first body reference in `report.md` (either a
-  filename mention in English body prose outside `<details>` or code blocks
-  such as `01-ab.png` or `01-ab.png.`, or an explicit relative Markdown image
-  embed targeting `evidence/01-ab.png`), and appends any unreferenced ones —
-  including prose-only mentions inside the `中文摘要` fold or code blocks —
-  below the report, capped at **8 images, 2 MB each**; anything beyond stays
-  in the run artifacts. Name each file as a kebab-case caption that binds
-  image to claim (`01-bundle-ab-base-vs-head.png`,
-  `02-repaint-after-sigcont.png`) — the filename becomes the published
-  caption — and reference it from report.md prose by that name. Before/after
-  pairs beat single "after" shots; a screenshot that does not name what to
-  look at proves nothing.
+  each image right after its first body reference in `report.md`, and appends
+  any unreferenced ones below the report, capped at **8 images, 2 MB each**;
+  anything beyond stays in the run artifacts. **Reference a capture by its
+  round-relative path** — `evidence/01-ab.png`, or `evidence/after/login.png`
+  for a nested one — either as a mention in English body prose outside
+  `<details>` and code blocks, or as an explicit relative Markdown image embed
+  targeting that path. A bare `01-ab.png` also works, but only for a capture
+  sitting directly under `evidence/` whose basename no other capture in the
+  round shares; nested or colliding captures fall to the bottom gallery, and
+  the full artifact path the capture command prints
+  (`verify-results/<round>/evidence/…`) does not inline at all. Mentions inside
+  the `中文摘要` fold or code blocks never inline either. Name each file as a
+  kebab-case caption that binds image to claim
+  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
+  filename becomes the published caption. Before/after pairs beat single
+  "after" shots; a screenshot that does not name what to look at proves
+  nothing.
 
 `verdict.txt` meanings: `merge-ready` = every executed assertion passed, no
 new blocking finding, and no known open blocking review thread left

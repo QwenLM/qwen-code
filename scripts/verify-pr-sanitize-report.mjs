@@ -51,12 +51,10 @@ function parseManifest(manifestText) {
       ? rel.slice(rel.lastIndexOf('/') + 1)
       : rel;
     const allowBare = !ambiguous && rel === `evidence/${origBase}`;
-    // Prose lines passed through escProse replace `@` with `@&#8203;`, while
-    // inline code spans keep raw `@`. Match either spelling in Pass 2.
+    // Prose runs defuse `@` to `@&#8203;`; inline code spans keep it raw. Match
+    // either spelling when Pass 2 looks for a filename mention.
     const toProsePattern = (raw) =>
       escapeRegex(raw).replaceAll('@', '@(?:&#8203;)?');
-    const relPat = toProsePattern(rel);
-    const barePat = toProsePattern(origBase);
     hosted.push({
       name,
       origBase,
@@ -65,11 +63,11 @@ function parseManifest(manifestText) {
       rel,
       allowBare,
       relRefRe: new RegExp(
-        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${relPat}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${toProsePattern(rel)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
       ),
       bareRefRe: allowBare
         ? new RegExp(
-            `(?<![A-Za-z0-9._/-])${barePat}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+            `(?<![A-Za-z0-9._/-])${toProsePattern(origBase)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
           )
         : null,
     });
@@ -160,18 +158,28 @@ function parseLinkTarget(s, openIdx) {
   return { dest, titlePart, closeIdx: p };
 }
 
+// A container prefix containing a TAB cannot be measured in columns by this
+// line model (a tab advances to the next 4-column stop), so the caller fails
+// closed rather than guessing an indent the renderer disagrees with.
 function parseFenceOpen(line) {
   const top = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
   if (top && !(top[2][0] === '`' && top[3].includes('`'))) {
-    return { bq: 0, fi: top[1].length, fc: top[2][0], fl: top[2].length };
+    return {
+      bq: 0,
+      container: false,
+      fi: top[1].length,
+      fc: top[2][0],
+      fl: top[2].length,
+    };
   }
   let rest = line;
   let bq = 0;
   let listIndent = 0;
   let sawContainer = false;
-  while (true) {
+  for (;;) {
     const bqm = rest.match(/^ {0,3}>[ \t]?/);
     if (bqm) {
+      if (bqm[0].includes('\t')) return { tab: true };
       bq += 1;
       sawContainer = true;
       rest = rest.slice(bqm[0].length);
@@ -179,6 +187,7 @@ function parseFenceOpen(line) {
     }
     const lm = rest.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
     if (lm) {
+      if (lm[0].includes('\t')) return { tab: true };
       sawContainer = true;
       listIndent += lm[0].length;
       rest = rest.slice(lm[0].length);
@@ -191,6 +200,7 @@ function parseFenceOpen(line) {
   if (!cm || (cm[2][0] === '`' && cm[3].includes('`'))) return null;
   return {
     bq,
+    container: true,
     fi: listIndent + cm[1].length,
     fc: cm[2][0],
     fl: cm[2].length,
@@ -228,10 +238,28 @@ function isEscapedAt(s, pos) {
   return bs % 2 === 1;
 }
 
+// End of the inline code span opened by the backtick run at `i`, or -1.
+function codeSpanEnd(s, i) {
+  let j = i;
+  while (j < s.length && s[j] === '`') j += 1;
+  const run = j - i;
+  let k = j;
+  while (k < s.length) {
+    if (s[k] === '`') {
+      let m = k;
+      while (m < s.length && s[m] === '`') m += 1;
+      if (m - k === run) return m;
+      k = m;
+    } else {
+      k += 1;
+    }
+  }
+  return -1;
+}
+
 function collectRefImgLabels(rawStr, targetSet) {
-  // Strip matched inline code spans so `` `![example][ref]` and stray ` ``
-  // does not treat a code-span example as a live reference image, while any
-  // unmatched backtick tail remains prose (matching CommonMark).
+  // Strip matched inline code spans so a code-span example is not treated as a
+  // live reference image; an unmatched backtick tail stays prose.
   let prose = '';
   let i = 0;
   while (i < rawStr.length) {
@@ -245,30 +273,15 @@ function collectRefImgLabels(rawStr, targetSet) {
       i += 1;
       continue;
     }
-    let j = i;
-    while (j < rawStr.length && rawStr[j] === '`') j += 1;
-    const run = j - i;
-    let k = j;
-    let ce = -1;
-    while (k < rawStr.length) {
-      if (rawStr[k] === '`') {
-        let m = k;
-        while (m < rawStr.length && rawStr[m] === '`') m += 1;
-        if (m - k === run) {
-          ce = m;
-          break;
-        }
-        k = m;
-      } else {
-        k += 1;
-      }
-    }
-    if (ce === -1) {
+    const end = codeSpanEnd(rawStr, i);
+    if (end === -1) {
+      let j = i;
+      while (j < rawStr.length && rawStr[j] === '`') j += 1;
       prose += rawStr.slice(i, j);
       i = j;
     } else {
       prose += ' ';
-      i = ce;
+      i = end;
     }
   }
   const pairs = indexBracketPairs(prose);
@@ -300,9 +313,6 @@ function collectRefImgLabels(rawStr, targetSet) {
 }
 
 function hasUnclosedImageOpener(line) {
-  // Scan outside inline backtick spans for an unescaped `![` with no matching
-  // `]` on the same line, so multi-line soft-break alt labels can join across
-  // adjacent plain continuation lines.
   let i = 0;
   let prose = '';
   while (i < line.length) {
@@ -312,27 +322,10 @@ function hasUnclosedImageOpener(line) {
       continue;
     }
     if (isEscapedAt(line, i)) return false;
-    let j = i;
-    while (j < line.length && line[j] === '`') j += 1;
-    const run = j - i;
-    let k = j;
-    let ce = -1;
-    while (k < line.length) {
-      if (line[k] === '`') {
-        let m = k;
-        while (m < line.length && line[m] === '`') m += 1;
-        if (m - k === run) {
-          ce = m;
-          break;
-        }
-        k = m;
-      } else {
-        k += 1;
-      }
-    }
-    if (ce === -1) return false;
+    const end = codeSpanEnd(line, i);
+    if (end === -1) return false;
     prose += ' ';
-    i = ce;
+    i = end;
   }
   const pairs = indexBracketPairs(prose);
   let idx = 0;
@@ -356,44 +349,43 @@ function flushPending(out, pending, keepTrailingBlank) {
   if (!keepTrailingBlank && out[out.length - 1] === '') out.pop();
 }
 
-// Pure stateless escaper for prose (allowlists bare, unescaped
-// <details>/<summary> tags; backslash-escaped `\</details>` stays escaped).
-function escProse(s) {
-  // Allowlisted tags are stashed behind a \u0001 sentinel (stripped from
-  // input) BEFORE the < pass and restored from it, so a literal &lt;details>
-  // the author typed stays escaped text instead of being promoted back to a
-  // live tag by the un-escape step.
-  return (
-    s
-      .replace(/<(\/?)(details|summary)>/g, (m, slash, tag, offset, str) =>
-        isEscapedAt(str, offset) ? m : `\u0001${slash}${tag}>`,
-      )
-      .replace(/</g, '&lt;')
-      // eslint-disable-next-line no-control-regex
-      .replace(/\u0001(\/?)(details|summary)>/g, '<$1$2>')
-      .replace(/&lt;!--/g, '&lt;!\\-\\-')
-      .replace(/@/g, '@&#8203;')
-  );
-}
-
-// Pure stateless escaper with NO HTML tag allowlist: used for image alt/title,
-// link destinations/titles, reference definitions, and indented paragraph
-// continuation lines so inert/attribute text can never move fold depth or
-// forge a live <summary>中文摘要</summary>.
-function escAttr(s) {
+// Text contexts (prose runs, image alt, opaque continuations). GitHub decodes
+// `&#64;` back to `@` before its mention filter runs, so entity spellings are
+// normalized to a literal `@` before the zero-width-space rewrite.
+function escText(s) {
   return s
     .replace(/</g, '&lt;')
     .replace(/&lt;!--/g, '&lt;!\\-\\-')
+    .replace(/&(?:#0*64|#[xX]0*40|commat);/g, '@')
     .replace(/@/g, '@&#8203;');
+}
+
+// Destination / title / HTML-attribute contexts. CommonMark decodes character
+// references inside a destination, so injecting a zero-width space here would
+// corrupt the authored URL (npm scopes, `mailto:`, `git@host`). No `@` rewrite.
+function escUrl(s) {
+  return s.replace(/</g, '&lt;').replace(/&lt;!--/g, '&lt;!\\-\\-');
 }
 
 function escCode(s) {
   return s.replace(/<!--/g, '&lt;!\\-\\-');
 }
 
-const LIVE_ZH_SUMMARY_RE = /<summary>[^<\n]*中文摘要[^<\n]*<\/summary>/;
-const FOLD_OR_SUMMARY_RE = /<\/?details>|<summary>[^<\n]*<\/summary>/g;
+const BARE_FOLD_TAG_RE = /<(\/?)(details|summary)>/y;
+const ZH_SUMMARY_RE = /<summary>[^<\n]*中文摘要[^<\n]*<\/summary>/y;
+const ANY_SUMMARY_RE = /<summary>[^<\n]*<\/summary>/y;
 
+/**
+ * Sanitize an untrusted verification report for publication.
+ *
+ * Fold structure is NOT inferred from raw text. The line tokenizer carves out
+ * every region CommonMark keeps inert — inline code spans, bracket constructs
+ * (link/image/reference, valid or not), non-allowlisted HTML tags and comments,
+ * indented lines, fenced blocks, and multi-line continuations of those — and
+ * only a `<details>`/`<summary>` token sitting in a plain-text run outside all
+ * of them is emitted live and counted. Everything else is escaped without
+ * touching fold depth, so no inert spelling can drop the report's real closer.
+ */
 export function sanitizeVerifyReport(rawText, manifestText = '') {
   // eslint-disable-next-line no-control-regex
   const text = rawText.replace(/[\u0000\u0001]/g, '');
@@ -404,184 +396,224 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   const refDefs = [];
   let linePlaced = [];
   let lineImgLabels = [];
-  // Stack parallel to fold depth: entry `true` once the fold's first <summary>
-  // has been seen, so a later <summary> inside <pre><code> cannot spoof
-  // hasZhSummary, and one-line <details><summary>中文摘要</summary></details>
-  // is evaluated at the summary's exact position.
-  let summarySeen = [];
-  let inHtml = false;
-  let unmatched = false;
+  // One entry per open fold. `zh` marks a fold whose FIRST summary carried the
+  // 中文摘要 label; `body` counts non-whitespace text emitted inside it, so an
+  // empty summary cannot pass itself off as the CI Chinese verdict.
+  let folds = [];
   let hasZhSummary = false;
+  let inHtml = false;
+  let spanUnknown = false;
+  let bracketOpen = false;
+  let commentOpen = false;
+  let refDefTitlePending = false;
 
-  const applyFoldState = (escapedStr) =>
-    escapedStr.replace(FOLD_OR_SUMMARY_RE, (tok) => {
-      if (tok === '<details>') {
-        summarySeen.push(false);
-        return tok;
-      }
-      if (tok === '</details>') {
-        if (summarySeen.length > 0) {
-          summarySeen.pop();
-          return tok;
-        }
-        return '';
-      }
-      if (summarySeen.length > 0 && !summarySeen[summarySeen.length - 1]) {
-        summarySeen[summarySeen.length - 1] = true;
-        if (LIVE_ZH_SUMMARY_RE.test(tok)) {
-          hasZhSummary = true;
-        }
-      }
-      return tok;
-    });
-
-  const renderProseText = (raw) => applyFoldState(escProse(raw));
-
-  // Parse CommonMark inline image and link constructs on the RAW prose buffer
-  // BEFORE escProse runs:
-  // - Hosted image embeds rewrite cleanly without `@` mangling, handling
-  //   `<angle>`, entities, fragments, titles, and soft-line-break labels.
-  // - Non-hosted image captions/targets and inline link destinations/titles
-  //   pass through stateless escAttr so `[t](https://e.com "</details>")`
-  //   cannot mutate fold depth or forge `hasZhSummary`.
-  const sanitizeAndRewriteProse = (rawBuf, allowImgRewrite) => {
-    if (!rawBuf.includes('[')) {
-      return renderProseText(rawBuf);
-    }
-    const pairs = indexBracketPairs(rawBuf);
-    if (pairs.size === 0) {
-      return renderProseText(rawBuf);
-    }
-    let res = '';
-    let idx = 0;
-    let plainStart = 0;
-    while (idx < rawBuf.length) {
-      const openBr = rawBuf.indexOf('[', idx);
-      if (openBr === -1) break;
-      if (isEscapedAt(rawBuf, openBr)) {
-        idx = openBr + 1;
-        continue;
-      }
-      const isImg =
-        openBr > 0 &&
-        rawBuf[openBr - 1] === '!' &&
-        !isEscapedAt(rawBuf, openBr - 1);
-      const startPos = isImg ? openBr - 1 : openBr;
-      const cb = pairs.get(openBr);
-      if (cb === undefined) {
-        idx = openBr + 1;
-        continue;
-      }
-      const innerRaw = rawBuf.slice(openBr + 1, cb);
-      if (rawBuf[cb + 1] === '(') {
-        const parsed = parseLinkTarget(rawBuf, cb + 1);
-        if (parsed) {
-          const match =
-            isImg && allowImgRewrite && hosted.length > 0
-              ? matchHostedTarget(hosted, parsed.dest)
-              : null;
-          if (startPos > plainStart) {
-            res += renderProseText(rawBuf.slice(plainStart, startPos));
-          }
-          if (match) {
-            const safeAlt = escAttr(innerRaw);
-            const safeFrag = match.frag ? escAttr(match.frag) : '';
-            const safeTitle = parsed.titlePart ? escAttr(parsed.titlePart) : '';
-            res += `![${safeAlt}](${match.img.url}${safeFrag}${safeTitle})`;
-            if (!linePlaced.includes(match.img.name)) {
-              linePlaced.push(match.img.name);
-            }
-          } else if (isImg) {
-            const safeAlt = escAttr(innerRaw);
-            const safeTarget = escAttr(rawBuf.slice(cb + 2, parsed.closeIdx));
-            res += `![${safeAlt}](${safeTarget})`;
-          } else {
-            const safeLabel = sanitizeAndRewriteProse(
-              innerRaw,
-              allowImgRewrite,
-            );
-            const safeTarget = escAttr(rawBuf.slice(cb + 2, parsed.closeIdx));
-            res += `[${safeLabel}](${safeTarget})`;
-          }
-          idx = parsed.closeIdx + 1;
-          plainStart = idx;
-          continue;
-        }
-      } else if (isImg && allowImgRewrite && hosted.length > 0) {
-        if (rawBuf[cb + 1] === '[') {
-          const rb = pairs.get(cb + 1);
-          if (rb !== undefined) {
-            const lbl = normalizeLabel(rawBuf.slice(cb + 2, rb) || innerRaw);
-            if (lbl) lineImgLabels.push(lbl);
-          }
-        } else if (innerRaw.trim()) {
-          lineImgLabels.push(normalizeLabel(innerRaw));
-        }
-      }
-      idx = openBr + 1;
-    }
-    if (plainStart < rawBuf.length) {
-      res += renderProseText(rawBuf.slice(plainStart));
-    }
-    return res;
+  const closeFold = () => {
+    const f = folds.pop();
+    if (f && f.zh && f.body > 0) hasZhSummary = true;
+    return '</details>';
   };
 
-  const proseLine = (line, allowImgRewrite) => {
+  const noteBody = (s) => {
+    const n = s.replace(/\s+/g, '').length;
+    if (n > 0) for (const f of folds) f.body += n;
+  };
+
+  const renderLine = (raw, rewriteImages, htmlBlock = false) => {
+    // Inside a <details> HTML block, backticks and brackets are literal text
+    // per CommonMark/GitHub — not code spans or link constructs.
+    const pairs = htmlBlock ? new Map() : indexBracketPairs(raw);
     let out = '';
-    let buf = '';
+    let plain = '';
     let i = 0;
-    const flush = () => {
-      if (!buf) return;
-      out += sanitizeAndRewriteProse(buf, allowImgRewrite);
-      buf = '';
+    const flushPlain = () => {
+      if (!plain) return;
+      noteBody(plain);
+      out += escText(plain);
+      plain = '';
     };
-    while (i < line.length) {
-      if (line[i] !== '`') {
-        buf += line[i];
-        i += 1;
+    while (i < raw.length) {
+      const ch = raw[i];
+      if (ch === '\\' && i + 1 < raw.length) {
+        plain += raw.slice(i, i + 2);
+        i += 2;
         continue;
       }
-      // A backslash-escaped backtick does not OPEN a code span (the
-      // CommonMark escape rule consumes it first) but still CLOSES one
-      // — an asymmetry a line-scoped scanner cannot model. Fail closed
-      // like an unmatched run so the whole line is prose-escaped.
-      if (isEscapedAt(line, i)) {
-        unmatched = true;
-        buf += line[i];
-        i += 1;
+      if (ch === '`' && !htmlBlock) {
+        const end = codeSpanEnd(raw, i);
+        flushPlain();
+        if (end === -1) {
+          // Unmatched run: the span may close on a later line, so the rest of
+          // this line stays opaque (and defused) until a blank line ends it.
+          out += escText(raw.slice(i));
+          spanUnknown = true;
+          return out;
+        }
+        out += escCode(raw.slice(i, end));
+        i = end;
         continue;
       }
-      let j = i;
-      while (j < line.length && line[j] === '`') j += 1;
-      const run = j - i;
-      let k = j;
-      let cs = -1;
-      let ce = -1;
-      while (k < line.length) {
-        if (line[k] === '`') {
-          let m = k;
-          while (m < line.length && line[m] === '`') m += 1;
-          if (m - k === run) {
-            cs = k;
-            ce = m;
+      if (ch === '[' && !htmlBlock) {
+        const isImg = i > 0 && raw[i - 1] === '!' && !isEscapedAt(raw, i - 1);
+        const cb = pairs.get(i);
+        if (cb === undefined) {
+          if (isImg) plain = plain.slice(0, -1);
+          flushPlain();
+          if (isImg) out += '!';
+          out += escText(raw.slice(i));
+          bracketOpen = true;
+          return out;
+        }
+        // Consume the whole construct — bracket group plus its destination or
+        // reference group — whether or not it parses as a valid link/image.
+        let end = cb + 1;
+        let parsed = null;
+        if (raw[cb + 1] === '(') {
+          parsed = parseLinkTarget(raw, cb + 1);
+          if (parsed) {
+            end = parsed.closeIdx + 1;
+          } else {
+            let depth = 0;
+            let k = cb + 1;
+            while (k < raw.length) {
+              if (raw[k] === '\\' && k + 1 < raw.length) {
+                k += 2;
+                continue;
+              }
+              if (raw[k] === '(') depth += 1;
+              else if (raw[k] === ')') {
+                depth -= 1;
+                if (depth === 0) {
+                  k += 1;
+                  break;
+                }
+              }
+              k += 1;
+            }
+            if (depth !== 0) {
+              if (isImg) plain = plain.slice(0, -1);
+              flushPlain();
+              if (isImg) out += '!';
+              out += escText(raw.slice(i));
+              bracketOpen = true;
+              return out;
+            }
+            end = k;
+          }
+        } else if (raw[cb + 1] === '[') {
+          const rb = pairs.get(cb + 1);
+          if (rb === undefined) {
+            if (isImg) plain = plain.slice(0, -1);
+            flushPlain();
+            if (isImg) out += '!';
+            out += escText(raw.slice(i));
+            bracketOpen = true;
+            return out;
+          }
+          end = rb + 1;
+        }
+        const altRaw = raw.slice(i + 1, cb);
+        const tailRaw = raw.slice(cb + 1, end);
+        const match =
+          rewriteImages && isImg && hosted.length > 0 && parsed
+            ? matchHostedTarget(hosted, parsed.dest)
+            : null;
+        if (isImg) plain = plain.slice(0, -1);
+        flushPlain();
+        if (isImg) out += '!';
+        noteBody(altRaw);
+        if (match) {
+          out += `[${escText(altRaw)}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
+          if (!linePlaced.includes(match.img.name)) {
+            linePlaced.push(match.img.name);
+          }
+        } else {
+          out += `[${escText(altRaw)}]${escUrl(tailRaw)}`;
+          if (rewriteImages && isImg && hosted.length > 0) {
+            if (raw[cb + 1] === '[') {
+              const lbl = normalizeLabel(raw.slice(cb + 2, end - 1) || altRaw);
+              if (lbl) lineImgLabels.push(lbl);
+            } else if (!parsed && altRaw.trim()) {
+              lineImgLabels.push(normalizeLabel(altRaw));
+            }
+          }
+        }
+        i = end;
+        continue;
+      }
+      if (ch === '<') {
+        BARE_FOLD_TAG_RE.lastIndex = i;
+        const bare = BARE_FOLD_TAG_RE.exec(raw);
+        if (bare) {
+          flushPlain();
+          if (bare[2] === 'details') {
+            if (bare[1]) {
+              out += folds.length > 0 ? closeFold() : '';
+            } else {
+              folds.push({ seen: false, zh: false, body: 0 });
+              out += '<details>';
+            }
+          } else {
+            // `<summary>` / `</summary>` never open or close a fold; only a
+            // complete summary element sets the fold's first-summary flag.
+            let tok = bare[0];
+            if (!bare[1]) {
+              ZH_SUMMARY_RE.lastIndex = i;
+              const zh = ZH_SUMMARY_RE.exec(raw);
+              ANY_SUMMARY_RE.lastIndex = i;
+              const any = zh ? null : ANY_SUMMARY_RE.exec(raw);
+              if (zh || any) {
+                tok = zh ? zh[0] : any[0];
+                if (folds.length > 0 && !folds[folds.length - 1].seen) {
+                  folds[folds.length - 1].seen = true;
+                  if (zh) folds[folds.length - 1].zh = true;
+                }
+              } else if (folds.length > 0) {
+                folds[folds.length - 1].seen = true;
+              }
+            }
+            out += tok;
+            i += tok.length;
+            continue;
+          }
+          i += bare[0].length;
+          continue;
+        }
+        flushPlain();
+        if (raw.startsWith('<!--', i)) {
+          const close = raw.indexOf('-->', i + 4);
+          if (close === -1) {
+            out += escUrl(raw.slice(i));
+            commentOpen = true;
+            return out;
+          }
+          out += escUrl(raw.slice(i, close + 3));
+          i = close + 3;
+          continue;
+        }
+        // Any other HTML tag: consume through its `>` honoring quoted
+        // attribute values, so a fold tag quoted in an attribute stays inert.
+        let k = i + 1;
+        let quote = '';
+        while (k < raw.length) {
+          const c = raw[k];
+          if (quote) {
+            if (c === quote) quote = '';
+          } else if (c === '"' || c === "'") {
+            quote = c;
+          } else if (c === '>') {
             break;
           }
-          k = m;
-        } else {
           k += 1;
         }
+        const end = k < raw.length ? k + 1 : raw.length;
+        out += escUrl(raw.slice(i, end));
+        i = end;
+        continue;
       }
-      if (cs === -1) {
-        unmatched = true;
-        buf += line.slice(i, j);
-        i = j;
-      } else {
-        flush();
-        out += escCode(line.slice(i, ce));
-        i = ce;
-      }
+      plain += ch;
+      i += 1;
     }
-    flush();
+    flushPlain();
     return out;
   };
 
@@ -596,59 +628,130 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     return true;
   };
 
-  // Pass 1: sanitize every line and rewrite explicit relative image embeds
-  // (inline, soft-line-break, and reference-style, including inside <details>
-  // folds once a blank line ends the HTML block) before prose-mention
-  // auto-inlining runs. Every 4-space/tab-indented line runs stateless escAttr
-  // (so indented code, paragraph continuations, and loose-list continuations
-  // can never emit live <details>/<summary> tags or mutate fold depth),
-  // container-prefixed fences are tracked fail-closed, and HTML-block opener
-  // lines (exact allowlisted tags only) do not rewrite images.
   const lines = text.split('\n');
   const pass1 = [];
   let inFence = false;
   let fenceBq = 0;
+  let fenceContainer = false;
   let fc = '';
   let fl = 0;
   let fi = 0;
-  let spanUnknown = false;
+  // Content column of the innermost open list item, or 0. A fence indented to
+  // that column belongs to the list item even when its own line carries no
+  // container prefix, so it has a boundary its content can fall out of.
+  let listContentIndent = 0;
 
   for (let li = 0; li < lines.length; li += 1) {
     const line = lines[li];
-    if (!inFence) {
-      const blank = /^\s*$/.test(line);
-      if (inHtml && blank) inHtml = false;
-      if (blank) spanUnknown = false;
-      const indented = /^(?: {4}|\t)/.test(line);
-      const fenceOpen = inHtml || indented ? null : parseFenceOpen(line);
-      if (fenceOpen) {
-        inFence = true;
-        fenceBq = fenceOpen.bq;
-        fc = fenceOpen.fc;
-        fl = fenceOpen.fl;
-        fi = fenceOpen.fi;
-        pass1.push({
-          text: escCode(line),
-          isBlank: false,
-          isBlockStart: true,
-          eligible: false,
-        });
-        continue;
+    if (inFence) {
+      let inner = line;
+      if (fenceBq > 0) {
+        for (let b = 0; b < fenceBq; b += 1) {
+          const bqm = inner.match(/^ {0,3}>[ \t]?/);
+          if (!bqm) return { ok: false, reason: 'open-fence' };
+          inner = inner.slice(bqm[0].length);
+        }
       }
-      const wasHtml = inHtml;
-      // Only exact allowlisted bare tags open an HTML block here (`<details open>`
-      // is escaped by escProse and must NOT arm `inHtml` over a following fence).
-      const startsHtmlBlock =
-        !indented && /^\s*<\/?(?:details|summary)>/.test(line);
-      const depthBefore = summarySeen.length;
-      const savedSummarySeen = [...summarySeen];
-      const savedHasZh = hasZhSummary;
-      // Match reference-style link definitions on the RAW line even with no
-      // manifest so `[ref]: https://e.com "</details>"` stays stateless.
-      let isRefDef = false;
-      let rendered;
+      const lead = inner.match(/^[ \t]*/)[0];
+      if (fenceContainer && lead.includes('\t') && /\S/.test(inner)) {
+        return { ok: false, reason: 'open-fence' };
+      }
+      const leadSpaces = lead.length;
+      // Only a container fence has a boundary content can fall out of; a
+      // top-level fence just strips up to `fi` spaces (CommonMark).
+      if (fenceContainer && /\S/.test(inner) && leadSpaces < fi) {
+        return { ok: false, reason: 'open-fence' };
+      }
+      const afterFi = inner.slice(Math.min(fi, leadSpaces));
+      const cm = afterFi.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (cm && cm[1][0] === fc && cm[1].length >= fl) {
+        inFence = false;
+        fenceBq = 0;
+        fenceContainer = false;
+      }
+      pass1.push({
+        text: escCode(line),
+        isBlank: false,
+        isBlockStart: false,
+        eligible: false,
+      });
+      continue;
+    }
+
+    const blank = /^\s*$/.test(line);
+    if (inHtml && blank) inHtml = false;
+    if (blank) {
+      spanUnknown = false;
+      bracketOpen = false;
+      commentOpen = false;
+      refDefTitlePending = false;
+    }
+    const indented = /^(?: {4}|\t)/.test(line);
+    const lineIndent = (line.match(/^ */) || [''])[0].length;
+    const listMarker = blank
+      ? null
+      : line.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
+    const inListContext =
+      !listMarker && listContentIndent > 0 && lineIndent >= listContentIndent;
+    if (listMarker) {
+      listContentIndent = lineIndent + listMarker[0].length - lineIndent;
+    } else if (!blank && lineIndent < listContentIndent) {
+      listContentIndent = 0;
+    }
+    // Inside a <details> HTML block a fence opener is literal text, not a fence.
+    const fenceOpen = inHtml || indented ? null : parseFenceOpen(line);
+    if (fenceOpen && fenceOpen.tab) return { ok: false, reason: 'open-fence' };
+    if (fenceOpen) {
+      inFence = true;
+      fenceBq = fenceOpen.bq;
+      fenceContainer = fenceOpen.container || inListContext;
+      fc = fenceOpen.fc;
+      fl = fenceOpen.fl;
+      fi = fenceOpen.fi;
+      pass1.push({
+        text: escCode(line),
+        isBlank: false,
+        isBlockStart: true,
+        eligible: false,
+      });
+      continue;
+    }
+
+    const wasHtml = inHtml;
+    const startsHtmlBlock =
+      !indented && /^\s*<\/?(?:details|summary)>/.test(line);
+    const depthBefore = folds.length;
+    let isRefDef = false;
+    let rendered;
+
+    if (!blank && commentOpen) {
+      const close = line.indexOf('-->');
+      if (close === -1) {
+        rendered = escUrl(line);
+      } else {
+        commentOpen = false;
+        rendered =
+          escUrl(line.slice(0, close + 3)) +
+          renderLine(
+            line.slice(close + 3),
+            !inHtml && !startsHtmlBlock,
+            inHtml || startsHtmlBlock,
+          );
+      }
+    } else if (!blank && (spanUnknown || bracketOpen)) {
+      // A code span / bracket construct opened earlier has not closed: keep the
+      // continuation inert until a blank line ends it.
+      rendered = escText(line);
+      if (hosted.length > 0) collectRefImgLabels(line, usedImgLabels);
+    } else if (!blank && refDefTitlePending && /^[ \t]/.test(line)) {
+      // Continuation title line of a multi-line link reference definition.
+      rendered = escUrl(line);
+      refDefTitlePending = false;
+    } else if (indented) {
+      rendered = escText(line);
+    } else {
       const rawRefMatch =
-        !blank && !wasHtml && !startsHtmlBlock && !indented && !spanUnknown
+        !blank && !wasHtml && !startsHtmlBlock && !spanUnknown
           ? line.match(
               /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]+>|[^\s]+)([ \t]+.*)?$/,
             )
@@ -660,138 +763,97 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           hosted.length > 0 && !seenRefLabels.has(label)
             ? matchHostedTarget(hosted, rawRefMatch[3])
             : null;
-        if (!seenRefLabels.has(label)) {
-          seenRefLabels.add(label);
-        }
+        if (!seenRefLabels.has(label)) seenRefLabels.add(label);
         if (match) {
-          const safePrefix = escAttr(rawRefMatch[1]);
-          const safeFrag = match.frag ? escAttr(match.frag) : '';
-          const safeTail = rawRefMatch[4] ? escAttr(rawRefMatch[4]) : '';
-          rendered = `${safePrefix}${match.img.url}${safeFrag}${safeTail}`;
+          rendered = `${escUrl(rawRefMatch[1])}${match.img.url}${escUrl(match.frag || '')}${escUrl(rawRefMatch[4] || '')}`;
           refDefs.push({ label, img: match.img });
         } else {
-          rendered = escAttr(line);
+          rendered = escUrl(line);
         }
-      } else if (indented) {
-        // Every 4-space/tab-indented line (indented code, paragraph
-        // continuation, or loose-list continuation) uses stateless escAttr:
-        // escapes `<img src=x>`, `<details>`, `</details>`, `<summary>`, `<!--`,
-        // and `@` without mutating fold depth or hasZhSummary.
-        rendered = escAttr(line);
-      } else if (inHtml || startsHtmlBlock || spanUnknown) {
-        rendered = renderProseText(line);
-        if (spanUnknown && !inHtml && !startsHtmlBlock && hosted.length > 0) {
-          collectRefImgLabels(line, usedImgLabels);
-        }
+        // A definition without a same-line title may take one on the next line.
+        refDefTitlePending = !rawRefMatch[4];
       } else {
-        // Soft-line-break image labels (`![sh\not](evidence/a.png)`): join
-        // bounded plain continuation lines when an unclosed `![` opener closes
-        // onto a hosted target on a following continuation line.
+        const rewriteImages = !wasHtml && !startsHtmlBlock;
         let consumedEnd = li;
         let sourceChunk = line;
-        if (hosted.length > 0 && hasUnclosedImageOpener(line)) {
+        if (
+          rewriteImages &&
+          hosted.length > 0 &&
+          hasUnclosedImageOpener(line)
+        ) {
           const maxLook = Math.min(lines.length - 1, li + 5);
           for (let look = li + 1; look <= maxLook; look += 1) {
             if (!isPlainContinuation(lines[look])) break;
             const candidate = lines.slice(li, look + 1).join('\n');
-            const probePlaced = [];
-            const prevLinePlaced = linePlaced;
-            const prevLineLabels = lineImgLabels;
-            const prevSummarySeen = [...summarySeen];
-            const prevHasZh = hasZhSummary;
-            const prevUnmatched = unmatched;
-            unmatched = false;
-            linePlaced = probePlaced;
+            const savedFolds = folds;
+            const savedZh = hasZhSummary;
+            const savedSpan = spanUnknown;
+            const savedBracket = bracketOpen;
+            const savedComment = commentOpen;
+            const savedPlaced = linePlaced;
+            const savedLabels = lineImgLabels;
+            folds = folds.map((f) => ({ ...f }));
+            linePlaced = [];
             lineImgLabels = [];
-            proseLine(candidate, true);
-            const matchedHosted = !unmatched && probePlaced.length > 0;
-            linePlaced = prevLinePlaced;
-            lineImgLabels = prevLineLabels;
-            summarySeen = prevSummarySeen;
-            hasZhSummary = prevHasZh;
-            unmatched = prevUnmatched;
-            if (matchedHosted) {
+            renderLine(candidate, true);
+            const hit = !spanUnknown && linePlaced.length > 0;
+            folds = savedFolds;
+            hasZhSummary = savedZh;
+            spanUnknown = savedSpan;
+            bracketOpen = savedBracket;
+            commentOpen = savedComment;
+            linePlaced = savedPlaced;
+            lineImgLabels = savedLabels;
+            if (hit) {
               consumedEnd = look;
               sourceChunk = candidate;
               break;
             }
           }
         }
-        unmatched = false;
         linePlaced = [];
         lineImgLabels = [];
-        rendered = proseLine(sourceChunk, true);
-        if (unmatched) {
-          spanUnknown = true;
-          summarySeen = savedSummarySeen;
-          hasZhSummary = savedHasZh;
-          // Discard linePlaced (line is re-rendered unrewritten), but preserve
-          // reference-style image uses so rewritten definitions stay marked.
-          if (hosted.length > 0) {
-            collectRefImgLabels(line, usedImgLabels);
-          }
-          rendered = renderProseText(line);
-        } else {
-          li = consumedEnd;
-          for (const n of linePlaced) placed.add(n);
-          for (const l of lineImgLabels) usedImgLabels.add(l);
+        rendered = renderLine(
+          sourceChunk,
+          rewriteImages,
+          wasHtml || startsHtmlBlock,
+        );
+        li = consumedEnd;
+        for (const n of linePlaced) placed.add(n);
+        for (const l of lineImgLabels) usedImgLabels.add(l);
+        if (spanUnknown && hosted.length > 0) {
+          collectRefImgLabels(line, usedImgLabels);
         }
       }
-      if (
-        startsHtmlBlock ||
-        (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered))
-      ) {
-        inHtml = true;
-      }
-      const isHeadingOrHr =
-        /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-        /^ {0,3}(?:-[ \t]*){3,}$/.test(line);
-      const isBlockStart =
-        isHeadingOrHr || startsHtmlBlock || summarySeen.length > depthBefore;
-      pass1.push({
-        text: rendered,
-        isBlank: blank,
-        isBlockStart,
-        eligible:
-          !blank &&
-          !isRefDef &&
-          !wasHtml &&
-          !inHtml &&
-          !startsHtmlBlock &&
-          !indented &&
-          !spanUnknown &&
-          depthBefore === 0 &&
-          summarySeen.length === 0,
-      });
-    } else {
-      // Inside a fenced code block (top-level or container-prefixed): require
-      // the enclosing blockquote prefix and indentation to hold until closing,
-      // failing closed if the container exits before the fence closes.
-      let inner = line;
-      if (fenceBq > 0) {
-        for (let b = 0; b < fenceBq; b += 1) {
-          const bqm = inner.match(/^ {0,3}>[ \t]?/);
-          if (!bqm) return { ok: false, reason: 'open-fence' };
-          inner = inner.slice(bqm[0].length);
-        }
-      }
-      const leadSpaces = inner.match(/^ */)[0].length;
-      if (/\S/.test(inner) && leadSpaces < fi) {
-        return { ok: false, reason: 'open-fence' };
-      }
-      const afterFi = inner.slice(Math.min(fi, leadSpaces));
-      const cm = afterFi.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (cm && cm[1][0] === fc && cm[1].length >= fl) {
-        inFence = false;
-        fenceBq = 0;
-      }
-      pass1.push({
-        text: escCode(line),
-        isBlank: false,
-        isBlockStart: false,
-        eligible: false,
-      });
     }
+
+    if (
+      startsHtmlBlock ||
+      (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered))
+    ) {
+      inHtml = true;
+    }
+    const isHeadingOrHr =
+      /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
+      /^ {0,3}(?:-[ \t]*){3,}$/.test(line);
+    pass1.push({
+      text: rendered,
+      isBlank: blank,
+      isBlockStart:
+        isHeadingOrHr || startsHtmlBlock || folds.length > depthBefore,
+      eligible:
+        !blank &&
+        !isRefDef &&
+        !wasHtml &&
+        !inHtml &&
+        !startsHtmlBlock &&
+        !indented &&
+        !spanUnknown &&
+        !bracketOpen &&
+        !commentOpen &&
+        depthBefore === 0 &&
+        folds.length === 0,
+    });
   }
   if (inFence) return { ok: false, reason: 'open-fence' };
 
@@ -800,8 +862,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   }
 
   // Pass 2: insert unplaced hosted images right after the first eligible prose
-  // paragraph/table (outside folds, HTML blocks, fences, indented code, and
-  // spanUnknown paragraphs) that references them.
+  // paragraph/table that mentions them.
   const out = [];
   const pending = [];
   for (const item of pass1) {
@@ -836,10 +897,9 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   flushPending(out, pending, false);
 
   let result = out.join('\n');
-  const openDepth = summarySeen.length;
-  if (openDepth > 0) {
+  if (folds.length > 0) {
     if (result && !result.endsWith('\n')) result += '\n';
-    result += '</details>\n'.repeat(openDepth);
+    while (folds.length > 0) result += `${closeFold()}\n`;
   } else if (result && !result.endsWith('\n')) {
     result += '\n';
   }

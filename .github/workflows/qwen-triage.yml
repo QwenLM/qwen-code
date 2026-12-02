@@ -6974,14 +6974,21 @@ jobs:
                 ;;
             esac
           }
-          ROUND_REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          ROUND_REPORT_PATH="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          ROUND_REPORT="$ROUND_REPORT_PATH"
+          ROUND_REPORT_EMPTY=false
+          # A blank report must not render an empty `---` section or stamp the
+          # substantive marker, but it is NOT a missing report: keep the path so
+          # the round's verdict is still read, and say which of the two it is.
           if [ -n "$ROUND_REPORT" ] && ! grep -q '[^[:space:]]' "$ROUND_REPORT" 2>/dev/null; then
             ROUND_REPORT=''
+            ROUND_REPORT_EMPTY=true
+            echo "::warning::report.md at ${ROUND_REPORT_PATH} exists but contains only whitespace; the report section is omitted."
           fi
           ROUND_VERDICT=''
           ROUND_VERDICT_UNTRUSTED=''
-          if [ -n "$ROUND_REPORT" ]; then
-            ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT")"
+          if [ -n "$ROUND_REPORT_PATH" ]; then
+            ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT_PATH")"
             ROUND_VERDICT="$(read_round_verdict "$ROUND_DIR_PROBE")"
           # `merge-ready` is a claim gated on the round tally: docs/design/2026-11-30-verify-publish-report-recovery.md §2.
             if [ "$ROUND_VERDICT" = 'merge-ready' ]; then
@@ -7291,8 +7298,8 @@ jobs:
             # verdict word and its images go with it, never another
           # directory's. verdict.txt has one reader, shared with the probe:
           # docs/design/2026-11-30-verify-publish-report-recovery.md §1.
-            if [ -n "$REPORT" ]; then
-              ROUND_DIR="$(dirname "$REPORT")"
+            if [ -n "$ROUND_REPORT_PATH" ]; then
+              ROUND_DIR="$(dirname "$ROUND_REPORT_PATH")"
               ASSERTIONS_FILE="$ROUND_DIR/assertions.json"
               [ -f "$ASSERTIONS_FILE" ] || ASSERTIONS_FILE=''
               AGENT_VERDICT="$(read_round_verdict "$ROUND_DIR")"
@@ -7385,10 +7392,13 @@ jobs:
             # carry agent-chosen evidence filenames, so they are never echoed.
             # node also exits 1 when the script cannot load; stderr says why.
             ARTIFACT_CHECK=''
-            if [ "${VERDICT:-}" = 'pass' ] && [ -n "$REPORT" ] && [ -n "$ASSERT_LINE" ] && [ -n "${AGENT_VERDICT:-}" ]; then
+            if [ "${VERDICT:-}" = 'pass' ] && [ -n "$ROUND_REPORT_PATH" ] && [ -n "$ASSERT_LINE" ] && [ -n "${AGENT_VERDICT:-}" ]; then
               # Same checker, same declarations, same states as the
               # recovered path — one implementation, run_artifact_check.
-              ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$REPORT")" "$AGENT_VERDICT")"
+              # Keyed on the round's path, not on the report being non-blank,
+              # so a whitespace-only report.md still gets its verdict checked
+              # and named instead of silently dropped.
+              ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$ROUND_REPORT_PATH")" "$AGENT_VERDICT")"
             fi
             # The agent's own verdict is only honoured for a run that
             # actually completed AND left consistent evidence: an early
@@ -7511,7 +7521,11 @@ jobs:
               esac
             fi
             if [ -z "$REPORT" ]; then
-              MISSING_REPORT_NOTE='No report.md was found in the run artifacts, so the report section is omitted — see the workflow run output.'
+              if [ "$ROUND_REPORT_EMPTY" = true ]; then
+                MISSING_REPORT_NOTE='report.md was uploaded but is empty (whitespace only), so the report section is omitted — see the workflow run output.'
+              else
+                MISSING_REPORT_NOTE='No report.md was found in the run artifacts, so the report section is omitted — see the workflow run output.'
+              fi
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
             # Render report.md ahead of assembling the header so we know
@@ -7533,13 +7547,15 @@ jobs:
               rm -f "$REPORT_STATUS_FILE"
             fi
             # Omit the outer Chinese <details> fold ONLY when report.md
-            # rendered unfolded WITH a live prose 中文摘要, the publisher
-            # trusted the agent verdict, AND the flakiness gate finished clean
-            # (pass or n/a). Otherwise keep the CI-authored Chinese fold so a
-            # Chinese reader sees the authoritative verdict, gate caveats
-            # (flaky/consistent-fail/timeout/error), or fallback summary.
+            # rendered unfolded WITH a live prose 中文摘要 carrying body text,
+            # the publisher trusted the agent verdict, the targeted gates are
+            # green, AND the flakiness gate finished clean (pass or n/a).
+            # Otherwise keep the CI-authored Chinese fold so a Chinese reader
+            # sees the authoritative verdict, the gate totals, gate caveats
+            # (flaky/consistent-fail/timeout/error), or the fallback summary.
             SHOW_OUTER_ZH=true
-            if [ "$REPORT_HAS_ZH" = true ] && [ "$TRUST_AGENT_VERDICT" = true ]; then
+            if [ "$REPORT_HAS_ZH" = true ] && [ "$TRUST_AGENT_VERDICT" = true ] &&
+              [ "${G_FAIL:-0}" = '0' ]; then
               case "${FLAKE_VERDICT:-}" in
                 pass|n/a) SHOW_OUTER_ZH=false ;;
               esac

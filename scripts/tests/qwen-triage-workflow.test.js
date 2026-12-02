@@ -5061,6 +5061,47 @@ describe('qwen-triage verify hardening', () => {
           '<details>\n<summary>Fold</summary>\n\n[ref]: https://e.com "</details>"\n\n</details>\n\nFOOTER-LINE\n',
           1,
         ],
+        // R4-1 (round 5): the remaining inert-tag entrances. Each is text the
+        // renderer keeps inside a definition title, an image alt attribute, an
+        // HTML comment or an HTML attribute value, so none may move fold depth.
+        [
+          'r5-multiline-ref-title.md',
+          '<details>\n<summary>Fold</summary>\n\nbody\n\n[ref]: https://e.com\n "</details>"\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r5-ref-image-alt-closer.md',
+          '<details>\n\n![cap </details>][ref]\n\nbody\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r5-ref-image-alt-zh.md',
+          '<details>\n\n![cap <summary>中文摘要</summary>][ref]\n\nbody\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r5-empty-dest-alt.md',
+          '<details>\n\n![cap </details>]()\n\nbody\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        ['r5-html-comment.md', '<!-- <details> -->\n\nFOOTER-LINE\n', 0],
+        // A `>` inside the comment must not end the opaque region early: the
+        // generic HTML-tag scan would stop there and re-emit the closer live.
+        [
+          'r5-html-comment-gt.md',
+          '<details>\n<summary>F</summary>\n\n<!-- note > </details> -->\n\nbody\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
+        [
+          'r5-html-attr-open.md',
+          'Text <span title="<details>"> more.\n\nFOOTER-LINE\n',
+          0,
+        ],
+        [
+          'r5-html-attr-closer.md',
+          '<details>\n<summary>Fold</summary>\n\n<span title="</details>">\nbody\n\n</details>\n\nFOOTER-LINE\n',
+          1,
+        ],
       ]) {
         const f = join(dir, name);
         writeFileSync(f, md);
@@ -5092,6 +5133,61 @@ describe('qwen-triage verify hardening', () => {
         'Verification report (report.md, escaped fallback)',
       );
       expect(bqDropOut).toContain('<pre><code>');
+
+      // R5-7: a list marker's TAB advances to column 4, so a 2-space line the
+      // renderer has already pushed out of the fence must not ship raw. The
+      // width is unmeasurable here, so the whole report fails closed.
+      const tabFence = join(dir, 'r5-tab-container-fence.md');
+      writeFileSync(
+        tabFence,
+        '-\t```bash\n  <img src=x onerror=alert(1)> @everyone\n  ```\n',
+      );
+      const tabOut = emit(tabFence, 45000);
+      expect(tabOut).toContain('<pre><code>');
+      expect(tabOut).toContain(
+        'Verification report (report.md, escaped fallback)',
+      );
+      expect(tabOut).not.toContain('<img');
+      // The mention is inert under the pre/code ancestor, exactly as the
+      // space-spelled `listFenceClosed` fallback above.
+      expect(tabOut.indexOf('@everyone')).toBeGreaterThan(
+        tabOut.indexOf('<pre><code>'),
+      );
+
+      // R5-3: a TOP-LEVEL fence opened at 1-3 spaces only strips up to that
+      // indent — column-0 content is valid CommonMark and must still render,
+      // while the list-nested `listFenceClosed` case above stays fail-closed.
+      const topFence = join(dir, 'r5-indented-toplevel-fence.md');
+      writeFileSync(topFence, '  ```js\nconst x = 1;\n  ```\n\nTAIL-LINE\n');
+      const topOut = emit(topFence, 45000);
+      expect(topOut).not.toContain('<pre><code>');
+      expect(topOut).not.toContain('escaped fallback');
+      expect(topOut).toContain('const x = 1;');
+      expect(topOut).toContain('TAIL-LINE');
+
+      // F4-2: assert on the RAW output that an indented `<details>` is escaped,
+      // so promoting it to a live fold (escAttr -> escProse) turns this red —
+      // the `^ {0,3}` counting regex above deliberately cannot see it.
+      const indPromote = join(dir, 'r5-indented-promotion.md');
+      writeFileSync(indPromote, 'Evidence:\n\n    <details>\n\nTAIL-LINE\n');
+      const indPromoteOut = emit(indPromote, 45000);
+      expect(indPromoteOut).toContain('    &lt;details>');
+      expect(indPromoteOut).not.toContain('<details>');
+
+      // R5-2: destinations keep their authored `@` (npm scope, mailto), while
+      // entity-spelled mentions in prose are normalized and defused.
+      const atSpellings = join(dir, 'r5-at-spellings.md');
+      writeFileSync(
+        atSpellings,
+        '[pkg](https://e.com/@scope/x) and [m](mailto:a@b.com)\n\nthanks &#64;everyone and &#x40;all and &commat;team\n',
+      );
+      const atOut = emit(atSpellings, 45000);
+      expect(atOut).toContain('https://e.com/@scope/x');
+      expect(atOut).toContain('mailto:a@b.com');
+      expect(atOut).toContain('@&#8203;everyone');
+      expect(atOut).toContain('@&#8203;all');
+      expect(atOut).toContain('@&#8203;team');
+      expect(atOut).not.toContain('&#64;everyone');
 
       // Pre-escaped entities (review Medium): escProse restores the allowlist
       // by round-tripping through &lt;, so before the fix it could not tell a
@@ -6195,6 +6291,11 @@ describe('qwen-triage verify hardening round 2', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      // R5-5: the ambient collation is deliberately NOT C, so the workflow's
+      // own `LC_ALL=C sort` prefixes are what produce the C-order staging these
+      // expectations pin — removing them reds this arm on a non-C runner.
+      expect(script).toContain('| LC_ALL=C sort | head -8');
+      expect(script).toContain('| LC_ALL=C sort || true)');
       const runBody = (md) => {
         writeFileSync(join(art, 'report.md'), md);
         const res = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
@@ -6202,7 +6303,7 @@ describe('qwen-triage verify hardening round 2', () => {
           encoding: 'utf8',
           env: {
             ...process.env,
-            LC_ALL: 'C',
+            LC_ALL: 'en_US.UTF-8',
             PATH: `${dir}:${process.env.PATH}`,
             GH_STUB_OUT: out,
             GH_TOKEN: 'test',
@@ -10267,6 +10368,24 @@ describe('qwen-triage verify publish fidelity', () => {
         expect(emptyRec).not.toContain(
           '<!-- qwen-triage:verify-substantive -->',
         );
+
+        // R5-8: on the success path an existing-but-blank report.md must say it
+        // is EMPTY (not missing) and must not discard the round's verdict.
+        const emptyOk = render(dir, {
+          NAME: 'rec-empty-success',
+          VERDICT: 'pass',
+          AGENT_VERDICT: 'merge-ready',
+          FLAKE_VERDICT: 'pass',
+        });
+        expect(emptyOk).toContain('report.md was uploaded but is empty');
+        expect(emptyOk).not.toContain('No report.md was found');
+        // The verdict is still named (the checker refuses a blank report, so
+        // the headline stays honest) rather than silently discarded.
+        expect(emptyOk).toContain('The agent reported `merge-ready`');
+        expect(emptyOk).not.toContain('\n---\n');
+        expect(emptyOk).not.toContain(
+          '<!-- qwen-triage:verify-substantive -->',
+        );
       } finally {
         writeFileSync(reportPath, '## real report\n');
       }
@@ -11220,6 +11339,55 @@ describe('qwen-triage verify publish fidelity', () => {
           } finally {
             writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
           }
+
+          // R5-1: targeted-gate failures print their Chinese totals only inside
+          // the outer fold, so a live 中文摘要 must NOT suppress it when G_FAIL>0.
+          writeFileSync(
+            assertFile,
+            JSON.stringify({
+              pass: 10,
+              fail: 0,
+              total: 10,
+              gates: [{ suite: 'cli', pass: 800, fail: 3, skipped: 0 }],
+            }),
+          );
+          try {
+            const gateRedBody = render(dir, {
+              NAME: 'fold-pass-gate-red-with-zh',
+              VERDICT: 'pass',
+              AGENT_VERDICT: 'merge-ready',
+              FLAKE_VERDICT: 'pass',
+            });
+            const gateRedSep = gateRedBody.indexOf('\n---\n');
+            const gateZhTotals = gateRedBody.indexOf('定向门禁（');
+            const gateZhAdvisory = gateRedBody.indexOf('门禁合计不影响判定');
+            expect(gateRedSep).toBeGreaterThan(-1);
+            expect(gateZhTotals).toBeGreaterThan(-1);
+            expect(gateZhTotals).toBeLessThan(gateRedSep);
+            expect(gateZhAdvisory).toBeGreaterThan(-1);
+            expect(gateZhAdvisory).toBeLessThan(gateRedSep);
+          } finally {
+            writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+          }
+
+          // R5-1: an EMPTY 中文摘要 body is not a replacement for the CI verdict.
+          writeFileSync(
+            reportPath,
+            '<details>\n<summary>中文摘要</summary>\n</details>\n\n## real report\n',
+          );
+          try {
+            const hollowBody = render(dir, {
+              NAME: 'fold-pass-hollow-zh',
+              ...env,
+            });
+            const hollowSep = hollowBody.indexOf('\n---\n');
+            const hollowZh = hollowBody.indexOf('<summary>中文 — 判定：');
+            expect(hollowSep).toBeGreaterThan(-1);
+            expect(hollowZh).toBeGreaterThan(-1);
+            expect(hollowZh).toBeLessThan(hollowSep);
+          } finally {
+            writeFileSync(reportPath, reportWithZh);
+          }
         } else {
           // Incomplete/timeout run keeps the CI-authored Chinese fold above ---
           // (R1-1 + R3-8: pin detailsEnd > details before detailsEnd < sep).
@@ -11292,7 +11460,10 @@ describe('qwen-triage verify publish fidelity', () => {
               ...env,
             });
             expect(emptyBody).toContain('<summary>中文 — 判定：');
-            expect(emptyBody).toContain('No report.md was found');
+            expect(emptyBody).toContain(
+              'report.md was uploaded but is empty (whitespace only)',
+            );
+            expect(emptyBody).not.toContain('No report.md was found');
             expect(emptyBody).not.toContain('\n---\n');
             expect(emptyBody).not.toContain(
               '<!-- qwen-triage:verify-substantive -->',
@@ -11406,8 +11577,18 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(body).toContain(
         'Targeted gates (existing tests, not counted individually above): 1909 passed · 2 failed · 1 skipped across 2 suite(s)',
       );
-      // R1-16: no outer Chinese lines above --- on an agreeing unfolded report.
-      const head = body.slice(0, body.indexOf('\n---\n'));
+      // R5-1: gate reds keep the CI Chinese fold (its totals and advisory are
+      // the only Chinese telling a Chinese-only reader the gates failed).
+      expect(body).toContain('<summary>中文 — 判定：');
+      expect(body).toContain('定向门禁（');
+      expect(body).toContain('门禁合计不影响判定');
+      // R1-16: with GREEN gates the agreeing unfolded report carries no outer
+      // Chinese lines above ---.
+      const greenBody = publishWith('gates-green', {
+        ...counts,
+        gates: [{ suite: 'core client', pass: 619, fail: 0, skipped: 0 }],
+      });
+      const head = greenBody.slice(0, greenBody.indexOf('\n---\n'));
       for (const forbidden of [
         '中文 — 判定：',
         '脚本断言：',
