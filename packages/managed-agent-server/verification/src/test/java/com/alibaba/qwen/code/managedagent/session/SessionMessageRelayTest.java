@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
@@ -927,12 +926,12 @@ class SessionMessageRelayTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"accepted", "consumed", "cancelled", "rejected"})
-    void classifiesASettledCommandEvenAfterItsSenderClosed(String state) {
+    @CsvSource({"accepted,CLOSED", "consumed,CLOSED", "cancelled,CLOSED", "rejected,CLOSED", "consumed,ACTIVE"})
+    void classifiesASettledCommandWithoutRetrying(String state, String senderStatus) {
         pending.set(commandPending(state));
         row.set(new MessageRow(TENANT, PARENT, MESSAGE, null, "relaying",
                 "owner", 31_000L, MAX_ATTEMPTS, 0, null));
-        when(records.sessionStatus(TENANT, PARENT)).thenReturn("CLOSED");
+        when(records.sessionStatus(TENANT, PARENT)).thenReturn(senderStatus);
         relay.scan();
         assertThat(harness.calls).isEmpty();
         verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
