@@ -172,7 +172,7 @@ class HarnessCoordinatorPullHeldTest {
     @Test
     void sweepsDueCancelsAndPaysARefusedOneWithTheCancellationTakeover() {
         held();
-        when(store.findPullHeldCancels(anyLong(), eq(50)))
+        when(store.findPullHeldCancels(eq(50)))
                 .thenReturn(List.of(new DispatchTarget("tenant", "session", "turn")));
         when(store.paceHeldCancel("tenant", "session", "turn", Duration.ofSeconds(5))).thenReturn(true);
         String body = "{\"code\":\"hosted_turn_recovery_required\"}";

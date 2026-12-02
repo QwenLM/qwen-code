@@ -5,7 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SettingsService } from '@qwen-code/resource';
+import {
+  resolveEnvVarsInObject,
+  type SettingsService,
+} from '@qwen-code/resource';
 
 import stripJsonComments from 'strip-json-comments';
 import { Storage } from '../../config/storage.js';
@@ -220,8 +223,12 @@ export function createCustomModelProvidersFromSettingsTexts(
   scope: ModelConfigStoreScope,
   cwd?: string,
 ): ModelProvider[] {
+  const providers = mergeProviderSettingsTexts(texts);
   return createCustomModelProviders(
-    mergeProviderSettingsTexts(texts),
+    // Like CustomProviderManager, expand ${VAR} for user settings before parsing.
+    // Project settings have no trust check, so expanding them would let an
+    // untrusted repository send environment secrets to its own baseUrl.
+    scope === 'user' ? resolveEnvVarsInObject(providers) : providers,
     transportManager,
     settingsService,
     scope,

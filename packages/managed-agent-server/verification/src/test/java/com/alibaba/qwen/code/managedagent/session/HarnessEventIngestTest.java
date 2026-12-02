@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,9 +24,6 @@ import javax.sql.DataSource;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +43,6 @@ class HarnessEventIngestTest {
     private static final String WRITER = "11111111-1111-4111-8111-111111111111";
     private static final String OWNER = HarnessEventIngest.OWNER_PREFIX + WRITER;
     private static final String EPOCH = "epoch_1";
-    private final AtomicLong now = new AtomicLong(1_000_000);
     private final AtomicLong committed = new AtomicLong();
     private ManagedAgentStore store;
     private JdbcTemplate jdbc;
@@ -65,24 +62,8 @@ class HarnessEventIngestTest {
         DataSource source = dataSource();
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
-        Clock clock = new Clock() {
-            @Override
-            public ZoneId getZone() {
-                return ZoneOffset.UTC;
-            }
-
-            @Override
-            public Clock withZone(ZoneId zone) {
-                return this;
-            }
-
-            @Override
-            public Instant instant() {
-                return Instant.ofEpochMilli(now.get());
-            }
-        };
         ManagedAgentProperties properties = new ManagedAgentProperties();
-        store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), clock,
+        store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
                 ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), properties,
                 new SdkHarnessRules());
         sessionId = store.insertSessionCommand(TENANT, "CREATE_SESSION", "create", "digest",
@@ -92,16 +73,17 @@ class HarnessEventIngestTest {
                 .turnId();
         assertThat(store.claimTurn(TENANT, sessionId, turnId, "dispatcher", Duration.ofMinutes(1)))
                 .isPresent();
+        long before = store.databaseNow();
         assertThat(store.recordAdmissionHandOff(TENANT, sessionId, turnId, "dispatcher", EPOCH, 0,
                 OWNER, Duration.ofSeconds(60))).isTrue();
         turn = store.findTurn(TENANT, sessionId, turnId).orElseThrow();
         assertThat(turn.status()).isEqualTo("RUNNING");
         assertThat(turn.dispatchOwner()).isEqualTo(OWNER);
-        assertThat(turn.dispatchLeaseUntil()).isEqualTo(now.get() + 60_000);
+        assertLeasedFor60s(turn, before);
         ManagedSessionStore sessions = mock(ManagedSessionStore.class);
         when(sessions.authenticateEventIngest(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyBoolean())).thenAnswer(ignored -> committed.get());
-        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), clock, properties);
+        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), properties);
     }
 
     @Test
@@ -149,10 +131,10 @@ class HarnessEventIngestTest {
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
                 .harnessLastEventId()).isEqualTo(2);
 
-        now.addAndGet(50_000);
+        elapse(50_000);
+        long before = store.databaseNow();
         ingest(2, 2, null);
-        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
-                .dispatchLeaseUntil()).isEqualTo(now.get() + 60_000);
+        assertLeasedFor60s(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow(), before);
     }
 
     @Test
@@ -163,7 +145,7 @@ class HarnessEventIngestTest {
                 ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
 
         jdbc.update("UPDATE ma_turn SET dispatch_owner = ? WHERE turn_id = ?", OWNER, turn.turnId());
-        now.addAndGet(61_000);
+        elapse(61_000);
         refused(() -> ingest(0, 1, null, text(1, "a")),
                 ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
         assertThat(deltaTexts()).isEmpty();
@@ -171,11 +153,11 @@ class HarnessEventIngestTest {
 
     @Test
     void leavesAHeldTurnToTheHarnessUntilItsLeaseLapses() {
-        assertThat(store.findDispatchable(now.get(), 10)).isEmpty();
+        assertThat(store.findDispatchable(10)).isEmpty();
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "other", Duration.ofMinutes(1))).isEmpty();
 
-        now.addAndGet(61_000);
-        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+        elapse(61_000);
+        assertThat(store.findDispatchable(10)).hasSize(1);
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "other", Duration.ofMinutes(1))).isPresent();
         refused(() -> ingest(0, 1, null, text(1, "a")), ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
     }
@@ -183,15 +165,15 @@ class HarnessEventIngestTest {
     @Test
     void takesACancelledTurnBackFromTheHarnessAtOnce() {
         ingest(0, 1, null, text(1, "a"));
-        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING', retry_after = ? WHERE turn_id = ?",
-                now.get() + 60_000, turn.turnId());
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING', retry_after = " + ManagedSchemaTime.SQL_NOW
+                + " + 60000 WHERE turn_id = ?", turn.turnId());
 
-        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+        assertThat(store.findDispatchable(10)).hasSize(1);
         TurnRecord claimed = store.claimTurn(TENANT, sessionId, turn.turnId(), "canceller",
                 Duration.ofMinutes(1)).orElseThrow();
         assertThat(claimed.dispatchOwner()).isEqualTo("canceller");
         assertThat(claimed.harnessLastEventId()).isEqualTo(1);
-        assertThat(store.findDispatchable(now.get(), 10)).isEmpty();
+        assertThat(store.findDispatchable(10)).isEmpty();
         refused(() -> ingest(1, 2, null, text(2, "b")), ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
         assertThat(deltaTexts()).containsExactly("a");
     }
@@ -203,24 +185,25 @@ class HarnessEventIngestTest {
                 + " WHERE session_id = ?", WRITER, sessionId);
         jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
 
-        assertThat(store.findDispatchable(now.get(), 10)).isEmpty();
+        assertThat(store.findDispatchable(10)).isEmpty();
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "canceller", Duration.ofMinutes(1))).isEmpty();
-        assertThat(store.findPullHeldCancels(now.get(), 10)).extracting(target -> target.turnId())
+        assertThat(store.findPullHeldCancels(10)).extracting(target -> target.turnId())
                 .containsExactly(turn.turnId());
         assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isTrue();
         assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isFalse();
-        assertThat(store.findPullHeldCancels(now.get(), 10)).isEmpty();
+        assertThat(store.findPullHeldCancels(10)).isEmpty();
         // The cancel's terminal still arrives through the holder's pusher.
         assertThat(ingest(0, 1, null, text(1, "a")).cursor()).isEqualTo(1);
 
-        now.addAndGet(5_000);
-        assertThat(store.findPullHeldCancels(now.get(), 10)).hasSize(1);
+        elapse(5_000);
+        assertThat(store.findPullHeldCancels(10)).hasSize(1);
         assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isTrue();
 
         // A released placement is no longer pull-held, so the take-back lane applies again.
         jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED' WHERE session_id = ?", sessionId);
-        assertThat(store.findPullHeldCancels(now.get() + 5_000, 10)).isEmpty();
-        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+        elapse(5_000);
+        assertThat(store.findPullHeldCancels(10)).isEmpty();
+        assertThat(store.findDispatchable(10)).hasSize(1);
     }
 
     @Test
@@ -230,16 +213,16 @@ class HarnessEventIngestTest {
                 + " WHERE session_id = ?", WRITER, sessionId);
         jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
 
-        now.addAndGet(61_000);
-        assertThat(store.findPullHeldCancels(now.get(), 10)).isEmpty();
-        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+        elapse(61_000);
+        assertThat(store.findPullHeldCancels(10)).isEmpty();
+        assertThat(store.findDispatchable(10)).hasSize(1);
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "canceller", Duration.ofMinutes(1)))
                 .isPresent();
     }
 
     @Test
     void handsAStreamSiteTurnToItsHolderOnlyFromTheLiveLeaseAtTheRecordedEpoch() {
-        now.addAndGet(61_000);
+        elapse(61_000);
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher-2", Duration.ofMinutes(1)))
                 .isPresent();
 
@@ -248,17 +231,18 @@ class HarnessEventIngestTest {
         assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-2", "epoch_0", OWNER,
                 Duration.ofSeconds(60))).isFalse();
         jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        long before = store.databaseNow();
         assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-2", EPOCH, OWNER,
                 Duration.ofSeconds(60))).isTrue();
         TurnRecord handed = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
         assertThat(handed.dispatchOwner()).isEqualTo(OWNER);
-        assertThat(handed.dispatchLeaseUntil()).isEqualTo(now.get() + 60_000);
+        assertLeasedFor60s(handed, before);
         assertThat(ingest(0, 1, null, text(1, "a")).cursor()).isEqualTo(1);
 
-        now.addAndGet(61_000);
+        elapse(61_000);
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher-3", Duration.ofMinutes(1)))
                 .isPresent();
-        now.addAndGet(61_000);
+        elapse(61_000);
         assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-3", EPOCH, OWNER,
                 Duration.ofSeconds(60))).isFalse();
     }
@@ -316,6 +300,16 @@ class HarnessEventIngestTest {
         assertThatThrownBy(() -> ingest(0, 2, null, text(2, "a"), text(1, "b")))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getStatus()).isEqualTo(400));
+    }
+
+    // Ages the Turn lease and retry deadlines as if that much database time had passed.
+    private void elapse(long millis) {
+        jdbc.update("UPDATE ma_turn SET dispatch_lease_until = dispatch_lease_until - ?,"
+                + " retry_after = retry_after - ? WHERE tenant_id = ?", millis, millis, TENANT);
+    }
+
+    private void assertLeasedFor60s(TurnRecord record, long before) {
+        assertThat(record.dispatchLeaseUntil()).isBetween(before + 60_000, store.databaseNow() + 60_000);
     }
 
     @SafeVarargs

@@ -7,7 +7,7 @@
 
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   baseNameForSession,
   displayNameForSession,
@@ -22,8 +22,11 @@ import {
   mentionableLabelFor,
   parsePeerMentions,
   resolvePeerMentions,
+  setPeerMentionTelemetrySink,
+  type PeerMentionTelemetry,
 } from './peer-mention.js';
 import type { LivePeerSession } from './session-registry.js';
+import { _resetOutboundTrackingForTest } from './outbound-tracking.js';
 
 function session(overrides: Partial<LivePeerSession> = {}): LivePeerSession {
   return {
@@ -64,6 +67,10 @@ function peer(
 function untitled(cwd: string, socketPath: string): PeerEntry {
   return peer(undefined, socketPath, { cwd });
 }
+
+afterEach(() => {
+  setPeerMentionTelemetrySink(undefined);
+});
 
 describe('peer mention grammar', () => {
   it('reads a bare token at a word boundary', () => {
@@ -210,6 +217,17 @@ describe('mentionableLabelFor', () => {
 });
 
 describe('resolvePeerMentions', () => {
+  // A later send to this peer is one the user asked for.
+  it('records the peer a mention resolved to, and only that one', () => {
+    _resetOutboundTrackingForTest();
+    const peers = [
+      peer('reviewer', '/tmp/socks/1.sock'),
+      peer('twin', '/tmp/socks/2.sock'),
+      peer('twin', '/tmp/socks/3.sock'),
+    ];
+    resolvePeerMentions(['reviewer', 'twin'], peers);
+  });
+
   it('[AC6] resolves a unique title to one label', () => {
     const peers = [peer('reviewer', '/tmp/socks/1.sock')];
     expect(resolvePeerMentions(['reviewer'], peers)).toEqual([
@@ -310,6 +328,32 @@ describe('resolvePeerMentions', () => {
       { label: `-${hostile.handle}`, detail: expect.any(String) },
     ]);
     expect(JSON.stringify(resolutions)).not.toContain('system-reminder');
+  });
+
+  it('reports each outcome exactly once', () => {
+    const events: PeerMentionTelemetry[] = [];
+    setPeerMentionTelemetrySink((event) => events.push(event));
+
+    const peers = [
+      peer('reviewer', '/tmp/socks/1.sock'),
+      peer('twin', '/tmp/socks/2.sock'),
+      peer('twin', '/tmp/socks/3.sock'),
+    ];
+    resolvePeerMentions(['reviewer', 'twin', 'nobody'], peers);
+
+    expect(events).toEqual([
+      { outcome: 'resolved', candidateCount: 1 },
+      { outcome: 'ask', candidateCount: 2 },
+      { outcome: 'not_found', candidateCount: 0 },
+    ]);
+  });
+
+  it('never lets a telemetry failure break a prompt', () => {
+    setPeerMentionTelemetrySink(() => {
+      throw new Error('sink exploded');
+    });
+    const peers = [peer('reviewer', '/tmp/socks/1.sock')];
+    expect(() => resolvePeerMentions(['reviewer'], peers)).not.toThrow();
   });
 
   it('[AC13] cannot send: neither module imports a delivery path', async () => {

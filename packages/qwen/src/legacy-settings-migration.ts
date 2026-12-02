@@ -17,6 +17,8 @@ export interface LegacyMigrationOptions {
   readonly mode: LegacyMigrationMode;
   readonly scope?: LegacyMigrationScope;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Declare an `openai` provider from OPENAI_* variables (memory, user scope). */
+  readonly envAuth?: boolean;
 }
 
 const EXPLORE_AGENT_NAME = 'Explore';
@@ -73,7 +75,9 @@ const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
 
 const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
-function isRecord(value: unknown): value is Record<string | symbol, unknown> {
+export function isRecord(
+  value: unknown,
+): value is Record<string | symbol, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -132,7 +136,7 @@ function normalizeProtocol(
   }
 }
 
-function extractConfiguredModelName(
+export function extractConfiguredModelName(
   target: Record<string | symbol, unknown>,
 ): string | undefined {
   const model = target['model'];
@@ -149,7 +153,7 @@ function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function providerHasModel(
+export function providerHasModel(
   provider: Record<string | symbol, unknown>,
   modelId: string,
 ): boolean {
@@ -544,14 +548,61 @@ function resolveProviderEnvApiKeysInMemory(
 }
 
 /**
+ * 0.28 authenticated from OPENAI_API_KEY + OPENAI_MODEL (or QWEN_MODEL) +
+ * OPENAI_BASE_URL alone. Declares that as an `openai` provider when the user
+ * settings declare none. Each variable comes from `env`, then the settings
+ * `env` block, the same order step 12 resolves the apiKey placeholder in. The
+ * model follows 0.28's precedence: settings `model.name` over the environment.
+ */
+function addEnvOpenAIProvider(
+  target: Record<string | symbol, unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const existingProviders = target['providers'];
+  if (
+    isRecord(existingProviders) &&
+    Object.keys(existingProviders).length > 0
+  ) {
+    return false;
+  }
+  const settingsEnv = isRecord(target['env']) ? target['env'] : {};
+  const lookup = (name: string): string | undefined =>
+    [env[name], settingsEnv[name]].find(isNonEmptyString)?.trim();
+  const apiKey = lookup('OPENAI_API_KEY');
+  const baseUrl = lookup('OPENAI_BASE_URL');
+  const envModel = lookup('OPENAI_MODEL') ?? lookup('QWEN_MODEL');
+  if (!apiKey || !baseUrl || !envModel) {
+    return false;
+  }
+  const configuredModel = extractConfiguredModelName(target);
+  const model = configuredModel ?? envModel;
+  target['providers'] = {
+    openai: {
+      protocol: 'openai',
+      baseUrl,
+      apiKey: '${OPENAI_API_KEY}',
+      model,
+      models: [{ model }],
+    } satisfies CustomProviderSetting,
+  };
+  // The kernel reads model.name up to its first `/` as the provider, while
+  // 0.28 sent ids such as OpenRouter's `openai/gpt-4o` as is.
+  if (!configuredModel || configuredModel.includes('/')) {
+    ensureObject(target, 'model')['name'] = `openai/${model}`;
+  }
+  return true;
+}
+
+/**
  * Applies idempotent 0.28 -> Harness settings migration in place.
  *
  * - Never overwrites an already-defined Harness key (new key always wins).
  * - Never deletes legacy 0.28 keys when `mode === 'persist'` so coexisting
  *   0.28 hosts (`qwen serve`, Web Shell, VS Code) continue to work.
  * - Skips security-widening migrations when `scope !== 'user'`.
- * - Sanitizes hard-conflict fields and resolves `${ENV}` provider apiKeys only
- *   when `mode === 'memory'`.
+ * - Sanitizes hard-conflict fields only when `mode === 'memory'`, and resolves
+ *   `${ENV}` provider apiKeys only in memory for user settings: project and
+ *   local settings are not trusted to send environment secrets to a baseUrl.
  */
 export function applyLegacySettingsMigration(
   target: Record<string | symbol, unknown>,
@@ -563,6 +614,17 @@ export function applyLegacySettingsMigration(
 
   // 1. Providers (modelProviders + providerProtocol + security.auth.apiKey/baseUrl)
   if (migrateModelProviders(target)) {
+    changed = true;
+  }
+
+  // 1b. OPENAI_* environment auth (user, in memory, opt-in): before routing
+  // and before step 12 resolves the apiKey placeholder.
+  if (
+    options.mode === 'memory' &&
+    allowSecurityMigrations &&
+    options.envAuth &&
+    addEnvOpenAIProvider(target, options.env ?? process.env)
+  ) {
     changed = true;
   }
 
@@ -740,7 +802,10 @@ export function applyLegacySettingsMigration(
       changed = true;
     }
 
-    if (resolveProviderEnvApiKeysInMemory(target, options.env ?? process.env)) {
+    if (
+      allowSecurityMigrations &&
+      resolveProviderEnvApiKeysInMemory(target, options.env ?? process.env)
+    ) {
       changed = true;
     }
   }
@@ -752,7 +817,7 @@ export function applyLegacySettingsMigration(
  * Strips single-line (`//`), multi-line (`/* *\/`) comments and trailing commas
  * from JSONC text while preserving string literals intact.
  */
-function stripJsonc(raw: string): string {
+export function stripJsonc(raw: string): string {
   const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   let out = '';
   let inString = false;
@@ -845,16 +910,17 @@ function stripJsonc(raw: string): string {
 /**
  * Adapts raw JSONC settings text in memory for Harness consumption.
  * Returns the original text untouched when no migration is needed or parsing fails.
+ * With `envAuth`, a missing file reads as `{}` so environment auth needs no file.
  */
 export function adaptLegacySettingsText(
   rawJson: string | undefined,
   options: Omit<LegacyMigrationOptions, 'mode'> = {},
 ): string | undefined {
-  if (rawJson === undefined) {
+  if (rawJson === undefined && !options.envAuth) {
     return undefined;
   }
   try {
-    const parsed: unknown = JSON.parse(stripJsonc(rawJson));
+    const parsed: unknown = JSON.parse(stripJsonc(rawJson ?? '{}'));
     if (!isRecord(parsed)) {
       return rawJson;
     }

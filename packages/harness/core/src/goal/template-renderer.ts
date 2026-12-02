@@ -55,6 +55,7 @@ const GOAL_INSTRUCTIONS_TEMPLATE = `Avoid repeating work that is already done. C
 
 Continuation behavior:
 - This goal persists across turns. Ending this turn does not require shrinking the objective to what fits now.
+- If progress requires verified background work, use the existing wait tools or allow this turn to end while waiting. A wait timeout is not task failure; check the existing task rather than restarting it. Live sessions can receive task notifications and limited check-ins; one-shot sessions retain their normal shutdown limits.
 - Keep the full objective intact. If it cannot be finished this turn, make concrete progress toward the requested end state and continue on the next turn; do not redefine success around a smaller or easier task.
 
 Work from evidence:

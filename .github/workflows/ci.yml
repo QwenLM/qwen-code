@@ -883,7 +883,7 @@ jobs:
   # which passes only when the build and every shard below pass.
   test:
     name: 'Linux unit tests (shard ${{ matrix.shard }}/2)'
-    needs: ['classify_pr', 'test_build']
+    needs: ['classify_pr', 'test_build', 'lint_and_static']
     # Stay running on release-sync PRs so the required Test contexts still
     # report; the per-step skip_ci guards below make them no-op (pass) there.
     # Accepts push on `main`: one of the two post-merge checks faster than the
@@ -898,7 +898,7 @@ jobs:
     # dorny/test-reporter needs `checks: write`, which fork-event runs do not
     # have. So a push run is lint, static analysis and unit tests —
     # lint/static in `lint_and_static`, unit tests here.
-    if: "${{ !cancelled() && github.event_name != 'schedule' }}"
+    if: "${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}"
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
     # Every Vitest run takes one half of its suite's files (`--shard`): the
     # unsharded lane ran 45-59 minutes, almost all of it the CLI and core
@@ -1645,10 +1645,11 @@ jobs:
     # `Run tests and generate reports`, which stayed in `test` — this lane
     # would have been green on those merges. What it gates is the class a
     # required check can hold without flake hostages, not that class.
-    # One red gate must not hold the other's hostages.
-    # Same event surface as `test` (see its `if` for the reasoning), and the
-    # same release-sync convention: stay running on skip_ci PRs so a required
-    # context still reports, with the per-step guards making it a no-op pass.
+    # A lint failure stops the pull request shards. Post-merge runs still
+    # collect unit-test results independently of lint's verdict.
+    # Same event surface as `test_ubuntu` and the same release-sync convention:
+    # stay running on skip_ci PRs so a required check still reports, with the
+    # per-step guards making it a no-op pass.
     if: "${{ !cancelled() && github.event_name != 'schedule' }}"
     # Shares the external-PR disposable-pool routing with test and integration_no_ak.
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.lint_runner || ''["ubuntu-latest"]'') }}'
@@ -3155,6 +3156,7 @@ jobs:
     needs:
       - 'classify_pr'
       - 'test_build'
+      - 'lint_and_static'
     # The deterministic no-credential integration set (#8313) used to run as a
     # step inside the Ubuntu `test` job. That made it invisible to anything
     # that reads check names: the `Integration Tests (CLI, No Sandbox)` check
@@ -3168,7 +3170,7 @@ jobs:
     #
     # A draft pull request skips it (and the browser smoke): it cannot merge,
     # and `ready_for_review` starts the full run that gates the merge.
-    if: "${{ !cancelled() && needs.classify_pr.outputs.skip_ci != 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft }}"
+    if: "${{ !cancelled() && needs.classify_pr.outputs.skip_ci != 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}"
     # Shares lint's hosted/disposable routing for untrusted forks. Model keys
     # are empty; the job receives only the read-only checkout token.
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.lint_runner || ''["ubuntu-latest"]'') }}'
@@ -3490,7 +3492,7 @@ jobs:
         run: 'h="${RUNNER_TEMP}/qwen-no-ak-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
   # The required check. It passes only when the build and every shard pass,
-  # so a failed test_build (whose shards skip their steps) still fails it.
+  # so a failed build or PR lint gate that skips the shards still fails it.
   integration_no_ak_result:
     name: 'Integration Tests (no-AK, No Sandbox)'
     needs:
