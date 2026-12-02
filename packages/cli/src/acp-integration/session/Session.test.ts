@@ -28157,6 +28157,61 @@ describe('Session', () => {
           expect(markedTexts()).toEqual([]);
         });
       });
+
+      // The sender says whether a person submitted the prompt, and the mark
+      // reads that, as the UserPromptSubmit gate does: code-assembled text
+      // such as a scheduled run's header is not what anyone typed.
+      describe('what the sender says about who submitted it', () => {
+        const origin = {
+          channelName: 'telegram',
+          chatId: 'chat-1',
+          senderId: 'user-1',
+        };
+        const sentTexts = () => firstSentMessage().map((part) => part.text);
+
+        it('marks nothing the daemon says no person submitted', async () => {
+          const assembled = 'Scheduled task: nightly\n\nRun the checks.';
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: assembled }],
+            _meta: { 'qwen.daemon.userPrompt': false },
+          });
+          expect(sentTexts()).toContain(assembled);
+          expect(markedTexts()).toEqual([]);
+        });
+
+        it('marks a channel message a person sent', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'port the parser' }],
+            _meta: {
+              [CHANNEL_PROMPT_META_KEY]: true,
+              [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: {
+                ...origin,
+                userInitiated: true,
+              },
+            },
+          });
+          expect(markedTexts()).toEqual(['port the parser']);
+        });
+
+        it('marks nothing a channel sends on its own', async () => {
+          // A channel's loop or webhook job: the bridge stamps every channel
+          // prompt as a user prompt, so only the origin tells them apart.
+          const job = 'Loop job: summarize the open issues.';
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: job }],
+            _meta: {
+              'qwen.daemon.userPrompt': true,
+              [CHANNEL_PROMPT_META_KEY]: true,
+              [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: origin,
+            },
+          });
+          expect(sentTexts()).toContain(job);
+          expect(markedTexts()).toEqual([]);
+        });
+      });
     });
 
     describe('conversation_finished telemetry (#4602 review)', () => {

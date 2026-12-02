@@ -7436,6 +7436,17 @@ export class Session implements SessionContext {
             const delegatedPromptSource = readPromptSource(
               promptMetadata?.[DAEMON_PROMPT_SOURCE_META_KEY],
             );
+            // Whether the sender says a person submitted this prompt. A
+            // channel says so in the origin of a message a person sent; the
+            // bridge stamps every channel prompt as a user prompt, its own
+            // loop and webhook jobs too. Otherwise the daemon says so: it
+            // stamps `userPrompt` false on what it dispatches itself, such as
+            // a scheduled run or a live task, and a client the daemon does not
+            // front sends no stamp. The UserPromptSubmit gate and the
+            // compaction mark below both read this.
+            const submittedByPerson = channelTurn
+              ? getChannelWorkflowOrigin()?.userInitiated === true
+              : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false;
             // Whether a person typed these text blocks into this session, so
             // the request sent from them is marked for compaction (#9455). A
             // model-only prompt and a runtime Goal continuation are written by
@@ -7443,6 +7454,7 @@ export class Session implements SessionContext {
             // one, and this session cannot tell a person's `/send` from a
             // model's `create_sub_session` call.
             const personTypedPrompt =
+              submittedByPerson &&
               modelPrompt === undefined &&
               goalTurn?.origin !== 'runtime' &&
               delegatedPromptSource === undefined;
@@ -7776,10 +7788,8 @@ export class Session implements SessionContext {
             const isUserSubmissionTurn = isFreshUserTurn && !channelTurn;
             const isNewUserPrompt =
               isFreshUserTurn &&
-              (channelTurn
-                ? getChannelWorkflowOrigin()?.userInitiated === true
-                : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
-                  (!delegatedPromptSource || checkDelegatedPrompt));
+              submittedByPerson &&
+              (channelTurn || !delegatedPromptSource || checkDelegatedPrompt);
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt
