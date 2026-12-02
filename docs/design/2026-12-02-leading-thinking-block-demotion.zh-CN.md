@@ -1,0 +1,83 @@
+# 内容通道开头的 thinking 块降级
+
+[English](2026-12-02-leading-thinking-block-demotion.md) | [简体中文](2026-12-02-leading-thinking-block-demotion.zh-CN.md)
+
+状态：已在 `fix/leading-thinking-demotion` 上实现。
+
+## 问题
+
+部分 OpenAI 兼容提供方会返回没有 `reasoning_content` 的混合思考响应：推理内容
+直接写在 `content` 里，由一个或多个成对的 `<think>`/`<thinking>` 块组成，后面
+再跟答案。转换器的 content-only 分类器会把开头的成对块判为 `clean`，于是整个块
+进入可见通道，并在后续请求中被回放进历史。这就是 #10791 记录的泄漏。
+
+## 规则
+
+当开启 `contentOnlyThinkingTagLeaks` 且本轮没有结构化推理时，开头一个或多个连续、
+成对的 `think`/`<thinking>` 块，如果后面紧跟可见答案，就降级为 thought 部分，只有
+答案保持可见。
+
+规则刻意保持狭窄：
+
+- 只有块、没有答案的响应保持可见；
+- 可见正文之后的标签不解析；
+- fenced code 里的标签不解析；
+- 开头块未闭合视为 `PROTOCOL_TAG_LEAK`；
+- streaming 与非 streaming 使用同一判定。
+
+## 状态机
+
+`LeadingThinkingBlockDemoter` 维护一个增量解析状态，而不是每收到一段增量就重扫
+整个缓冲区：
+
+- `leading`：跳过第一个块之前的空白，或判定本轮不是以块开头；
+- `inBlock`：扫描嵌套标签，直到开头块配对；
+- `settled`：至少有一个块已闭合；下一个非空白字节要么是另一个 opening tag，要么
+  是可见答案。
+
+解析器保留原始缓冲区用于逐字释放，并单独记录每个块的正文。结尾的未完成标签会
+继续持有；只对未决前缀设置上限（128 字节，与转换器的 quarantine 上限一致）。
+已确认的 opening tag 会一直持有到闭合或流结束，与转换器对生产泄漏候选的处理
+保持一致。
+
+## 释放结果
+
+检测器有四种结束方式：
+
+1. **降级**：成对块加答案；先输出开头空白，然后每个块一个 thought 部分（下一个
+   块前的分隔空白并入前一个 thought），最后输出答案文本。
+2. **仅块**：有块但没有答案；原始字节逐字释放并保持可见。
+3. **未闭合**：开头的块或未决 opening 前缀始终没有配对；原始字节被释放，调用方
+   抛出 `PROTOCOL_TAG_LEAK`。
+4. **判定前释放**：本轮不再是 content-only（例如收到了 `reasoning_content`）；
+   缓冲区逐字交回。
+
+streaming 传输错误时缓冲区会被扣留而不是释放。释放会把原始块展示给用户，并把该
+次尝试标记为已交付内容，从而关闭 transport replay。正常结束时会 flush；非
+streaming 响应会检查同一个未闭合判定。
+
+## 工具调用结束
+
+带 tool calls 的 finish 分片没有可见答案，但已闭合的开头块仍然是推理。检测器把
+这种 finish 视为已解析答案来做降级：块变成 thought 部分，函数调用随后输出。没有
+tool call 的仅块 finish 仍然保持可见。
+
+## 验证
+
+- 单元测试覆盖持有、降级、仅块、未闭合、增量分片、超过 64 KiB 的块、标签内空白、
+  分隔空白和 tool-call finish。
+- 转换器测试覆盖非 streaming 泄漏判定和空白字符类。
+- pipeline 测试覆盖 clean end 前缀泄漏、成对块加未闭合块、中止的 clean end、
+  tool-call finish，以及传输错误时的扣留。
+- 完整 `openaiContentGenerator` 测试、`tsc --noEmit`、eslint 和 prettier 必须通过。
+
+## 被否决的方案
+
+- 传输错误时释放缓冲区：会泄漏块并禁用 replay。
+- 对整个缓冲区设 64 KiB 上限：最长的生产推理块会被逐字释放而不是降级。
+- 解析正文之后或 fenced code 内的标签：会改写合法的字面示例。
+
+## 后续
+
+如果 #10559 的输出边界工作落地，可以把该检测器并入。其他泄漏形态（#10700、
+#10797）不在本设计范围内。

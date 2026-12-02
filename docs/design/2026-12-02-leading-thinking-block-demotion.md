@@ -1,0 +1,96 @@
+# Leading content-only thinking block demotion
+
+[English](2026-12-02-leading-thinking-block-demotion.md) | [简体中文](2026-12-02-leading-thinking-block-demotion.zh-CN.md)
+
+Status: implemented on `fix/leading-thinking-demotion`.
+
+## Problem
+
+Some OpenAI-compatible providers return a hybrid-thinking response with no
+`reasoning_content`: the reasoning is written into `content` as one or more
+balanced `<think>`/`<thinking>` blocks followed by the answer. The converter's
+content-only classifier rates a balanced leading block `clean`, so the whole
+block reaches the visible channel and is also replayed into later history.
+This is the leak tracked by #10791.
+
+## Rule
+
+When `contentOnlyThinkingTagLeaks` is enabled and the turn has no structured
+reasoning, one or more consecutive balanced leading `think`/`<thinking>` blocks
+followed by a visible answer are demoted to thought parts. Only the answer stays
+visible.
+
+The rule is deliberately narrow:
+
+- block-only responses stay visible;
+- tags after visible prose are not parsed;
+- tags inside fenced code are not parsed;
+- an unclosed leading block is a `PROTOCOL_TAG_LEAK`;
+- streaming and non-streaming use the same decision.
+
+## State machine
+
+`LeadingThinkingBlockDemoter` keeps one incremental parser state instead of
+rescanning the whole buffer on every delta:
+
+- `leading`: skipping whitespace before the first block, or deciding the turn
+  is not block-led;
+- `inBlock`: scanning nested tags until the opening block balances;
+- `settled`: at least one block is closed; the next non-whitespace byte is
+  either another opening tag or the visible answer.
+
+The parser keeps the raw buffer for a verbatim release and records each block
+body separately. A partial tag at the end is held until more bytes arrive; only
+the unresolved prefix is capped (128 bytes, mirroring the converter's
+quarantine cap). A confirmed opening tag is held until it closes or the stream
+ends, matching the converter's own candidate handling for production leaks.
+
+## Release outcomes
+
+The demoter can end in four ways:
+
+1. **demoted** — balanced blocks plus an answer: leading whitespace, one thought
+   part per block (with the separator before the next block carried onto the
+   previous thought), then the answer text.
+2. **block-only** — balanced blocks with no answer: the original bytes are
+   released verbatim and stay visible.
+3. **unclosed** — a leading block or unresolved opening prefix never balances:
+   the original bytes are released and the caller raises `PROTOCOL_TAG_LEAK`.
+4. **released before a verdict** — the turn stopped being content-only (for
+   example, `reasoning_content` arrived): the buffer is handed back verbatim.
+
+On a streaming transport error the buffer is withheld rather than released.
+Delivering it would show the raw block and mark the attempt as delivered
+content, which closes transport replay. A clean end flushes it; a non-streaming
+response checks the same unclosed verdict.
+
+## Tool-call finish
+
+A finish chunk that carries tool calls has no visible answer, but its completed
+leading blocks are still reasoning. The demoter treats that finish as a resolved
+answer for demotion purposes: the blocks become thought parts and the function
+call follows. A block-only finish with no tool call remains visible.
+
+## Validation
+
+- Unit tests cover hold, demote, block-only, unclosed, incremental deltas,
+  > 64 KiB blocks, whitespace inside tags, separators, and tool-call finishes.
+- Converter tests cover the non-streaming leak verdict and the whitespace class.
+- Pipeline tests cover clean-end prefix leaks, the balanced-plus-unclosed shape,
+  aborted clean ends, tool-call finishes, and the transport-error withhold.
+- The full `openaiContentGenerator` suite, `tsc --noEmit`, eslint and prettier
+  must pass.
+
+## Rejected alternatives
+
+- Releasing the buffer on a transport error was rejected: it leaks the block and
+  disables replay.
+- Capping the whole buffer at 64 KiB was rejected: the longest production
+  reasoning blocks would be released verbatim instead of demoted.
+- Parsing tags after prose or inside fenced code was rejected: it would rewrite
+  legitimate literal examples.
+
+## Follow-ups
+
+The output-boundary work in #10559 can absorb this detector if it lands. The
+other leak shapes (#10700, #10797) are out of scope.
