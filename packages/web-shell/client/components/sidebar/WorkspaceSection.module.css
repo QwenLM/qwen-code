@@ -103,9 +103,13 @@
 }
 
 .selectionToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  margin-right: 4px;
-  padding: 2px 6px;
+  min-height: 28px;
+  margin-inline-end: 4px;
+  padding: 0 8px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -115,6 +119,13 @@
   line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .selectionToggle {
+    min-height: 36px;
+    min-width: 44px;
+  }
 }
 
 .selectionToggle:hover:not(:disabled) {

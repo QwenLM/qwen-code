@@ -76,8 +76,11 @@ including optimistic updates and rollback. Bulk archive requires the
 `session_archive_idle_guard` capability; bulk delete requires the
 `session_delete_idle_guard` capability (`POST /sessions/delete`,
 `POST /workspaces/:workspace/sessions/delete`, and `_qwen/sessions/delete`
-validate boolean `requireIdle` and refuse live active/unknown/closing sessions
-without deleting transcripts, attachments, or worktrees). Each workspace retains
+validate boolean `requireIdle` and refuse live active/unknown/unsupported/closing
+sessions without deleting transcripts, attachments, or worktrees; active Live
+Voice sessions still refuse the whole batch with `409 live_session_active` and
+in-flight archive transitions refuse the whole batch with `409 session_archiving`
+so clients retry whole). Each workspace retains
 ownership via the primary client's legacy route for the primary workspace and
 workspace-qualified routes for other trusted workspaces. Older daemons without
 the corresponding idle-guard capability keep the bulk archive / bulk delete

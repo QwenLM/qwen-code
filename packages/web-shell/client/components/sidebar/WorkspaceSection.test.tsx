@@ -3862,4 +3862,45 @@ describe('WorkspaceSection selectionToggle', () => {
     });
     expect(onToggleAll.mock.calls[2]![0]).toHaveLength(5);
   });
+
+  it('keeps grouped sections mounted during temporary drag collapse', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: Array.from({ length: 7 }, (_, index) => ({
+            sessionId: `drag-${index}`,
+            displayName: `Drag session ${index}`,
+            groupId: 'g-1',
+          })),
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({
+          groups: [{ id: 'g-1', name: 'Design', color: 'blue', sortOrder: 0 }],
+        }),
+      })),
+    } as unknown as DaemonClient;
+
+    renderSection({
+      client,
+      expanded: true,
+      temporarilyCollapsed: false,
+      organizationEnabled: true,
+    });
+    await flush();
+    const groupBefore = container.querySelector('section[aria-label="Design"]');
+    expect(groupBefore).not.toBeNull();
+
+    // During workspace drag, the body is hidden via CSS rather than unmounting group sections.
+    renderSection({
+      client,
+      expanded: true,
+      temporarilyCollapsed: true,
+      organizationEnabled: true,
+    });
+    await flush();
+    const groupDuringDrag = container.querySelector(
+      'section[aria-label="Design"]',
+    );
+    expect(groupDuringDrag).toBe(groupBefore);
+  });
 });

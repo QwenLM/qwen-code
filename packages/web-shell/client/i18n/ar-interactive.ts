@@ -2408,9 +2408,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.selectAll': 'تحديد الكل',
   'sidebar.deselectAll': 'إلغاء تحديد الكل',
   'sidebar.selectAllInWorkspace': (v) =>
-    `تحديد كل الجلسات في ${v?.['name'] ?? ''}`,
+    `تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
   'sidebar.deselectAllInWorkspace': (v) =>
-    `إلغاء تحديد كل الجلسات في ${v?.['name'] ?? ''}`,
+    `إلغاء تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
   'sidebar.bulkDeleteConfirmTitle': (v) =>
     `حذف ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}؟`,
   'sidebar.bulkDeleteConfirmDescription': (v) =>

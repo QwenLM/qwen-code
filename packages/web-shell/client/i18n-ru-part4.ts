@@ -58,13 +58,15 @@ export const RU_PART4: Record<
   'sidebar.selectAll': 'Выбрать все',
   'sidebar.deselectAll': 'Снять выбор',
   'sidebar.selectAllInWorkspace': (v) =>
-    `Выбрать все сессии в ${v?.name ?? ''}`,
+    `Выбрать все видимые сессии в ${v?.name ?? ''}`,
   'sidebar.deselectAllInWorkspace': (v) =>
-    `Снять выбор со всех сессий в ${v?.name ?? ''}`,
+    `Снять выбор со всех видимых сессий в ${v?.name ?? ''}`,
   'sidebar.bulkDeleteConfirmTitle': (v) =>
     `Удалить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')}?`,
   'sidebar.bulkDeleteConfirmDescription': (v) =>
-    `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
+    v?.count === 1
+      ? '1 выбранная сессия и её история переписки будут удалены навсегда. Это действие нельзя отменить.'
+      : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Включает текущий разговор — после удаления он будет закрыт.',
   'sidebar.bulkDeleteSkippedNote': (v) =>

@@ -3439,8 +3439,9 @@ export function WebShellSidebar({
       // The current session is deletable too (issue #12619), but deleting the
       // session the client is attached to tears its runtime down, so it is
       // only offered once nothing is running. Background work blocks any row:
-      // the delete route has no idle guard, so it would kill work the row
-      // advertises, and the Session Overview card already refuses it.
+      // single-session delete does not pass `requireIdle`, so it would kill
+      // work the row advertises, and the Session Overview card already refuses
+      // it.
       !sessionBlocksDelete(session, isCurrentSession(session)) &&
       canShowDeleteSession(session),
     [canShowDeleteSession, isCurrentSession],
@@ -5787,6 +5788,14 @@ export function WebShellSidebar({
     setBulkDeleteCandidate(null);
     setBulkWorking(true);
 
+    const latestCatalogByIdentity = new Map<string, DaemonSessionSummary>();
+    for (const item of pinnedSessions) {
+      latestCatalogByIdentity.set(getIdentityForSession(item), item);
+    }
+    for (const item of sessions) {
+      latestCatalogByIdentity.set(getIdentityForSession(item), item);
+    }
+
     const groups = new Map<
       string,
       {
@@ -5794,17 +5803,27 @@ export function WebShellSidebar({
         entries: Array<{ identity: string; session: DaemonSessionSummary }>;
       }
     >();
+    let confirmTimeDropped = 0;
     for (const session of candidate.sessions) {
       const identity = getIdentityForSession(session);
-      const latest = selectedSessionsRef.current.get(identity) ?? session;
-      if (!canBulkDeleteSession(latest)) continue;
-      if (busySessionIdsRef.current.has(identity)) continue;
+      const latest =
+        latestCatalogByIdentity.get(identity) ??
+        selectedSessionsRef.current.get(identity) ??
+        session;
+      if (
+        !canBulkDeleteSession(latest) ||
+        busySessionIdsRef.current.has(identity)
+      ) {
+        confirmTimeDropped += 1;
+        continue;
+      }
       const scope = resolveSessionWorkspaceScope(latest);
       if (
         scope.kind !== 'primary' &&
         scope.kind !== 'locked' &&
         scope.kind !== 'restricted'
       ) {
+        confirmTimeDropped += 1;
         continue;
       }
       const key = scope.kind === 'primary' ? 'primary' : scope.cwd;
@@ -5817,6 +5836,15 @@ export function WebShellSidebar({
           entries: [{ identity, session: latest }],
         });
       }
+    }
+
+    if (confirmTimeDropped > 0) {
+      onError(
+        new Error(
+          t('sidebar.bulkDeleteSkippedNote', { count: confirmTimeDropped }),
+        ),
+        t('sidebar.deleteFailed'),
+      );
     }
 
     const succeededIdentities = new Set<string>();
@@ -5867,13 +5895,14 @@ export function WebShellSidebar({
               t('sidebar.deleteFailed'),
             );
           }
+          const removedSet = new Set(result.removed);
           const completedIds = new Set([...result.removed, ...result.notFound]);
           const deletedIds: string[] = [];
           for (const entry of batch) {
             const id = entry.session.sessionId;
             if (!completedIds.has(id)) continue;
             deletedIds.push(id);
-            if (!errorById.has(id)) {
+            if (removedSet.has(id) || !errorById.has(id)) {
               succeededIdentities.add(entry.identity);
             }
           }
@@ -5922,8 +5951,10 @@ export function WebShellSidebar({
     isCurrentSession,
     onError,
     onSessionsDeleted,
+    pinnedSessions,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
+    sessions,
     setSessionBusy,
     t,
     workspace.client,

@@ -1092,10 +1092,7 @@ export function WorkspaceSection({
   );
 
   const rendersSessionBody =
-    renderSessions &&
-    (expanded || searchActive) &&
-    !temporarilyCollapsed &&
-    !loadError;
+    renderSessions && (expanded || searchActive) && !loadError;
 
   const channelGroupEntries =
     rendersSessionBody && channelSessionGroups

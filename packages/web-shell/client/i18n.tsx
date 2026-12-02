@@ -2970,9 +2970,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.selectAll': 'Select all',
   'sidebar.deselectAll': 'Deselect all',
   'sidebar.selectAllInWorkspace': (v) =>
-    `Select all sessions in ${v?.name ?? ''}`,
+    `Select all visible sessions in ${v?.name ?? ''}`,
   'sidebar.deselectAllInWorkspace': (v) =>
-    `Deselect all sessions in ${v?.name ?? ''}`,
+    `Deselect all visible sessions in ${v?.name ?? ''}`,
   'sidebar.bulkDeleteConfirmTitle': (v) =>
     v?.count === 1 ? 'Delete 1 session?' : `Delete ${v?.count ?? 0} sessions?`,
   'sidebar.bulkDeleteConfirmDescription': (v) =>

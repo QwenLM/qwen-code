@@ -310,9 +310,12 @@ unsupported work remains active and is returned in the batch `errors` array;
 a persisted session whose live child has already been reaped can still be
 archived. When `session_delete_idle_guard` is advertised, delete accepts the
 same `requireIdle: true` guard and leaves active, unknown, or unsupported
-sessions untouched in `errors` (except an active Live Voice session, which
-refuses the whole batch with `409 live_session_active` before per-session
-deletion begins).
+sessions untouched in `errors`. Two whole-request `409` failures still refuse
+the batch before per-session deletion begins: an active Live Voice session
+fails with `409 live_session_active` on all three routes (exclude before
+batching), and any batch whose ids race an archive transition fails as a whole
+with `409 session_archiving` (`Retry-After: 5`), deleting nothing, and must be
+retried whole.
 
 ### Context Usage (`session_context_usage` capability tag)
 

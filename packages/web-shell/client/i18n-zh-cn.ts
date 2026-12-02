@@ -2859,8 +2859,10 @@ export const ZH: Messages = {
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
   'sidebar.selectAll': '全选',
   'sidebar.deselectAll': '全不选',
-  'sidebar.selectAllInWorkspace': (v) => `全选 ${v?.name ?? ''} 中的对话`,
-  'sidebar.deselectAllInWorkspace': (v) => `取消全选 ${v?.name ?? ''} 中的对话`,
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全选 ${v?.name ?? ''} 中当前可见的对话`,
   'sidebar.bulkDeleteConfirmTitle': (v) => `删除 ${v?.count ?? 0} 个对话？`,
   'sidebar.bulkDeleteConfirmDescription': (v) =>
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,

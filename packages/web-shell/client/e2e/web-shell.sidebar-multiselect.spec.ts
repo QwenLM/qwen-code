@@ -161,7 +161,7 @@ test('sidebar selection supports workspace select-all and confirmed idle-only bu
 
   await page
     .getByRole('button', {
-      name: 'Select all sessions in sidebar-selection-delete',
+      name: 'Select all visible sessions in sidebar-selection-delete',
       exact: true,
     })
     .click();
@@ -281,7 +281,7 @@ test('workspace select-all never selects or deletes pinned members in a named gr
     .click();
   await page
     .getByRole('button', {
-      name: 'Select all sessions in sidebar-selection-grouped-pinned',
+      name: 'Select all visible sessions in sidebar-selection-grouped-pinned',
       exact: true,
     })
     .click();

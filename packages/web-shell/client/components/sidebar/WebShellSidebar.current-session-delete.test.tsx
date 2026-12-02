@@ -588,6 +588,10 @@ describe('sidebar session selection', () => {
     act(() => click(action('Delete')));
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
 
+    const onError = vi.fn();
+    renderSidebar({ onError });
+    await flushSidebar();
+
     // First session starts running before the user confirms deletion.
     active.sessions = active.sessions.map((session) =>
       session.sessionId === 'first'
@@ -595,7 +599,7 @@ describe('sidebar session selection', () => {
         : session,
     );
     active.data = active.sessions;
-    renderSidebar();
+    renderSidebar({ onError });
     await flushSidebar();
 
     await act(async () => click(dialogAction('Delete')));
@@ -604,6 +608,7 @@ describe('sidebar session selection', () => {
     expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(['second'], {
       requireIdle: true,
     });
+    expect(onError).toHaveBeenCalled();
     expect(selection('First session').getAttribute('aria-checked')).toBe(
       'true',
     );
@@ -987,8 +992,8 @@ describe('sidebar session selection', () => {
       await flushSidebar();
     }
     act(() => click(button('Select sessions')));
-    act(() => click(button('Select all sessions in project')));
-    act(() => click(button('Select all sessions in other')));
+    act(() => click(button('Select all visible sessions in project')));
+    act(() => click(button('Select all visible sessions in other')));
     expect(container.textContent).toContain('106 sessions selected');
 
     act(() => click(action('Delete')));
@@ -1028,7 +1033,7 @@ describe('sidebar session selection', () => {
     // Not shown outside selection mode.
     expect(
       container.querySelector(
-        'button[aria-label="Select all sessions in project"]',
+        'button[aria-label="Select all visible sessions in project"]',
       ),
     ).toBeNull();
 
@@ -1036,31 +1041,31 @@ describe('sidebar session selection', () => {
 
     // Primary preview shows only the first 5 sessions: Select all must not
     // silently select the 2 hidden sessions or the lifted pinned session.
-    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all visible sessions in project')));
     expect(container.textContent).toContain('5 sessions selected');
     expect(selection('Pinned one').getAttribute('aria-checked')).toBe('false');
     expect(
       container.querySelector(
-        'button[aria-label="Deselect all sessions in project"]',
+        'button[aria-label="Deselect all visible sessions in project"]',
       ),
     ).not.toBeNull();
 
     // Select secondary workspace too, then deselect only secondary: primary stays selected.
-    act(() => click(button('Select all sessions in other')));
+    act(() => click(button('Select all visible sessions in other')));
     expect(container.textContent).toContain('6 sessions selected');
-    act(() => click(button('Deselect all sessions in other')));
+    act(() => click(button('Deselect all visible sessions in other')));
     expect(container.textContent).toContain('5 sessions selected');
 
     // Expanding "Show 2 more" reveals 2 more sessions, flipping the toggle back to Select all.
     act(() => click(action('Show 2 more')));
     await flushSidebar();
-    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all visible sessions in project')));
     expect(container.textContent).toContain('7 sessions selected');
 
     // Deselecting primary clears its 7 sessions without affecting pinned.
     act(() => click(selection('Pinned one')));
     expect(container.textContent).toContain('8 sessions selected');
-    act(() => click(button('Deselect all sessions in project')));
+    act(() => click(button('Deselect all visible sessions in project')));
     expect(container.textContent).toContain('1 session selected');
     expect(selection('Pinned one').getAttribute('aria-checked')).toBe('true');
   });
@@ -1114,7 +1119,7 @@ describe('sidebar session selection', () => {
     act(() => click(button('Select sessions')));
     // First 5 rows rendered inside Design are [pinned-in-group, design-0..3]:
     // Select all must exclude pinned-in-group and stop at the 5-row preview (4 selected).
-    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all visible sessions in project')));
     expect(container.textContent).toContain('4 sessions selected');
     expect(selection('Pinned design').getAttribute('aria-checked')).toBe(
       'false',
@@ -1123,7 +1128,7 @@ describe('sidebar session selection', () => {
     // Expanding Show 2 more reveals design-4 and design-5 -> 6 non-pinned selected.
     act(() => click(action('Show 2 more')));
     await flushSidebar();
-    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all visible sessions in project')));
     expect(container.textContent).toContain('6 sessions selected');
     expect(selection('Pinned design').getAttribute('aria-checked')).toBe(
       'false',
@@ -1160,7 +1165,7 @@ describe('sidebar session selection', () => {
     renderSidebar();
     await flushSidebar();
     act(() => click(button('Select sessions')));
-    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all visible sessions in project')));
     expect(container.textContent).toContain('4 sessions selected');
 
     act(() => click(action('Delete')));
@@ -1204,8 +1209,8 @@ describe('sidebar session selection', () => {
     await expandSecondaryWorkspace();
 
     act(() => click(button('Select sessions')));
-    act(() => click(button('Select all sessions in project')));
-    act(() => click(button('Select all sessions in other')));
+    act(() => click(button('Select all visible sessions in project')));
+    act(() => click(button('Select all visible sessions in other')));
     act(() => click(action('Delete')));
     act(() => click(dialogAction('Delete')));
 
@@ -1220,7 +1225,7 @@ describe('sidebar session selection', () => {
     expect(secondaryDelete).not.toHaveBeenCalled();
   });
 
-  it('still calls onSessionsDeleted with attachedSessionId when delete removes transcript but reports maintenance error', async () => {
+  it('clears selection and still calls onSessionsDeleted when delete removes transcript with a maintenance error', async () => {
     const onSessionsDeleted = vi.fn();
     const onError = vi.fn();
     connection.sessionId = 'first';
@@ -1247,9 +1252,178 @@ describe('sidebar session selection', () => {
     expect(onSessionsDeleted).toHaveBeenCalledWith(['first'], {
       attachedSessionId: 'first',
     });
+    // Removed row is cleared from selection so no ghost "1 selected" remains.
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it('handles notFound, request rejection, cross-batch partial failure, and refused attached session', async () => {
+    const onSessionsDeleted = vi.fn();
+    const onError = vi.fn();
+    const invalidate = vi.fn();
+    generatedUiOwner = deletionOwner(() => invalidate);
+
+    // 1. notFound: treated as completed, invalidates generated UI, clears selection.
+    deleteSelections.mockResolvedValueOnce({
+      removed: [],
+      notFound: ['first'],
+      errors: [],
+    });
+    await enterSelection();
+    renderSidebar({ onSessionsDeleted, onError });
+    await flushSidebar();
+    act(() => click(selection('First session')));
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+    expect(invalidate).toHaveBeenCalledWith(['first']);
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['first'], {
+      attachedSessionId: undefined,
+    });
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+
+    // 2. Request rejection: reports error and keeps every selected row checked.
+    onError.mockClear();
+    onSessionsDeleted.mockClear();
+    deleteSelections.mockRejectedValueOnce(new Error('Network down'));
+    act(() => click(button('Select sessions')));
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+    expect(onError).toHaveBeenCalled();
+    expect(onSessionsDeleted).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('2 sessions selected');
+
+    // 3. Refused attached session: deletes non-current sibling without closing current session.
+    onError.mockClear();
+    onSessionsDeleted.mockClear();
+    connection.sessionId = 'first';
+    deleteSelections.mockResolvedValueOnce({
+      removed: ['second'],
+      notFound: [],
+      errors: [{ sessionId: 'first', error: 'Session is busy' }],
+    });
+    renderSidebar({ onSessionsDeleted, onError });
+    await flushSidebar();
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+    expect(onError).toHaveBeenCalled();
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['second'], {
+      attachedSessionId: undefined,
+    });
+    expect(container.textContent).toContain('1 session selected');
     expect(selection('First session').getAttribute('aria-checked')).toBe(
       'true',
     );
+
+    // 4. Cross-batch bookkeeping (105 rows: batch 1 has 1 error, batch 2 succeeds -> only 1 stays selected).
+    connection.sessionId = undefined;
+    onError.mockClear();
+    const many = Array.from({ length: 105 }, (_, index) =>
+      makeSession(`cb-${index}`, { displayName: `CrossBatch ${index}` }),
+    );
+    active.sessions = many;
+    active.data = many;
+    deleteSelections
+      .mockImplementationOnce(async (ids: string[]) => ({
+        removed: ids.filter((id) => id !== 'cb-1'),
+        notFound: [],
+        errors: [{ sessionId: 'cb-1', error: 'Locked by writer' }],
+      }))
+      .mockImplementationOnce(async (ids: string[]) => ({
+        removed: ids,
+        notFound: [],
+        errors: [],
+      }));
+    renderSidebar({ onSessionsDeleted, onError });
+    await flushSidebar();
+    act(() => click(button('Exit selection')));
+    while (true) {
+      const more = Array.from(container.querySelectorAll('button')).find(
+        (item) => /^Show \d+ more$/.test(item.textContent?.trim() ?? ''),
+      );
+      if (!more) break;
+      act(() => click(more));
+      await flushSidebar();
+    }
+    act(() => click(button('Select sessions')));
+    act(() => click(button('Select all visible sessions in project')));
+    expect(container.textContent).toContain('105 sessions selected');
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+    expect(container.textContent).toContain('1 session selected');
+    expect(selection('CrossBatch 1').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('resets primary per-group preview count when the primary workspace collapses and re-expands', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_organization',
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [
+        {
+          id: 'g-1',
+          name: 'Design',
+          color: 'blue',
+          order: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+    });
+    const groupSessions = Array.from({ length: 7 }, (_, index) =>
+      makeSession(`pg-${index}`, {
+        displayName: `PrimaryGroup ${index}`,
+        groupId: 'g-1',
+      }),
+    );
+    active.sessions = groupSessions;
+    active.data = groupSessions;
+    renderSidebar();
+    await flushSidebar();
+
+    act(() => click(button('Select sessions')));
+    act(() => click(action('Show 2 more')));
+    await flushSidebar();
+    act(() => click(button('Select all visible sessions in project')));
+    expect(container.textContent).toContain('7 sessions selected');
+    act(() => click(button('Deselect all visible sessions in project')));
+    expect(container.textContent).toContain('0 sessions selected');
+
+    // Collapse and re-expand the primary workspace -> per-group preview resets to 5.
+    const wsHeader = Array.from(container.querySelectorAll('button')).find(
+      (btn) =>
+        btn.getAttribute('aria-expanded') === 'true' &&
+        btn.textContent?.includes('project'),
+    );
+    expect(wsHeader).toBeDefined();
+    act(() => click(wsHeader!));
+    await flushSidebar();
+    const wsCollapsedHeader = Array.from(
+      container.querySelectorAll('button'),
+    ).find(
+      (btn) =>
+        btn.getAttribute('aria-expanded') === 'false' &&
+        btn.textContent?.includes('project'),
+    );
+    expect(wsCollapsedHeader).toBeDefined();
+    act(() => click(wsCollapsedHeader!));
+    await flushSidebar();
+
+    expect(action('Show 2 more')).toBeDefined();
+    act(() => click(button('Select all visible sessions in project')));
+    expect(container.textContent).toContain('5 sessions selected');
   });
 });
 
@@ -1532,9 +1706,10 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
   });
 
   it('gates a non-attached row Delete on background work too', async () => {
-    // The delete route has no idle guard, so a background-only row that is not
-    // the attached session would otherwise kill work it advertises — while the
-    // Session Overview card already refuses the same session.
+    // Single-session delete does not pass `requireIdle`, so a background-only
+    // row that is not the attached session would otherwise kill work it
+    // advertises — while the Session Overview card already refuses the same
+    // session.
     const renderOther = async (overrides: Partial<DaemonSessionSummary>) => {
       active.sessions = [
         makeSession('other-session', {
