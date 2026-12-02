@@ -717,7 +717,7 @@ describe('Managed Runtime attestation worker', () => {
         target:
           process.platform === 'darwin'
             ? { platform: 'darwin', arch: process.arch as 'arm64' | 'x64' }
-            : { platform: 'linux', arch: 'x64' },
+            : { platform: 'linux', arch: process.arch as 'arm64' | 'x64' },
         resolveRecipes: false,
       });
       const archive = path.join(directory, 'upload.tgz');
