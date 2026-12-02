@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -434,19 +435,31 @@ describe('bwrap-sandbox unit contracts', () => {
       probeBwrapRuntime({ PATH: binDir }, () => false, spawnSpy, 'linux'),
     ).toBe(fakeBwrap);
     // Probe self-enforces the full static flag floor used by `bwrapCommand`
-    // (including 0.4.x flags and ephemeral tmpfs mount points).
+    // (including 0.4.x flags, all namespace unshare flags, and ephemeral tmpfs
+    // mount points — R2-5).
     const probeArgs = (spawnSpy as unknown as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[1] as string[];
+    expect(hasArgSequence(probeArgs, ['--tmpfs', '/'])).toBe(true);
     expect(hasArgSequence(probeArgs, ['--tmpfs', '/tmp'])).toBe(true);
     expect(hasArgSequence(probeArgs, ['--tmpfs', '/var/tmp'])).toBe(true);
     expect(hasArgSequence(probeArgs, ['--tmpfs', CONTAINER_HOME])).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--proc', '/proc'])).toBe(true);
+    expect(hasArgSequence(probeArgs, ['--dev', '/dev'])).toBe(true);
     expect(hasArgSequence(probeArgs, ['--remount-ro', '/'])).toBe(true);
+    expect(probeArgs).toContain('--unshare-user');
+    expect(probeArgs).toContain('--unshare-pid');
+    expect(probeArgs).toContain('--unshare-ipc');
+    expect(probeArgs).toContain('--unshare-uts');
     expect(probeArgs).toContain('--unshare-cgroup-try');
+    expect(probeArgs).toContain('--unshare-net');
+    expect(probeArgs).toContain('--new-session');
+    expect(probeArgs).toContain('--die-with-parent');
     expect(hasArgSequence(probeArgs, ['--cap-drop', 'ALL'])).toBe(true);
     expect(
       hasArgSequence(probeArgs, ['--hostname', 'qwen-review-sandbox']),
     ).toBe(true);
     expect(hasArgSequence(probeArgs, ['--chdir', '/tmp'])).toBe(true);
+    expect(probeArgs.slice(-2)).toEqual(['--', '/bin/true']);
 
     // R1-6: on Linux default-env cache path, a transient spawn error (timeout)
     // MUST NOT poison the process cache — the next healthy call succeeds.
@@ -550,6 +563,187 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(res.roMounts).not.toContain(privateChild);
     expect(res.roMounts).toContain(optPnpmRoot);
   });
+
+  it('refuses promoting into env-declared credential homes (CARGO_HOME, GRADLE_USER_HOME, KUBECONFIG, NPM_CONFIG_USERCONFIG) while keeping leaf .../bin usable (R2-2)', () => {
+    const base = makeTemp('bwrap-cred-env-');
+    const fakeHome = join(base, 'home');
+    const optCargo = join(base, 'opt-prefix', 'cargo');
+    const optCargoBin = join(optCargo, 'bin');
+    const optGradle = join(base, 'opt-prefix', 'gradle');
+    const optGradleBin = join(optGradle, 'bin');
+    const optKubeDir = join(base, 'opt-prefix', 'kube-creds');
+    const optKubeBin = join(optKubeDir, 'bin');
+    const optNpmCfgDir = join(base, 'opt-prefix', 'npm-creds');
+    const optNpmCfgBin = join(optNpmCfgDir, 'bin');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
+
+    for (const d of [
+      fakeHome,
+      optCargoBin,
+      optGradleBin,
+      optKubeBin,
+      optNpmCfgBin,
+      tmpDir,
+    ]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(optCargo, 'credentials.toml'), 'token = "crates-tok"\n');
+    writeFileSync(join(optKubeDir, 'config'), 'apiVersion: v1\n');
+    writeFileSync(join(optNpmCfgDir, '.npmrc'), '//registry/:_authToken=tok\n');
+
+    const res = resolveBwrapToolchainMounts({
+      tmpDir,
+      homeDir: fakeHome,
+      execPath: '/usr/bin/node',
+      env: {
+        CARGO_HOME: optCargo,
+        GRADLE_USER_HOME: optGradle,
+        KUBECONFIG: join(optKubeDir, 'config'),
+        NPM_CONFIG_USERCONFIG: join(optNpmCfgDir, '.npmrc'),
+        PATH: [
+          optCargoBin,
+          optGradleBin,
+          optKubeBin,
+          optNpmCfgBin,
+          optCargo,
+          '/usr/bin',
+        ].join(delimiter),
+        [BWRAP_RO_PATHS_ENV]: optCargo,
+      },
+      fileSourced: () => false,
+    });
+
+    // Leaf `.../bin` stays mounted so Rust/Gradle builds work...
+    expect(res.roMounts).toContain(optCargoBin);
+    expect(res.roMounts).toContain(optGradleBin);
+    expect(res.roMounts).toContain(optKubeBin);
+    expect(res.roMounts).toContain(optNpmCfgBin);
+    // ...while the credential home roots themselves MUST NOT be promoted or mounted.
+    expect(res.roMounts).not.toContain(optCargo);
+    expect(res.roMounts).not.toContain(optGradle);
+    expect(res.roMounts).not.toContain(optKubeDir);
+    expect(res.roMounts).not.toContain(optNpmCfgDir);
+  });
+
+  it('refuses regular-file symlink widening into $HOME dot-dirs, dot-dir descendants, $HOME direct children, and env credential homes while keeping benign wrappers (Verify F1)', () => {
+    const base = makeTemp('bwrap-file-sym-f1-');
+    const fakeHome = join(base, 'home');
+    const localBin = join(fakeHome, '.local', 'bin');
+    const cargoDir = join(fakeHome, '.cargo');
+    const cargoRegistry = join(cargoDir, 'registry');
+    const m2Dir = join(fakeHome, '.m2');
+    const mytoolCreds = join(fakeHome, '.mytool', 'creds');
+    const homeWork = join(fakeHome, 'work');
+    const optMavenRoot = join(fakeHome, 'opt', 'maven-3.9');
+    const optMavenBin = join(optMavenRoot, 'bin');
+    const extCargoHome = join(base, 'opt-prefix', 'cargo');
+    const extCargoReg = join(extCargoHome, 'registry');
+    const extCargoRegBin = join(extCargoReg, 'bin');
+    const extRustupHome = join(base, 'opt-prefix', 'rustup');
+    const extRustupTc = join(extRustupHome, 'toolchains', 'stable');
+    const extRustupTcBin = join(extRustupTc, 'bin');
+    const optMavenLib = join(optMavenRoot, 'lib');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
+
+    for (const d of [
+      localBin,
+      cargoRegistry,
+      m2Dir,
+      mytoolCreds,
+      homeWork,
+      optMavenBin,
+      optMavenLib,
+      extCargoRegBin,
+      extRustupTcBin,
+      tmpDir,
+    ]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(fakeHome, '.npmrc'), '//registry/:_authToken=secret\n');
+    writeFileSync(join(cargoDir, 'credentials.toml'), 'tok');
+    writeFileSync(join(cargoRegistry, 'creds.txt'), 'tok');
+    writeFileSync(join(m2Dir, 'settings.xml'), '<settings/>');
+    writeFileSync(join(mytoolCreds, 'token'), 'tok');
+    writeFileSync(join(homeWork, 'notes.txt'), 'private');
+    writeFileSync(join(optMavenBin, 'mvn'), '#!/bin/sh\n');
+    writeFileSync(join(optMavenLib, 'mvn-helper'), '#!/bin/sh\n');
+    writeFileSync(join(extCargoHome, 'credentials.toml'), 'tok');
+    writeFileSync(join(extCargoReg, 'creds.txt'), 'tok');
+
+    // Five adversarial regular-file symlinks from Verify F1 + env credential home
+    symlinkSync(
+      join(cargoDir, 'credentials.toml'),
+      join(localBin, 'link-cargo-cred'),
+    );
+    symlinkSync(join(m2Dir, 'settings.xml'), join(localBin, 'link-m2-cfg'));
+    symlinkSync(join(homeWork, 'notes.txt'), join(localBin, 'link-home-child'));
+    symlinkSync(
+      join(cargoRegistry, 'creds.txt'),
+      join(localBin, 'link-cargo-desc'),
+    );
+    symlinkSync(join(mytoolCreds, 'token'), join(localBin, 'link-hidden-desc'));
+    symlinkSync(
+      join(extCargoHome, 'credentials.toml'),
+      join(localBin, 'link-env-cargo'),
+    );
+    symlinkSync(
+      join(extCargoReg, 'creds.txt'),
+      join(localBin, 'link-env-cargo-reg'),
+    );
+    // Benign wrapper controls MUST still resolve even when NPM_CONFIG_USERCONFIG=$HOME/.npmrc.
+    symlinkSync(join(optMavenBin, 'mvn'), join(localBin, 'mvn'));
+    symlinkSync(join(optMavenLib, 'mvn-helper'), join(localBin, 'mvn-helper'));
+
+    const res = resolveBwrapToolchainMounts({
+      tmpDir,
+      homeDir: fakeHome,
+      execPath: '/usr/bin/node',
+      env: {
+        CARGO_HOME: extCargoHome,
+        RUSTUP_HOME: extRustupHome,
+        NPM_CONFIG_USERCONFIG: join(fakeHome, '.npmrc'),
+        PATH: [localBin, extCargoRegBin, extRustupTcBin, '/usr/bin'].join(
+          delimiter,
+        ),
+      },
+      fileSourced: () => false,
+    });
+
+    expect(res.roMounts).toContain(localBin);
+    expect(res.roMounts).toContain(optMavenRoot);
+    // `$CARGO_HOME/registry/bin` mounts leaf `bin` only (does NOT promote into direct child `$CARGO_HOME/registry`).
+    expect(res.roMounts).toContain(extCargoRegBin);
+    expect(res.roMounts).not.toContain(extCargoReg);
+    // `$RUSTUP_HOME/toolchains/stable/bin` (depth 2 under RUSTUP_HOME) still promotes to its toolchain root, not `$RUSTUP_HOME`.
+    expect(res.roMounts).toContain(extRustupTc);
+    expect(res.roMounts).not.toContain(extRustupHome);
+    expect(res.roMounts).not.toContain(cargoDir);
+    expect(res.roMounts).not.toContain(cargoRegistry);
+    expect(res.roMounts).not.toContain(m2Dir);
+    expect(res.roMounts).not.toContain(mytoolCreds);
+    expect(res.roMounts).not.toContain(homeWork);
+    expect(res.roMounts).not.toContain(extCargoHome);
+  });
+
+  it('mounts per-run pnpmStageDir and sets XDG_CACHE_HOME in bwrapCommand when provided', () => {
+    const spec = bwrapCommand('corepack pnpm fetch', {
+      cwd: '/tmp/wt',
+      tmpDir: '/tmp',
+      kind: 'install',
+      bwrapPath: '/usr/bin/bwrap',
+      corepackDir: '/tmp/cp-1',
+      pnpmStageDir: '/tmp/pnpm-stage-1',
+      hostEnv: { PATH: '/usr/bin' },
+      fileSourced: () => false,
+      homeDir: '/home/nobody',
+      execPath: '/usr/bin/node',
+    });
+    const idx = spec.args.indexOf('/tmp/pnpm-stage-1');
+    expect(idx).toBeGreaterThan(0);
+    expect(spec.args[idx - 1]).toBe('--bind');
+    expect(spec.args[idx + 1]).toBe('/qwen-review-pnpm');
+    expect(spec.env['XDG_CACHE_HOME']).toBe('/qwen-review-pnpm/cache');
+  });
 });
 
 // R1-10: opt-in hard failure when an operator or CI job requires live bwrap
@@ -601,21 +795,51 @@ describe.skipIf(!LIVE_BWRAP)(
       );
       writeFileSync(join(repoRoot, '.git', 'config'), '[core]\n');
 
-      // Also select a real host home file OUTSIDE /tmp and /var/tmp if present
-      // (R1-14(h): proves `$HOME` hiding is due to minimal rootfs + denylist,
-      // not merely because `fakeHome` happened to sit under tmpdir).
-      const realHostHome = homedir();
-      const realHostHomeProbe = [
-        '.bashrc',
-        '.profile',
-        '.qwen',
-        '.ssh',
-        '.gitconfig',
-      ]
-        .map((name) => join(realHostHome, name))
-        .find((p) => existsSync(p));
-
+      // R2-5(1): enumerate actual host `homedir()` entries dynamically rather
+      // than picking from a fixed 5-name list that may be absent on minimal
+      // runners (e.g. GitHub Actions HOME=/github/home). Any non-mounted real
+      // home entry must be invisible inside bwrap; if host home has no unmounted
+      // entries at all, assert the sandbox does not expose unmounted paths.
       const secretValue = 'QWEN_BWRAP_SECRET_CANARY_987654321';
+      const realHostHome = realpathSync(homedir());
+      const probeHostEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: [
+          join(fakeHome, '.ssh'),
+          repoRoot,
+          process.env['PATH'] ?? '',
+        ].join(delimiter),
+        [BWRAP_RO_PATHS_ENV]: [join(fakeHome, '.qwen'), fakeHome].join(
+          delimiter,
+        ),
+        OPENAI_API_KEY: secretValue,
+        GH_TOKEN: secretValue,
+        QWEN_BWRAP_SECRET_CANARY: secretValue,
+      };
+      const expectedMounts = resolveBwrapToolchainMounts({
+        tmpDir,
+        env: probeHostEnv,
+        homeDir: fakeHome,
+        fileSourced: () => false,
+      }).roMounts;
+      const hostHomeUnmountedEntries = (() => {
+        try {
+          return readdirSync(realHostHome)
+            .map((name) => join(realHostHome, name))
+            .filter(
+              (entry) =>
+                entry !== tmpDir &&
+                !tmpDir.startsWith(`${entry}/`) &&
+                !expectedMounts.some(
+                  (m) => m === entry || m.startsWith(`${entry}/`),
+                ),
+            )
+            .slice(0, 10);
+        } catch {
+          return [];
+        }
+      })();
+
       // Always target the sandbox's mounted ephemeral `/tmp` and `/var/tmp`,
       // even when the host/CI sets `TMPDIR` to a custom directory under `/var/tmp`.
       const hostTmpMarker = `/tmp/bwrap-tmp-leak-${process.pid}-${Date.now()}.txt`;
@@ -654,8 +878,9 @@ async function probeUrl(url) {
   out.sshExists = fs.existsSync(${JSON.stringify(join(fakeHome, '.ssh', 'id_rsa'))});
   out.qwenSettingsExists = fs.existsSync(${JSON.stringify(join(fakeHome, '.qwen', 'settings.json'))});
   out.repoGitExists = fs.existsSync(${JSON.stringify(join(repoRoot, '.git', 'config'))});
-  out.realHostHomeEntryExists = ${JSON.stringify(realHostHomeProbe ?? null)}
-    ? fs.existsSync(${JSON.stringify(realHostHomeProbe ?? '')})
+  out.realHostHomeLeaks = ${JSON.stringify(hostHomeUnmountedEntries)}.filter((p) => fs.existsSync(p));
+  out.realHostHomeDirReadable = ${hostHomeUnmountedEntries.length === 0 ? 'true' : 'false'}
+    ? fs.existsSync(${JSON.stringify(realHostHome)})
     : false;
   try { fs.writeFileSync('/root-should-fail', 'x'); out.rootRo = false; } catch (e) { out.rootRo = e.code === 'EROFS' || e.code === 'EACCES'; }
   fs.writeFileSync(${JSON.stringify(join(workdir, 'written.txt'))}, 'ok');
@@ -693,20 +918,7 @@ async function probeUrl(url) {
         tmpDir,
         kind: 'test',
         bwrapPath: LIVE_BWRAP!,
-        hostEnv: {
-          ...process.env,
-          PATH: [
-            join(fakeHome, '.ssh'),
-            repoRoot,
-            process.env['PATH'] ?? '',
-          ].join(delimiter),
-          [BWRAP_RO_PATHS_ENV]: [join(fakeHome, '.qwen'), fakeHome].join(
-            delimiter,
-          ),
-          OPENAI_API_KEY: secretValue,
-          GH_TOKEN: secretValue,
-          QWEN_BWRAP_SECRET_CANARY: secretValue,
-        },
+        hostEnv: probeHostEnv,
         homeDir: fakeHome,
         fileSourced: () => false,
       });
@@ -752,7 +964,8 @@ async function probeUrl(url) {
         sshExists: boolean;
         qwenSettingsExists: boolean;
         repoGitExists: boolean;
-        realHostHomeEntryExists: boolean;
+        realHostHomeLeaks: string[];
+        realHostHomeDirReadable: boolean;
         rootRo: boolean;
         homeOwnedByCaller: boolean;
         homeOwnerWritable: boolean;
@@ -770,7 +983,10 @@ async function probeUrl(url) {
       expect(parsed.sshExists).toBe(false);
       expect(parsed.qwenSettingsExists).toBe(false);
       expect(parsed.repoGitExists).toBe(false);
-      expect(parsed.realHostHomeEntryExists).toBe(false);
+      expect(parsed.realHostHomeLeaks).toEqual([]);
+      if (hostHomeUnmountedEntries.length === 0) {
+        expect(parsed.realHostHomeDirReadable).toBe(false);
+      }
       expect(parsed.rootRo).toBe(true);
       expect(parsed.homeOwnedByCaller).toBe(true);
       expect(parsed.homeOwnerWritable).toBe(true);
@@ -833,10 +1049,19 @@ setInterval(() => {}, 60000);
       // Non-vacuity proof: the TERM-immune grandchild actually started before SIGKILL.
       expect(existsSync(startedMarker)).toBe(true);
 
-      const ps = spawnSync('ps', ['-eo', 'pid,args'], { encoding: 'utf8' });
-      const survivors = String(ps.stdout ?? '')
-        .split('\n')
-        .filter((line) => line.includes(canary));
+      // R2-5(2): inspect `/proc/<pid>/cmdline` directly instead of `ps` so the
+      // check neither silently passes when `ps` is absent nor truncates at COLUMNS.
+      const procEntries = readdirSync('/proc').filter((n) => /^\d+$/.test(n));
+      expect(procEntries.length).toBeGreaterThan(0);
+      const survivors: string[] = [];
+      for (const pid of procEntries) {
+        try {
+          const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+          if (cmdline.includes(canary)) survivors.push(`${pid}:${cmdline}`);
+        } catch {
+          // Process exited between readdir and readFile.
+        }
+      }
       expect(survivors).toEqual([]);
     });
 
@@ -903,6 +1128,11 @@ setInterval(() => {}, 60000);
       });
       expect(existsSync(join(worktree, 'built.txt'))).toBe(true);
 
+      // R2-5(4): remove `built.txt` before the external-fork arm so we directly
+      // prove the refused fork arm did NOT execute `build`.
+      rmSync(join(worktree, 'built.txt'), { force: true });
+      expect(existsSync(join(worktree, 'built.txt'))).toBe(false);
+
       // External fork PR must still be refused fail-closed even when bwrap is forced.
       const forkPlan = join(base, 'fork-plan.json');
       writeFileSync(
@@ -931,6 +1161,7 @@ setInterval(() => {}, 60000);
 
       expect(forkReport.toolchain).toBe('refused');
       expect(forkReport.ok).toBe(false);
+      expect(existsSync(join(worktree, 'built.txt'))).toBe(false);
       expect(forkReport.executionBoundary).toMatchObject({
         policy: 'tiered',
         prTrust: 'external',

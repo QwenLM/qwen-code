@@ -824,6 +824,17 @@ describe('containerCommand', () => {
       `${hostCorepack}:/qwen-review-corepack:ro`,
     );
     expect(buildWithCorepack).toContain('COREPACK_HOME=/qwen-review-corepack');
+
+    // Per-run pnpmStageDir mounts at `/qwen-review-pnpm:rw` and sets XDG_CACHE_HOME.
+    const hostPnpmStage = '/tmp/host-pnpm-stage-1';
+    const pnpmFetchArgs = containerCommand('corepack pnpm fetch', {
+      ...opts,
+      kind: 'install',
+      corepackDir: hostCorepack,
+      pnpmStageDir: hostPnpmStage,
+    }).args;
+    expect(pnpmFetchArgs).toContain(`${hostPnpmStage}:/qwen-review-pnpm:rw`);
+    expect(pnpmFetchArgs).toContain('XDG_CACHE_HOME=/qwen-review-pnpm/cache');
     expect(
       containerCommandEnv({ ...opts, kind: 'test' }).some((e) =>
         e.startsWith('NODE_OPTIONS='),

@@ -5,11 +5,22 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, runBuildTest } from './build-test.js';
-import { CONTAINER_HOME, containerCommandEnv } from './lib/sandboxed-exec.js';
+import {
+  CONTAINER_COREPACK_HOME,
+  CONTAINER_HOME,
+  EPHEMERAL_COREPACK_HOME,
+  containerCommandEnv,
+} from './lib/sandboxed-exec.js';
 
 // `run()` on its boxed branch: a sandboxed review is how `/review` runs a
 // PR's own commands, and no runtime is needed to see the argv it is handed.
@@ -244,5 +255,208 @@ describe('run (boxed): the declared heap reaches the container', () => {
         kind: 'build',
       },
     ]);
+  });
+
+  it('creates a host-owned per-run corepackDir (RW on install, RO on build/test) and deletes it in finally (R2-6)', () => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'corepack-lifecycle-fixture',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 26,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: false,
+        authorAssociation: 'MEMBER',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+        worktree: root,
+      }),
+    );
+
+    const dockerArgvs: string[][] = [];
+    mocks.spawnSync.mockImplementation((file: string, args?: string[]) => {
+      if (file === 'npm') {
+        return { status: 0, stdout: 'undefined\n', stderr: '' };
+      }
+      if (file === 'docker' && args) {
+        dockerArgvs.push(args);
+        const cmd = args[args.length - 1] ?? '';
+        if (cmd.includes('--ignore-scripts')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+      }
+      return { status: 0, stdout: 'ok', stderr: '' };
+    });
+
+    const report = runBuildTest({
+      plan: planPath,
+      worktree: root,
+      out: join(root, 'out.json'),
+      timeout: 30,
+      install: true,
+      buildOnly: false,
+    });
+    expect(report.ok).toBe(true);
+    expect(dockerArgvs.length).toBeGreaterThanOrEqual(2);
+
+    const extractCorepackVol = (argv: string[]): string | undefined =>
+      argv.find((a) => a.includes(`:${CONTAINER_COREPACK_HOME}:`));
+    const phase1Vol = extractCorepackVol(dockerArgvs[0]!);
+    const phase2Vol = extractCorepackVol(dockerArgvs[1]!);
+    expect(phase1Vol).toBeDefined();
+    expect(phase2Vol).toBeDefined();
+    expect(phase1Vol!.endsWith(`:${CONTAINER_COREPACK_HOME}:rw`)).toBe(true);
+    expect(phase2Vol!.endsWith(`:${CONTAINER_COREPACK_HOME}:ro`)).toBe(true);
+    const hostCorepackDir = phase1Vol!.slice(
+      0,
+      phase1Vol!.indexOf(`:${CONTAINER_COREPACK_HOME}:`),
+    );
+    expect(hostCorepackDir).not.toContain(mocks.mountRoot);
+    // Cleanup in `finally` removed the host-owned directory after runBuildTest returned.
+    expect(existsSync(hostCorepackDir)).toBe(false);
+  });
+
+  it('creates a host-owned per-run pnpmStageDir for pnpm repos (mounted on Phase 1 fetch & Phase 2 offline install, omitted on test, deleted in finally)', () => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'pnpm-stage-lifecycle-fixture',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(root, '.pnpmfile.mjs'), 'export const hooks = {};\n');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 27,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: false,
+        authorAssociation: 'MEMBER',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+        worktree: root,
+      }),
+    );
+
+    const dockerArgvs: string[][] = [];
+    mocks.spawnSync.mockImplementation((file: string, args?: string[]) => {
+      if (file === 'npm') {
+        return { status: 0, stdout: 'undefined\n', stderr: '' };
+      }
+      if (file === 'docker' && args) {
+        dockerArgvs.push(args);
+        const cmd = args[args.length - 1] ?? '';
+        if (cmd.includes('--offline')) {
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.modules.yaml'), 'ok\n');
+        }
+      }
+      return { status: 0, stdout: 'ok', stderr: '' };
+    });
+
+    const report = runBuildTest({
+      plan: planPath,
+      worktree: root,
+      out: join(root, 'out.json'),
+      timeout: 30,
+      install: true,
+      buildOnly: false,
+    });
+    expect(report.ok).toBe(true);
+    expect(dockerArgvs.length).toBeGreaterThanOrEqual(4);
+
+    // Phase 1: online `pnpm fetch --ignore-scripts --ignore-pnpmfile --store-dir /qwen-review-pnpm/store`
+    expect(dockerArgvs[0]![dockerArgvs[0]!.length - 1]).toContain(
+      'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only --store-dir /qwen-review-pnpm/store',
+    );
+    expect(dockerArgvs[0]!).not.toContain('--network');
+    // Phase 2: offline `pnpm install --frozen-lockfile --offline --store-dir /qwen-review-pnpm/store`
+    expect(dockerArgvs[1]![dockerArgvs[1]!.length - 1]).toContain(
+      'corepack pnpm install --frozen-lockfile --offline --reporter=append-only --store-dir /qwen-review-pnpm/store',
+    );
+    expect(dockerArgvs[1]!).toContain('--network');
+
+    const pnpmVol = dockerArgvs[0]!.find((a) =>
+      a.endsWith(':/qwen-review-pnpm:rw'),
+    );
+    expect(pnpmVol).toBeDefined();
+    expect(dockerArgvs[1]!).toContain(pnpmVol);
+    // Test command does NOT mount `/qwen-review-pnpm`.
+    const testArgv = dockerArgvs[dockerArgvs.length - 1]!;
+    expect(testArgv.some((a) => a.includes('/qwen-review-pnpm'))).toBe(false);
+
+    const hostStageDir = pnpmVol!.slice(
+      0,
+      pnpmVol!.indexOf(':/qwen-review-pnpm:rw'),
+    );
+    expect(hostStageDir).not.toContain(mocks.mountRoot);
+    expect(existsSync(hostStageDir)).toBe(false);
+  });
+
+  it('falls back to ephemeral COREPACK_HOME instead of throwing when TMPDIR is unwritable/missing (R2-4)', () => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'missing-tmpdir-fixture',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 24,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: false,
+        authorAssociation: 'MEMBER',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+        worktree: root,
+      }),
+    );
+
+    vi.stubEnv('TMPDIR', join(root, 'definitely-missing-tmpdir'));
+    try {
+      const report = runBuildTest({
+        plan: planPath,
+        worktree: root,
+        out: join(root, 'out.json'),
+        timeout: 30,
+        install: false,
+        buildOnly: true,
+      });
+      expect(report.ok).toBe(true);
+      const dockerCalls = callsOf('docker');
+      expect(dockerCalls.length).toBeGreaterThanOrEqual(1);
+      const dockerArgs = dockerCalls[0]![1] as string[];
+      expect(dockerArgs).toContain(`COREPACK_HOME=${EPHEMERAL_COREPACK_HOME}`);
+      expect(
+        dockerArgs.some((a) => a.includes(`:${CONTAINER_COREPACK_HOME}:`)),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

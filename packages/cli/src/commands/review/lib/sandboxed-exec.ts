@@ -87,12 +87,17 @@ import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
 
 import {
   CONTAINER_COREPACK_HOME,
+  CONTAINER_PNPM_CACHE,
+  CONTAINER_PNPM_STAGE,
   EPHEMERAL_COREPACK_HOME,
 } from './bwrap-sandbox.js';
 
 export {
   BWRAP_RO_PATHS_ENV,
   CONTAINER_COREPACK_HOME,
+  CONTAINER_PNPM_CACHE,
+  CONTAINER_PNPM_STAGE,
+  CONTAINER_PNPM_STORE,
   EPHEMERAL_COREPACK_HOME,
   bwrapCommand,
   findBwrapBinary,
@@ -789,6 +794,13 @@ export interface ContainerCommandOptions {
    */
   corepackDir?: string;
   /**
+   * Optional host-owned, per-run pnpm staging directory (outside `tmpDir`).
+   * Mounted at `/qwen-review-pnpm` so Phase 1 (`pnpm fetch --ignore-scripts
+   * --ignore-pnpmfile`) and Phase 2 (`pnpm install --frozen-lockfile --offline`)
+   * share a throwaway store and metadata cache without cross-run persistence.
+   */
+  pnpmStageDir?: string;
+  /**
    * Whether `runtime` maps uids through a user namespace — see
    * `runtimeIsRootless`. Passed IN rather than probed here so the argv this
    * builds stays a pure function of its inputs, and so both call sites answer
@@ -1014,6 +1026,9 @@ export function containerCommand(
       `${opts.corepackDir}:${CONTAINER_COREPACK_HOME}:${opts.kind === 'install' ? 'rw' : 'ro'}`,
     );
   }
+  if (opts.pnpmStageDir) {
+    args.push('--volume', `${opts.pnpmStageDir}:${CONTAINER_PNPM_STAGE}:rw`);
+  }
   // Before the image, or the runtime hands them to `sh -lc` as arguments.
   for (const entry of containerCommandEnv(opts)) args.push('--env', entry);
   // npm's own `node-options` — the mounted tree's `.npmrc` can set it, and npm
@@ -1041,12 +1056,15 @@ export function containerCommand(
  */
 export function containerCommandEnv(
   opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'> &
-    Partial<Pick<ContainerCommandOptions, 'corepackDir'>>,
+    Partial<Pick<ContainerCommandOptions, 'corepackDir' | 'pnpmStageDir'>>,
 ): string[] {
   const entries = [
     ...containerEnv(join(opts.tmpDir, '.npm-cache')),
     `COREPACK_HOME=${opts.corepackDir ? CONTAINER_COREPACK_HOME : EPHEMERAL_COREPACK_HOME}`,
   ];
+  if (opts.pnpmStageDir) {
+    entries.push(`XDG_CACHE_HOME=${CONTAINER_PNPM_CACHE}`);
+  }
   if (opts.kind !== 'test' && opts.heapMb !== undefined) {
     entries.push(`NODE_OPTIONS=--max-old-space-size=${opts.heapMb}`);
   }

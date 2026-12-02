@@ -12,12 +12,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   OFFLINE_SCRIPTS_STAMP,
+  checkOnlineInstallSafety,
   lockfileInstallCommand,
   lockfileInstaller,
   lockfileOfflineRebuildCommand,
@@ -307,17 +309,25 @@ describe('lockfileInstaller', () => {
       'corepack pnpm install --frozen-lockfile --reporter=append-only',
     );
     expect(lockfileInstallCommand('pnpm', { ignoreScripts: true })).toBe(
-      'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
+      'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only',
     );
-    // Lockfile-only pnpm repo uses non-recursive rebuild; workspace repo uses `-r`.
+    expect(
+      lockfileInstallCommand('pnpm', {
+        ignoreScripts: true,
+        storeDir: '/qwen-review-pnpm/store',
+      }),
+    ).toBe(
+      'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only --store-dir /qwen-review-pnpm/store',
+    );
     expect(lockfileOfflineRebuildCommand('pnpm')).toBe(
-      'corepack pnpm rebuild --reporter=append-only',
+      'corepack pnpm install --frozen-lockfile --offline --reporter=append-only',
     );
-    expect(lockfileOfflineRebuildCommand('pnpm', { recursive: false })).toBe(
-      'corepack pnpm rebuild --reporter=append-only',
-    );
-    expect(lockfileOfflineRebuildCommand('pnpm', { recursive: true })).toBe(
-      'corepack pnpm rebuild -r --reporter=append-only',
+    expect(
+      lockfileOfflineRebuildCommand('pnpm', {
+        storeDir: '/qwen-review-pnpm/store',
+      }),
+    ).toBe(
+      'corepack pnpm install --frozen-lockfile --offline --reporter=append-only --store-dir /qwen-review-pnpm/store',
     );
   });
 });
@@ -341,34 +351,42 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('runs online --ignore-scripts under kind=install then offline rebuild under kind=build for npm, lockfile-only pnpm, and workspace pnpm', () => {
+  it('runs online acquisition under kind=install then offline hooks under kind=build for npm and pnpm (with and without pnpmStoreDir)', () => {
     for (const [
       lockfile,
       hasPnpmWorkspace,
+      pnpmStoreDir,
       marker,
+      markerPhase,
       expectedInstall,
       expectedRebuild,
     ] of [
       [
         'package-lock.json',
         false,
+        undefined,
         '.package-lock.json',
+        'phase1',
         'npm ci --no-audit --no-fund --ignore-scripts',
         'npm rebuild --no-audit --no-fund && npm run prepare --if-present',
       ],
       [
         'pnpm-lock.yaml',
         false,
+        undefined,
         '.modules.yaml',
-        'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
-        'corepack pnpm rebuild --reporter=append-only',
+        'phase2',
+        'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only',
+        'corepack pnpm install --frozen-lockfile --offline --reporter=append-only',
       ],
       [
         'pnpm-lock.yaml',
         true,
+        '/qwen-review-pnpm/store',
         '.modules.yaml',
-        'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only',
-        'corepack pnpm rebuild -r --reporter=append-only',
+        'phase2',
+        'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only --store-dir /qwen-review-pnpm/store',
+        'corepack pnpm install --frozen-lockfile --offline --reporter=append-only --store-dir /qwen-review-pnpm/store',
       ],
     ] as const) {
       rmSync(join(root, 'package-lock.json'), { force: true });
@@ -387,9 +405,13 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
         timeout: 30,
         install: true,
         isolateInstallScriptsOffline: true,
+        ...(pnpmStoreDir ? { pnpmStoreDir } : {}),
         exec: (cmd, _cwd, _timeoutMs, kind) => {
           seen.push({ cmd, kind });
-          if (cmd === expectedInstall) {
+          if (
+            (markerPhase === 'phase1' && cmd === expectedInstall) ||
+            (markerPhase === 'phase2' && cmd === expectedRebuild)
+          ) {
             mkdirSync(join(root, 'node_modules'), { recursive: true });
             writeFileSync(join(root, 'node_modules', marker), 'ok');
           }
@@ -550,6 +572,371 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     );
     expect(readFileSync(join(lockListedDir, 'package.json'), 'utf8')).toBe(
       lockPkgManifest,
+    );
+  });
+
+  it('neutralizes UTF-8 BOM and in-tree symlinked workspace manifests (restoring exact bytes including BOM) and fails closed on out-of-tree symlinks, corrupt manifests, pnpm hooks, and git-protocol lockfile deps (R2-1)', () => {
+    // 1. UTF-8 BOM + in-tree symlinked workspace manifest are BOTH stripped in
+    // Phase 1 and restored byte-for-byte (including the 0xEF 0xBB 0xBF BOM),
+    // even when `readWorkspacePackages()` places them in `skipped`.
+    const normalWs = join(root, 'packages', 'normal-ws');
+    const bomWs = join(root, 'packages', 'bom-ws');
+    const symWs = join(root, 'packages', 'sym-ws');
+    const realTargetDir = join(root, 'shared-manifests');
+    mkdirSync(normalWs, { recursive: true });
+    mkdirSync(bomWs, { recursive: true });
+    mkdirSync(symWs, { recursive: true });
+    mkdirSync(realTargetDir, { recursive: true });
+
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'r2-1-ws',
+        version: '1.0.0',
+        private: true,
+        workspaces: ['packages/*'],
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(
+      join(normalWs, 'package.json'),
+      JSON.stringify({
+        name: '@r2/normal-ws',
+        version: '1.0.0',
+        scripts: { build: 'echo ok', test: 'echo ok' },
+      }),
+    );
+    const bomBytes = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(
+        JSON.stringify({
+          name: '@r2/bom-ws',
+          version: '1.0.0',
+          scripts: { prepare: 'echo bom-prepare' },
+        }),
+        'utf8',
+      ),
+    ]);
+    writeFileSync(join(bomWs, 'package.json'), bomBytes);
+
+    const realTargetManifest = JSON.stringify({
+      name: '@r2/sym-ws',
+      version: '1.0.0',
+      scripts: { prepare: 'echo sym-prepare' },
+    });
+    const realTargetPath = join(realTargetDir, 'sym-pkg.json');
+    writeFileSync(realTargetPath, realTargetManifest);
+    symlinkSync(realTargetPath, join(symWs, 'package.json'));
+
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        name: 'r2-1-ws',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'r2-1-ws' },
+          'packages/normal-ws': { name: '@r2/normal-ws' },
+          'packages/bom-ws': { name: '@r2/bom-ws' },
+          'packages/sym-ws': { name: '@r2/sym-ws' },
+        },
+      }),
+    );
+
+    let phase1BomHasScripts = true;
+    let phase1SymHasScripts = true;
+    const okReport = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd, _cwd, _timeoutMs, kind) => {
+        if (kind === 'install') {
+          phase1BomHasScripts =
+            'scripts' in
+            JSON.parse(
+              readFileSync(join(bomWs, 'package.json'), 'utf8').replace(
+                /^\uFEFF/,
+                '',
+              ),
+            );
+          phase1SymHasScripts =
+            'scripts' in JSON.parse(readFileSync(realTargetPath, 'utf8'));
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+    expect(okReport.toolchain).toBe('npm');
+    expect(okReport.ok).toBe(true);
+    expect(phase1BomHasScripts).toBe(false);
+    expect(phase1SymHasScripts).toBe(false);
+    // Exact byte-for-byte restore including UTF-8 BOM.
+    expect(readFileSync(join(bomWs, 'package.json')).equals(bomBytes)).toBe(
+      true,
+    );
+    expect(readFileSync(realTargetPath, 'utf8')).toBe(realTargetManifest);
+
+    // 2. npm git-protocol dependency in package-lock.json -> fail closed BEFORE exec.
+    rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        name: 'r2-1-ws',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'r2-1-ws' },
+          'node_modules/evil-git': {
+            resolved: 'git+file:///tmp/evil-repo.git#deadbeef',
+          },
+        },
+      }),
+    );
+    const gitExecSpy = vi.fn();
+    const gitRefusal = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: gitExecSpy,
+    });
+    expect(gitRefusal.ok).toBe(false);
+    expect(gitRefusal.note).toContain('Refused online Phase 1 install');
+    expect(gitRefusal.note).toContain('resolves via git');
+    expect(gitExecSpy).not.toHaveBeenCalled();
+
+    // 3. Corrupt workspace manifest JSON -> fail closed BEFORE exec (restoring earlier edits).
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        name: 'r2-1-ws',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'r2-1-ws' },
+          'packages/bom-ws': { name: '@r2/bom-ws' },
+        },
+      }),
+    );
+    writeFileSync(join(bomWs, 'package.json'), '{not-valid-json');
+    const corruptExecSpy = vi.fn();
+    const corruptRefusal = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: corruptExecSpy,
+    });
+    expect(corruptRefusal.ok).toBe(false);
+    expect(corruptRefusal.note).toContain('could not be parsed as JSON');
+    expect(corruptExecSpy).not.toHaveBeenCalled();
+    writeFileSync(join(bomWs, 'package.json'), bomBytes);
+
+    // 4. Out-of-tree symlinked workspace manifest -> fail closed BEFORE exec.
+    const outsideDir = mkdtempSync(join(tmpdir(), 'outside-manifest-'));
+    try {
+      const outsideManifest = join(outsideDir, 'pkg.json');
+      writeFileSync(
+        outsideManifest,
+        JSON.stringify({ name: 'outside', scripts: { prepare: 'echo bad' } }),
+      );
+      rmSync(join(symWs, 'package.json'), { force: true });
+      symlinkSync(outsideManifest, join(symWs, 'package.json'));
+      const outSpy = vi.fn();
+      const outRefusal = npmToolchainAdapter.run({
+        root,
+        changedFiles: ['packages/normal-ws/src/a.ts'],
+        timeout: 30,
+        install: true,
+        isolateInstallScriptsOffline: true,
+        exec: outSpy,
+      });
+      expect(outRefusal.ok).toBe(false);
+      expect(outRefusal.note).toContain('outside the repository root');
+      expect(outSpy).not.toHaveBeenCalled();
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // 5. pnpm safety preflight: `.pnpmfile.mjs` + `pnpmfileChecksum` + workspace keys
+    // ending in `github:`/`gitlab:` (qwen-code's own repo shape) PASS because Phase 1
+    // runs `pnpm fetch --ignore-scripts --ignore-pnpmfile`, whereas `configDependencies`,
+    // `pnpm-workspace.yaml` `hooks:`, dangling `.npmrc`, and git-resolved entries FAIL CLOSED.
+    rmSync(join(root, 'package-lock.json'), { force: true });
+    writeFileSync(join(root, '.pnpmfile.mjs'), 'export const hooks = {};\n');
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      "packages:\n  - 'packages/*'\n",
+    );
+    writeFileSync(
+      join(root, 'pnpm-lock.yaml'),
+      [
+        "lockfileVersion: '9.0'",
+        'pnpmfileChecksum: sha256-abc',
+        'importers:',
+        '  packages/channels/github:',
+        '    dependencies: {}',
+        '  packages/channels/gitlab:',
+        '    dependencies: {}',
+      ].join('\n'),
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toBeNull();
+
+    // `pnpm-workspace.yaml` configDependencies -> fail closed (and never exec).
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      "packages:\n  - 'packages/*'\nconfigDependencies:\n  evil-cfg: 1.0.0\n",
+    );
+    const pnpmExecSpy = vi.fn();
+    const pnpmCfgRefusal = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: pnpmExecSpy,
+    });
+    expect(pnpmCfgRefusal.ok).toBe(false);
+    expect(pnpmCfgRefusal.note).toContain('configDependencies');
+    expect(pnpmExecSpy).not.toHaveBeenCalled();
+
+    // `pnpm-workspace.yaml` hooks -> fail closed.
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      "packages:\n  - 'packages/*'\nhooks:\n  readPackage: evil\n",
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('hooks');
+
+    // Reset workspace yaml; test `package.json` `pnpm.configDependencies` -> fail closed.
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      "packages:\n  - 'packages/*'\n",
+    );
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'cfg-root',
+        version: '1.0.0',
+        pnpm: { configDependencies: { 'evil-cfg': '1.0.0' } },
+      }),
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
+      'pnpm.configDependencies',
+    );
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'cfg-root', version: '1.0.0' }),
+    );
+
+    // Dangling `.npmrc` symlink -> fail closed.
+    symlinkSync(join(root, 'does-not-exist-npmrc'), join(root, '.npmrc'));
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('.npmrc');
+    rmSync(join(root, '.npmrc'), { force: true });
+
+    // `pnpm-lock.yaml` `configDependencies:` and git-resolved deps -> fail closed.
+    writeFileSync(
+      join(root, 'pnpm-lock.yaml'),
+      "lockfileVersion: '9.0'\nconfigDependencies:\n  evil-cfg: 1.0.0\n",
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
+      'configDependencies',
+    );
+
+    writeFileSync(
+      join(root, 'pnpm-lock.yaml'),
+      "lockfileVersion: '9.0'\npackages:\n  evil:\n    resolution: {type: git, repo: https://example.com/a.git, commit: 1234567}\n",
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('git-resolved');
+
+    writeFileSync(
+      join(root, 'pnpm-lock.yaml'),
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      evil:\n        specifier: github:evil/repo\n        version: github:evil/repo\n",
+    );
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('git-resolved');
+  });
+
+  it('strips transitive file: -> file: local dependency manifests discovered through lockfile local packages', () => {
+    const lockLocalDir = join(root, 'extra', 'layer-a');
+    const transitiveDir = join(root, 'extra', 'layer-b');
+    mkdirSync(lockLocalDir, { recursive: true });
+    mkdirSync(transitiveDir, { recursive: true });
+
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'transitive-root',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(
+      join(lockLocalDir, 'package.json'),
+      JSON.stringify({
+        name: 'layer-a',
+        version: '1.0.0',
+        dependencies: { 'layer-b': 'file:../layer-b' },
+        scripts: { prepare: 'echo layer-a-prepare' },
+      }),
+    );
+    const layerBRaw = JSON.stringify(
+      {
+        name: 'layer-b',
+        version: '1.0.0',
+        scripts: { prepare: 'echo layer-b-prepare' },
+      },
+      null,
+      2,
+    );
+    writeFileSync(join(transitiveDir, 'package.json'), layerBRaw);
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'transitive-root', version: '1.0.0' },
+          'extra/layer-a': { name: 'layer-a', version: '1.0.0' },
+        },
+      }),
+    );
+
+    let layerBHasScriptsInPhase1 = true;
+    const report = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        if (cmd.includes('--ignore-scripts')) {
+          layerBHasScriptsInPhase1 =
+            'scripts' in
+            (JSON.parse(
+              readFileSync(join(transitiveDir, 'package.json'), 'utf8'),
+            ) as Record<string, unknown>);
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+    expect(report.ok).toBe(true);
+    expect(layerBHasScriptsInPhase1).toBe(false);
+    expect(readFileSync(join(transitiveDir, 'package.json'), 'utf8')).toBe(
+      layerBRaw,
     );
   });
 

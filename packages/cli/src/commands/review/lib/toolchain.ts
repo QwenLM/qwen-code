@@ -47,12 +47,21 @@ export interface ToolchainRunArgs {
   installComplete?: () => boolean;
   /**
    * When true (shared-kernel container/bwrap runs where only `kind: 'install'`
-   * gets network egress), acquire dependencies online with `--ignore-scripts`
-   * and then execute lifecycle scripts (`npm rebuild` / `pnpm rebuild -r`)
-   * offline under `kind: 'build'`, so PR and dependency install hooks never
-   * run with network access.
+   * gets network egress), acquire dependencies online without executing PR or
+   * dependency hooks (npm: `npm ci --ignore-scripts` with stripped manifest
+   * `scripts`; pnpm: `corepack pnpm fetch --ignore-scripts --ignore-pnpmfile`)
+   * and then run hooks offline under `kind: 'build'` (`npm rebuild` +
+   * `npm run prepare --if-present`, or `corepack pnpm install --frozen-lockfile
+   * --offline`), so reviewed code never executes with network access.
    */
   isolateInstallScriptsOffline?: boolean;
+  /**
+   * Optional in-sandbox store path (e.g. `/qwen-review-pnpm/store`) shared
+   * between online `pnpm fetch` (Phase 1) and offline `pnpm install --offline`
+   * (Phase 2) inside a per-run host-owned staging directory deleted in
+   * `finally`.
+   */
+  pnpmStoreDir?: string;
   /**
    * `kind` decides the containment policy when the reviewed repository's
    * commands run sandboxed (#9556): only an install is given the network.

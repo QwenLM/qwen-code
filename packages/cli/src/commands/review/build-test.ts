@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -53,6 +54,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
+  CONTAINER_PNPM_STORE,
   boxedRunLeftContainer,
   bwrapCommand,
   closeGuestSessionSync,
@@ -658,6 +660,7 @@ function containerised(
   heapMb: number | undefined,
   trustContext?: ReviewTrustInput,
   corepackDir?: string,
+  pnpmStageDir?: string,
 ): BoxedSpawnSpec | null {
   const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
   if (verdict.kind !== 'container' && verdict.kind !== 'bwrap') return null;
@@ -668,6 +671,7 @@ function containerised(
   // sandbox does not have and every command fails before it starts.
   const workdir = containerPathFor(cwd);
   if (workdir === null) return null;
+  const activePnpmStageDir = kind !== 'test' ? pnpmStageDir : undefined;
   // npm is asked in the sandbox's environment: its own entries, and of the
   // host's only what npm needs to start.
   const containerQueryEnv = (): NodeJS.ProcessEnv => ({
@@ -682,6 +686,7 @@ function containerised(
         kind,
         heapMb,
         ...(corepackDir ? { corepackDir } : {}),
+        ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
       }).map((entry) => {
         const eq = entry.indexOf('=');
         return [entry.slice(0, eq), entry.slice(eq + 1)];
@@ -708,6 +713,7 @@ function containerised(
         kind,
         bwrapPath: verdict.bwrapPath,
         ...(corepackDir ? { corepackDir } : {}),
+        ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
         ...heapOpts,
       }),
     };
@@ -720,6 +726,7 @@ function containerised(
       tmpDir,
       kind,
       ...(corepackDir ? { corepackDir } : {}),
+      ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
       ...heapOpts,
       name,
       runtime: verdict.runtime,
@@ -751,6 +758,7 @@ export function run(
   trustContext?: ReviewTrustInput,
   vmSession?: MicrovmBuildSession,
   corepackDir?: string,
+  pnpmStageDir?: string,
 ): CommandResult {
   const started = Date.now();
   // spawnSync validates `timeout` as an unsigned integer: the adapters'
@@ -853,6 +861,7 @@ export function run(
     heapMb,
     trustContext,
     corepackDir,
+    pnpmStageDir,
   );
   const r = boxed
     ? spawnSync(boxed.file, boxed.args, {
@@ -1278,6 +1287,7 @@ function runBuildTestUnguarded(
   trustContext: ReviewTrustInput | undefined = trustInputFromPlan(args.plan),
   vmSession?: MicrovmBuildSession,
   corepackDir?: string,
+  pnpmStageDir?: string,
 ): BuildTestReport {
   // yargs `type: 'number'` coerces `--timeout abc` to NaN rather than
   // rejecting it; NaN defeats every budget-floor comparison and reaches
@@ -1418,11 +1428,23 @@ function runBuildTestUnguarded(
     ...(isolateInstallScriptsOffline
       ? { isolateInstallScriptsOffline: true }
       : {}),
+    ...(isolateInstallScriptsOffline && pnpmStageDir
+      ? { pnpmStoreDir: CONTAINER_PNPM_STORE }
+      : {}),
     ...(vmSession ? { installComplete: () => vmSession.installed } : {}),
     exec:
       args.exec ??
       ((cmd: string, cwd: string, timeoutMs: number, kind?: CommandKind) =>
-        run(cmd, cwd, timeoutMs, kind, trustContext, vmSession, corepackDir)),
+        run(
+          cmd,
+          cwd,
+          timeoutMs,
+          kind,
+          trustContext,
+          vmSession,
+          corepackDir,
+          pnpmStageDir,
+        )),
   };
   // BEFORE anything is executed or handed off. Under `review.sandbox: required`
   // or `tiered` with no eligible runtime answering, this phase must produce no
@@ -1719,20 +1741,50 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
   // Host-owned per-run corepack cache OUTSIDE `tmpDir`: mounted RW only during
   // Phase 1 (`--ignore-scripts`, zero PR code executing) and RO during Phase 2
   // / build / test, then removed in `finally` so reviewed code can never poison
-  // a subsequent online `corepack pnpm install`.
-  const corepackDir =
+  // a subsequent online `corepack pnpm install`. If `TMPDIR` is missing or
+  // unwritable, fall back to `undefined` (in-sandbox ephemeral COREPACK_HOME)
+  // rather than aborting before any command or report is produced (R2-4).
+  let corepackDir: string | undefined;
+  let pnpmStageDir: string | undefined;
+  if (
     !args.exec &&
     (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
     mountable
-      ? realpathSync(mkdtempSync(join(tmpdir(), 'qwen-review-corepack-')))
-      : undefined;
+  ) {
+    try {
+      corepackDir = realpathSync(
+        mkdtempSync(join(tmpdir(), 'qwen-review-corepack-')),
+      );
+    } catch {
+      corepackDir = undefined;
+    }
+    if (lockfileInstaller(resolve(args.worktree)) === 'pnpm') {
+      try {
+        const stage = realpathSync(
+          mkdtempSync(join(tmpdir(), 'qwen-review-pnpm-')),
+        );
+        mkdirSync(join(stage, 'store'), { recursive: true });
+        mkdirSync(join(stage, 'cache'), { recursive: true });
+        pnpmStageDir = stage;
+      } catch {
+        pnpmStageDir = undefined;
+      }
+    }
+  }
   let report: BuildTestReport;
   try {
-    report = runBuildTestUnguarded(args, trustContext, vmSession, corepackDir);
+    report = runBuildTestUnguarded(
+      args,
+      trustContext,
+      vmSession,
+      corepackDir,
+      pnpmStageDir,
+    );
   } finally {
-    if (corepackDir) {
+    for (const dir of [corepackDir, pnpmStageDir]) {
+      if (!dir) continue;
       try {
-        rmSync(corepackDir, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true });
       } catch {
         // Best-effort cleanup of per-run host temp dir.
       }

@@ -1814,7 +1814,7 @@ interface MicrovmProbeSession {
   installError?: string;
 }
 
-function runProbeSuite(
+export function runProbeSuite(
   probeTree: string,
   probes: string[],
   deadlineAt?: number,

@@ -47,6 +47,7 @@ import {
   dirname,
   isAbsolute,
   join,
+  relative,
   resolve,
 } from 'node:path';
 import {
@@ -69,6 +70,19 @@ export const CONTAINER_COREPACK_HOME = '/qwen-review-corepack';
 
 /** Default ephemeral corepack home inside the per-command tmpfs `$HOME`. */
 export const EPHEMERAL_COREPACK_HOME = `${CONTAINER_HOME}/.corepack-cache`;
+
+/**
+ * In-sandbox mount point for a host-owned, per-run pnpm staging directory
+ * (never inside `tmpDir`). Shared ONLY between Phase 1 (`pnpm fetch
+ * --ignore-scripts --ignore-pnpmfile`) and Phase 2 (`pnpm install
+ * --frozen-lockfile --offline`) so pnpm repos with `.pnpmfile.{cjs,mjs}`
+ * (including `qwen-code` itself) run zero PR code online while executing
+ * pnpmfiles and lifecycle scripts completely offline, then deleted in
+ * `finally` so no cross-run state can survive.
+ */
+export const CONTAINER_PNPM_STAGE = '/qwen-review-pnpm';
+export const CONTAINER_PNPM_STORE = `${CONTAINER_PNPM_STAGE}/store`;
+export const CONTAINER_PNPM_CACHE = `${CONTAINER_PNPM_STAGE}/cache`;
 
 export type BwrapCommandKind = 'install' | 'build' | 'test';
 
@@ -145,6 +159,26 @@ const SENSITIVE_HOME_ENTRIES = [
   '.netrc',
   '.gitconfig',
   '.git-credentials',
+] as const;
+
+/**
+ * Operator environment variables pointing at credential-bearing tool home
+ * directories outside `$HOME` dot-dirs (R2-2). We never mount or promote into
+ * these roots (protecting sibling files like `$CARGO_HOME/credentials.toml`),
+ * while still allowing their leaf `.../bin` subdirectories when on `PATH`.
+ */
+const CREDENTIAL_HOME_DIR_ENV_VARS = [
+  'CARGO_HOME',
+  'RUSTUP_HOME',
+  'GRADLE_USER_HOME',
+  'NUGET_PACKAGES',
+  'DOCKER_CONFIG',
+] as const;
+
+/** Operator environment variables naming credential files whose parent dir must not be promoted into. */
+const CREDENTIAL_FILE_ENV_VARS = [
+  'KUBECONFIG',
+  'NPM_CONFIG_USERCONFIG',
 ] as const;
 
 const MAX_SYMLINKS_PER_BIN_DIR = 256;
@@ -389,18 +423,27 @@ function selectMountPrefixForBinDir(
   realBinDir: string,
   isForbidden: (p: string) => boolean,
   homeDir: string | null,
+  isNoPromoteRoot: (p: string) => boolean,
+  isDirectChildOfCredentialHome: (p: string) => boolean,
 ): string | null {
   if (isWithinSystemRoot(realBinDir)) return null;
   if (isForbidden(realBinDir)) return null;
+  // Never mount an env-declared credential home root itself (or an ancestor
+  // containing it, e.g. `/opt` when `CARGO_HOME=/opt/cargo`), while still
+  // allowing a leaf `.../bin` entry such as `$CARGO_HOME/bin`.
+  if (isNoPromoteRoot(realBinDir)) return null;
 
   if (basename(realBinDir) === 'bin') {
     const parent = dirname(realBinDir);
     const parentName = basename(parent);
     // Never promote a `.../bin` entry into a dot-directory (e.g. `~/.cargo`,
     // `~/.m2`, `~/.gradle`, `~/.yarn`, `~/.foundry`, where sibling credential
-    // files live) or into a direct child of `$HOME` (e.g. `$HOME/tools/bin`).
-    // Nested non-hidden tool roots like `$HOME/opt/node-v22/bin` and
-    // `$HOME/.nvm/versions/node/v22.0.0/bin` still promote cleanly.
+    // files live), a direct child of `$HOME` (e.g. `$HOME/tools/bin`), an
+    // env-declared credential home root (e.g. `CARGO_HOME=/opt/cargo`), or a
+    // direct child of a credential home (e.g. `$CARGO_HOME/registry`).
+    // Nested non-hidden tool roots like `$HOME/opt/node-v22/bin`,
+    // `$HOME/.nvm/versions/node/v22.0.0/bin`, and
+    // `$RUSTUP_HOME/toolchains/stable/bin` still promote cleanly.
     const isHiddenParent = parentName.startsWith('.');
     const isDirectChildOfHome = homeDir !== null && dirname(parent) === homeDir;
     if (
@@ -408,7 +451,9 @@ function selectMountPrefixForBinDir(
       !isDirectChildOfHome &&
       !GENERIC_PARENT_NAMES.has(parentName) &&
       !isWithinSystemRoot(parent) &&
-      !isForbidden(parent)
+      !isForbidden(parent) &&
+      !isNoPromoteRoot(parent) &&
+      !isDirectChildOfCredentialHome(parent)
     ) {
       return parent;
     }
@@ -449,6 +494,44 @@ export function resolveBwrapToolchainMounts(
       extraSensitiveDirs.push(safeRealpath(val) ?? resolve(val));
     }
   }
+  const credentialHomeDirs: string[] = [];
+  const credentialFileDirs: string[] = [];
+  const addTrackedDir = (target: string[], rawPath: string): void => {
+    const resolved = safeRealpath(rawPath) ?? resolve(rawPath);
+    if (
+      resolved &&
+      resolved !== homeDir &&
+      !FORBIDDEN_EXACT_DIRS.has(resolved) &&
+      !isWithinSystemRoot(resolved)
+    ) {
+      target.push(resolved);
+    }
+  };
+  for (const key of CREDENTIAL_HOME_DIR_ENV_VARS) {
+    const val = safeEnv[key]?.trim();
+    if (val && isAbsolute(val)) addTrackedDir(credentialHomeDirs, val);
+  }
+  for (const key of CREDENTIAL_FILE_ENV_VARS) {
+    const rawVal = safeEnv[key]?.trim();
+    if (!rawVal) continue;
+    const parts = key === 'KUBECONFIG' ? rawVal.split(delimiter) : [rawVal];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed || !isAbsolute(trimmed)) continue;
+      const real = safeRealpath(trimmed) ?? resolve(trimmed);
+      addTrackedDir(credentialFileDirs, dirname(real));
+    }
+  }
+  const noPromoteRoots = [...credentialHomeDirs, ...credentialFileDirs];
+  const isNoPromoteRoot = (candidate: string): boolean => {
+    const norm = resolve(candidate);
+    // Reject the credential dir itself AND any ancestor that would contain it.
+    return noPromoteRoots.some((credRoot) => isSameOrWithin(norm, credRoot));
+  };
+  const isDirectChildOfCredentialHome = (candidate: string): boolean => {
+    const norm = resolve(candidate);
+    return credentialHomeDirs.some((credHome) => dirname(norm) === credHome);
+  };
   const isForbidden = buildForbiddenChecker(
     opts.tmpDir,
     homeDir,
@@ -502,10 +585,42 @@ export function resolveBwrapToolchainMounts(
         }
         const targetDir = dirname(target);
         if (isWithinSystemRoot(targetDir)) continue;
+        // Verify F1 (P2): never widen a bin-dir regular-file symlink into a
+        // direct child of `$HOME` (e.g. `~/work`), any dot-directory under
+        // `$HOME` (`~/.cargo`, `~/.m2`), or any descendant of a dot-directory
+        // under `$HOME` (`~/.cargo/registry`, `~/.mytool/creds`).
+        if (homeDir !== null && isSameOrWithin(homeDir, targetDir)) {
+          const relFromHome = relative(homeDir, targetDir);
+          const segs = relFromHome
+            ? relFromHome.split(/[/\\]/).filter(Boolean)
+            : [];
+          if (segs.length <= 1 || segs.some((seg) => seg.startsWith('.'))) {
+            continue;
+          }
+        }
+        // R2-2: never widen a bin-dir symlink into an env-declared credential
+        // home root or any non-`bin` subdirectory inside it (e.g.
+        // `$CARGO_HOME/credentials.toml` or `$CARGO_HOME/registry/creds`).
+        // Applied only to dedicated credential home dirs — not to
+        // `credentialFileDirs` (such as `dirname($NPM_CONFIG_USERCONFIG)`),
+        // whose exact dir and ancestors are already blocked by `isNoPromoteRoot`
+        // without interfering with benign sibling toolchains.
+        if (
+          credentialHomeDirs.some(
+            (credHome) =>
+              targetDir === credHome ||
+              (isSameOrWithin(credHome, targetDir) &&
+                basename(targetDir) !== 'bin'),
+          )
+        ) {
+          continue;
+        }
         const targetPrefix = selectMountPrefixForBinDir(
           targetDir,
           isForbidden,
           homeDir,
+          isNoPromoteRoot,
+          isDirectChildOfCredentialHome,
         );
         if (targetPrefix) rawMounts.add(targetPrefix);
       }
@@ -531,7 +646,13 @@ export function resolveBwrapToolchainMounts(
       return;
     }
 
-    const prefix = selectMountPrefixForBinDir(real, isForbidden, homeDir);
+    const prefix = selectMountPrefixForBinDir(
+      real,
+      isForbidden,
+      homeDir,
+      isNoPromoteRoot,
+      isDirectChildOfCredentialHome,
+    );
     if (!prefix) return;
     rawMounts.add(prefix);
     addPathDir(real);
@@ -561,7 +682,14 @@ export function resolveBwrapToolchainMounts(
       const trimmed = rawEntry.trim();
       if (!trimmed || !isAbsolute(trimmed)) continue;
       const real = safeRealpath(trimmed);
-      if (!real || isWithinSystemRoot(real) || isForbidden(real)) continue;
+      if (
+        !real ||
+        isWithinSystemRoot(real) ||
+        isForbidden(real) ||
+        isNoPromoteRoot(real)
+      ) {
+        continue;
+      }
       rawMounts.add(real);
     }
   }
@@ -606,6 +734,13 @@ export interface BwrapCommandOptions {
    * Mounted RW ONLY on `kind: 'install'` and RO on `build`/`test`.
    */
   corepackDir?: string;
+  /**
+   * Optional host-owned, per-run pnpm staging directory (outside `tmpDir`).
+   * Mounted at `/qwen-review-pnpm` so Phase 1 (`pnpm fetch --ignore-scripts
+   * --ignore-pnpmfile`) and Phase 2 (`pnpm install --frozen-lockfile --offline`)
+   * share a throwaway store and metadata cache without cross-run persistence.
+   */
+  pnpmStageDir?: string;
   /** Operator env used only to derive read-only toolchain mounts and PATH. */
   hostEnv?: NodeJS.ProcessEnv;
   fileSourced?: (key: string) => boolean;
@@ -649,6 +784,9 @@ export function bwrapCommand(
       CONTAINER_COREPACK_HOME,
     );
   }
+  if (opts.pnpmStageDir) {
+    args.push('--bind', opts.pnpmStageDir, CONTAINER_PNPM_STAGE);
+  }
   for (const mountPath of roMounts) {
     args.push('--ro-bind', mountPath, mountPath);
   }
@@ -684,6 +822,7 @@ export function bwrapCommand(
     COREPACK_HOME: opts.corepackDir
       ? CONTAINER_COREPACK_HOME
       : EPHEMERAL_COREPACK_HOME,
+    ...(opts.pnpmStageDir ? { XDG_CACHE_HOME: CONTAINER_PNPM_CACHE } : {}),
   };
   for (const entry of containerEnv(join(opts.tmpDir, '.npm-cache'))) {
     const eq = entry.indexOf('=');

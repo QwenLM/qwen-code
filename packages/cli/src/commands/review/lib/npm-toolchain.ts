@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -279,13 +280,15 @@ export const OFFLINE_SCRIPTS_STAMP = '.qwen-offline-scripts-complete';
 
 export function lockfileInstallCommand(
   installer: 'npm' | 'pnpm',
-  opts?: { ignoreScripts?: boolean },
+  opts?: { ignoreScripts?: boolean; storeDir?: string },
 ): string {
   const ignore = opts?.ignoreScripts === true;
   if (installer === 'pnpm') {
-    return ignore
-      ? 'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only'
-      : 'corepack pnpm install --frozen-lockfile --reporter=append-only';
+    if (ignore) {
+      const storeFlag = opts?.storeDir ? ` --store-dir ${opts.storeDir}` : '';
+      return `corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only${storeFlag}`;
+    }
+    return 'corepack pnpm install --frozen-lockfile --reporter=append-only';
   }
   return ignore
     ? 'npm ci --no-audit --no-fund --ignore-scripts'
@@ -294,76 +297,249 @@ export function lockfileInstallCommand(
 
 export function lockfileOfflineRebuildCommand(
   installer: 'npm' | 'pnpm',
-  opts?: { recursive?: boolean },
+  opts?: { storeDir?: string },
 ): string {
   if (installer === 'pnpm') {
-    return opts?.recursive
-      ? 'corepack pnpm rebuild -r --reporter=append-only'
-      : 'corepack pnpm rebuild --reporter=append-only';
+    const storeFlag = opts?.storeDir ? ` --store-dir ${opts.storeDir}` : '';
+    return `corepack pnpm install --frozen-lockfile --offline --reporter=append-only${storeFlag}`;
   }
   return 'npm rebuild --no-audit --no-fund && npm run prepare --if-present';
 }
 
+function stripUtf8Bom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+const GIT_DEP_SPEC_RE =
+  /^(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|github:|gitlab:|bitbucket:)/i;
+const GIT_URL_SUFFIX_RE = /\.git(?:[#?]|$)/i;
+
+function isGitResolvedSpec(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (GIT_DEP_SPEC_RE.test(trimmed)) return true;
+  // Catch https://.../repo.git or https://.../repo.git#<sha> (not registry .tgz tarballs).
+  if (
+    /^https?:\/\//i.test(trimmed) &&
+    GIT_URL_SUFFIX_RE.test(trimmed) &&
+    !/\.tgz(?:[?#]|$)/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findGitDepInNpmLock(lock: Record<string, unknown>): string | null {
+  const packages = lock['packages'];
+  if (packages && typeof packages === 'object') {
+    for (const [pkgKey, entry] of Object.entries(
+      packages as Record<string, unknown>,
+    )) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (isGitResolvedSpec(rec['resolved'])) {
+        return `package "${pkgKey || '(root)'}" resolves via git (${String(rec['resolved'])})`;
+      }
+      if (isGitResolvedSpec(rec['version'])) {
+        return `package "${pkgKey || '(root)'}" uses git version spec (${String(rec['version'])})`;
+      }
+    }
+  }
+  const scanLegacyDeps = (deps: unknown): string | null => {
+    if (!deps || typeof deps !== 'object') return null;
+    for (const [name, entry] of Object.entries(
+      deps as Record<string, unknown>,
+    )) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (isGitResolvedSpec(rec['resolved'])) {
+        return `dependency "${name}" resolves via git (${String(rec['resolved'])})`;
+      }
+      if (isGitResolvedSpec(rec['version'])) {
+        return `dependency "${name}" uses git version spec (${String(rec['version'])})`;
+      }
+      const nested = scanLegacyDeps(rec['dependencies']);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  return scanLegacyDeps(lock['dependencies']);
+}
+
+function pathEntryExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Structural preflight gate before online Phase 1 (`isolateInstallScriptsOffline`).
+ *
+ * Returns a human-readable refusal reason (fail-closed) whenever the repository
+ * contains an execution surface that cannot be proved script-free while network
+ * egress and the read-write Corepack mount are open (R2-1):
+ * - npm: unparseable `package-lock.json` or git-protocol dependencies (which
+ *   run `prepare` inside npm's fetch cache during `npm ci --ignore-scripts`).
+ * - pnpm: `configDependencies` (in `pnpm-workspace.yaml`, `package.json`, or
+ *   `pnpm-lock.yaml`, which pnpm fetches before `pnpm fetch`), `hooks:` in
+ *   `pnpm-workspace.yaml`, unreadable/dangling `.npmrc` or `pnpm-workspace.yaml`,
+ *   or git-resolved lockfile entries. Repositories using `.pnpmfile.{cjs,mjs}`
+ *   and `pnpmfileChecksum` (including `qwen-code` itself) pass this gate because
+ *   Phase 1 runs `pnpm fetch --ignore-scripts --ignore-pnpmfile` (zero pnpmfile
+ *   execution online) and Phase 2 executes the pnpmfile and lifecycle scripts
+ *   completely offline (`pnpm install --frozen-lockfile --offline`).
+ */
+export function checkOnlineInstallSafety(
+  root: string,
+  installer: 'npm' | 'pnpm',
+): string | null {
+  if (installer === 'npm') {
+    const lockPath = join(root, 'package-lock.json');
+    let parsedLock: unknown;
+    try {
+      parsedLock = JSON.parse(stripUtf8Bom(readFileSync(lockPath, 'utf8')));
+    } catch {
+      return 'package-lock.json could not be parsed to verify script-free online acquisition';
+    }
+    if (!parsedLock || typeof parsedLock !== 'object') {
+      return 'package-lock.json is not a valid JSON object';
+    }
+    const gitHit = findGitDepInNpmLock(parsedLock as Record<string, unknown>);
+    if (gitHit) {
+      return (
+        `${gitHit}; \`npm ci --ignore-scripts\` still executes \`prepare\` ` +
+        'inside npm’s git fetch cache while network egress is open'
+      );
+    }
+    return null;
+  }
+
+  // installer === 'pnpm'
+  const npmrcPath = join(root, '.npmrc');
+  if (pathEntryExists(npmrcPath)) {
+    try {
+      readFileSync(npmrcPath, 'utf8');
+    } catch {
+      return 'repository `.npmrc` could not be read to verify safe online acquisition';
+    }
+  }
+  const wsYamlPath = join(root, 'pnpm-workspace.yaml');
+  if (pathEntryExists(wsYamlPath)) {
+    try {
+      const wsYaml = stripUtf8Bom(readFileSync(wsYamlPath, 'utf8'));
+      for (const rawLine of wsYaml.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (/^['"]?(?:configDependencies|hooks)['"]?\s*:/i.test(line)) {
+          return 'repository `pnpm-workspace.yaml` configures `configDependencies` or `hooks` that can execute during online fetch';
+        }
+      }
+    } catch {
+      return 'repository `pnpm-workspace.yaml` could not be read to verify absence of online pnpm hooks';
+    }
+  }
+  const rootPkgPath = join(root, 'package.json');
+  if (pathEntryExists(rootPkgPath)) {
+    try {
+      const parsedPkg = JSON.parse(
+        stripUtf8Bom(readFileSync(rootPkgPath, 'utf8')),
+      ) as Record<string, unknown>;
+      const pnpmSection =
+        parsedPkg && typeof parsedPkg === 'object' ? parsedPkg['pnpm'] : null;
+      if (pnpmSection && typeof pnpmSection === 'object') {
+        const cfgDeps = (pnpmSection as Record<string, unknown>)[
+          'configDependencies'
+        ];
+        if (
+          cfgDeps &&
+          typeof cfgDeps === 'object' &&
+          Object.keys(cfgDeps as Record<string, unknown>).length > 0
+        ) {
+          return 'repository `package.json` configures `pnpm.configDependencies`, which execute during online fetch';
+        }
+      }
+    } catch {
+      return 'repository `package.json` could not be parsed to verify absence of `pnpm.configDependencies`';
+    }
+  }
+  const pnpmLockPath = join(root, 'pnpm-lock.yaml');
+  let pnpmLockText: string;
+  try {
+    pnpmLockText = stripUtf8Bom(readFileSync(pnpmLockPath, 'utf8'));
+  } catch {
+    return 'pnpm-lock.yaml could not be read to verify script-free online acquisition';
+  }
+  if (/^\s*['"]?configDependencies['"]?\s*:/m.test(pnpmLockText)) {
+    return '`pnpm-lock.yaml` pins `configDependencies`, which cannot be proved script-free during online fetch';
+  }
+  for (const rawLine of pnpmLockText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (
+      /\btype\s*:\s*['"]?git['"]?\b/i.test(line) ||
+      /(?:^|[\s{,])commit\s*:\s*['"]?[0-9a-f]{7,}\b/i.test(line) ||
+      /(?:^|[\s'"({,=])(?:git(?:\+[a-z0-9.+-]+)?:\/\/|ssh:\/\/|(?:github|gitlab|bitbucket):[^\s'":,})\]]+)/i.test(
+        line,
+      ) ||
+      (/https?:\/\/[^\s'"]+\.git(?:[#?'"\s,}]|$)/i.test(line) &&
+        !/\.tgz(?:[?#]|$)/i.test(line))
+    ) {
+      return (
+        '`pnpm-lock.yaml` contains a git-resolved dependency, which cannot be ' +
+        'proved script-free during online acquisition'
+      );
+    }
+  }
+  return null;
+}
+
+type StripScriptsOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: string };
+
 /**
  * Temporarily strip `scripts` from the root `package.json`, every workspace
- * `package.json`, and any local `file:` dependency `package.json` under `root`
- * during online npm Phase 1, then restore every modified file byte-for-byte in
+ * `package.json`, every local `file:` dependency `package.json`, and every
+ * non-`node_modules` local package recorded in `package-lock.json` during
+ * online npm Phase 1, then restore every modified file byte-for-byte in
  * `finally` before offline Phase 2 runs.
  *
- * Needed because npm workspaces still execute `prepare` during
- * `npm ci --ignore-scripts` (verified on npm 10.9.9 and 11.20.0), which would
- * otherwise execute reviewed lifecycle code while network egress is open.
+ * Handles UTF-8 BOM manifests (preserving the exact original bytes on restore)
+ * and resolves in-tree symlinked manifests. Fails closed if any present
+ * candidate manifest points outside `root`, is a dangling symlink, or cannot be
+ * parsed as JSON (R2-1).
  */
 function withStrippedManifestScripts<T>(
   root: string,
   workspaceDirs: readonly string[],
   fn: () => T,
-): T {
+): StripScriptsOutcome<T> {
   let canonicalRoot: string;
   try {
     canonicalRoot = realpathSync(root);
   } catch {
-    return fn();
+    return {
+      ok: false,
+      reason:
+        'repository root could not be canonicalised before stripping manifest scripts',
+    };
   }
+  const isInsideRoot = (realPath: string): boolean => {
+    const rel = relative(canonicalRoot, realPath);
+    return !rel.startsWith('..') && !isAbsolute(rel);
+  };
+
   const candidates = new Set<string>([join(root, 'package.json')]);
   for (const dir of workspaceDirs) {
     if (dir && dir !== '.') candidates.add(join(root, dir, 'package.json'));
   }
-
-  // Collect local `file:` dependencies from root AND every workspace manifest,
-  // plus every non-node_modules local package key recorded in package-lock.json
-  // (covers unmodeled workspace globs and nested local dependencies alike).
-  const collectFileDepsFromManifest = (manifestPath: string): void => {
-    try {
-      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
-        string,
-        unknown
-      >;
-      if (!parsed || typeof parsed !== 'object') return;
-      const manifestDir = dirname(manifestPath);
-      for (const field of [
-        'dependencies',
-        'devDependencies',
-        'optionalDependencies',
-      ] as const) {
-        const deps = parsed[field];
-        if (!deps || typeof deps !== 'object') continue;
-        for (const spec of Object.values(deps as Record<string, unknown>)) {
-          if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
-          const targetDir = resolve(manifestDir, spec.slice('file:'.length));
-          candidates.add(join(targetDir, 'package.json'));
-        }
-      }
-    } catch {
-      // Missing or unparseable manifest: skip extra file: candidates.
-    }
-  };
-  for (const manifestPath of [...candidates]) {
-    collectFileDepsFromManifest(manifestPath);
-  }
   try {
     const lock = JSON.parse(
-      readFileSync(join(root, 'package-lock.json'), 'utf8'),
+      stripUtf8Bom(readFileSync(join(root, 'package-lock.json'), 'utf8')),
     ) as { packages?: Record<string, unknown> };
     if (lock && typeof lock.packages === 'object' && lock.packages !== null) {
       for (const pkgKey of Object.keys(lock.packages)) {
@@ -378,39 +554,50 @@ function withStrippedManifestScripts<T>(
       }
     }
   } catch {
-    // Missing or unparseable lockfile: fall back to manifest candidates.
+    // Already checked fail-closed by `checkOnlineInstallSafety()`.
   }
 
-  const backups: Array<{ path: string; raw: Buffer }> = [];
-  for (const file of candidates) {
+  // BFS-collect local `file:` dependencies across root, workspaces, lockfile
+  // local packages, and transitive `file:` -> `file:` chains (never reading
+  // manifests outside `canonicalRoot`).
+  const queue = [...candidates];
+  const scanned = new Set<string>();
+  while (queue.length > 0) {
+    const manifestPath = queue.shift()!;
+    if (scanned.has(manifestPath)) continue;
+    scanned.add(manifestPath);
     try {
-      const st = lstatSync(file);
-      if (st.isSymbolicLink() || !st.isFile()) continue;
-      const real = realpathSync(file);
-      const rel = relative(canonicalRoot, real);
-      if (rel.startsWith('..') || isAbsolute(rel)) {
-        continue;
+      const real = realpathSync(manifestPath);
+      if (!isInsideRoot(real)) continue;
+      const parsed = JSON.parse(
+        stripUtf8Bom(readFileSync(real, 'utf8')),
+      ) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') continue;
+      const manifestDir = dirname(manifestPath);
+      for (const field of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+      ] as const) {
+        const deps = parsed[field];
+        if (!deps || typeof deps !== 'object') continue;
+        for (const spec of Object.values(deps as Record<string, unknown>)) {
+          if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+          const targetDir = resolve(manifestDir, spec.slice('file:'.length));
+          const childManifest = join(targetDir, 'package.json');
+          if (!candidates.has(childManifest)) {
+            candidates.add(childManifest);
+            queue.push(childManifest);
+          }
+        }
       }
-      const raw = readFileSync(file);
-      const parsed = JSON.parse(raw.toString('utf8')) as Record<
-        string,
-        unknown
-      >;
-      if (!parsed || typeof parsed !== 'object' || !('scripts' in parsed)) {
-        continue;
-      }
-      const stripped = { ...parsed };
-      delete stripped['scripts'];
-      backups.push({ path: file, raw });
-      writeFileSync(file, `${JSON.stringify(stripped, null, 2)}\n`, 'utf8');
     } catch {
-      // Missing or unparseable manifest: leave untouched.
+      // Unparseable or dangling manifest will be caught fail-closed in the strip loop below.
     }
   }
 
-  try {
-    return fn();
-  } finally {
+  const backups: Array<{ path: string; raw: Buffer }> = [];
+  const restoreAll = (): void => {
     for (const { path: file, raw } of backups) {
       try {
         writeFileSync(file, raw);
@@ -418,6 +605,88 @@ function withStrippedManifestScripts<T>(
         // Best effort — avoid masking the original execution result.
       }
     }
+  };
+
+  const seenRealPaths = new Set<string>();
+  for (const file of candidates) {
+    let lst;
+    try {
+      lst = lstatSync(file);
+    } catch {
+      // Candidate does not exist on disk.
+      continue;
+    }
+    let real: string;
+    try {
+      real = realpathSync(file);
+    } catch {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(root, file) || 'package.json'}\` is an unresolvable symlink and cannot be neutralized`,
+      };
+    }
+    if (!isInsideRoot(real)) {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(root, file) || 'package.json'}\` resolves outside the repository root and cannot be neutralized`,
+      };
+    }
+    if (lst.isSymbolicLink()) {
+      try {
+        if (!statSync(real).isFile()) {
+          restoreAll();
+          return {
+            ok: false,
+            reason: `symlinked manifest \`${relative(root, file) || 'package.json'}\` does not target a regular file`,
+          };
+        }
+      } catch {
+        restoreAll();
+        return {
+          ok: false,
+          reason: `symlinked manifest \`${relative(root, file) || 'package.json'}\` could not be inspected`,
+        };
+      }
+    } else if (!lst.isFile()) {
+      continue;
+    }
+
+    if (seenRealPaths.has(real)) continue;
+    seenRealPaths.add(real);
+
+    let raw: Buffer;
+    let parsed: unknown;
+    try {
+      raw = readFileSync(real);
+      parsed = JSON.parse(stripUtf8Bom(raw.toString('utf8')));
+    } catch {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(canonicalRoot, real) || 'package.json'}\` could not be parsed as JSON to strip lifecycle scripts`,
+      };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      restoreAll();
+      return {
+        ok: false,
+        reason: `manifest \`${relative(canonicalRoot, real) || 'package.json'}\` is not a JSON object`,
+      };
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (!('scripts' in obj)) continue;
+    const stripped = { ...obj };
+    delete stripped['scripts'];
+    backups.push({ path: real, raw });
+    writeFileSync(real, `${JSON.stringify(stripped, null, 2)}\n`, 'utf8');
+  }
+
+  try {
+    return { ok: true, value: fn() };
+  } finally {
+    restoreAll();
   }
 }
 
@@ -1296,6 +1565,9 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     // full disk that fails every agent scheduled after this one.
     const installCmd = lockfileInstallCommand(installer, {
       ignoreScripts: splitOfflineScripts,
+      ...(splitOfflineScripts && installer === 'pnpm' && args.pnpmStoreDir
+        ? { storeDir: args.pnpmStoreDir }
+        : {}),
     });
     const free = freeDiskBytes(root);
     if (free !== null && free < INSTALL_MIN_FREE_BYTES) {
@@ -1318,6 +1590,18 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         'result, not a defect in the diff — report it as informational.';
       return results;
     }
+    if (splitOfflineScripts) {
+      const unsafeReason = checkOnlineInstallSafety(root, installer);
+      if (unsafeReason) {
+        results.ok = false;
+        results.note =
+          `Refused online Phase 1 install (\`${installCmd}\`) fail-closed: ${unsafeReason}. ` +
+          'Cannot guarantee script-free execution while network egress and the ' +
+          'read-write Corepack mount are open — report this boundary refusal as ' +
+          'informational rather than a code defect.';
+        return results;
+      }
+    }
     const runPhase1 = (): CommandResult =>
       exec(
         installCmd,
@@ -1330,14 +1614,25 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
         // `kind: 'build'`.
         'install',
       );
-    const install =
-      splitOfflineScripts && installer === 'npm'
-        ? withStrippedManifestScripts(
-            root,
-            packages.map((p) => p.dir),
-            runPhase1,
-          )
-        : runPhase1();
+    let install: CommandResult;
+    if (splitOfflineScripts && installer === 'npm') {
+      const outcome = withStrippedManifestScripts(
+        root,
+        [...packages.map((p) => p.dir), ...skipped],
+        runPhase1,
+      );
+      if (!outcome.ok) {
+        results.ok = false;
+        results.note =
+          `Refused online Phase 1 install (\`${installCmd}\`) fail-closed: ${outcome.reason}. ` +
+          'Cannot guarantee script-free execution while network egress is open — ' +
+          'report this boundary refusal as informational rather than a code defect.';
+        return results;
+      }
+      install = outcome.value;
+    } else {
+      install = runPhase1();
+    }
     results.install = install;
     if (install.timedOut) results.timedOut.push(install.command);
     const clearInstallMarkers = (): void => {
@@ -1375,10 +1670,19 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
     // `rmSync` can race them and throw `ENOTEMPTY` — which must not replace the whole
     // report with a raw error. Best-effort with retries; the marker gate below still
     // decides the outcome.
-    if (install.timedOut) {
+    // For split pnpm installs, Phase 1 is `pnpm fetch` (which populates the
+    // store rather than linking `node_modules`), so Phase 1 completion is
+    // decided by `exitCode === 0` rather than `installComplete()`; Phase 2
+    // (`pnpm install --frozen-lockfile --offline`) then links `node_modules`
+    // and is gated by `installComplete()` below.
+    const splitPnpmFetch = splitOfflineScripts && installer === 'pnpm';
+    const phase1Failed = splitPnpmFetch
+      ? install.timedOut || install.exitCode !== 0
+      : install.timedOut || !installComplete();
+    if (install.timedOut || (splitPnpmFetch && install.exitCode !== 0)) {
       discardPartialNodeModules();
     }
-    if (install.timedOut || !installComplete()) {
+    if (phase1Failed) {
       results.ok = false;
       results.note = install.timedOut
         ? `\`${install.command}\` ran out of time (${deadlineSecs(install)}s) and left an ` +
@@ -1393,8 +1697,9 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
 
     if (splitOfflineScripts) {
       const rebuildCmd = lockfileOfflineRebuildCommand(installer, {
-        recursive:
-          installer === 'pnpm' && existsSync(join(root, 'pnpm-workspace.yaml')),
+        ...(installer === 'pnpm' && args.pnpmStoreDir
+          ? { storeDir: args.pnpmStoreDir }
+          : {}),
       });
       if (remainingMs() < BUDGET_MIN_ATTEMPT_MS) {
         // Remove the marker-bearing tree so a later run does not skip the
@@ -1479,6 +1784,15 @@ function runNpmToolchain(args: ToolchainRunArgs): BuildTestReport {
             'and left an incomplete `node_modules`, so nothing could be built ' +
             'or tested against it. This is an infrastructure result, not a ' +
             'defect in the diff — report it as informational.';
+        return results;
+      }
+      if (splitPnpmFetch && !installComplete()) {
+        discardPartialNodeModules();
+        results.ok = false;
+        results.note =
+          'The offline install failed and left no usable `node_modules`, so nothing could be ' +
+          'built or tested. This is an environment failure, not a defect in the diff — ' +
+          'report it as informational.';
         return results;
       }
       if (rebuild.exitCode === 0) {
