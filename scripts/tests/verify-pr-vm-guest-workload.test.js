@@ -101,6 +101,7 @@ function makeHostContext(dir, baseRefOid, headRefOid) {
     repo: 'QwenLM/qwen-code',
     number: 18590,
     reviewSha256: sha256Text(reviewText),
+    fidelityTriggerPaths: [],
     title: 'feat(verify-pr): test guest workload',
     body: 'PR body text for verification',
     author: { login: 'external-contributor' },

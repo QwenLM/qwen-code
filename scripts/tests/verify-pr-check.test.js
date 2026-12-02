@@ -15218,6 +15218,25 @@ describe('review 6111651489 (round 5) witnesses', () => {
         }).errors,
       ).toEqual([]);
 
+      // R8-1 / Verify F3 (M6): omitting transformRecord on a transform round
+      // MUST fail closed even when --fidelity-probe and fidelityAxes are valid.
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(realProbe),
+          files: files({
+            report: realProbeReport,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              fidelityAxes: realAxes,
+            }),
+          }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+      ).toMatch(/requires assertions\.json transformRecord/);
       // R8-1: a probe whose sourceRealpath/targetRealpath are unrelated to the
       // round's transformRecord, or whose manifestSha256 prefix is absent from
       // report.md, MUST be refused.
@@ -15903,6 +15922,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `The external nightly suite did not run ${A}.`,
       `The external nightly suite confirmed setup but did not run ${A}.`,
       `QA never checked ${A}.`,
+      `Nobody has verified ${A}.`,
+      `No one checked the edge case in ${A}.`,
+      `None of us actually tested ${A}.`,
+      `I have not been able to verify ${A}.`,
+      `Confirmed setup, though we haven't been able to check ${A}.`,
     ]) {
       expect(reportMentionsReviewFinding(r11BadCite, A, 1, 1), r11BadCite).toBe(
         false,
@@ -15919,6 +15943,14 @@ describe('review 6111651489 (round 5) witnesses', () => {
     expect(
       reportMentionsReviewFinding(
         `Confirmed ${A}: the parser did not accept the review payload.`,
+        A,
+        1,
+        1,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Nobody found any defect in ${A}; verified ${A}.`,
         A,
         1,
         1,

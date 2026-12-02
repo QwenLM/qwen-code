@@ -599,6 +599,7 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
         repo: 'QwenLM/qwen-code',
         number: 18605,
         reviewSha256: sha256Text(reviewText),
+        fidelityTriggerPaths: [],
         title: 'feat: 4-port dep gateway round',
         body: 'tests port 55',
         author: { login: 'external' },

@@ -78,6 +78,7 @@ function makeHostContext(dir, overrides = {}) {
     baseRefOid: BASE_OID,
     headRefOid: HEAD_OID,
     reviewSha256: sha256Text(revText),
+    fidelityTriggerPaths: [],
     trustClassification: {
       prTrust: 'external',
       executionClass: 'hardware-isolated',
