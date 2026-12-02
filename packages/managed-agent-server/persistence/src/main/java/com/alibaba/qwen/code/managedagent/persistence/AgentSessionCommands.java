@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
@@ -13,6 +14,8 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -28,7 +31,7 @@ final class AgentSessionCommands {
     private final AgentEventJournal eventJournal;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
+    private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final JdbcManagedWorkspaceRegistry workspaces;
@@ -38,7 +41,7 @@ final class AgentSessionCommands {
     AgentSessionCommands(AgentEventJournal eventJournal,
             AgentSessionPolicies sessionPolicies,
             AgentStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
+            WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
             Clock clock,
             JdbcManagedWorkspaceRegistry workspaces,
@@ -93,6 +96,7 @@ final class AgentSessionCommands {
         Optional<CommandRecord> existing = findCommand(tenantId, operation,
                 idempotencyKey);
         if (existing.isPresent()) {
+            requireReceiptVisibility(session, existing.get(), actorId);
             return replayCommand(tenantId, operation, idempotencyKey,
                     requestDigest);
         }
@@ -100,7 +104,7 @@ final class AgentSessionCommands {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
-            if (workspaces.isExternal(session.workspace()) || WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())) {
+            if (workspaces.isExternal(session.workspace()) || WorkspaceToolProfiles.isExternal(session.toolProfile())) {
                 sessionPolicies.requireExternalTurnAllowed(tenantId, actorId, sessionId, session, input);
             }
             if (sessionPolicies.isSshWorkspace(session.workspace())) {
@@ -300,6 +304,7 @@ final class AgentSessionCommands {
                 idempotencyKey, false);
         if (existing.isPresent()) {
             CommandRecord command = existing.get();
+            requireReceiptVisibility(session, command, actorId);
             requireSameMutation(command, requestDigest, sessionId);
             if ("FAILED".equals(command.status())) {
                 if (session.workspace() != null) {
@@ -339,6 +344,7 @@ final class AgentSessionCommands {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content.");
             }
+            requireReceiptVisibility(session, winner, actorId);
             requireSameMutation(winner, requestDigest, sessionId);
             return new SessionMutationCommand(sessionId, winner.status(), true);
         }
@@ -463,7 +469,7 @@ final class AgentSessionCommands {
             String command, String idempotencyKey, String requestDigest,
             byte[] actorKey, String sessionStatus, long now) {
         String operationId = AgentStoreRows.publicId("op");
-        String operationRef = com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.operationRef(
+        String operationRef = ManagedIdentityRefs.operationRef(
                 kind.name(), tenantId, "SESSION", sessionId, turnOperationTarget(turnId), operationId);
         jdbc.update(
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
@@ -473,12 +479,12 @@ final class AgentSessionCommands {
                     + " delivery_state, session_status_before, available_at, gmt_create,"
                     + " gmt_modified) VALUES (?, 'SESSION', ?, 'TURN', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
                     + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(operationRef),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(turnOperationTarget(turnId)),
+                ManagedSchemaKeys.identity(operationRef),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(turnOperationTarget(turnId)),
                 storeRows.writeJson(Map.of("schemaVersion", 1, "kind", kind.name(),
                         "sessionId", sessionId, "turnId", turnId)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                ManagedSchemaKeys.key(
                         idempotencyKey),
                 tenantId,
                 sessionId,
@@ -583,9 +589,9 @@ final class AgentSessionCommands {
                         + " operation_kind = ? AND target_id = ? AND state ="
                         + " 'PENDING' FOR UPDATE",
                 String.class,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(sessionId),
                 kind.name(),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(turnOperationTarget(turnId)))) {
+                ManagedSchemaKeys.identity(turnOperationTarget(turnId)))) {
             jdbc.update("UPDATE ma_operation SET state = ?, phase = ?,"
                             + " admission_stage = ?, delivery_state = ?,"
                             + " receipt_id = ?, failure_code = ?,"
@@ -595,14 +601,24 @@ final class AgentSessionCommands {
                     completed ? "CONFIRMED" : "BLOCKED",
                     completed ? AgentStoreRows.publicId("rcpt") : null, failureCode, now,
                     now, parked ? null : now,
-                    com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(operationRef));
+                    ManagedSchemaKeys.identity(operationRef));
+        }
+    }
+
+    private void requireReceiptVisibility(SessionRecord target, CommandRecord receipt, String actorId) {
+        if (!target.sessionId().equals(receipt.sessionId())) {
+            ManagedWorkspaceRegistry.requireSessionVisibility(
+                    storeRows.requireSession(target.tenantId(), receipt.sessionId()), actorId, workspaces);
         }
     }
 
     Admission replayCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest) {
-        ManagedReceipts.Receipt command = ManagedReceipts.command(jdbc,
-                tenantId, operation, idempotencyKey, false);
+        return replayCommand(ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, false),
+                requestDigest);
+    }
+
+    Admission replayCommand(ManagedReceipts.Receipt command, String requestDigest) {
         if (command == null) {
             throw new ManagedAgentException(409,
                     "idempotency_conflict",
@@ -616,7 +632,7 @@ final class AgentSessionCommands {
         String operationId = command.resultOperationKey() == null ? null
                 : jdbc.queryForObject("SELECT operation_id FROM ma_operation"
                                 + " WHERE operation_ref = ?", String.class,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(command.resultOperationKey()));
+                        ManagedSchemaKeys.identity(command.resultOperationKey()));
         return new Admission(command.sessionId(), command.turnId(), true,
                 false, operationId);
     }
@@ -640,13 +656,6 @@ final class AgentSessionCommands {
                         row.sessionStatusBefore(), row.actorKey(), row.createdAt(), row.updatedAt()));
     }
 
-    private static final String TURN_SESSION_PROJECTION_GUARD = " CASE WHEN ((agent_id=? AND agent_definition_digest IS NULL)"
-            + " OR (agent_id<>? AND agent_definition_digest IS NOT NULL))"
-            + " AND workspace_id IS NOT NULL AND tool_profile IN ('hosted-workspace-files/1',"
-            + " 'hosted-workspace-shell/1','hosted-workspace-shell/3','hosted-workspace-shell/4','hosted-workspace-files/3','hosted-workspace-files/4','hosted-workspace-external-files/1')"
-            + " AND (tool_profile <> 'hosted-workspace-external-files/1' OR"
-            + " (agent_id = 'qwen-code' AND agent_definition_digest IS NULL AND parent_session_id IS NULL))";
-
     void insertTurn(String tenantId, String sessionId,
             String turnId, String promptId, List<Map<String, Object>> input,
             String payloadDigest, long now) {
@@ -655,13 +664,13 @@ final class AgentSessionCommands {
                         + " status, gmt_create, gmt_modified, model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
                         + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN approval_revision ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
-                        + " THEN CASE WHEN tool_profile = 'hosted-workspace-external-files/1' THEN FALSE ELSE is_plan_enabled END ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
+                        + " THEN" + AgentTurnProjectionGuard.PLAN_ENABLED + " ELSE NULL END,"
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN permission_rules_json ELSE NULL END"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),

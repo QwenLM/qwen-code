@@ -23,6 +23,9 @@ import java.util.Set;
  * exactly one rule class.
  */
 public enum SurfaceRegistry {
+    PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_SIDE_QUERY_CREATE(Method.POST, "/v1/agents/sessions/{sessionId}/side-queries",
             Surface.PUBLIC, RuleClass.SIDE_QUERY_OPERATOR, EnumSet.of(Capability.SIDE_QUERY_CREATE)),
     WEBSHELL_SIDE_QUERY_CREATE(Method.POST, "/api/agent/web-shell/v1/session-side-queries/create",
@@ -59,6 +62,12 @@ public enum SurfaceRegistry {
             Surface.WEBSHELL, RuleClass.CLIENT_FILES_ACTOR, EnumSet.of(Capability.CLIENT_FILES_RESPOND)),
     INTERNAL_CLIENT_FILES_MCP(Method.POST, "/internal/managed-client-files/v1/sessions/{sessionId}/mcp",
             Surface.INTERNAL, RuleClass.INTERNAL_CLIENT_FILES, EnumSet.of(Capability.INTERNAL_CLIENT_FILES_MCP)),
+    INTERNAL_HARNESS_WORK_POLL(Method.POST, "/internal/managed-harness-work/v1/poll",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_POLL)),
+    INTERNAL_HARNESS_WORK_REPLY(Method.POST, "/internal/managed-harness-work/v1/requests/{requestId}:reply",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
+    INTERNAL_HARNESS_WORK_ABANDON(Method.POST, "/internal/managed-harness-work/v1/claims:abandon",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_ABANDON)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -619,6 +628,9 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/session-models/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR,
             EnumSet.of(Capability.SESSION_MODELS)),
+    PUBLIC_SESSION_SKILLS(Method.GET,
+            "/v1/agents/sessions/{sessionId}/skills",
+            Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_SKILLS)),
     WEBSHELL_SESSION_SKILLS(Method.POST,
             "/api/agent/web-shell/v1/session-skills/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR,
@@ -701,6 +713,11 @@ public enum SurfaceRegistry {
                     + "/recovery:block",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_RECOVERY_BLOCK)),
+    INTERNAL_EVENT_INGEST(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}"
+                    + "/events:ingest",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_EVENT_INGEST)),
     INTERNAL_TRANSACTION_COMMIT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}"
                     + "/transactions:commit",
@@ -911,10 +928,12 @@ public enum SurfaceRegistry {
      * carries both {@link #TURN_SUBMIT} and {@link #TURN_CANCEL}.
      */
     public enum Capability {
+        MANAGED_ACP,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
+        HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
         SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
         SESSION_ACTIVITY_STATS, SESSION_ACTIVITY,
@@ -1021,6 +1040,7 @@ public enum SurfaceRegistry {
         STORE_WRITER_RENEW,
         STORE_WRITER_SEAL,
         STORE_RECOVERY_BLOCK,
+        STORE_EVENT_INGEST,
         STORE_TRANSACTION_COMMIT,
         STORE_RESTORE,
         STORE_TOOL_RESULT_PUBLISH,
@@ -1053,6 +1073,8 @@ public enum SurfaceRegistry {
      * acceptance suite walks these classes to build its probe matrix.
      */
     public enum RuleClass {
+        /** An authenticated actor whose identity owns the ACP connection. */
+        ACP_ACTOR,
         /** Current execution authority; busy Turns and Runtime placement do not apply. */
         SIDE_QUERY_OPERATOR,
         /** Current Session visibility and exact actor-private query ownership. */
@@ -1086,6 +1108,12 @@ public enum SurfaceRegistry {
          * caller {@code 404}.
          */
         INTERNAL_CLIENT_FILES,
+        /**
+         * The Harness work poll and its request replies: no actor or tenant; the
+         * Harness bearer token (with the capability digest and features for a poll)
+         * is the only admission ({@code 403 harness_work_poller_refused} without it).
+         */
+        INTERNAL_HARNESS_WORK,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
         SESSION_WORKTREE,

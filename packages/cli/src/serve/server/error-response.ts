@@ -26,8 +26,10 @@ import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/
 import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import {
   SessionArtifactLibraryError,
+  SessionMoveError,
   SessionStorageEntryError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   AcpChildCapacityExceededError,
@@ -90,6 +92,7 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
+import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -540,6 +543,27 @@ export function sendBridgeError(
     res.status(409).json({ error: err.message, code: err.code });
     return;
   }
+  if (err instanceof SessionMoveError) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    if (err.reason === 'not_found') {
+      res.status(404).json({
+        error: 'Session not found.',
+        code: 'session_not_found',
+        sessionId: err.sessionId,
+      });
+      return;
+    }
+    res.status(409).json({
+      error: err.message,
+      code:
+        err.reason === 'target_exists' || err.reason === 'subagent_conflict'
+          ? 'session_move_conflict'
+          : 'session_move_unsupported',
+      reason: err.reason,
+      sessionId: err.sessionId,
+    });
+    return;
+  }
   if (err instanceof SessionStorageEntryError) {
     const foreign = err.reason === 'foreign_project';
     res.status(foreign ? 404 : 409).json({
@@ -767,6 +791,14 @@ export function sendBridgeError(
     });
     return;
   }
+  if (err instanceof WorktreeRestoreUnavailableError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      ...(ctx?.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+    });
+    return;
+  }
   if (err instanceof WorktreeMarkerMissingError) {
     res.status(409).json({
       error: err.message,
@@ -804,6 +836,14 @@ export function sendBridgeError(
       error: err.message,
       code: 'worktree_reset_invalid_state',
       sessionId: err.sessionId,
+    });
+    return;
+  }
+  if (err instanceof InvalidWorktreeRootError) {
+    res.status(400).json({
+      error: err.message,
+      code: err.code,
+      ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
     });
     return;
   }

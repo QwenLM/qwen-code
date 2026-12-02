@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
 import {
+  readCronTasks,
   SessionIdCaseConflictError,
+  SessionMoveError,
   SessionService,
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
+  updateCronTasks,
+  type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -33,12 +36,14 @@ import {
 } from '../scheduled-task-session-lifecycle.js';
 import {
   acquireWorktreeCleanupLock,
+  areWorktreeSidecarsAbsent,
   executeWorktreeCleanup,
   logWorktreeCleanupPreserve,
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
+import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
 
 export interface DaemonArchiveSessionsResult {
   archived: string[];
@@ -222,7 +227,7 @@ export class SessionArchiveCoordinator {
   }
 }
 
-type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive';
+type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive' | 'move';
 
 interface LeaseMutationResult<T> {
   value?: T;
@@ -241,6 +246,7 @@ async function runWithDaemonWriterLease<T>(params: {
   ) => Promise<{ value: T; mutationApplied: boolean }>;
   mutationAppliedAfterError: () => Promise<boolean>;
   afterMutationApplied: () => Promise<void>;
+  reconcileValues?: readonly T[];
 }): Promise<LeaseMutationResult<T>> {
   const {
     action,
@@ -249,6 +255,7 @@ async function runWithDaemonWriterLease<T>(params: {
     mutate,
     mutationAppliedAfterError,
     afterMutationApplied,
+    reconcileValues = [],
   } = params;
   let lease;
   try {
@@ -294,7 +301,10 @@ async function runWithDaemonWriterLease<T>(params: {
   }
 
   let maintenanceError: unknown;
-  if (mutationApplied) {
+  if (
+    mutationApplied ||
+    (value !== undefined && reconcileValues.includes(value))
+  ) {
     try {
       await afterMutationApplied();
     } catch (error) {
@@ -400,6 +410,49 @@ function updateScheduledTaskForMaintenance(
   });
 }
 
+async function reconcileSessionArchiveState(params: {
+  service: SessionService;
+  sessionId: string;
+  action: 'archive' | 'unarchive';
+  assertCanMutate?: () => void;
+  isSessionLive?: (sessionId: string) => boolean;
+}): Promise<void> {
+  const { service, sessionId, action, assertCanMutate, isSessionLive } = params;
+  const errors: unknown[] = [];
+  try {
+    assertCanMutate?.();
+    await moveWorktreeSnapshotsWithSession(
+      service,
+      sessionId,
+      action === 'archive' ? 'archived' : 'active',
+      isSessionLive,
+      service.getWorktreeRoot?.(),
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    assertCanMutate?.();
+    await updateScheduledTaskForMaintenance(
+      service,
+      sessionId,
+      action,
+      assertCanMutate,
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(
+      errors,
+      `Session ${action} follow-up maintenance failed: ${errors
+        .map(errorMessage)
+        .join('; ')}`,
+    );
+  }
+}
+
 type DeleteOneResult = (
   | {
       kind: 'removed';
@@ -498,40 +551,35 @@ async function deletePersistedSessionWithLease(
   };
 }
 
-function sessionLiveOnBridge(
-  bridge: Partial<Pick<AcpSessionBridge, 'getSessionSummary'>>,
+export function sessionLiveOnBridge(
+  bridge: Partial<
+    Pick<
+      AcpSessionBridge,
+      'getSessionSummary' | 'hasSessionOrPendingRegistration'
+    >
+  >,
   candidate: string,
 ): boolean {
-  if (!bridge.getSessionSummary) return true;
-  try {
-    bridge.getSessionSummary(normalizeSessionIdForLookup(candidate));
+  if (bridge.hasSessionOrPendingRegistration?.(candidate)) {
     return true;
-  } catch (error) {
-    return !(
-      isSessionNotFoundError(error) &&
-      (error as SessionNotFoundError).code !== 'session_closing'
-    );
   }
-}
-
-async function prepareWorktreeCleanup(
-  service: SessionService,
-  sessionId: string,
-  runtimeWorkspaceCwd?: string,
-) {
-  const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-  const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-    sessionId,
-    'archived',
-  );
-  if (
-    !fs.existsSync(activeSidecarPath) &&
-    (archivedSidecarPath === activeSidecarPath ||
-      !fs.existsSync(archivedSidecarPath))
-  ) {
-    return undefined;
+  if (!bridge.getSessionSummary) return true;
+  const normalized = normalizeSessionIdForLookup(candidate);
+  const ids = normalized === candidate ? [candidate] : [normalized, candidate];
+  for (const id of ids) {
+    try {
+      bridge.getSessionSummary(id);
+      return true;
+    } catch (error) {
+      if (
+        !isSessionNotFoundError(error) ||
+        (error as SessionNotFoundError).code === 'session_closing'
+      ) {
+        return true;
+      }
+    }
   }
-  return preclassifyWorktreeCleanup(service, sessionId, runtimeWorkspaceCwd);
+  return false;
 }
 
 export async function deleteDaemonSessions(params: {
@@ -592,22 +640,14 @@ export async function deleteDaemonSessions(params: {
     // an awaited pre-read here reshuffles which sibling reaches
     // `runExclusiveMany` first and made the gate-race test
     // non-deterministic (#11024).
-    const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-    const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-      sessionId,
-      'archived',
-    );
-    if (
-      !fs.existsSync(activeSidecarPath) &&
-      (archivedSidecarPath === activeSidecarPath ||
-        !fs.existsSync(archivedSidecarPath))
-    ) {
+    if (areWorktreeSidecarsAbsent(service, sessionId)) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
     }
-    const cleanupPlan = await prepareWorktreeCleanup(
+    const cleanupPlan = await preclassifyWorktreeCleanup(
       service,
       sessionId,
       runtimeWorkspaceCwd,
+      { worktreeRoot: service.getWorktreeRoot?.() },
     );
     if (!cleanupPlan) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
@@ -816,10 +856,13 @@ export async function assertSessionLoadable(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
-  options: { allowActiveConflict?: boolean } = {},
+  options: { allowActiveConflict?: boolean; worktreeRoot?: string } = {},
 ): Promise<SessionLocation> {
   const service = new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(options.worktreeRoot !== undefined
+      ? { worktreeRoot: options.worktreeRoot }
+      : {}),
   });
   const location = await service.getSessionLocation(sessionId);
   if (location === 'archived') {
@@ -865,9 +908,11 @@ export async function assertSessionRestorable(
   sessionId: string,
   requestedSessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<SessionLocation> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'archived') {
     throw new SessionArchivedError(sessionId);
@@ -885,9 +930,11 @@ export async function assertSessionArchived(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<void> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'active') {
     throw new SessionNotArchivedError(sessionId);
@@ -960,7 +1007,8 @@ function sanitizeLogLine(message: string): string {
 export async function archiveDaemonSessions(params: {
   sessionIds: string[];
   service: SessionService;
-  bridge: Pick<AcpSessionBridge, 'closeSession'>;
+  bridge: Pick<AcpSessionBridge, 'closeSession'> &
+    Partial<Pick<AcpSessionBridge, 'getSessionSummary'>>;
   coordinator: SessionArchiveCoordinator;
   coordinatorLockHeld?: boolean;
   resolveConflicts?: boolean;
@@ -1067,15 +1115,18 @@ export async function archiveDaemonSessions(params: {
             mutationAppliedAfterError: async () =>
               (await classifySessionLocation(service, sessionId)) ===
               'archived',
-            afterMutationApplied: async () => {
-              assertCanMutate?.();
-              await updateScheduledTaskForMaintenance(
+            afterMutationApplied: () =>
+              reconcileSessionArchiveState({
                 service,
                 sessionId,
-                'archive',
+                action: 'archive',
                 assertCanMutate,
-              );
-            },
+                isSessionLive:
+                  bridge.getSessionSummary !== undefined
+                    ? (id) => sessionLiveOnBridge(bridge, id)
+                    : undefined,
+              }),
+            reconcileValues: ['alreadyArchived'],
           });
           if (mutation.error !== undefined) {
             return {
@@ -1085,30 +1136,10 @@ export async function archiveDaemonSessions(params: {
               maintenanceError: mutation.maintenanceError,
             };
           }
-          let maintenanceError = mutation.maintenanceError;
-          if (mutation.value === 'alreadyArchived') {
-            try {
-              await updateScheduledTaskForMaintenance(
-                service,
-                sessionId,
-                'archive',
-                assertCanMutate,
-              );
-            } catch (error) {
-              maintenanceError = error;
-              logSessionArchiveWarning(
-                `scheduled task lifecycle update failed action=archive workspace=${safeLogValue(
-                  service.getProjectRoot(),
-                )} session=${safeLogValue(sessionId)} error=${safeLogValue(
-                  errorMessage(error),
-                )}`,
-              );
-            }
-          }
           return {
             kind: mutation.value ?? 'notFound',
             mutationApplied: mutation.mutationApplied,
-            maintenanceError,
+            maintenanceError: mutation.maintenanceError,
           };
         };
         return await (coordinatorLockHeld
@@ -1166,6 +1197,94 @@ export async function archiveDaemonSessions(params: {
     notFound,
     errors,
   };
+}
+
+/**
+ * Moves one idle session from `source`'s workspace storage into `target`'s.
+ * Checks move eligibility before closing the source session.
+ */
+export async function moveDaemonSession(params: {
+  sessionId: string;
+  source: SessionService;
+  target: SessionService;
+  bridge: Pick<
+    AcpSessionBridge,
+    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+  >;
+  assertCanMutate: () => void;
+}): Promise<void> {
+  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  const projectRoot = source.getProjectRoot();
+  const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    if (
+      tasks.some(
+        (task) =>
+          task.sessionId !== undefined &&
+          normalizeSessionIdForLookup(task.sessionId) === sessionId,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'scheduled_task');
+    }
+  };
+  assertNoScheduledTasks(await readCronTasks(projectRoot));
+  const persistedSessionId =
+    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
+  const assertNoAttachments = async () => {
+    if (
+      (await bridge.hasSessionAttachments(sessionId)) ||
+      (persistedSessionId !== sessionId &&
+        (await bridge.hasSessionAttachments(persistedSessionId)))
+    ) {
+      throw new SessionMoveError(sessionId, 'attachments');
+    }
+  };
+  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
+  try {
+    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+  } catch (error) {
+    if (!isSessionNotFoundError(error)) throw error;
+  }
+  await source.assertSessionMoveSupported(persistedSessionId, target);
+  await assertNoAttachments();
+  assertCanMutate();
+  try {
+    await bridge.closeSession(sessionId, undefined, {
+      requireAgentClose: true,
+      requireIdle: true,
+    });
+  } catch (error) {
+    if (
+      !isSessionNotFoundError(error) ||
+      (error as SessionNotFoundError).code === 'session_closing'
+    ) {
+      throw error;
+    }
+  }
+  const mutation = await runWithDaemonWriterLease({
+    action: 'move',
+    sessionId: persistedSessionId,
+    service: source,
+    mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
+      // A task binding that already checked the live session can still be
+      // publishing. Read under its write lock after the close has completed.
+      await updateCronTasks(projectRoot, (tasks) => {
+        assertNoScheduledTasks(tasks);
+        return tasks;
+      });
+      await assertNoAttachments();
+      await source.moveSessionToProject(persistedSessionId, target, {
+        assertStorageUnchanged: assertOwnedAndUnchanged,
+        assertCanMutate,
+        assertCleanupOwned,
+      });
+      return { value: undefined, mutationApplied: true };
+    },
+    mutationAppliedAfterError: async () => false,
+    afterMutationApplied: async () => {},
+  });
+  if (mutation.error !== undefined) throw mutation.error;
 }
 
 export async function unarchiveDaemonSessions(params: {
@@ -1255,15 +1374,14 @@ export async function unarchiveDaemonSessions(params: {
             },
             mutationAppliedAfterError: async () =>
               (await classifySessionLocation(service, sessionId)) === 'active',
-            afterMutationApplied: async () => {
-              assertCanMutate?.();
-              await updateScheduledTaskForMaintenance(
+            afterMutationApplied: () =>
+              reconcileSessionArchiveState({
                 service,
                 sessionId,
-                'unarchive',
+                action: 'unarchive',
                 assertCanMutate,
-              );
-            },
+              }),
+            reconcileValues: ['alreadyActive'],
           });
           if (mutation.error !== undefined) {
             return {
@@ -1273,30 +1391,10 @@ export async function unarchiveDaemonSessions(params: {
               maintenanceError: mutation.maintenanceError,
             };
           }
-          let maintenanceError = mutation.maintenanceError;
-          if (mutation.value === 'alreadyActive') {
-            try {
-              await updateScheduledTaskForMaintenance(
-                service,
-                sessionId,
-                'unarchive',
-                assertCanMutate,
-              );
-            } catch (error) {
-              maintenanceError = error;
-              logSessionArchiveWarning(
-                `scheduled task lifecycle update failed action=unarchive workspace=${safeLogValue(
-                  service.getProjectRoot(),
-                )} session=${safeLogValue(sessionId)} error=${safeLogValue(
-                  errorMessage(error),
-                )}`,
-              );
-            }
-          }
           return {
             kind: mutation.value ?? 'notFound',
             mutationApplied: mutation.mutationApplied,
-            maintenanceError,
+            maintenanceError: mutation.maintenanceError,
           };
         };
         return await (coordinatorLockHeld
