@@ -155,18 +155,32 @@ class HarnessWorkPollTest {
             byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
                     .getBytes(StandardCharsets.UTF_8);
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
+            byte[] sideQuery = ("{\"queryId\":\"q\",\"claim\":{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                    + "\"generation\":1},\"store\":{\"tenantId\":\"t\"}}").getBytes(StandardCharsets.UTF_8);
+            byte[] register = "{\"action\":\"register\",\"serverId\":\"local-files\",\"tokenNonce\":\"n\"}"
+                    .getBytes(StandardCharsets.UTF_8);
             when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(
                     new Request("t", "held", "load", 7, 99, new Exchange("POST", "/session/held/load", Map.of(), stored)),
-                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision))));
+                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision)),
+                    new Request("t", "held", "query", 7, 99, new Exchange("POST", "/side-queries", Map.of(), sideQuery)),
+                    new Request("t", "held", "files", 7, 99,
+                            new Exchange("POST", "/session/held/client-files", Map.of(), register))));
             when(placements.get("t", "held")).thenReturn(new Placement("t", "held", "ws", "pod-b", "boot-b", 7, "ACTIVE"));
 
             var items = bound.poll("test-token", holderPoll(0)).get(5, TimeUnit.SECONDS).requests();
 
+            var policy = new WriterCredentialPolicy(properties);
             var load = new ObjectMapper().readTree(items.get(0).body());
             assertThat(load.path("managedSessionStore").path("writerToken").asText()).isEqualTo(
-                    new WriterCredentialPolicy(properties).issue("t", "ws", "held", "pod-b", "boot-b", 7));
+                    policy.issue("t", "ws", "held", "pod-b", "boot-b", 7));
             assertThat(load.path("sessionId").asText()).isEqualTo("held");
             assertThat(items.get(1).body()).isSameAs(decision);
+            var query = new ObjectMapper().readTree(items.get(2).body());
+            assertThat(query.path("claim").path("token").asText())
+                    .isEqualTo(policy.sideQueryClaim("t", "q", "pod-b", "boot-b", 1));
+            assertThat(query.path("store").path("token").asText()).isEqualTo("test-token");
+            assertThat(new ObjectMapper().readTree(items.get(3).body()).path("token").asText())
+                    .isEqualTo(policy.clientFilesToken("t", "held", "local-files", "n"));
         } finally {
             bound.shutdown();
         }
@@ -199,6 +213,25 @@ class HarnessWorkPollTest {
         assertThat(answer.getValue().body()).containsExactly(1);
         // Only the recorded reply wakes a caller waiting for it on this instance.
         verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
+    void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
+        var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
+        for (Runnable refused : List.<Runnable>of(
+                () -> work.abandon("wrong-token", refusal),
+                () -> work.abandon(null, refusal),
+                () -> work.abandon("test-token", new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", null)))) {
+            assertThatThrownBy(refused::run).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+        verify(placements, never()).abandonClaim(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        // A refusal of a claim already consumed or superseded is answered the same way.
+        work.abandon("test-token", refusal);
+        when(placements.abandonClaim("t", "s", "pod-b", "boot-b", 3)).thenReturn(true);
+        work.abandon("test-token", refusal);
+        verify(placements, times(2)).abandonClaim("t", "s", "pod-b", "boot-b", 3);
     }
 
     @Test

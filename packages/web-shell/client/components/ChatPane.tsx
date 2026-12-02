@@ -8,6 +8,7 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
+import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -706,6 +707,15 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  // A late cancel settlement must not report on an unmounted pane, mirroring
+  // ChatSurface's mountedRef guard (the session owner alone stays current).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
@@ -1771,6 +1781,32 @@ export function ChatPane({
     submitPermission: submitPanePermission,
   });
 
+  // The status-line stop settles like the composer stop: through the
+  // controller (so the turn enters its cancelling phase) and through the same
+  // failure sink, keeping the pending cancel queue paired 1:1. A settlement is
+  // suppressed only when the pane unmounted or the session owner changed —
+  // both reset the failure queue, so nothing is left stranded for a later stop.
+  // A pane has no live turn id (its composer submits via actions.sendPrompt,
+  // not the controller's submit queue), so a late failure cannot be attributed
+  // to a specific turn here; that mirrors the composer path's limitation.
+  const handleStatusLineCancel = useCallback(() => {
+    const owner = sessionOwnerGuard.capture();
+    void surfaceController
+      .cancel()
+      .then((result) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        if (result.admission !== 'accepted') {
+          const message = t('chat.stopNotConfirmed');
+          handleSurfaceError(new Error(message), message);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        const message = t('chat.stopNotConfirmed');
+        handleSurfaceError(new Error(message, { cause }), message);
+      });
+  }, [surfaceController, sessionOwnerGuard, handleSurfaceError, t]);
+
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
   const handleRightPanelOpen = useCallback(
@@ -1872,7 +1908,7 @@ export function ChatPane({
           })
           .catch((error: unknown) => {
             if (previewSessionIdRef.current !== sessionId) return;
-            reportError(error, 'Failed to preview attachment');
+            reportError(error, t('files.previewAttachmentFailed'));
           });
         return;
       }
@@ -1884,6 +1920,7 @@ export function ChatPane({
       handleRightPanelOpen,
       paneWorkspaceCwd,
       reportError,
+      t,
     ],
   );
 
@@ -2426,6 +2463,21 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          onCancel={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  handleStatusLineCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
+                                  }
+                                }
+                          }
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
