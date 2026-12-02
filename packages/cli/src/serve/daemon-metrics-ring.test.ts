@@ -268,6 +268,34 @@ describe('DaemonMetricsRing', () => {
     }
     expect(ring.slowRoutesSnapshot()).toEqual([]);
   });
+
+  it('evicts a fast-only route or a less-slow route when the 64-route cap is full', () => {
+    const ring = new DaemonMetricsRing({ capacity: 10 });
+    for (let i = 0; i < 64; i++) {
+      ring.recordRequest(5 + i, 200, `GET /fast/${i}`, 1_000 + i);
+    }
+    ring.recordRequest(5_000, 200, 'GET /late-slow-hotspot', 2_000);
+    expect(ring.slowRoutesSnapshot()).toEqual([
+      {
+        route: 'GET /late-slow-hotspot',
+        count: 1,
+        maxMs: 5_000,
+        avgMs: 5_000,
+        slowCount: 1,
+        lastSeenAtMs: 2_000,
+      },
+    ]);
+
+    // Even when all 64 routes are already slow, an even slower 65th route evicts
+    // the smallest-peak entry so worst bottlenecks are never dropped.
+    const allSlowRing = new DaemonMetricsRing({ capacity: 10 });
+    for (let i = 0; i < 64; i++) {
+      allSlowRing.recordRequest(300 + i, 200, `GET /slow/${i}`, 1_000 + i);
+    }
+    allSlowRing.recordRequest(9_000, 200, 'GET /worst-stall', 2_000);
+    expect(allSlowRing.slowRoutesSnapshot()[0]?.route).toBe('GET /worst-stall');
+    expect(allSlowRing.slowRoutesSnapshot()[0]?.maxMs).toBe(9_000);
+  });
 });
 
 describe('computeCpuPercent', () => {

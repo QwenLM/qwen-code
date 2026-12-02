@@ -127,19 +127,45 @@ describe('vouchedScanRoots', () => {
     ).toEqual([join(dir, 'missing')]);
   });
 
-  it('handles hundreds of worktree roots without O(N^2) event-loop stalls', async () => {
-    const syntheticSiblings = Array.from({ length: 400 }, (_, i) =>
-      join(dir, `wt-${i}`),
-    );
-    const nested = join(wt, '.qwen', 'tmp', 'autofix-pr-99');
-    const roots = [bare, wt, nested, ...syntheticSiblings];
-    const t0 = performance.now();
-    const syncResult = vouchedScanRoots(roots);
-    const syncMs = performance.now() - t0;
-    const asyncResult = await vouchedScanRootsAsync(roots);
+  it('scales linearly with worktree count and yields to the event loop asynchronously', async () => {
+    const makeRoots = (n: number) => [
+      bare,
+      wt,
+      join(wt, '.qwen', 'tmp', 'autofix-pr-99'),
+      ...Array.from({ length: n }, (_, i) => join(dir, `wt-${i}`)),
+    ];
+    const smallRoots = makeRoots(100);
+    const largeRoots = makeRoots(1000);
+    // Warm up JIT before measuring scaling ratio (10x input -> ~10x linear vs ~100x quadratic).
+    expect(vouchedScanRoots(smallRoots)).toEqual([bare, wt]);
+
+    const tSmall = performance.now();
+    for (let i = 0; i < 5; i++) {
+      vouchedScanRoots(smallRoots);
+    }
+    const avgSmallMs = Math.max((performance.now() - tSmall) / 5, 0.05);
+
+    const tLarge = performance.now();
+    const syncResult = vouchedScanRoots(largeRoots);
+    const largeMs = performance.now() - tLarge;
+
     expect(syncResult).toEqual([bare, wt]);
-    expect(asyncResult).toEqual(syncResult);
-    expect(syncMs).toBeLessThan(200);
+    // 10x root count: linear O(N*depth) stays well below 40x; O(N^2) jumps ~100x.
+    expect(largeMs / avgSmallMs).toBeLessThan(40);
+
+    // Async path must yield back to the event loop before resolving.
+    let timerFiredBeforeResolve = false;
+    let resolved = false;
+    const asyncPromise = vouchedScanRootsAsync(smallRoots).then((res) => {
+      resolved = true;
+      return res;
+    });
+    setImmediate(() => {
+      if (!resolved) timerFiredBeforeResolve = true;
+    });
+    const asyncResult = await asyncPromise;
+    expect(asyncResult).toEqual([bare, wt]);
+    expect(timerFiredBeforeResolve).toBe(true);
   });
 });
 

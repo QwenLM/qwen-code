@@ -228,22 +228,54 @@ export class DaemonMetricsRing {
     if (statusCode >= 400) this.curErrors += 1;
     pushCapped(this.curDurations, durationMs);
     if (route && Number.isFinite(durationMs) && durationMs >= 0) {
+      const isSlow = durationMs >= DEFAULT_SLOW_ROUTE_MIN_MS;
       let acc = this.curRoutes.get(route);
-      if (!acc && this.curRoutes.size < MAX_ROUTES_PER_WINDOW) {
-        acc = {
-          count: 0,
-          totalMs: 0,
-          maxMs: 0,
-          slowCount: 0,
-          lastSeenAtMs: 0,
-        };
-        this.curRoutes.set(route, acc);
+      if (!acc) {
+        if (this.curRoutes.size >= MAX_ROUTES_PER_WINDOW && isSlow) {
+          // Preserve the 64-route cardinality cap without silently dropping a
+          // slow hotspot: evict the fastest fast-only entry first; if all 64
+          // entries are already slow, evict the smallest-peak entry when the
+          // incoming request is slower so worst bottlenecks always surface.
+          let fastEvictKey: string | undefined;
+          let fastEvictMaxMs = Infinity;
+          let slowEvictKey: string | undefined;
+          let slowEvictMaxMs = Infinity;
+          for (const [k, stats] of this.curRoutes) {
+            if (stats.slowCount === 0) {
+              if (stats.maxMs < fastEvictMaxMs) {
+                fastEvictKey = k;
+                fastEvictMaxMs = stats.maxMs;
+              }
+            } else if (stats.maxMs < slowEvictMaxMs) {
+              slowEvictKey = k;
+              slowEvictMaxMs = stats.maxMs;
+            }
+          }
+          if (fastEvictKey !== undefined) {
+            this.curRoutes.delete(fastEvictKey);
+          } else if (
+            slowEvictKey !== undefined &&
+            durationMs > slowEvictMaxMs
+          ) {
+            this.curRoutes.delete(slowEvictKey);
+          }
+        }
+        if (this.curRoutes.size < MAX_ROUTES_PER_WINDOW) {
+          acc = {
+            count: 0,
+            totalMs: 0,
+            maxMs: 0,
+            slowCount: 0,
+            lastSeenAtMs: 0,
+          };
+          this.curRoutes.set(route, acc);
+        }
       }
       if (acc) {
         acc.count += 1;
         acc.totalMs += durationMs;
         if (durationMs > acc.maxMs) acc.maxMs = durationMs;
-        if (durationMs >= DEFAULT_SLOW_ROUTE_MIN_MS) acc.slowCount += 1;
+        if (isSlow) acc.slowCount += 1;
         if (nowMs > acc.lastSeenAtMs) acc.lastSeenAtMs = nowMs;
       }
     }

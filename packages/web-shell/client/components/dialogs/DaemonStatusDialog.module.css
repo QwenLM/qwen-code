@@ -556,6 +556,9 @@
 
 .slowRoutesRoute {
   font-family: var(--font-mono, monospace);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
   word-break: break-all;
 }
 

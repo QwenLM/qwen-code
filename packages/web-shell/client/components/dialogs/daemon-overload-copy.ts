@@ -26,6 +26,8 @@ export interface DaemonOverloadCopy {
   activityLabel: string;
   runtimeRowLabel: string;
   stateOverloaded: string;
+  stateRecovering: string;
+  statePaused: string;
   stateHealthy: string;
   stateDisabled: string;
   copyButton: string;
@@ -34,9 +36,11 @@ export interface DaemonOverloadCopy {
   slowRoutesTitle: string;
   slowRoutesColRoute: string;
   slowRoutesColCount: string;
+  slowRoutesColSlow: string;
   slowRoutesColMax: string;
   slowRoutesColAvg: string;
   slowRoutesEmpty: string;
+  slowRoutesUnavailable: string;
   reactiveHintLabel: string;
   triggerRecover: (trigger: string, recover: string) => string;
   sustainSuffix: (samples: number, seconds: number) => string;
@@ -44,6 +48,7 @@ export interface DaemonOverloadCopy {
     event_loop_lag: OverloadReasonCopy;
     cpu_load: OverloadReasonCopy;
     observation_gap: OverloadReasonCopy;
+    recovering: OverloadReasonCopy;
     unknown: OverloadReasonCopy;
   };
 }
@@ -52,7 +57,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
   en: {
     cardTitle: 'System overload diagnostics',
     impactNote:
-      'Only new session creation is paused while overloaded; existing sessions keep running.',
+      'New sessions and cold-session restores are paused while overloaded; already-live sessions keep running.',
     reasonLabel: 'Trigger reason',
     loadRatioLabel: 'Host load ratio',
     eventLoopLagLabel: 'Event-loop lag (p99)',
@@ -60,6 +65,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     activityLabel: 'Sessions / Prompts / Queued',
     runtimeRowLabel: 'Load admission',
     stateOverloaded: 'Overloaded',
+    stateRecovering: 'Recovering',
+    statePaused: 'Paused',
     stateHealthy: 'Healthy',
     stateDisabled: 'Disabled',
     copyButton: 'Copy diagnostics',
@@ -68,10 +75,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesTitle: 'Recent slow requests (~60 s)',
     slowRoutesColRoute: 'Route',
     slowRoutesColCount: 'Reqs',
+    slowRoutesColSlow: 'Slow',
     slowRoutesColMax: 'Max',
     slowRoutesColAvg: 'Avg',
     slowRoutesEmpty:
       'No slow HTTP routes (>= 250 ms) recorded in the last ~60 s. Pressure may come from host CPU work, ACP child processes, or non-HTTP background tasks.',
+    slowRoutesUnavailable:
+      'Slow-route breakdown was not reported by this daemon (older daemon version or metrics unavailable).',
     reactiveHintLabel: 'Last refusal detail',
     triggerRecover: (trigger, recover) =>
       `Trigger ${trigger} · Recover ${recover}`,
@@ -96,17 +106,24 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
           'The daemon event loop was blocked long enough that the 2 s load-sampling timer missed more than three consecutive intervals.',
         tip: 'Inspect the slow requests below and daemon logs for synchronous filesystem scans, huge ACP frames, or GC pauses.',
       },
-      unknown: {
-        title: 'System overload active',
+      recovering: {
+        title: 'Recent overload refusal — cooling down',
         explanation:
-          'The daemon load-admission gate temporarily paused new task creation to protect active sessions.',
+          'A recent request was refused due to overload, while live daemon readings have returned below the admission ceiling. New task creation resumes automatically after the short cooldown window.',
+        tip: 'Check the recent slow requests table and live metrics charts below to see what triggered the spike.',
+      },
+      unknown: {
+        title: 'New tasks temporarily paused',
+        explanation:
+          'The daemon load-admission gate temporarily paused new sessions and cold-session restores to protect active sessions.',
         tip: 'Inspect the live metrics charts and recent slow requests below to identify the source of pressure.',
       },
     },
   },
   'zh-CN': {
     cardTitle: '系统过载诊断',
-    impactNote: '过载期间仅暂停新建会话，运行中的已有会话不受影响。',
+    impactNote:
+      '过载期间将暂停新建会话与冷会话恢复，运行中的活跃会话不受影响。',
     reasonLabel: '触发原因',
     loadRatioLabel: '主机负荷比',
     eventLoopLagLabel: '事件循环延迟 (p99)',
@@ -114,6 +131,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     activityLabel: '活跃会话 / 运行中 / 排队任务',
     runtimeRowLabel: '负载准入',
     stateOverloaded: '过载暂停新建',
+    stateRecovering: '恢复退避中',
+    statePaused: '已暂停新建',
     stateHealthy: '正常',
     stateDisabled: '已关闭',
     copyButton: '复制诊断信息',
@@ -121,11 +140,14 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     viewMetricsButton: '查看指标曲线',
     slowRoutesTitle: '近期慢请求热点（约 60 秒）',
     slowRoutesColRoute: '接口路由',
-    slowRoutesColCount: '次数',
+    slowRoutesColCount: '总次数',
+    slowRoutesColSlow: '慢请求',
     slowRoutesColMax: '最长',
     slowRoutesColAvg: '平均',
     slowRoutesEmpty:
       '近 60 秒内未记录到超过 250 ms 的慢 HTTP 请求。压力可能来自外部进程、ACP 子进程编译/测试或后台任务。',
+    slowRoutesUnavailable:
+      '当前 daemon 未上报慢请求明细（可能是旧版 daemon 或指标暂不可用）。',
     reactiveHintLabel: '最近拒绝详情',
     triggerRecover: (trigger, recover) => `触发 ${trigger} · 恢复 ${recover}`,
     sustainSuffix: (samples, seconds) =>
@@ -149,17 +171,24 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
           '主线程连续阻塞超过 3 个采样周期（约 6 秒），导致负载采样定时器未能按时触发。',
         tip: '结合下方慢请求热点与 daemon 日志，排查同步文件系统扫描、超大 ACP 消息帧或长 GC 停顿。',
       },
-      unknown: {
-        title: '系统处于过载保护状态',
+      recovering: {
+        title: '近期触发过载拒绝 · 正在退避恢复',
         explanation:
-          'Daemon 负载准入保护已临时暂停新建任务，以避免拖垮当前活跃会话。',
+          '刚刚有请求因过载被拒绝，但当前实时负载读数已回落至阈值以下；短暂退避窗口结束后将自动恢复新建。',
+        tip: '可查看下方近期慢请求热点与指标曲线，回溯刚才引发尖峰的原因。',
+      },
+      unknown: {
+        title: '任务创建临时暂停',
+        explanation:
+          'Daemon 负载准入保护已临时暂停新建会话与冷会话恢复，以避免拖垮当前活跃会话。',
         tip: '查看下方实时指标曲线和慢请求热点定位压力来源。',
       },
     },
   },
   'zh-TW': {
     cardTitle: '系統過載診斷',
-    impactNote: '過載期間僅暫停新建工作階段，執行中的既有工作階段不受影響。',
+    impactNote:
+      '過載期間將暫停新建工作階段與冷工作階段恢復，執行中的活躍工作階段不受影響。',
     reasonLabel: '觸發原因',
     loadRatioLabel: '主機負荷比',
     eventLoopLagLabel: '事件迴圈延遲 (p99)',
@@ -167,6 +196,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     activityLabel: '活躍工作階段 / 執行中 / 排隊任務',
     runtimeRowLabel: '負載准入',
     stateOverloaded: '過載暫停新建',
+    stateRecovering: '恢復退避中',
+    statePaused: '已暫停新建',
     stateHealthy: '正常',
     stateDisabled: '已停用',
     copyButton: '複製診斷資訊',
@@ -174,11 +205,14 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     viewMetricsButton: '檢視指標曲線',
     slowRoutesTitle: '近期慢請求熱點（約 60 秒）',
     slowRoutesColRoute: '介面路由',
-    slowRoutesColCount: '次數',
+    slowRoutesColCount: '總次數',
+    slowRoutesColSlow: '慢請求',
     slowRoutesColMax: '最長',
     slowRoutesColAvg: '平均',
     slowRoutesEmpty:
       '近 60 秒內未記錄到超過 250 ms 的慢 HTTP 請求。壓力可能來自外部處理程序、ACP 子處理程序或背景工作。',
+    slowRoutesUnavailable:
+      '目前 daemon 未回報慢請求明細（可能是舊版 daemon 或指標暫時不可用）。',
     reactiveHintLabel: '最近拒絕詳情',
     triggerRecover: (trigger, recover) => `觸發 ${trigger} · 恢復 ${recover}`,
     sustainSuffix: (samples, seconds) =>
@@ -202,10 +236,16 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
           '主執行緒阻塞超過 3 個採樣週期（約 6 秒），導致負載採樣計時器未能如期執行。',
         tip: '請搭配下方慢請求熱點與 daemon 日誌，檢查同步檔案掃描、過大 ACP 訊息或 GC 停頓。',
       },
-      unknown: {
-        title: '系統處於過載保護狀態',
+      recovering: {
+        title: '近期觸發過載拒絕 · 正在退避恢復',
         explanation:
-          'Daemon 負載准入保護已暫時停用新建工作階段，以保護既有工作階段。',
+          '剛才有請求因過載遭到拒絕，但目前即時負載讀數已回落至門檻以下；短暫退避視窗結束後將自動恢復新建。',
+        tip: '可檢視下方近期慢請求熱點與指標曲線，追溯剛才造成尖峰的原因。',
+      },
+      unknown: {
+        title: '工作建立暫時停用',
+        explanation:
+          'Daemon 負載准入保護已暫時停用新建工作階段與冷工作階段恢復，以保護既有工作階段。',
         tip: '請檢視下方即時指標曲線與慢請求熱點以定位壓力來源。',
       },
     },
@@ -213,7 +253,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
   ru: {
     cardTitle: 'Диагностика перегрузки системы',
     impactNote:
-      'Приостановлено только создание новых сессий; активные сессии продолжают работу.',
+      'Во время перегрузки приостановлены создание новых сессий и восстановление холодных сессий; активные сессии продолжают работу.',
     reasonLabel: 'Причина срабатывания',
     loadRatioLabel: 'Нагрузка хоста (ratio)',
     eventLoopLagLabel: 'Задержка event loop (p99)',
@@ -221,6 +261,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     activityLabel: 'Сессии / Запросы / В очереди',
     runtimeRowLabel: 'Контроль нагрузки',
     stateOverloaded: 'Перегрузка',
+    stateRecovering: 'Восстановление',
+    statePaused: 'Пауза',
     stateHealthy: 'В норме',
     stateDisabled: 'Отключён',
     copyButton: 'Копировать диагностику',
@@ -228,11 +270,14 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     viewMetricsButton: 'Открыть графики',
     slowRoutesTitle: 'Медленные запросы за ~60 с',
     slowRoutesColRoute: 'Маршрут',
-    slowRoutesColCount: 'Шт.',
+    slowRoutesColCount: 'Всего',
+    slowRoutesColSlow: 'Медл.',
     slowRoutesColMax: 'Макс.',
     slowRoutesColAvg: 'Средн.',
     slowRoutesEmpty:
       'За последние ~60 с медленных HTTP-запросов (>= 250 мс) не зафиксировано. Причиной могут быть внешние процессы, дочерние процессы ACP или фоновые задачи.',
+    slowRoutesUnavailable:
+      'Этот демон не передал статистику медленных маршрутов (более старая версия или метрики недоступны).',
     reactiveHintLabel: 'Последний отказ',
     triggerRecover: (trigger, recover) =>
       `Порог ${trigger} · Восстановление ${recover}`,
@@ -257,10 +302,16 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
           'Event loop демона был заблокирован дольше трёх интервалов выборки подряд (~6 с).',
         tip: 'Проверьте медленные маршруты ниже и логи демона на синхронное сканирование ФС, крупные кадры ACP или паузы GC.',
       },
-      unknown: {
-        title: 'Активна защита от перегрузки',
+      recovering: {
+        title: 'Недавний отказ из-за перегрузки — охлаждение',
         explanation:
-          'Ограничитель нагрузки демона временно приостановил создание новых задач для защиты текущих сессий.',
+          'Недавний запрос был отклонён из-за перегрузки, но текущие показатели демона уже вернулись ниже порога; создание задач возобновится после короткой паузы.',
+        tip: 'Проверьте таблицу медленных маршрутов и графики ниже, чтобы увидеть источник всплеска.',
+      },
+      unknown: {
+        title: 'Создание задач временно приостановлено',
+        explanation:
+          'Ограничитель нагрузки демона временно приостановил создание новых и восстановление холодных сессий для защиты активных сессий.',
         tip: 'Изучите графики метрик и список медленных маршрутов ниже.',
       },
     },
@@ -268,7 +319,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
   ar: {
     cardTitle: 'تشخيص فرط حمل النظام',
     impactNote:
-      'تم إيقاف إنشاء الجلسات الجديدة فقط أثناء فرط الحمل؛ الجلسات النشطة مستمرة في العمل.',
+      'يتم إيقاف إنشاء الجلسات الجديدة واستعادة الجلسات الخاملة أثناء فرط الحمل؛ الجلسات النشطة مستمرة في العمل.',
     reasonLabel: 'سبب التفعيل',
     loadRatioLabel: 'نسبة حمل المضيف',
     eventLoopLagLabel: 'تأخر حلقة الأحداث (p99)',
@@ -276,6 +327,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     activityLabel: 'الجلسات / المهام النشطة / بالانتظار',
     runtimeRowLabel: 'بوابة قبول الحمل',
     stateOverloaded: 'فرط حمل',
+    stateRecovering: 'قيد التعافي',
+    statePaused: 'متوقف مؤقتاً',
     stateHealthy: 'سليم',
     stateDisabled: 'معطّل',
     copyButton: 'نسخ التشخيص',
@@ -283,11 +336,14 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     viewMetricsButton: 'عرض مخططات المقاييس',
     slowRoutesTitle: 'أبطأ الطلبات مؤخراً (~60 ث)',
     slowRoutesColRoute: 'المسار',
-    slowRoutesColCount: 'العدد',
+    slowRoutesColCount: 'الإجمالي',
+    slowRoutesColSlow: 'بطيئة',
     slowRoutesColMax: 'الأقصى',
     slowRoutesColAvg: 'المتوسط',
     slowRoutesEmpty:
       'لم تُسجّل طلبات HTTP بطيئة (>= 250 مللي ثانية) خلال آخر ~60 ثانية. قد يكون الضغط من معالج المضيف أو عمليات ACP الفرعية.',
+    slowRoutesUnavailable:
+      'لم تُبلّغ هذه الخدمة بتفاصيل المسارات البطيئة (إصدار أقدم أو المقاييس غير متاحة).',
     reactiveHintLabel: 'تفاصيل آخر رفض',
     triggerRecover: (trigger, recover) =>
       `التفعيل ${trigger} · الاستعادة ${recover}`,
@@ -312,10 +368,16 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
           'توقفت حلقة الأحداث لفترة تجاوزت ثلاث دورات قياس متتالية (~6 ثوانٍ).',
         tip: 'افحص المسارات البطيئة وسجلات الخدمة بحثاً عن مسح متزامن للملفات أو إطارات ACP كبيرة.',
       },
-      unknown: {
-        title: 'حماية فرط الحمل نشطة',
+      recovering: {
+        title: 'رفض حديث بسبب فرط الحمل — فترة تهدئة',
         explanation:
-          'أوقفت بوابة قبول الحمل مؤقتاً إنشاء مهام جديدة لحماية الجلسات الجارية.',
+          'تم رفض طلب حديث بسبب فرط الحمل بينما عادت القراءات المباشرة للخدمة دون الحد؛ سيُستأنف الإنشاء تلقائياً بعد فترة التهدئة القصيرة.',
+        tip: 'راجع جدول المسارات البطيئة ومخططات المقاييس أدناه لمعرفة سبب الذروة.',
+      },
+      unknown: {
+        title: 'إنشاء المهام متوقف مؤقتاً',
+        explanation:
+          'أوقفت بوابة قبول الحمل مؤقتاً إنشاء الجلسات الجديدة واستعادة الجلسات الخاملة لحماية الجلسات الجارية.',
         tip: 'راجع مخططات المقاييس والمسارات البطيئة أدناه لتحديد مصدر الضغط.',
       },
     },
@@ -331,10 +393,12 @@ export function getDaemonOverloadCopy(
 export function resolveOverloadReasonCopy(
   copy: DaemonOverloadCopy,
   reason: string | null | undefined,
+  options?: { liveOverloaded?: boolean },
 ): OverloadReasonCopy {
   if (reason === 'event_loop_lag') return copy.reasons.event_loop_lag;
   if (reason === 'cpu_load') return copy.reasons.cpu_load;
   if (reason === 'observation_gap') return copy.reasons.observation_gap;
+  if (options?.liveOverloaded === false) return copy.reasons.recovering;
   return copy.reasons.unknown;
 }
 
@@ -356,8 +420,8 @@ export function formatOverloadDiagnosticsText(params: {
   const { report, overloadHint } = params;
   const la = report.runtime.loadAdmission;
   const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
-  const slowRoutes: DaemonSlowRouteSummary[] =
-    report.runtime.metrics?.slowRoutes ?? [];
+  const slowRoutes: DaemonSlowRouteSummary[] | undefined =
+    report.runtime.metrics?.slowRoutes;
   const lines: string[] = [
     `Daemon overload diagnostics (${report.generatedAt})`,
     `Daemon: pid=${report.daemon.pid}, version=${report.daemon.qwenCodeVersion ?? 'unknown'}, workspace=${report.daemon.workspaceCwd}`,
@@ -376,7 +440,11 @@ export function formatOverloadDiagnosticsText(params: {
   lines.push(
     `Activity: sessions=${report.runtime.sessions.active}, activePrompts=${report.runtime.activity?.activePrompts ?? 0}, queuedPrompts=${report.runtime.activity?.queuedPrompts ?? 0}`,
   );
-  if (slowRoutes.length > 0) {
+  if (slowRoutes === undefined) {
+    lines.push('Recent slow routes: unavailable (not reported by daemon)');
+  } else if (slowRoutes.length === 0) {
+    lines.push('Recent slow routes (~60s): none >= 250ms');
+  } else {
     lines.push('Recent slow routes (~60s):');
     for (const row of slowRoutes) {
       lines.push(

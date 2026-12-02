@@ -15,10 +15,7 @@ import {
   type StatusOutcome,
   type WatchStatus,
 } from '../../commands/autofix-pr/status.js';
-import {
-  parseWorktreePaths,
-  vouchedScanRootsAsync,
-} from '../../commands/autofix-pr/state.js';
+import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -45,7 +42,7 @@ const inFlightCloneScans = new Map<string, Promise<StatusOutcome>>();
 async function scanCloneWatchesAsync(
   worktrees: string[],
 ): Promise<StatusOutcome> {
-  const scanRoots = await vouchedScanRootsAsync(worktrees);
+  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees);
   if (scanRoots.length === 0) {
     return { now: new Date().toISOString(), watches: [] };
   }
@@ -74,7 +71,12 @@ async function scanCloneWatchesAsync(
     primary,
     ...siblings.filter((_, idx) => hasWatch[idx]),
   ];
-  return runStatus({ roots: candidateRoots, git: false, session: null });
+  return runStatus({
+    roots: candidateRoots,
+    git: false,
+    session: null,
+    preVouched: true,
+  });
 }
 
 function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
@@ -138,7 +140,7 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
       ['-C', cwd, 'worktree', 'list', '--porcelain', '-z'],
       opts,
     );
-    return parseWorktreePaths(stdout);
+    return autofixPrState.parseWorktreePaths(stdout);
   } catch {
     // git before 2.36 has no `-z`, and the line form cannot safely list a
     // path that holds a newline, so fall back to the main worktree alone

@@ -34,12 +34,18 @@ import {
   startRemoteConnectionAdd,
 } from '../../config/remote-connections';
 import { useI18n } from '../../i18n';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { MachineText } from '../ui/machine-text';
 import { SvgLineChart, type ChartSeries } from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
 import {
@@ -657,6 +663,7 @@ function SlowRoutesTable({
           <tr>
             <th>{copy.slowRoutesColRoute}</th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColCount}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColSlow}</th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColMax}</th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColAvg}</th>
           </tr>
@@ -665,9 +672,12 @@ function SlowRoutesTable({
           {routes.map((row) => (
             <tr key={row.route}>
               <td className={styles.slowRoutesRoute} title={row.route}>
-                <code>{row.route}</code>
+                <MachineText>
+                  <code>{row.route}</code>
+                </MachineText>
               </td>
               <td className={styles.slowRoutesNum}>{row.count}</td>
+              <td className={styles.slowRoutesNum}>{row.slowCount}</td>
               <td className={styles.slowRoutesNum}>{row.maxMs} ms</td>
               <td className={styles.slowRoutesNum}>{row.avgMs} ms</td>
             </tr>
@@ -691,20 +701,22 @@ function OverloadDiagnosticsCard({
   onSelectTab: (tab: DaemonTab) => void;
   copy: DaemonOverloadCopy;
 }) {
-  const [copied, setCopied] = useState(false);
-  const copiedTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current);
-      }
-    };
-  }, []);
+  const [copied, flashCopied] = useCopiedFlash();
 
   const la = report.runtime.loadAdmission;
+  const liveOverloaded = la?.overloaded === true;
   const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
-  const reasonCopy = resolveOverloadReasonCopy(copy, la?.reason);
-  const slowRoutes = report.runtime.metrics?.slowRoutes ?? [];
+  const reasonCopy = resolveOverloadReasonCopy(
+    copy,
+    liveOverloaded ? la.reason : null,
+    { liveOverloaded: la ? liveOverloaded : undefined },
+  );
+  const badgeText = liveOverloaded
+    ? copy.stateOverloaded
+    : la
+      ? copy.stateRecovering
+      : copy.statePaused;
+  const slowRoutes = report.runtime.metrics?.slowRoutes;
   const sustainSeconds = Math.round(
     (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
   );
@@ -718,21 +730,7 @@ function OverloadDiagnosticsCard({
 
   const handleCopy = () => {
     const text = formatOverloadDiagnosticsText({ report, overloadHint });
-    const clipboard = navigator.clipboard;
-    if (!clipboard?.writeText) return;
-    void clipboard.writeText(text).then(
-      () => {
-        setCopied(true);
-        if (copiedTimerRef.current !== null) {
-          window.clearTimeout(copiedTimerRef.current);
-        }
-        copiedTimerRef.current = window.setTimeout(() => {
-          setCopied(false);
-          copiedTimerRef.current = null;
-        }, 2000);
-      },
-      () => {},
-    );
+    void writeClipboardText(text).then(flashCopied, warnClipboardWriteFailure);
   };
 
   return (
@@ -750,7 +748,7 @@ function OverloadDiagnosticsCard({
           />
           <h3 className={styles.overloadTitle}>{copy.cardTitle}</h3>
           <span className={`${styles.badge} ${styles.levelWarning}`}>
-            {copy.stateOverloaded}
+            {badgeText}
           </span>
         </div>
         <div className={styles.overloadActions}>
@@ -816,7 +814,7 @@ function OverloadDiagnosticsCard({
         </div>
       )}
 
-      {overloadHint && !la?.overloaded && (
+      {overloadHint && !liveOverloaded && (
         <div className={styles.overloadHintRow}>
           <span className={styles.rowLabel}>{copy.reactiveHintLabel}:</span>{' '}
           <span>{overloadHint}</span>
@@ -825,7 +823,11 @@ function OverloadDiagnosticsCard({
 
       <div className={styles.overloadSlowSection}>
         <div className={styles.overloadSubTitle}>{copy.slowRoutesTitle}</div>
-        {slowRoutes.length > 0 ? (
+        {slowRoutes === undefined ? (
+          <div className={styles.overloadEmpty}>
+            {copy.slowRoutesUnavailable}
+          </div>
+        ) : slowRoutes.length > 0 ? (
           <SlowRoutesTable routes={slowRoutes} copy={copy} />
         ) : (
           <div className={styles.overloadEmpty}>{copy.slowRoutesEmpty}</div>
@@ -1266,9 +1268,36 @@ function DaemonStatusDialogInner({
   // which only ever over-reports (safe) between full fetches.
   const rollupReport = fullReport ?? report;
 
+  const selectTabAndFocus = (tab: DaemonTab): void => {
+    setActiveTab(tab);
+    const idx = DAEMON_TABS.findIndex((item) => item.id === tab);
+    if (idx >= 0) {
+      tabRefs.current[idx]?.focus();
+    }
+  };
+
   const { daemon, runtime, security, limits, capabilities } = report;
   const showOverloadCard =
     runtime.loadAdmission?.overloaded === true || Boolean(overloadHint);
+  const hadStaleOverloadIssue =
+    runtime.loadAdmission?.overloaded === false &&
+    rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
+  const liveIssues = hadStaleOverloadIssue
+    ? rollupReport.issues.filter((issue) => issue.code !== 'system_overloaded')
+    : rollupReport.issues;
+  // Combine the full report's status (workspace/preflight/MCP issues) with live
+  // 5 s summary overload transitions so the toolbar badge never contradicts the
+  // live overload card or Load admission row below it.
+  const effectiveStatus: DaemonStatusReportLevel =
+    rollupReport.status === 'error'
+      ? 'error'
+      : runtime.loadAdmission?.overloaded === true
+        ? 'warning'
+        : rollupReport.status === 'warning' &&
+            hadStaleOverloadIssue &&
+            liveIssues.length === 0
+          ? 'ok'
+          : rollupReport.status;
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,
@@ -1282,11 +1311,11 @@ function DaemonStatusDialogInner({
         <span
           role="status"
           aria-label={`${t('daemon.title')}: ${t(
-            `daemon.level.${rollupReport.status}`,
+            `daemon.level.${effectiveStatus}`,
           )}`}
-          className={`${styles.badge} ${levelClass(rollupReport.status)}`}
+          className={`${styles.badge} ${levelClass(effectiveStatus)}`}
         >
-          {t(`daemon.level.${rollupReport.status}`)}
+          {t(`daemon.level.${effectiveStatus}`)}
         </span>
         <span className={styles.updatedAt}>
           {t('daemon.updatedAt', {
@@ -1321,14 +1350,14 @@ function DaemonStatusDialogInner({
           report={report}
           overloadHint={overloadHint}
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={selectTabAndFocus}
           copy={overloadCopy}
         />
       )}
 
-      {rollupReport.issues.length > 0 && (
+      {liveIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {rollupReport.issues.map((issue, index) => (
+          {liveIssues.map((issue, index) => (
             <div key={`${issue.code}-${index}`} className={styles.issueRow}>
               <span
                 className={`${styles.badge} ${

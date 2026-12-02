@@ -852,12 +852,10 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
   }
-  if (req.method === 'GET' && path === '/autofix-pr/watches') {
-    return { route: 'GET /autofix-pr/watches' };
-  }
   if (
     req.method === 'GET' &&
-    /^\/workspaces\/[^/]+\/autofix-pr\/watches$/.test(path)
+    (path === '/autofix-pr/watches' ||
+      /^\/workspaces\/[^/]+\/autofix-pr\/watches$/.test(path))
   ) {
     return { route: 'GET /workspaces/:workspace/autofix-pr/watches' };
   }

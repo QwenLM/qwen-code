@@ -20,6 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   createWorkspaceGenerationGuard,
@@ -389,6 +390,46 @@ describe('autofix-pr watch routes', () => {
         expect(healthyResult.value.watches.map((w) => w.pr)).toEqual([7]);
       }
     } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces concurrent watch scans for two worktrees of the same clone into one scan', async () => {
+    const linked = join(root, '..', `${root.split('/').at(-1)}-coalesce`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const originalVouch = autofixPrState.vouchedScanRootsAsync;
+    let releaseFirstScan!: () => void;
+    let firstScanStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      firstScanStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+    const vouchSpy = vi
+      .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+      .mockImplementation(async (roots) => {
+        firstScanStarted();
+        await gatePromise;
+        return originalVouch(roots);
+      });
+    try {
+      const firstCall = listAutofixPrWatches(root);
+      await startedPromise;
+      const secondCall = listAutofixPrWatches(linked);
+      // Give the second caller's `git worktree list` time to join the in-flight scan.
+      await new Promise((r) => setTimeout(r, 150));
+      releaseFirstScan();
+      const [firstView, secondView] = await Promise.all([
+        firstCall,
+        secondCall,
+      ]);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+      expect(firstView.watches.map((w) => w.pr)).toEqual([7]);
+      expect(secondView.watches.map((w) => w.pr)).toEqual([7]);
+    } finally {
+      vouchSpy.mockRestore();
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
     }

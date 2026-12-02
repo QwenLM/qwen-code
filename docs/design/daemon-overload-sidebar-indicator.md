@@ -2,7 +2,7 @@
 
 [English](daemon-overload-sidebar-indicator.md) | [简体中文](daemon-overload-sidebar-indicator.zh-CN.md)
 
-Status: implemented (PR #18054, merged as `f13dc794b430`)
+Status: implemented (PR #18054, merged as `f13dc794b430`; clickable overload diagnostics, slow-route hotspots, and non-blocking autofix watch scans added in PR #18917)
 
 ## Problem
 
@@ -96,16 +96,25 @@ New keys in all four shipped catalogs (`en`, `zh-CN`, `zh-TW`, `ru`): `sidebar.o
 - `npm run build && npm run typecheck` plus the touched web-shell suites; SDK type addition checked by the sdk typecheck.
 - E2E plan: `.qwen/e2e-tests/daemon-overload-sidebar-indicator.md` (component-level matrix plus an optional live probe against a loaded daemon).
 
+### Clickable overload diagnostics and slow-route hotspots (PR #18917)
+
+- **Interactive sidebar strip + live region.** The warning strip (expanded sidebar and compact rail icon) is an interactive `<button>` wired to `onInspectOverload` (defaulting to `onOpenDaemonStatus`), paired with a visually hidden `role="status" aria-live="polite"` announcement element so screen readers still announce overload onset. In rail mode the strip is excluded from the floating navigation-hint popover so it never duplicates its native `title` tooltip.
+- **Metrics-tab handoff and diagnostics card.** Clicking the strip opens `DaemonStatusDialog` directly on the `metrics` tab (while ordinary Daemon Status opens reset to `overview`) and renders an **Overload diagnostics** card above the tabs (localized across `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in `daemon-overload-copy.ts`, outside the transcript export bundle). The card distinguishes live overload (`Overloaded`) from reactive cooldown (`Recovering`, when live `loadAdmission.overloaded` is already `false`) and older-daemon hints (`Paused`), syncs the toolbar status badge with live overload transitions, moves keyboard focus to `#daemon-tab-metrics` when activating "Open Metrics charts", and copies plain-text diagnostics via `writeClipboardText` (supporting plain-HTTP `execCommand` fallback) + `useCopiedFlash`.
+- **Daemon slow-route telemetry and thresholds.** `resolveDaemonTelemetryRoute` collapses `GET /autofix-pr/watches` and `GET /workspaces/:workspace/autofix-pr/watches` to one canonical label and forwards normalized routes to `DaemonMetricsRing.recordRequest`. `DaemonMetricsRing` aggregates a bounded ~60 s rolling window (12 sealed 5 s buckets + open window, capped at 64 routes per window with fast-only eviction so slow routes >= 250 ms are never dropped) and surfaces `slowRoutesSnapshot()` as `runtime.metrics.slowRoutes` (emitted as `[]` when measured empty vs `undefined` when unreported/older daemon). Active `loadAdmission` snapshots also include `thresholds` so the UI never drifts from daemon limits.
+- **Non-blocking `autofix-pr` watch scans.** `vouchedScanRoots` replaces its `O(N²)` pairwise `path.relative` nested check with an `O(N * depth)` ancestor-set walk, `vouchedScanRootsAsync` moves worktree vouching onto `node:fs/promises` (bounded concurrency 16), and `listAutofixPrWatches` pre-filters watch-bearing siblings asynchronously with per-clone in-flight coalescing (`preVouched: true` into `runStatus`) while isolating per-caller `assertGenerationOpen` checks.
+
 ## Acceptance criteria
 
-- While the daemon reports `loadAdmission.overloaded`, the sidebar shows the warning strip and "New task" is disabled with the reason tooltip; no creation entry point creates.
-- A `503 system_overloaded` refusal shows the strip immediately even if the poll has not caught up, and clears after the 15-second hint unless the poll confirms overload.
-- Recovery (poll reports not overloaded and no unexpired refusal) removes the strip and re-enables creation.
+- While the daemon reports `loadAdmission.overloaded`, the sidebar shows the interactive warning strip (plus polite `role="status"` live announcement) and "New task" is disabled with the reason tooltip; no creation entry point creates.
+- Clicking the warning strip (expanded or compact rail) opens `DaemonStatusDialog` directly on the `metrics` tab with the overload diagnostics card showing localized trigger explanation, live readings vs active `runtime.loadAdmission.thresholds`, recent slow HTTP routes (`runtime.metrics.slowRoutes`, distinguishing measured `[]` from unreported `undefined` and rendering `slowCount` with LTR route isolation), and plain-HTTP-compatible clipboard copy.
+- A `503 system_overloaded` refusal shows the strip immediately even if the poll has not caught up, renders a non-contradictory `Recovering` diagnostics state if live readings have already recovered, and clears after the 15-second hint unless the poll confirms overload.
+- Recovery (poll reports not overloaded and no unexpired refusal) removes the strip, reconciles the dialog toolbar status badge, and re-enables creation.
 - Daemons without the gate, or started with `--no-load-admission`, never show the strip.
+- Concurrent `autofix-pr/watches` polls across multiple workspaces sharing one multi-worktree clone coalesce in flight and scan asynchronously without stalling the daemon event loop.
 
 ## Open questions
 
-- ~~Whether the strip should also offer a "view daemon status" affordance opening the dialog's metrics tab; deferred to keep this slice minimal.~~ **Resolved**: the warning strip (both expanded and compact rail) is now an interactive `<button>` wired to `onInspectOverload` (falling back to `onOpenDaemonStatus`), which opens `DaemonStatusDialog` directly on the `metrics` tab. `DaemonStatusDialog` renders a dedicated **System overload diagnostics** card above the tabs (localized across `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in `daemon-overload-copy.ts`, outside the transcript export bundle) displaying the plain-language explanation for `event_loop_lag` / `cpu_load` / `observation_gap`, live readings against active `runtime.loadAdmission.thresholds`, recent slow HTTP routes (`runtime.metrics.slowRoutes`, aggregated over the last ~60 s in `DaemonMetricsRing`), and one-click diagnostic text copy. `GET /autofix-pr/watches` and `GET /workspaces/:workspace/autofix-pr/watches` are also registered in `resolveDaemonTelemetryRoute`, and the underlying worktree vouch/scan path in `autofix-pr` was moved off the synchronous `O(N²)` main-thread loop onto an `O(N * depth)` ancestor check + async bounded-concurrency scan with in-flight coalescing per clone.
+- None currently open (the previously deferred clickable strip → Metrics-tab diagnostics handoff shipped in PR #18917).
 
 ## Files affected
 
@@ -152,4 +161,30 @@ New keys in all four shipped catalogs (`en`, `zh-CN`, `zh-TW`, `ru`): `sidebar.o
 | `packages/web-shell/client/i18n.test.ts`                                               | Four-locale interpolation & parity test                           |
 | `packages/web-shell/client/utils/scheduledTaskManualRun.ts`                            | Shared pre-consume/pre-dispatch manual-run overload guard         |
 | `packages/web-shell/client/utils/scheduledTaskManualRun.test.ts`                       | Shared helper overload refusal & healthy control tests            |
+| `packages/cli/src/commands/autofix-pr/state.ts`                                        | `O(N * depth)` nested-root filter & `vouchedScanRootsAsync`       |
+| `packages/cli/src/commands/autofix-pr/state.test.ts`                                   | Linear scaling, sync/async parity & event-loop yield tests        |
+| `packages/cli/src/commands/autofix-pr/status.ts`                                       | Export `STATE_FILE_RE` & optional `preVouched` flag               |
+| `packages/cli/src/serve/daemon-metrics-ring.ts`                                        | Bounded ~60 s slow-route window & `slowRoutesSnapshot()`          |
+| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | Slow-route aggregation, eviction & 64-cap slow-route priority     |
+| `packages/cli/src/serve/daemon-status.ts`                                              | Expose `runtime.metrics.slowRoutes` (incl. `[]` when measured)    |
+| `packages/cli/src/serve/daemon-status.test.ts`                                         | `slowRoutes` presence, measured-empty `[]` & omission tests       |
+| `packages/cli/src/serve/load-admission.ts`                                             | Expose active `thresholds` on `LoadAdmissionSnapshot`             |
+| `packages/cli/src/serve/load-admission.test.ts`                                        | Threshold snapshot assertions                                     |
+| `packages/cli/src/serve/routes/autofix-pr-watches.ts`                                  | Async worktree scan & per-clone in-flight coalescing              |
+| `packages/cli/src/serve/routes/autofix-pr-watches.test.ts`                             | Single-flight coalescing & per-caller generation isolation tests  |
+| `packages/cli/src/serve/routes/daemon-status.ts`                                       | Forward `getSlowRoutes` into status builder                       |
+| `packages/cli/src/serve/run-qwen-serve.ts`                                             | Wire `getSlowRoutes` & normalized route forwarding                |
+| `packages/cli/src/serve/server/telemetry.ts`                                           | Collapse `autofix-pr/watches` routes & forward route to ring      |
+| `packages/cli/src/serve/server/telemetry.test.ts`                                      | Collapsed watch route & `recordRequest` route forwarding tests    |
+| `packages/sdk-typescript/src/daemon/types.ts`                                          | Additive `DaemonSlowRouteSummary` & `loadAdmission.thresholds`    |
+| `packages/sdk-typescript/src/daemon/index.ts`                                          | Export `DaemonSlowRouteSummary`                                   |
+| `packages/sdk-typescript/test/unit/daemon-public-surface.test.ts`                      | Public-surface type fence for `thresholds` & `slowRoutes`         |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.tsx`                  | Overload diagnostics card, slow-route table, tab focus & copy     |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.module.css`           | Overload diagnostics card & LTR `.slowRoutesRoute` styles         |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.test.tsx`             | Diagnostics card, plain-HTTP copy, status sync & focus tests      |
+| `packages/web-shell/client/components/dialogs/daemon-overload-copy.ts`                 | Five-locale interactive overload diagnostics copy & formatter     |
+| `packages/web-shell/client/components/dialogs/daemon-overload-copy.test.ts`            | Five-locale completeness, zh-TW glyph & plain-text format tests   |
+| `packages/web-shell/client/components/rtl-code-direction.css.test.ts`                  | LTR isolation guard for `.slowRoutesRoute`                        |
+| `packages/web-shell/client/daemon/index.ts`                                            | Re-export `DaemonSlowRouteSummary`                                |
+| `packages/web-shell/client/daemon-react-sdk.ts`                                        | Re-export `DaemonSlowRouteSummary`                                |
 | `packages/web-templates/src/export-html/build.mjs`                                     | Merged-tree export-size budget re-track                           |

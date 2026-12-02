@@ -2114,5 +2114,259 @@ describe('DaemonStatusDialog', () => {
     expect(reactiveCard!.textContent).toContain(
       'System overloaded (event_loop_lag)',
     );
+    // R1-2: reactive cooldown card uses Recovering rather than contradicting
+    // Load admission: Healthy with an "Overloaded" badge.
+    expect(reactiveCard!.textContent).toContain('Recovering');
+    expect(reactiveCard!.textContent).toContain(
+      'Recent overload refusal — cooling down',
+    );
+    expect(reactiveCard!.textContent).not.toContain('System overload active');
+    // R1-7: undefined slowRoutes distinguishes older/unreported daemons from
+    // an empty measured window (`[]`).
+    expect(reactiveCard!.textContent).toContain(
+      'Slow-route breakdown was not reported by this daemon',
+    );
+  });
+
+  it('copies diagnostics over plain HTTP via execCommand fallback and warns without flashing on failure (R1-1)', async () => {
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    const execCommand = vi.fn(() => true);
+    document.execCommand = execCommand;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.42,
+            eventLoopLagP99Ms: 1200,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/autofix-pr/watches',
+                count: 1200,
+                slowCount: 3,
+                maxMs: 1820,
+                avgMs: 14,
+                lastSeenAtMs: Date.parse('2026-12-01T09:12:34.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    try {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+
+      const card = container.querySelector(
+        '[data-web-shell-overload-diagnostics]',
+      );
+      expect(card).not.toBeNull();
+      // R1-4 & R1-5: route renders inside <bdi dir="ltr"> and slowCount is shown.
+      const bdi = card!.querySelector('bdi[dir="ltr"]');
+      expect(bdi?.textContent).toBe(
+        'GET /workspaces/:workspace/autofix-pr/watches',
+      );
+      const cells = Array.from(card!.querySelectorAll('tbody td')).map(
+        (td) => td.textContent,
+      );
+      expect(cells).toEqual([
+        'GET /workspaces/:workspace/autofix-pr/watches',
+        '1200',
+        '3',
+        '1820 ms',
+        '14 ms',
+      ]);
+
+      const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Copy diagnostics'),
+      );
+      expect(copyBtn).toBeDefined();
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(copyBtn!.textContent).toBe('Copied');
+
+      // When both clipboard and execCommand fail, warn and do not flash Copied.
+      execCommand.mockReturnValue(false);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog
+                key="fail-copy"
+                initialTab="metrics"
+                tabRequestKey={2}
+              />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      const failCopyBtn = Array.from(
+        container.querySelectorAll(
+          '[data-web-shell-overload-diagnostics] button',
+        ),
+      ).find((b) => b.textContent?.includes('Copy diagnostics'));
+      await act(async () => {
+        failCopyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(warnSpy).toHaveBeenCalled();
+      expect(failCopyBtn!.textContent).toBe('Copy diagnostics');
+    } finally {
+      warnSpy.mockRestore();
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+      document.execCommand = originalExecCommand;
+    }
+  });
+
+  it('keeps toolbar badge synced with live overload transitions, distinguishes empty slowRoutes [], and focuses Metrics tab from button (R1-2/R1-3/R1-7)', () => {
+    // Full report landed healthy, then 5 s summary transitioned to overloaded.
+    fullState = {
+      report: { ...summaryReport, detail: 'full', status: 'ok', issues: [] },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.6,
+            eventLoopLagP99Ms: 310,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+          },
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+
+    // Toolbar badge reflects live warning despite stale healthy full report.
+    const statusBadge = container.querySelector('[role="status"]');
+    expect(statusBadge?.textContent).toBe('Warning');
+
+    // Measured empty slowRoutes (`[]`) shows the "No slow HTTP routes" message.
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card?.textContent).toContain('No slow HTTP routes (>= 250 ms)');
+
+    // R1-3: clicking "Open Metrics charts" switches to Metrics AND moves focus
+    // onto #daemon-tab-metrics instead of dropping focus to document.body.
+    const openMetricsBtn = Array.from(card!.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Open Metrics charts'),
+    );
+    expect(openMetricsBtn).toBeDefined();
+    act(() => {
+      openMetricsBtn!.click();
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-metrics')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(document.activeElement?.id).toBe('daemon-tab-metrics');
+
+    // Recovery: full report still carries stale system_overloaded warning, but
+    // live summary recovered to overloaded=false -> toolbar recovers to Healthy.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'ok',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.3,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:16:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
   });
 });

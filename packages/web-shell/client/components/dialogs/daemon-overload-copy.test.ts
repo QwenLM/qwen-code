@@ -22,6 +22,10 @@ describe('daemon-overload-copy', () => {
       expect(copy.cardTitle.length).toBeGreaterThan(0);
       expect(copy.impactNote.length).toBeGreaterThan(0);
       expect(copy.slowRoutesTitle.length).toBeGreaterThan(0);
+      expect(copy.slowRoutesColSlow.length).toBeGreaterThan(0);
+      expect(copy.slowRoutesUnavailable.length).toBeGreaterThan(0);
+      expect(copy.stateRecovering.length).toBeGreaterThan(0);
+      expect(copy.statePaused.length).toBeGreaterThan(0);
       for (const reason of [
         'event_loop_lag',
         'cpu_load',
@@ -33,6 +37,11 @@ describe('daemon-overload-copy', () => {
         expect(resolved.explanation.length).toBeGreaterThan(0);
         expect(resolved.tip.length).toBeGreaterThan(0);
       }
+      const recovering = resolveOverloadReasonCopy(copy, null, {
+        liveOverloaded: false,
+      });
+      expect(recovering.title).toBe(copy.reasons.recovering.title);
+      expect(recovering.title).not.toBe(copy.reasons.unknown.title);
       if (language !== 'en') {
         expect(copy.cardTitle).not.toBe(getDaemonOverloadCopy('en').cardTitle);
       }
@@ -132,5 +141,69 @@ describe('daemon-overload-copy', () => {
     expect(text).toContain('reason=event_loop_lag');
     expect(text).toContain('GET /workspaces/:workspace/autofix-pr/watches');
     expect(text).toContain('max=2271ms');
+
+    const baseReport = {
+      v: 1,
+      detail: 'summary',
+      generatedAt: '2026-12-01T09:12:35.000Z',
+      status: 'warning',
+      issues: [],
+      daemon: { pid: 1, uptimeMs: 1, mode: 'http-bridge', workspaceCwd: '/w' },
+      security: {
+        tokenConfigured: true,
+        requireAuth: true,
+        loopbackBind: true,
+        allowOriginConfigured: false,
+        allowOriginMode: 'default',
+        sessionShellCommandEnabled: false,
+      },
+      limits: {
+        maxSessions: 10,
+        maxPendingPromptsPerSession: 5,
+        listenerMaxConnections: null,
+        eventRingSize: 100,
+        eventRingMaxBytes: 1000,
+        promptDeadlineMs: 1000,
+        writerIdleTimeoutMs: null,
+        channelIdleTimeoutMs: 1000,
+        sessionIdleTimeoutMs: 1000,
+        acpConnectionCap: null,
+      },
+      capabilities: { protocolVersions: { serve: 1 }, features: [] },
+      runtime: {
+        sessions: { active: 0 },
+        permissions: { pending: 0, policy: 'vote' },
+        channel: { live: true },
+        channelWorker: { enabled: false, state: 'disabled', channels: [] },
+        transport: {
+          restSseActive: 0,
+          acp: {
+            enabled: false,
+            connections: 0,
+            connectionStreams: 0,
+            sessionStreams: 0,
+            sseStreams: 0,
+            wsStreams: 0,
+            pendingClientRequests: 0,
+          },
+        },
+        rateLimit: { enabled: false, rejectedSinceStart: {} },
+        process: { rss: 1, heapTotal: 1, heapUsed: 1 },
+      },
+    } as DaemonStatusReport;
+    expect(formatOverloadDiagnosticsText({ report: baseReport })).toContain(
+      'Recent slow routes: unavailable',
+    );
+    expect(
+      formatOverloadDiagnosticsText({
+        report: {
+          ...baseReport,
+          runtime: {
+            ...baseReport.runtime,
+            metrics: { series: [], slowRoutes: [] },
+          },
+        },
+      }),
+    ).toContain('Recent slow routes (~60s): none >= 250ms');
   });
 });

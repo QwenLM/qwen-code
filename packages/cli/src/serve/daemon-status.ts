@@ -1183,12 +1183,11 @@ export async function buildDaemonStatusResponse(
       ...(input.getPerfSnapshot ? { perf: input.getPerfSnapshot() } : {}),
       ...(() => {
         const slowRoutes = input.getSlowRoutes?.();
-        const hasSlowRoutes = Boolean(slowRoutes && slowRoutes.length > 0);
-        if (!input.getMetricsSeries && !hasSlowRoutes) return {};
+        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
         return {
           metrics: {
             series: input.getMetricsSeries ? input.getMetricsSeries() : [],
-            ...(hasSlowRoutes ? { slowRoutes } : {}),
+            ...(slowRoutes !== undefined ? { slowRoutes } : {}),
           },
         };
       })(),

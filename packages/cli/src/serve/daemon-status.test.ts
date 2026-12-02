@@ -1643,13 +1643,14 @@ describe('buildDaemonStatusResponse', () => {
       },
     ]);
 
-    // Empty slowRoutes is omitted to keep healthy summaries compact.
+    // Empty slowRoutes is emitted as `[]` so clients can distinguish a
+    // measured zero from an older daemon omitting the field (`undefined`).
     const withEmptySlowRoutes = await buildDaemonStatusResponse('summary', {
       ...base,
       getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
       getSlowRoutes: () => [],
     });
-    expect(withEmptySlowRoutes.runtime.metrics?.slowRoutes).toBeUndefined();
+    expect(withEmptySlowRoutes.runtime.metrics?.slowRoutes).toEqual([]);
 
     // Omitting the provider leaves no `metrics` key — backward compatible with
     // older clients that don't expect it.

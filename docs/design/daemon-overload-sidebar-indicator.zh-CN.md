@@ -2,7 +2,7 @@
 
 [English](daemon-overload-sidebar-indicator.md) | [简体中文](daemon-overload-sidebar-indicator.zh-CN.md)
 
-状态：已实现（implemented，PR #18054，合入提交 `f13dc794b430`）
+状态：已实现（implemented，PR #18054，合入提交 `f13dc794b430`；PR #18917 补充可点击过载诊断卡片、慢路由热点与非阻塞 autofix watch 扫描）
 
 ## 问题
 
@@ -96,16 +96,25 @@
 - `npm run build && npm run typecheck` 加 touched web-shell 套件；SDK 类型新增由 sdk typecheck 检查。
 - E2E 计划：`.qwen/e2e-tests/daemon-overload-sidebar-indicator.md`（组件级矩阵加对加载 daemon 的可选实机探针）。
 
+### 可点击过载诊断与慢路由热点（PR #18917）
+
+- **可交互侧栏提示条与无障碍播报。** 警示条（展开态侧栏与折叠紧凑 rail 图标态）改为可点击 `<button>`，绑定 `onInspectOverload`（默认回退 `onOpenDaemonStatus`），并搭配视觉隐藏的 `role="status" aria-live="polite"` 区域保持屏幕阅读器播报。在 rail 模式下将其排除出悬浮导航提示，避免与原生 `title` 叠出双层 tooltip。
+- **直达指标页签与过载诊断卡片。** 点击警示条直接打开 `DaemonStatusDialog` 并切至 `metrics` 页签（常规入口打开则重置为 `overview`），在页签上方展示「系统过载诊断」卡片（`daemon-overload-copy.ts` 提供 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语文案，不进入文档导出 bundle）。卡片区分实时过载（`过载暂停新建`）、被动退避恢复（`恢复退避中`，此时实时 `loadAdmission.overloaded` 已为 `false`）与旧版 daemon 提示（`已暂停新建`），同步更新工具栏状态徽章以防与下方读数矛盾；点击「查看指标曲线」时将键盘焦点移至 `#daemon-tab-metrics`；复制诊断信息复用 `writeClipboardText`（支持纯 HTTP 下的 `execCommand` 回退）与 `useCopiedFlash`。
+- **服务端慢路由遥测与阈值透传。** `resolveDaemonTelemetryRoute` 将 `GET /autofix-pr/watches` 与 `GET /workspaces/:workspace/autofix-pr/watches` 折叠为同一归一化标签并传给 `DaemonMetricsRing.recordRequest`。`DaemonMetricsRing` 维护约 60 秒有界慢路由窗口（12 个已封存 5 秒桶 + 当前开放桶，每窗上限 64 条且满额时优先淘汰纯快路由以保留 >= 250 ms 慢热点），在 `runtime.metrics.slowRoutes` 上输出（已测量但无慢路由返回 `[]`，未上报/旧版 daemon 为 `undefined`）；活跃 `loadAdmission` 快照同步暴露 `thresholds`。
+- **非阻塞 `autofix-pr` 监视扫描。** `vouchedScanRoots` 将 `O(N²)` 相对路径嵌套检查改为 `O(N * depth)` 祖先集合查找，新增异步版 `vouchedScanRootsAsync`（`node:fs/promises` + 16 并发上限），`listAutofixPrWatches` 异步预筛含状态文件的 sibling worktree 并按克隆做在途 single-flight 合并（向 `runStatus` 传 `preVouched: true`），同时保持各调用方 `assertGenerationOpen` 严格隔离。
+
 ## 验收标准
 
-- daemon 报告 `loadAdmission.overloaded` 期间，侧栏显示警示条、"新建任务"禁用且带原因 tooltip；任何新建入口都不创建。
-- `503 system_overloaded` 拒绝即使轮询未跟上也要立即显示警示条，并在 15 秒提示后清除（除非轮询确认过载）。
-- 恢复（轮询报告未过载且无未过期拒绝）移除警示条并重新允许新建。
+- daemon 报告 `loadAdmission.overloaded` 期间，侧栏显示可点击警示条（含 `role="status"` 无障碍播报）、"新建任务"禁用且带原因 tooltip；任何新建入口都不创建。
+- 点击警示条（展开态或紧凑 rail 态）直接打开 `DaemonStatusDialog` 并选中 `metrics` 页签，顶部过载诊断卡片展示本地化原因解释、实时读数与 `runtime.loadAdmission.thresholds` 阈值对比、近期慢路由热点表（区分已测空列表 `[]` 与未上报 `undefined`，展示 `slowCount` 并保证路由文本 LTR 隔离）以及兼容纯 HTTP 的一键复制。
+- `503 system_overloaded` 拒绝即使轮询未跟上也要立即显示警示条，实时读数已恢复时以不自相矛盾的「恢复退避中」态呈现，并在 15 秒提示后清除（除非轮询确认过载）。
+- 恢复（轮询报告未过载且无未过期拒绝）移除警示条、同步恢复弹窗工具栏状态徽章并重新允许新建。
 - 没有闸门或以 `--no-load-admission` 启动的 daemon 永不显示警示条。
+- 多个共享同一多 worktree 克隆的工作区并发查询 `autofix-pr/watches` 时在途合并并异步扫描，不阻塞 daemon 主线程事件循环。
 
 ## 开放问题
 
-- ~~警示条是否还提供打开对话框 metrics 页的"查看 daemon 状态"入口；为保持本切片最小而延期。~~ **已解决**：警示条（展开态与紧凑 rail 图标态）现已升级为可点击 `<button>`，绑定 `onInspectOverload`（未传时回退 `onOpenDaemonStatus`），点击直接打开 `DaemonStatusDialog` 并切换到 `metrics` 页签。弹窗顶部新增结构化的 **系统过载诊断** 卡片（`daemon-overload-copy.ts` 提供 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语文案，且不进入 transcript 导出 bundle），展示 `event_loop_lag` / `cpu_load` / `observation_gap` 的通俗原因解释、实时读数与服务端 `runtime.loadAdmission.thresholds` 阈值对比、近约 60 秒慢路由热点（`runtime.metrics.slowRoutes`，由 `DaemonMetricsRing` 滚动聚合）及一键复制诊断信息。同时在 `resolveDaemonTelemetryRoute` 中补齐 `GET /autofix-pr/watches` 与 `GET /workspaces/:workspace/autofix-pr/watches` 路由归类，并将 `autofix-pr` 的 worktree 扫描从主线程同步 `O(N²)` 改为 `O(N * depth)` 祖先集合查找 + 异步限并发扫描与同克隆在途合并。
+- 当前无遗留开放问题（此前延期的“点击警示条打开指标页签诊断”已在 PR #18917 闭合）。
 
 ## 涉及文件
 
@@ -152,4 +161,30 @@
 | `packages/web-shell/client/i18n.test.ts`                                               | 四语言插值与 parity 测试                                     |
 | `packages/web-shell/client/utils/scheduledTaskManualRun.ts`                            | 共享的手动任务消费/派发前过载拒绝守卫                        |
 | `packages/web-shell/client/utils/scheduledTaskManualRun.test.ts`                       | 共享 helper 过载拒绝与健康放行对照测试                       |
+| `packages/cli/src/commands/autofix-pr/state.ts`                                        | `O(N * depth)` 嵌套过滤与异步 `vouchedScanRootsAsync`        |
+| `packages/cli/src/commands/autofix-pr/state.test.ts`                                   | 线性扩展、同步/异步一致性与事件循环让出测试                  |
+| `packages/cli/src/commands/autofix-pr/status.ts`                                       | 导出 `STATE_FILE_RE` 与可选 `preVouched` 开关                |
+| `packages/cli/src/serve/daemon-metrics-ring.ts`                                        | 约 60 秒有界慢路由窗口与 `slowRoutesSnapshot()`              |
+| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | 慢路由聚合、过期与 64 上限慢路由优先保留测试                 |
+| `packages/cli/src/serve/daemon-status.ts`                                              | 暴露 `runtime.metrics.slowRoutes`（含已测空 `[]`）           |
+| `packages/cli/src/serve/daemon-status.test.ts`                                         | `slowRoutes` 非空、已测空 `[]` 与省略对照测试                |
+| `packages/cli/src/serve/load-admission.ts`                                             | `LoadAdmissionSnapshot` 暴露实时 `thresholds`                |
+| `packages/cli/src/serve/load-admission.test.ts`                                        | 阈值快照断言                                                 |
+| `packages/cli/src/serve/routes/autofix-pr-watches.ts`                                  | 异步 worktree 扫描与同克隆在途 single-flight 合并            |
+| `packages/cli/src/serve/routes/autofix-pr-watches.test.ts`                             | 在途合并与调用方代数守卫隔离测试                             |
+| `packages/cli/src/serve/routes/daemon-status.ts`                                       | 透传 `getSlowRoutes` 至状态构建器                            |
+| `packages/cli/src/serve/run-qwen-serve.ts`                                             | 接线 `getSlowRoutes` 与归一化路由透传                        |
+| `packages/cli/src/serve/server/telemetry.ts`                                           | 折叠 `autofix-pr/watches` 路由并向指标环透传路由             |
+| `packages/cli/src/serve/server/telemetry.test.ts`                                      | 折叠路由与 `recordRequest` 路由透传测试                      |
+| `packages/sdk-typescript/src/daemon/types.ts`                                          | 加性 `DaemonSlowRouteSummary` 与 `loadAdmission.thresholds`  |
+| `packages/sdk-typescript/src/daemon/index.ts`                                          | 导出 `DaemonSlowRouteSummary`                                |
+| `packages/sdk-typescript/test/unit/daemon-public-surface.test.ts`                      | `thresholds` 与 `slowRoutes` 公开类型围栏测试                |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.tsx`                  | 过载诊断卡片、慢路由表、页签焦点与剪贴板复制                 |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.module.css`           | 过载诊断卡片与 LTR `.slowRoutesRoute` 样式                   |
+| `packages/web-shell/client/components/dialogs/DaemonStatusDialog.test.tsx`             | 诊断卡片、纯 HTTP 复制、状态同步与焦点恢复测试               |
+| `packages/web-shell/client/components/dialogs/daemon-overload-copy.ts`                 | 五语交互态过载诊断文案与纯文本格式化器                       |
+| `packages/web-shell/client/components/dialogs/daemon-overload-copy.test.ts`            | 五语完整性、繁中字形与格式化测试                             |
+| `packages/web-shell/client/components/rtl-code-direction.css.test.ts`                  | `.slowRoutesRoute` LTR 隔离守卫                              |
+| `packages/web-shell/client/daemon/index.ts`                                            | 转发导出 `DaemonSlowRouteSummary`                            |
+| `packages/web-shell/client/daemon-react-sdk.ts`                                        | 转发导出 `DaemonSlowRouteSummary`                            |
 | `packages/web-templates/src/export-html/build.mjs`                                     | 合并树导出体积预算重记                                       |

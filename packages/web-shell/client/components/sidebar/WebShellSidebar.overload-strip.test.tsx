@@ -662,4 +662,50 @@ describe('WebShellSidebar overload strip', () => {
     });
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
   });
+
+  it('announces overload onset through a polite status live region without triggering duplicate rail tooltip popovers (R1-8/R1-9)', async () => {
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: false,
+    });
+    await flushSidebar();
+    const liveRegion = container.querySelector(
+      '[data-web-shell-overload-status]',
+    );
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.getAttribute('role')).toBe('status');
+    expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion!.textContent).toBe('');
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+    });
+    await flushSidebar();
+    expect(liveRegion!.textContent).toContain(
+      'System overloaded — new tasks paused',
+    );
+    expect(liveRegion!.textContent).toContain('event_loop_lag');
+
+    // Hovering the rail overload strip must not trigger the rail's floating
+    // navigation-hint tooltip on top of the native title tooltip.
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    const pointer = new MouseEvent('pointerover', {
+      bubbles: true,
+      composed: true,
+    });
+    Object.defineProperty(pointer, 'pointerType', { value: 'mouse' });
+    act(() => {
+      compact!.dispatchEvent(pointer);
+    });
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
+    ).toBeNull();
+  });
 });

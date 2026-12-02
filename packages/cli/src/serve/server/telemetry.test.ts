@@ -123,10 +123,10 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
-  it('matches primary and workspace-qualified autofix-pr watches routes', () => {
+  it('collapses primary and workspace-qualified autofix-pr watches routes to one label', () => {
     expect(
       resolveDaemonTelemetryRoute(mockReq('GET', '/autofix-pr/watches')),
-    ).toEqual({ route: 'GET /autofix-pr/watches' });
+    ).toEqual({ route: 'GET /workspaces/:workspace/autofix-pr/watches' });
     expect(
       resolveDaemonTelemetryRoute(
         mockReq('GET', '/workspaces/ws-123/autofix-pr/watches'),
