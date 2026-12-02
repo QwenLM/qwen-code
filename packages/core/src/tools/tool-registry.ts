@@ -1094,7 +1094,12 @@ export class ToolRegistry {
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan, searchAvailable)
+          ? buildExecDeclaration(
+              tool,
+              plan,
+              searchAvailable,
+              !allowedNames && !!this.config.getCodeModeSession?.(),
+            )
           : tool.schema,
       );
   }

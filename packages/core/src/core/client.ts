@@ -930,14 +930,19 @@ export class LlmClient {
     const previousSessionId = this.initializedSessionId;
     this.lastPromptId = sessionId;
 
+    const resumedSessionData = this.config.getResumedSessionData();
+    const restoreRuntime = this.config.getSessionRestoreRuntime?.();
+    const repl = this.config.getCodeModeSession?.();
+    if (repl) {
+      // A same-ID resume replaces the evaluator even when the chat is already initialized.
+      repl.resumeNoticePending ??= !!(restoreRuntime || resumedSessionData);
+    }
     if (this.isInitialized() && this.initializedSessionId === sessionId) {
       return;
     }
     this.interactionStartTypes.clear();
 
     // Check if we're resuming from a previous session
-    const resumedSessionData = this.config.getResumedSessionData();
-    const restoreRuntime = this.config.getSessionRestoreRuntime?.();
     if (restoreRuntime) {
       this.armTelemetrySwapUndo(sessionId);
       uiTelemetryService.resetSession(sessionId);
@@ -6771,6 +6776,7 @@ export class LlmClient {
       customInstructions ? { customInstructions } : undefined,
     );
     if (info.compressionStatus === CompressionStatus.COMPRESSED) {
+      this.config.getCodeModeSession?.()?.markCompacted();
       const compressedHistory =
         previousChat.getHistoryShallow?.() ?? previousChat.getHistory();
       await this.startChat(compressedHistory, SessionStartSource.Compact);
@@ -6888,6 +6894,7 @@ export class LlmClient {
       return info;
     }
 
+    this.config.getCodeModeSession?.()?.markCompacted();
     if (microcompactMeta) {
       await this.disarmFileReadCacheAfterEviction(
         microcompactMeta,

@@ -22,6 +22,7 @@ export interface CodeModeContentItem {
 
 export interface ExecuteMessage {
   type: 'execute';
+  persistent?: boolean;
   source: string;
   tools: Array<{
     name: string;
@@ -55,6 +56,7 @@ export interface ToolCallMessage {
 
 export interface CompleteMessage {
   type: 'complete';
+  bindingNames?: string;
   output: string;
   value?: unknown;
   content?: CodeModeContentItem[];
@@ -62,6 +64,8 @@ export interface CompleteMessage {
 
 export interface ErrorMessage {
   type: 'error';
+  bindingNames?: string;
+  reset?: boolean;
   error: string;
   output?: string;
   content?: CodeModeContentItem[];

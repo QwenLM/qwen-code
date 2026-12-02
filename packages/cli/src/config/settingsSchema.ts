@@ -3182,15 +3182,20 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
-      codeModeOnly: {
-        type: 'boolean',
-        label: 'Code Mode Only (Experimental)',
+      mode: {
+        type: 'enum',
+        label: 'Tool Mode',
         category: 'Tools',
         requiresRestart: true,
-        default: false,
+        default: 'direct',
         description:
-          'Expose ordinary tools through the isolated exec JavaScript tool. Load deferred descriptions and schemas on demand with tool_search; if search is unavailable, include all allowed signatures in exec. Direct control tools remain available. Ignored in safe and bare modes.',
+          'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.',
         showInDialog: true,
+        options: [
+          { value: 'direct', label: 'Direct' },
+          { value: 'code_mode', label: 'Code Mode' },
+          { value: 'repl', label: 'Persistent REPL' },
+        ],
       },
       freeform: {
         type: 'boolean',
@@ -3199,7 +3204,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: false,
         description:
-          'Use raw text input for the Code Mode exec tool on OpenAI Responses models. Effective only when tools.codeModeOnly is true and the selected model uses wireApi "responses". Enable only for endpoints that support Responses Custom Tools.',
+          'Use raw text input for exec in code_mode or repl mode on OpenAI Responses models. Enable only for endpoints that support Responses Custom Tools.',
         showInDialog: false,
       },
       sandbox: {
@@ -5832,4 +5837,9 @@ type InferSettings<T extends SettingsSchema> = {
         : T[K]['default'];
 };
 
-export type Settings = InferSettings<SettingsSchemaType>;
+export type Settings = InferSettings<SettingsSchemaType> & {
+  tools?: {
+    /** @deprecated Read from legacy settings files. Use mode instead. */
+    codeModeOnly?: boolean;
+  };
+};

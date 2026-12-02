@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CodeModeBindingPlan } from '../tools/code-mode.js';
+import type { CodeModeSession } from './session.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import {
@@ -89,6 +90,14 @@ function childEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
+function spawnHost(): ChildProcessWithoutNullStreams {
+  const command = hostCommand();
+  return spawn(command.command, command.args, {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: childEnvironment(),
+  });
+}
+
 function terminate(child: ChildProcessWithoutNullStreams): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGKILL');
@@ -123,6 +132,7 @@ export async function executeCodeMode(
   options: {
     timeoutMs?: number;
     maxOutputChars?: number;
+    session?: CodeModeSession;
   } = {},
 ): Promise<CodeModeExecutionResult> {
   if (source.length > CODE_MODE_MAX_SOURCE_CHARS) {
@@ -130,7 +140,29 @@ export async function executeCodeMode(
   }
   if (signal.aborted) throw abortReason(signal);
 
-  const command = hostCommand();
+  if (options.session && source.trim() === '.reset') {
+    await options.session.reset(signal);
+    return { output: 'Code Mode runtime reset.' };
+  }
+  const run = (child: ChildProcessWithoutNullStreams) =>
+    executeInHost(child, source, plan, runtime, signal, options);
+  return options.session
+    ? options.session.run(signal, spawnHost, run)
+    : run(spawnHost());
+}
+
+async function executeInHost(
+  child: ChildProcessWithoutNullStreams,
+  source: string,
+  plan: CodeModeBindingPlan,
+  runtime: ToolCallRuntimeContext,
+  signal: AbortSignal,
+  options: {
+    timeoutMs?: number;
+    maxOutputChars?: number;
+    session?: CodeModeSession;
+  },
+): Promise<CodeModeExecutionResult> {
   const timeoutMs = Math.min(
     Math.max(1, options.timeoutMs ?? CODE_MODE_TIMEOUT_MS),
     CODE_MODE_TIMEOUT_MS,
@@ -139,9 +171,10 @@ export async function executeCodeMode(
     Math.max(1, options.maxOutputChars ?? CODE_MODE_MAX_OUTPUT_CHARS),
     CODE_MODE_MAX_OUTPUT_CHARS,
   );
-  const child = spawn(command.command, command.args, {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: childEnvironment(),
+  let active = true;
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
   });
   const byJsName = new Map(
     plan.bindings.map((item) => [item.jsName, item.name]),
@@ -158,7 +191,7 @@ export async function executeCodeMode(
   let wallPaused = false;
 
   const send = (message: ParentMessage): void => {
-    if (!child.stdin.destroyed && !child.stdin.writableEnded) {
+    if (active && !child.stdin.destroyed && !child.stdin.writableEnded) {
       child.stdin.write(encodeFrame(message));
     }
   };
@@ -192,22 +225,32 @@ export async function executeCodeMode(
     wallPaused = true;
   };
   const resumeWallTimer = (): void => {
-    if (!wallPaused || completed || protocolError) return;
+    if (!active || !wallPaused || completed || protocolError) return;
     wallPaused = false;
     startWallTimer();
   };
   signal.addEventListener('abort', onAbort, { once: true });
 
-  child.stderr.on('data', (chunk: Buffer) => {
+  const onStderr = (chunk: Buffer) => {
     if (stderr.length < 8192)
       stderr += chunk.toString('utf8').slice(0, 8192 - stderr.length);
-  });
-  child.stdin.on('error', (error) => {
-    if (!completed && !protocolError) protocolError = error;
-  });
-  child.stdout.on('data', (chunk: Buffer) => {
+  };
+  const onError = (error: Error) => {
+    protocolError ??= error;
+    terminate(child);
+    finish();
+  };
+  const endCell = () => {
+    active = false;
+    if (options.session) finish();
+    else child.stdin.end();
+  };
+  const onStdout = (chunk: Buffer) => {
     try {
       for (const message of decoder.push(chunk)) {
+        if (options.session && message.type !== 'tool_call') {
+          options.session.bindingNames = message.bindingNames ?? '';
+        }
         if (message.type === 'complete') {
           completed = message;
           cancelNested(
@@ -215,7 +258,7 @@ export async function executeCodeMode(
               'The exec program finished before this call was awaited.',
             ),
           );
-          child.stdin.end();
+          endCell();
           continue;
         }
         if (message.type === 'error') {
@@ -224,10 +267,11 @@ export async function executeCodeMode(
             ...(message.content ? { content: message.content } : {}),
           });
           cancelNested(protocolError);
-          child.stdin.end();
+          if (message.reset) terminate(child);
+          endCell();
           continue;
         }
-        if (terminating) continue;
+        if (!active || terminating) continue;
         const actualName = byJsName.get(message.name);
         if (!actualName) {
           send({
@@ -278,13 +322,19 @@ export async function executeCodeMode(
       protocolError = error instanceof Error ? error : new Error(String(error));
       terminate(child);
     }
-  });
+  };
 
+  child.stderr.on('data', onStderr);
+  child.stdin.on('error', onError);
+  child.stdout.on('data', onStdout);
+  child.once('error', onError);
+  child.once('close', finish);
   startWallTimer();
 
   try {
     send({
       type: 'execute',
+      persistent: !!options.session,
       source,
       tools: plan.bindings.map(({ name, jsName, description, deferred }) => ({
         name,
@@ -295,15 +345,27 @@ export async function executeCodeMode(
       timeoutMs,
       maxOutputChars,
     });
-    await new Promise<void>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', () => resolve());
-    });
+    await finished;
+  } catch (error) {
+    terminate(child);
+    throw error;
   } finally {
+    active = false;
+    child.stderr.off('data', onStderr);
+    child.stdout.off('data', onStdout);
+    child.stdin.off('error', onError);
+    child.off('error', onError);
+    child.off('close', finish);
     if (wallTimer) clearTimeout(wallTimer);
     signal.removeEventListener('abort', onAbort);
     cancelNested(new Error('Code mode runtime stopped.'));
-    terminate(child);
+    if (
+      !options.session ||
+      terminating ||
+      (!completed && !(protocolError instanceof CodeModeExecutionError))
+    ) {
+      terminate(child);
+    }
   }
 
   if (signal.aborted) throw abortReason(signal);

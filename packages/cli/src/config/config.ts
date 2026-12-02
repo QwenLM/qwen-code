@@ -73,7 +73,7 @@ import {
 import { resolveAcpChannelFallback } from './acp-channel-fallback.js';
 import { normalizeDisabledToolList } from './normalizeDisabledTools.js';
 import type { LoadedSettings, Settings } from './settings.js';
-import { loadSettings, SettingScope } from './settings.js';
+import { loadSettings, resolveToolMode, SettingScope } from './settings.js';
 import { getSettingsSchema } from './settingsSchema.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 import { createBundledMem0Server } from './mem0-settings.js';
@@ -2742,8 +2742,7 @@ export async function loadCliConfig(
     disabledTools: disabledTools.length > 0 ? disabledTools : undefined,
     visibleTools: visibleTools.length > 0 ? visibleTools : undefined,
     eagerTools,
-    codeModeOnly:
-      !bareMode && !safeMode && settings.tools?.codeModeOnly === true,
+    toolMode: resolveToolMode(settings.tools),
     freeform: settings.tools?.freeform === true,
     toolSearchThreshold:
       bareMode || safeMode ? 0 : settings.tools?.toolSearch?.threshold,
@@ -3142,7 +3141,7 @@ export async function loadCliConfig(
         customIgnoreFiles: configParams.fileFiltering?.customIgnoreFiles,
       },
     );
-    configParams.codeModeOnly = false;
+    configParams.toolMode = 'direct';
     configParams.disableAllHooks = true;
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];

@@ -111,6 +111,7 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
+  appendRequestOnlyText,
   findLatestAutoMemorySnapshot,
   getAutoMemorySnapshot,
   withoutAutoMemorySnapshots,
@@ -203,6 +204,7 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  wrapSystemReminder,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
 import {
@@ -3751,13 +3753,42 @@ export class LlmChat {
       exactRoute?.contentGeneratorConfig.modalities ??
       this.config.getEffectiveInputModalities();
 
-    await this.sendPromise;
-
+    const previousSend = this.sendPromise;
     let streamDoneResolver: () => void;
     const streamDonePromise = new Promise<void>((resolve) => {
       streamDoneResolver = resolve;
     });
     this.sendPromise = streamDonePromise;
+    await previousSend;
+
+    const repl =
+      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest
+        ? this.config.getCodeModeSession?.()
+        : undefined;
+    const resumedRepl = repl?.resumeNoticePending ? repl : undefined;
+    const replNotice = (pendingCompaction: boolean) => {
+      if (resumedRepl) {
+        return wrapSystemReminder(
+          'Conversation history was restored. The JavaScript REPL is fresh; bindings from earlier exec calls are unavailable. Recreate the bindings you need.',
+        );
+      }
+      const names = repl?.getCompactedBindingNames(pendingCompaction);
+      return names
+        ? wrapSystemReminder(
+            `JavaScript REPL bindings still available after compaction: ${names}.`,
+          )
+        : '';
+    };
+    const withReplNotice = (contents: Content[], pendingCompaction = false) => {
+      const notice = replNotice(pendingCompaction);
+      return notice ? appendRequestOnlyText(contents, notice) : contents;
+    };
+    const onModelRequestDispatched = resumedRepl
+      ? () => {
+          resumedRepl.resumeNoticePending = false;
+          options?.onModelRequestDispatched?.();
+        }
+      : options?.onModelRequestDispatched;
 
     // Clear any partial-push marker left over from a prior unretryable
     // break path — the marker is per-send; carrying it across sends
@@ -3931,7 +3962,11 @@ export class LlmChat {
               : [];
           return estimatePromptTokens(
             this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
-            visiblePendingContent,
+            withReplNotice(
+              [visiblePendingContent],
+              compressionInfo?.compressionStatus ===
+                CompressionStatus.COMPRESSED,
+            )[0],
             this.lastPromptTokenCount +
               estimateContentTokens([
                 { role: 'user', parts: unaccountedSnapshots },
@@ -4416,6 +4451,12 @@ export class LlmChat {
           });
         }
 
+        if (
+          compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
+        ) {
+          repl?.markCompacted();
+        }
+
         if (this.manualPlanExitNoticesEnabled) {
           const notice = this.config.takePendingManualPlanExitNotice();
           if (notice) {
@@ -4800,7 +4841,7 @@ export class LlmChat {
             acceptQuietToolResultCompletionOnNextAttempt = false;
             const stream = await self.makeApiCallAndProcessStream(
               model,
-              buildAttemptContents(),
+              withReplNotice(buildAttemptContents()),
               params,
               prompt_id,
               requestOverrides,
@@ -4816,7 +4857,7 @@ export class LlmChat {
               options?.onPreparedRequest,
               promptTokensForClamp,
               false,
-              options?.onModelRequestDispatched,
+              onModelRequestDispatched,
             );
             streamEstablished = true;
 
@@ -5417,6 +5458,7 @@ export class LlmChat {
                     reactiveInfo.compressionStatus ===
                     CompressionStatus.COMPRESSED
                   ) {
+                    repl?.markCompacted();
                     // No-op today: tryCompress's setHistory has already
                     // cleared the marker. Kept for uniformity with the
                     // other retry branches in case a future in-place
@@ -5732,7 +5774,7 @@ export class LlmChat {
               acceptQuietToolResultCompletionOnNextAttempt = false;
               const stream = await self.makeApiCallAndProcessStream(
                 model,
-                attemptState.requestContents,
+                withReplNotice(attemptState.requestContents),
                 attemptState.params,
                 prompt_id,
                 requestOverrides,
@@ -5743,7 +5785,7 @@ export class LlmChat {
                 options?.onPreparedRequest,
                 promptTokensForClamp,
                 retryEvent.isContinuation === true,
-                options?.onModelRequestDispatched,
+                onModelRequestDispatched,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6207,7 +6249,7 @@ export class LlmChat {
                   // session ever served through fallback (#9454).
                   for await (const event of self.makeFallbackStream(
                     resolvedFallbackModel,
-                    fallbackRequestContents,
+                    withReplNotice(fallbackRequestContents),
                     self.prepareRequestParams(
                       resolvedFallbackModel,
                       params,
@@ -6226,7 +6268,7 @@ export class LlmChat {
                     options?.onPreparedRequest,
                     promptTokensForClamp,
                     fallbackConfig,
-                    options?.onModelRequestDispatched,
+                    onModelRequestDispatched,
                   )) {
                     const emittedUserVisibleOutput =
                       event.type !== StreamEventType.CHUNK ||

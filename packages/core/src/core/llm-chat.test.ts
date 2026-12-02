@@ -61,6 +61,7 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
   getPermissionContextSnapshot,
@@ -731,6 +732,102 @@ describe('LlmChat', async () => {
     await vi.advanceTimersByTimeAsync(advanceByMs);
     return collecting;
   }
+
+  it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
+    const repl = new CodeModeSession();
+    repl.resumeNoticePending = true;
+    mockConfig.getCodeModeSession = () => repl;
+    const notice = 'bindings from earlier exec calls are unavailable';
+    mockStreamsOnce(
+      textStream('side'),
+      textStream('first'),
+      textStream('second'),
+    );
+
+    await sendCollect('background request', 'background');
+    expect(JSON.stringify(requestAt(0).contents)).not.toContain(notice);
+    await expect(
+      collect(
+        await chat.sendMessageStream(
+          'test-model',
+          { message: 'cancel before dispatch' },
+          'preparation-failed',
+          undefined,
+          {
+            isSessionTurn: true,
+            onPreparedRequest: async () => {
+              throw new Error('save failed');
+            },
+          },
+        ),
+      ),
+    ).rejects.toThrow('preparation failed');
+    expectStreamCalls(1);
+
+    await Promise.all([
+      sendSessionCollect('continue', 'first'),
+      sendSessionCollect('continue again', 'second'),
+    ]);
+    expect(JSON.stringify(requestAt(1).contents)).toContain(notice);
+    expect(JSON.stringify(chat.getHistory())).not.toContain(notice);
+    expect(JSON.stringify(requestAt(2).contents)).not.toContain(notice);
+  });
+
+  it('projects live REPL names only after committed main-chat compaction', async () => {
+    const repl = new CodeModeSession();
+    const mark = vi.spyOn(repl, 'markCompacted');
+    vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(() =>
+      mark.mock.calls.length ? 'files, parseResult' : '',
+    );
+    mockConfig.getCodeModeSession = () => repl;
+    const notice =
+      'JavaScript REPL bindings still available after compaction: files, parseResult';
+    mockStreamsOnce(
+      textStream('before'),
+      textStream('background'),
+      textStream('fork'),
+      textStream('after'),
+    );
+    mockCompressOnce(
+      noop(),
+      compressed(100_000, 30_000),
+      compressed(100_000, 30_000),
+      compressed(100_000, 30_000),
+    );
+    await sendSessionCollect('before compression', 'before');
+    await sendCollect('background', 'background');
+    chat.isForkedChat = true;
+    await sendSessionCollect('fork', 'fork');
+    chat.isForkedChat = false;
+    expect(mark).not.toHaveBeenCalled();
+    await sendSessionCollect('continue', 'after');
+    expect(mark).toHaveBeenCalledOnce();
+    for (const index of [0, 1, 2]) {
+      expect(JSON.stringify(requestAt(index).contents)).not.toContain(notice);
+    }
+    expect(JSON.stringify(requestAt(3).contents)).toContain(notice);
+    expect(JSON.stringify(chat.getHistory())).not.toContain(notice);
+  });
+
+  it('adds the binding list to the retry after reactive compaction', async () => {
+    const repl = new CodeModeSession();
+    mockConfig.getCodeModeSession = () => repl;
+    const mark = vi.spyOn(repl, 'markCompacted');
+    vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(() =>
+      mark.mock.calls.length ? 'retainedResult' : '',
+    );
+    mockCompressOnce(noop(), compressed(135_000, 30_000));
+    streamMock()
+      .mockRejectedValueOnce(tooLong())
+      .mockResolvedValueOnce(textStream('after recovery'));
+    await sendSessionCollect('continue', 'overflow');
+    expect(mark).toHaveBeenCalledOnce();
+    expect(JSON.stringify(requestAt(0).contents)).not.toContain(
+      'retainedResult',
+    );
+    expect(JSON.stringify(requestAt(1).contents)).toContain('retainedResult');
+    expect(JSON.stringify(chat.getHistory())).not.toContain('retainedResult');
+  });
 
   describe('history-rewrite loaded-skill tracking', () => {
     // Destructive rewrites (compaction, truncation, orphan stripping) clear
@@ -6182,6 +6279,22 @@ describe('LlmChat', async () => {
         ...summaryAck(),
         { role: 'user', parts: [{ text: userMessage }] },
       ]);
+    });
+
+    it('budgets the pending REPL list before committing a hard-rescue compaction', async () => {
+      const repl = new CodeModeSession();
+      mockConfig.getCodeModeSession = () => repl;
+      const mark = vi.spyOn(repl, 'markCompacted');
+      vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(
+        (pending) => (pending ? 'x'.repeat(4000) : ''),
+      );
+      chat.setLastPromptTokenCount(177_000);
+      mockCompressOnce(compressed(177_000, 176_800));
+      await expect(
+        sendSessionCollect('continue', 'repl-hard-rescue'),
+      ).rejects.toThrow(/compression status: COMPRESSED/i);
+      expect(mark).not.toHaveBeenCalled();
+      expectStreamCalls(0);
     });
 
     it('records only the synthetic prefix after hard rescue preserves an operation', async () => {
