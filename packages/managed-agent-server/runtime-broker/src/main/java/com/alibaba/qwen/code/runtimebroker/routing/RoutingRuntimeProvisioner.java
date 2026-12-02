@@ -184,6 +184,24 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive()) {
+            return;
+        }
+        String kind = binding.getRequest().getProvisionerKind();
+        if (!supportsKind(kind)) {
+            return;
+        }
+        RuntimeProvisioner delegate = provider(kind);
+        delegate.forgetPlacement(binding);
+        RuntimeLease lease = binding.getLease();
+        if (lease != null && !delegate.isUsable(lease)) {
+            issued.remove(leaseKey(lease), kind);
+            leaseReleaser.accept(lease);
+        }
+    }
+
+    @Override
     public void close() {
         for (RuntimeProvisioner delegate : new LinkedHashSet<>(delegates.values())) {
             delegate.close();
