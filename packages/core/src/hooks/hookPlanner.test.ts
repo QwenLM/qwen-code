@@ -239,6 +239,7 @@ describe('HookPlanner', () => {
 
     it.each([
       { eventName: HookEventName.Stop, async: false },
+      { eventName: StopFailure, async: false },
       { eventName: PreToolUse, async: true },
     ])(
       'deduplicates $eventName command hooks when onFailure "block" has no effect (async: $async)',

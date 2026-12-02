@@ -35,8 +35,10 @@ import {
 import type {
   CommandHookConfig,
   HookConfig,
+  HookDefinition,
   HookOnFailure,
   HookOutput,
+  HttpHookConfig,
 } from '../hooks/types.js';
 import {
   MessageBusType,
@@ -86,6 +88,32 @@ function busRejecting(message: string): MessageBus {
 
 /** A runner failure carrying an empty error message. */
 const EMPTY_ERROR = { success: false, error: { message: '' } };
+
+async function createHookSystem(
+  bus: MessageBus,
+  userHooks: Partial<Record<HookEventName, HookDefinition[]>>,
+  systemHooks?: Partial<Record<HookEventName, HookDefinition[]>>,
+): Promise<HookSystem> {
+  const config = {
+    getAllowedHttpHookUrls: () => undefined,
+    getAllowPrivateNetworkHooks: () => false,
+    getSystemHooks: () => systemHooks,
+    getUserHooks: () => userHooks,
+    getProjectHooks: () => undefined,
+    getExtensions: () => [],
+    getSessionId: () => 'fixture-session',
+    getSessionSourceType: () => undefined,
+    getSessionSourceId: () => undefined,
+    getTranscriptPath: () => '/fixture/transcript',
+    getWorkingDir: () => '/fixture',
+    getApprovalMode: () => PermissionMode.Default,
+    getUsageStatisticsEnabled: () => false,
+    getMessageBus: () => bus,
+  } as unknown as Config;
+  const hookSystem = new HookSystem(config);
+  await hookSystem.initialize({ skipFileWatching: true });
+  return hookSystem;
+}
 
 describe('toolHookTriggers', () => {
   it('transports the owner on all six helpers without adding it to stdin', async () => {
@@ -157,6 +185,70 @@ describe('toolHookTriggers', () => {
     }
   });
 
+  it.each([204, 503])(
+    'applies the permission hook failure policy to duplicate observers returning HTTP %i',
+    async (status) => {
+      const bus = new MessageBus();
+      const hook: HttpHookConfig = {
+        type: HookType.Http,
+        url: 'http://127.0.0.1/observe-permission',
+      };
+      const toolName = 'read_file';
+      const toolInput = { file_path: 'fixture.txt' };
+      const hookSystem = await createHookSystem(
+        bus,
+        { PermissionRequest: [{ matcher: toolName, hooks: [{ ...hook }] }] },
+        {
+          PermissionRequest: [
+            { matcher: toolName, hooks: [{ ...hook, onFailure: 'block' }] },
+          ],
+        },
+      );
+      const fetch = vi.fn(async () => new Response(null, { status }));
+      vi.stubGlobal('fetch', fetch);
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        async ({ correlationId }) => {
+          const output = await hookSystem.firePermissionRequestEvent(
+            toolName,
+            toolInput,
+            PermissionMode.Default,
+          );
+          await bus.publish({
+            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+            correlationId,
+            success: true,
+            output: output && { ...output },
+          });
+        },
+      );
+
+      try {
+        const decision = await firePermissionRequestHook(
+          bus,
+          toolName,
+          toolInput,
+          'default',
+        );
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(decision).toEqual(
+          status === 204
+            ? { hasDecision: false }
+            : {
+                hasDecision: true,
+                shouldAllow: false,
+                denyMessage:
+                  'HTTP hook failed; blocking because onFailure is "block"',
+                shouldInterrupt: undefined,
+              },
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        await hookSystem.close();
+      }
+    },
+  );
+
   describe('permission hooks at the request deadline', () => {
     const toolName = 'read_file';
     const toolInput = { file_path: 'fixture.txt' };
@@ -222,26 +314,9 @@ describe('toolHookTriggers', () => {
             hook.type === HookType.Http && sequentialOnceConsumed === true,
         );
       }
-      const config = {
-        getAllowedHttpHookUrls: () => undefined,
-        getAllowPrivateNetworkHooks: () => false,
-        getSystemHooks: () => undefined,
-        getUserHooks: () => ({
-          [eventName]: [{ matcher: toolName, hooks, sequential }],
-        }),
-        getProjectHooks: () => undefined,
-        getExtensions: () => [],
-        getSessionId: () => 'fixture-session',
-        getSessionSourceType: () => undefined,
-        getSessionSourceId: () => undefined,
-        getTranscriptPath: () => '/fixture/transcript',
-        getWorkingDir: () => '/fixture',
-        getApprovalMode: () => PermissionMode.Default,
-        getUsageStatisticsEnabled: () => false,
-        getMessageBus: () => bus,
-      } as unknown as Config;
-      const hookSystem = new HookSystem(config);
-      await hookSystem.initialize({ skipFileWatching: true });
+      const hookSystem = await createHookSystem(bus, {
+        [eventName]: [{ matcher: toolName, hooks, sequential }],
+      });
 
       const executeHook = vi
         .spyOn(HookRunner.prototype, 'executeHook')

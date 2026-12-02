@@ -278,11 +278,12 @@ export function formatCommandHook(
     .join(' ');
 }
 
-// On these events exit code 2 sends the model back to work.
+// These events use exit code 2 to resume work or ignore hook decisions.
 const ON_FAILURE_EXEMPT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.Stop,
   HookEventName.SubagentStop,
   HookEventName.TodoCompleted,
+  HookEventName.StopFailure,
 ]);
 
 export function onFailureNoEffectReason(

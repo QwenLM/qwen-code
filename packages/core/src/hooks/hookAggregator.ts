@@ -397,6 +397,7 @@ export class HookAggregator {
   private mergePermissionRequestOutputs(outputs: HookOutput[]): HookOutput {
     const merged: HookOutput = {};
     const messages: string[] = [];
+    let hasDecision = false;
     let hasDeny = false;
     let hasAllow = false;
     let interrupt = false;
@@ -419,6 +420,7 @@ export class HookAggregator {
         | undefined;
 
       if (!decision) continue;
+      hasDecision = true;
 
       // Check behavior
       if (decision['behavior'] === 'deny') {
@@ -488,10 +490,9 @@ export class HookAggregator {
       mergedDecision['updatedPermissions'] = allUpdatedPermissions;
     }
 
-    merged.hookSpecificOutput = {
-      ...merged.hookSpecificOutput,
-      decision: mergedDecision,
-    };
+    if (hasDecision) {
+      merged.hookSpecificOutput = { decision: mergedDecision };
+    }
 
     this.mergeTerminalSequences(outputs, merged);
 
