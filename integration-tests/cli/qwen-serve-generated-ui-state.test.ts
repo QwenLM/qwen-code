@@ -329,4 +329,112 @@ describe('Generated UI view state through the daemon', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 180_000);
+
+  it('updates the Generated UI skill in successive legacy model requests after saving settings', async ({
+    skip,
+  }) => {
+    skip(process.platform === 'win32', 'requires the POSIX daemon harness');
+    const root = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'qwen-ui-skill-')),
+    );
+    const workspace = path.join(root, 'workspace');
+    const home = path.join(root, 'home');
+    const qwenHome = path.join(home, '.qwen');
+    mkdirSync(workspace);
+    mkdirSync(qwenHome, { recursive: true });
+    writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        experimental: { generatedUi: true, unifiedAgentLoop: false },
+      }),
+    );
+
+    const fakeModel = await startFakeOpenAIServer(() => ({ content: 'done' }));
+    let daemon: SpawnedDaemon | undefined;
+    try {
+      daemon = await spawnDaemon({
+        workspaceCwd: workspace,
+        bootTimeoutMs: 60_000,
+        envDrop: [/^(QWEN|OPENAI)_/, /^(HTTPS?_PROXY|ALL_PROXY)$/i],
+        env: {
+          HOME: home,
+          QWEN_HOME: qwenHome,
+          QWEN_SANDBOX: 'false',
+          QWEN_CODE_NO_RELAUNCH: 'true',
+          OPENAI_API_KEY: 'fake-key',
+          OPENAI_BASE_URL: fakeModel.baseUrl,
+          OPENAI_MODEL: 'fake-model',
+          QWEN_MODEL: 'fake-model',
+        },
+      });
+      const { client } = daemon;
+      const { sessionId, clientId } = await client.createOrAttachSession({
+        workspaceCwd: workspace,
+        sessionScope: 'thread',
+      });
+      const requestMessages = async (text: string) => {
+        const start = fakeModel.requests.length;
+        const result = await client.prompt(
+          sessionId,
+          { prompt: [{ type: 'text', text }] },
+          AbortSignal.timeout(45_000),
+          clientId,
+        );
+        expect(result.stopReason).toBe('end_turn');
+        const messages = fakeModel.requests
+          .slice(start)
+          .map(({ body }) => JSON.stringify(body['messages']) ?? '')
+          .find((content) => content.includes(text));
+        expect(messages).toBeDefined();
+        return messages!;
+      };
+      const setGeneratedUi = async (enabled: boolean) => {
+        expect(
+          await client.setWorkspaceSetting(
+            'workspace',
+            'experimental.generatedUi',
+            enabled,
+          ),
+        ).toMatchObject({ requiresRestart: false });
+      };
+      const skillListing = /<name>(?:\\n|\s)*generated-ui(?:\\n|\s)*<\/name>/;
+
+      const originalPrompt = 'Remember the meeting agenda for generated-ui';
+      expect(await requestMessages(originalPrompt)).toMatch(skillListing);
+      const beforeOff = await client.getRewindSnapshots(sessionId);
+      await setGeneratedUi(false);
+      const firstOff = await requestMessages('Summarize the next agenda item');
+      const { snapshots } = await client.getRewindSnapshots(sessionId);
+      const secondOff = await requestMessages('Suggest a meeting duration');
+      expect(firstOff).not.toMatch(skillListing);
+      expect(secondOff).not.toMatch(skillListing);
+      expect(secondOff).toContain(originalPrompt);
+      expect(secondOff).toContain('Summarize the next agenda item');
+
+      const rewindTarget = snapshots.find(
+        ({ promptId }) =>
+          !beforeOff.snapshots.some(
+            (snapshot) => snapshot.promptId === promptId,
+          ),
+      );
+      expect(rewindTarget).toBeDefined();
+      expect(
+        await client.rewindSession(sessionId, rewindTarget!.promptId, {
+          clientId,
+          rewindFiles: false,
+        }),
+      ).toMatchObject({ rewound: true });
+      const afterRewind = await requestMessages('Suggest two agenda topics');
+      expect(afterRewind).not.toMatch(skillListing);
+      expect(afterRewind).toContain(originalPrompt);
+      await setGeneratedUi(true);
+      expect(await requestMessages('List the remaining topics')).toMatch(
+        skillListing,
+      );
+    } finally {
+      await daemon?.dispose();
+      await fakeModel.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

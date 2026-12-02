@@ -19,6 +19,7 @@ import {
   getShellDisplayName,
 } from '../utils/shell-utils.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
+import { BUNDLED_GENERATED_UI_SKILL } from '../config/generated-ui.js';
 import {
   collectAvailableSkillEntries,
   renderAvailableSkillsBlock,
@@ -282,6 +283,17 @@ export function isSkillListingReminder(text: string): boolean {
     SKILLS_ADDED_OPENER,
   ];
   return openers.some((opener) => text.startsWith(`${open}${opener}`));
+}
+
+const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
+  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
+);
+
+export function omitBundledGeneratedUiSkill(part: Part): Part {
+  const text = part.text;
+  if (!text || !isSkillListingReminder(text)) return part;
+  const filtered = text.replace(BUNDLED_GENERATED_UI_SKILL_ENTRY, '');
+  return filtered === text ? part : { ...part, text: filtered };
 }
 
 /**

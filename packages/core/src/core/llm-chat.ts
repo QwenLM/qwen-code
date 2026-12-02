@@ -203,6 +203,7 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  omitBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
 import {
@@ -3086,6 +3087,19 @@ export class LlmChat {
     currentUserContent?: Content,
     history = this.history,
   ): Content[] {
+    const startup = history[0];
+    if (
+      this.config.getBundledGeneratedUiSkillsDir?.() &&
+      !this.config.getBundledGeneratedUiStatus().enabled &&
+      startup &&
+      isSystemReminderContent(startup)
+    ) {
+      // Keep the stored prelude so re-enabling or rewinding uses today's setting.
+      history = [
+        { ...startup, parts: startup.parts?.map(omitBundledGeneratedUiSkill) },
+        ...history.slice(1),
+      ];
+    }
     const curatedHistory = extractCuratedHistory(
       this.config.getAutoMemoryContext?.()
         ? history
