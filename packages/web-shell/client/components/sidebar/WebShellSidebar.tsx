@@ -3573,7 +3573,11 @@ export function WebShellSidebar({
   );
   const canBulkDeleteSession = useCallback(
     (session: DaemonSessionSummary) =>
-      hasDeleteIdleGuard && !hasLiveWork(session) && canDeleteSession(session),
+      hasDeleteIdleGuard &&
+      !hasLiveWork(session) &&
+      session.activeWorkState !== 'unknown' &&
+      session.activeWorkState !== 'unsupported' &&
+      canDeleteSession(session),
     [canDeleteSession, hasDeleteIdleGuard],
   );
   const canArchiveSession = useCallback(
@@ -5817,6 +5821,7 @@ export function WebShellSidebar({
 
     const succeededIdentities = new Set<string>();
     for (const { scope, entries } of groups.values()) {
+      if (generation !== selectionGeneration.current) break;
       const client =
         scope.kind === 'primary'
           ? workspace.client
@@ -5866,9 +5871,11 @@ export function WebShellSidebar({
           const deletedIds: string[] = [];
           for (const entry of batch) {
             const id = entry.session.sessionId;
-            if (errorById.has(id) || !completedIds.has(id)) continue;
-            succeededIdentities.add(entry.identity);
+            if (!completedIds.has(id)) continue;
             deletedIds.push(id);
+            if (!errorById.has(id)) {
+              succeededIdentities.add(entry.identity);
+            }
           }
           if (deletedIds.length > 0) {
             onSessionsDeleted?.(deletedIds, {
@@ -11730,28 +11737,31 @@ export function WebShellSidebar({
             <div className={styles.selectionActions}>
               <button
                 type="button"
+                title={t('sidebar.pin')}
                 disabled={bulkWorking || pinnableSelected.length === 0}
                 onClick={() => void runSelectionAction('pin')}
               >
                 <PinIcon size={16} />
-                {t('sidebar.pin')}
+                <span>{t('sidebar.pin')}</span>
               </button>
               <button
                 type="button"
+                title={t('sidebar.archive')}
                 disabled={bulkWorking || archivableSelected.length === 0}
                 onClick={() => void runSelectionAction('archive')}
               >
                 <ArchiveIcon size={16} />
-                {t('sidebar.archive')}
+                <span>{t('sidebar.archive')}</span>
               </button>
               <button
                 type="button"
+                title={t('sidebar.delete')}
                 className={styles.selectionDeleteAction}
                 disabled={bulkWorking || deletableSelected.length === 0}
                 onClick={requestBulkDelete}
               >
                 <Trash2Icon size={16} />
-                {t('sidebar.delete')}
+                <span>{t('sidebar.delete')}</span>
               </button>
             </div>
           )}

@@ -36712,6 +36712,69 @@ describe('createAcpSessionBridge', () => {
       }
     });
 
+    it('restores closing and remains promptable/closable after settled-prompt forDeletion+requireIdle refusal', async () => {
+      let allowClose = false;
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            return { closed: allowClose, holds: [] };
+          }
+          return { closed: true };
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const { sessionId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        await bridge.sendPrompt(sessionId, {
+          sessionId,
+          prompt: [{ type: 'text', text: 'first' }],
+        });
+        await sendActiveWorkSnapshot(handle, 1, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).rejects.toBeInstanceOf(SessionBusyError);
+
+        // If `entry.closing` remained stuck true, either another prompt or
+        // another close would fail with `session_closing`.
+        await expect(
+          bridge.sendPrompt(sessionId, {
+            sessionId,
+            prompt: [{ type: 'text', text: 'second' }],
+          }),
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
+        await sendActiveWorkSnapshot(handle, 2, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+
+        allowClose = true;
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).resolves.toBeUndefined();
+        expect(bridge.sessionCount).toBe(0);
+      } finally {
+        await bridge.shutdown();
+      }
+    });
+
     it('publishes session_closed and removes session from maps', async () => {
       const handles: Array<{ killed: boolean }> = [];
       const factory: ChannelFactory = async () => {

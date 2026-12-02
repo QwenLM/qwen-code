@@ -94,6 +94,7 @@
   justify-content: center;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   gap: 6px;
   padding: 6px 4px;
   border: 0;
@@ -102,6 +103,17 @@
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.selectionActions button svg {
+  flex-shrink: 0;
+}
+
+.selectionActions button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .selectionActions button + button {

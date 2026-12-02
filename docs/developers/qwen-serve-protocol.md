@@ -4007,7 +4007,7 @@ Request:
 { "sessionIds": ["<uuid>"], "requireIdle": true }
 ```
 
-`requireIdle` is optional and defaults to `false`. Clients must pre-flight `session_delete_idle_guard` before sending it. With `requireIdle: true`, a live owner whose active-work state is active, unknown, or unsupported returns that session in `errors`; the daemon does not close it, delete its transcript or attachments, or clean its worktree. A persisted session whose live child has already been reaped remains eligible for deletion.
+`requireIdle` is optional and defaults to `false`. Clients must pre-flight `session_delete_idle_guard` before sending it. With `requireIdle: true`, a live owner whose active-work state is active, unknown, or unsupported returns that session in `errors`; the daemon does not close it, delete its transcript or attachments, or clean its worktree. The one exception is an active Live Voice session, which refuses the whole request with `409 live_session_active` on all three routes and must be excluded before batching. A persisted session whose live child has already been reaped remains eligible for deletion.
 
 Response:
 

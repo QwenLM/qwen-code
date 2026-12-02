@@ -903,6 +903,33 @@ describe('web-shell ru locale', () => {
     }
   });
 
+  it('translates sidebar multiselect delete and select-all copy across every shipped language', () => {
+    const en = getTranslator('en');
+    const checks: Array<{
+      key: string;
+      vars?: Record<string, string | number>;
+    }> = [
+      { key: 'sidebar.selectAll' },
+      { key: 'sidebar.deselectAll' },
+      { key: 'sidebar.selectAllInWorkspace', vars: { name: 'demo' } },
+      { key: 'sidebar.deselectAllInWorkspace', vars: { name: 'demo' } },
+      { key: 'sidebar.bulkDeleteConfirmTitle', vars: { count: 2 } },
+      { key: 'sidebar.bulkDeleteConfirmDescription', vars: { count: 2 } },
+      { key: 'sidebar.bulkDeleteIncludesCurrent' },
+      { key: 'sidebar.bulkDeleteSkippedNote', vars: { count: 1 } },
+    ];
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      for (const { key, vars } of checks) {
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') {
+          expect(value).not.toBe(en(key, vars));
+        }
+      }
+    }
+  });
+
   it('normalizes Arabic locale tags and settings without colliding with prefix neighbors', () => {
     for (const value of [
       'ar',

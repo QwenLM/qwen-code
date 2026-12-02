@@ -1132,7 +1132,7 @@ export function WorkspaceSection({
         }))
       : null;
 
-  const selectableVisibleSessions = (() => {
+  const visibleSelectionCandidates = (() => {
     if (!selectionToggle || disabled || readOnly) return [];
     let raw: readonly DaemonSessionSummary[];
     if (selectionToggle.sessionsOverride !== undefined) {
@@ -1214,16 +1214,32 @@ export function WorkspaceSection({
         item.workspaceCwd === workspace.cwd
           ? item
           : { ...item, workspaceCwd: workspace.cwd };
-      if (selectionToggle.isSelectable(scoped)) deduped.push(scoped);
+      // Pinned sessions stay protected from workspace-wide Select all even when
+      // a named group renders its pinned members inline (#10391).
+      if (scoped.isPinned) continue;
+      deduped.push(scoped);
     }
     return deduped;
   })();
 
+  const selectableVisibleSessions = selectionToggle
+    ? visibleSelectionCandidates.filter((session) =>
+        selectionToggle.isSelectable(session),
+      )
+    : [];
+  const selectedVisibleSessions = selectionToggle
+    ? visibleSelectionCandidates.filter((session) =>
+        selectionToggle.isSelected(session),
+      )
+    : [];
+  const hasVisibleSelectionAction =
+    selectableVisibleSessions.length > 0 || selectedVisibleSessions.length > 0;
   const allVisibleSelected =
-    selectableVisibleSessions.length > 0 &&
-    selectableVisibleSessions.every((session) =>
-      selectionToggle!.isSelected(session),
-    );
+    selectableVisibleSessions.length > 0
+      ? selectableVisibleSessions.every((session) =>
+          selectionToggle!.isSelected(session),
+        )
+      : selectedVisibleSessions.length > 0;
 
   const toggleExpanded = () => {
     if (disabled) return;
@@ -1296,7 +1312,7 @@ export function WorkspaceSection({
         )}
       </button>
       {selectionToggle ? (
-        selectableVisibleSessions.length > 0 ? (
+        hasVisibleSelectionAction ? (
           <button
             className={styles.selectionToggle}
             type="button"
@@ -1310,7 +1326,9 @@ export function WorkspaceSection({
               event.preventDefault();
               event.stopPropagation();
               selectionToggle.onToggleAll(
-                selectableVisibleSessions,
+                allVisibleSelected
+                  ? selectedVisibleSessions
+                  : selectableVisibleSessions,
                 !allVisibleSelected,
               );
             }}

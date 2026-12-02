@@ -25,17 +25,20 @@ collapsing the sidebar clears selection to avoid acting on a previous context.
 
 Each expanded trusted workspace shows a **Select all / Deselect all** toggle in
 its header during selection mode, replacing regular hover header actions. The
-toggle operates strictly on currently visible selectable rows under that
+toggle operates strictly on currently visible non-pinned rows under that
 workspace — collapsed workspaces, collapsed groups, rows hidden behind
-"Show N more", and sessions lifted into the top Pinned section are never silently
-selected. Deselect all clears only that workspace's visible rows and preserves
-selections in other workspaces or the Pinned section.
+"Show N more", and pinned sessions (both those lifted into the top Pinned
+section and pinned members rendered inside named groups) are never silently
+selected. Deselect all clears every selected non-pinned visible row in that
+workspace — including a previously selected row that later became ineligible —
+while preserving selections in other workspaces or pinned sessions.
 
 Bottom-bar actions enable whenever **at least one** selected session is eligible
 for that action (Scheme A). Ineligible items (such as the current session for
-Archive or running sessions for Archive/Delete) are skipped and remain selected
-after execution so users can see what was not acted on; selection exits
-automatically only when no remaining items stay selected.
+Archive, running sessions, or unconfirmed `unknown`/`unsupported` live-work
+grades for Delete) are skipped and remain selected after execution so users can
+see what was not acted on; selection exits automatically only when no remaining
+items stay selected.
 
 - **Pin**: pins unpinned eligible sessions through the existing organization
   API and optimistic update path; already-pinned items are already satisfied.

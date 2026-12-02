@@ -3529,4 +3529,337 @@ describe('WorkspaceSection selectionToggle', () => {
       ),
     ).toEqual(['plain']);
   });
+
+  it('excludes pinned members inside named groups from workspace select-all', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: [
+            {
+              sessionId: 'pinned-in-group',
+              displayName: 'Pinned design',
+              groupId: 'g-1',
+              isPinned: true,
+              pinnedAt: '2026-01-02T00:00:00.000Z',
+            },
+            {
+              sessionId: 'plain-in-group',
+              displayName: 'Plain design',
+              groupId: 'g-1',
+            },
+          ],
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({
+          groups: [{ id: 'g-1', name: 'Design', color: 'blue', sortOrder: 0 }],
+        }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      excludePinned: true,
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+
+    const selectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select all sessions in repo"]',
+    );
+    expect(selectBtn).not.toBeNull();
+    act(() => {
+      selectBtn!.click();
+    });
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['plain-in-group']);
+  });
+
+  it('deselects a visible session that became ineligible after being selected', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: [
+            { sessionId: 's-1', displayName: 'Session 1' },
+            { sessionId: 's-2', displayName: 'Session 2' },
+          ],
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const selected = new Set(['s-1', 's-2']);
+    let s2Selectable = true;
+    const onToggleAll = vi.fn();
+    const toggle = () => ({
+      isSelectable: (session: DaemonSessionSummary) =>
+        session.sessionId !== 's-2' || s2Selectable,
+      isSelected: (session: DaemonSessionSummary) =>
+        selected.has(session.sessionId),
+      onToggleAll,
+      selectAllLabel: 'Select all',
+      deselectAllLabel: 'Deselect all',
+      selectAllAriaLabel: 'Select all sessions in repo',
+      deselectAllAriaLabel: 'Deselect all sessions in repo',
+    });
+
+    renderSection({ client, expanded: true, selectionToggle: toggle() });
+    await flush();
+
+    // s-2 starts running and becomes unselectable, but remains selected.
+    s2Selectable = false;
+    renderSection({ client, expanded: true, selectionToggle: toggle() });
+    await flush();
+
+    const deselectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deselect all sessions in repo"]',
+    );
+    expect(deselectBtn).not.toBeNull();
+    act(() => {
+      deselectBtn!.click();
+    });
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+    expect(onToggleAll.mock.calls[0]![1]).toBe(false);
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['s-1', 's-2']);
+  });
+
+  it('tracks preview limit, collapse, and Show more for channel-grouped select-all', async () => {
+    const sessions = [
+      ...Array.from({ length: 7 }, (_, index) => ({
+        sessionId: `ding-${index}`,
+        displayName: `Ding ${index}`,
+        sourceType: 'channel',
+        sourceId: 'secondary-ding',
+      })),
+      {
+        sessionId: 'feishu-0',
+        displayName: 'Feishu 0',
+        sourceType: 'channel',
+        sourceId: 'secondary-feishu',
+      },
+    ] as DaemonSessionSummary[];
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+        workspaceChannelTypes: vi.fn().mockResolvedValue([
+          {
+            type: 'dingtalk',
+            displayName: 'DingTalk',
+            manageable: true,
+            fields: [],
+          },
+          {
+            type: 'feishu',
+            displayName: 'Feishu',
+            manageable: true,
+            fields: [],
+          },
+        ]),
+        workspaceChannels: vi.fn().mockResolvedValue({
+          revision: '1',
+          instances: {
+            'secondary-ding': {
+              name: 'secondary-ding',
+              config: { type: 'dingtalk' },
+              secrets: {},
+              startsWithServe: false,
+              runtime: { state: 'connected' },
+            },
+            'secondary-feishu': {
+              name: 'secondary-feishu',
+              config: { type: 'feishu' },
+              secrets: {},
+              startsWithServe: false,
+              runtime: { state: 'connected' },
+            },
+          },
+        }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    renderSection({
+      workspace: { ...trustedWorkspace, primary: false },
+      client,
+      expanded: true,
+      sourceType: 'channel',
+      channelGroupingEnabled: true,
+      organizationEnabled: true,
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+
+    // Initially DingTalk is preview-limited to 5 + 1 Feishu = 6 visible rows.
+    const selectBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Select all sessions in repo"]',
+      )!;
+    act(() => selectBtn().click());
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['ding-0', 'ding-1', 'ding-2', 'ding-3', 'ding-4', 'feishu-0']);
+
+    // Expand "Show 2 more" inside DingTalk -> now all 8 rows are visible.
+    const showMore = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Show 2 more',
+    );
+    expect(showMore).toBeDefined();
+    act(() => showMore!.click());
+    await flush();
+    act(() => selectBtn().click());
+    expect(onToggleAll.mock.calls[1]![0]).toHaveLength(8);
+
+    // Collapse DingTalk -> only Feishu remains visible.
+    const dingHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="DingTalk"] button[aria-expanded="true"]',
+    );
+    expect(dingHeader).not.toBeNull();
+    act(() => dingHeader!.click());
+    await flush();
+    act(() => selectBtn().click());
+    expect(
+      onToggleAll.mock.calls[2]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['feishu-0']);
+  });
+
+  it('resets per-group preview counts on workspace collapse and source switch', async () => {
+    const groupedPage = {
+      sessions: Array.from({ length: 7 }, (_, index) => ({
+        sessionId: `g-${index}`,
+        displayName: `Group session ${index}`,
+        groupId: 'g-1',
+      })),
+    };
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue(groupedPage),
+        listSessionGroups: vi.fn().mockResolvedValue({
+          groups: [{ id: 'g-1', name: 'Design', color: 'blue', sortOrder: 0 }],
+        }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    const toggle = {
+      isSelectable: () => true,
+      isSelected: () => false,
+      onToggleAll,
+      selectAllLabel: 'Select all',
+      deselectAllLabel: 'Deselect all',
+      selectAllAriaLabel: 'Select all sessions in repo',
+      deselectAllAriaLabel: 'Deselect all sessions in repo',
+    };
+
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'task',
+      selectionToggle: toggle,
+    });
+    await flush();
+
+    // Expand group preview to 7.
+    const findShowMore = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === 'Show 2 more',
+      );
+    expect(findShowMore()).toBeDefined();
+    act(() => findShowMore()!.click());
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Select all sessions in repo"]',
+        )!
+        .click();
+    });
+    expect(onToggleAll.mock.calls[0]![0]).toHaveLength(7);
+
+    // Switch sourceType and back -> per-group preview count must reset to 5.
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'channel',
+      selectionToggle: toggle,
+    });
+    await flush();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'task',
+      selectionToggle: toggle,
+    });
+    await flush();
+    expect(findShowMore()).toBeDefined();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Select all sessions in repo"]',
+        )!
+        .click();
+    });
+    expect(onToggleAll.mock.calls[1]![0]).toHaveLength(5);
+
+    // Expand again, then collapse and re-expand the workspace -> resets to 5.
+    act(() => findShowMore()!.click());
+    await flush();
+    renderSection({
+      client,
+      expanded: false,
+      organizationEnabled: true,
+      sourceType: 'task',
+      selectionToggle: toggle,
+    });
+    await flush();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'task',
+      selectionToggle: toggle,
+    });
+    await flush();
+    expect(findShowMore()).toBeDefined();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Select all sessions in repo"]',
+        )!
+        .click();
+    });
+    expect(onToggleAll.mock.calls[2]![0]).toHaveLength(5);
+  });
 });
