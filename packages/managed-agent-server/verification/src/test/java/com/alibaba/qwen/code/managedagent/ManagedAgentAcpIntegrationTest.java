@@ -465,7 +465,7 @@ class ManagedAgentAcpIntegrationTest {
                          "sessionId":"s1","prompt":[{"type":"text","text":"err 1"}]}}
                         """, 202);
                 SseFrame err1 = nextEvent(output);
-                assertThat(err1.id()).isEqualTo("66");
+                assertThat(err1.id()).isEqualTo("67");
                 assertThat(err1.payload().path("id").asInt()).isEqualTo(10);
 
                 post(connection, SESSION, """
@@ -473,7 +473,7 @@ class ManagedAgentAcpIntegrationTest {
                          "sessionId":"s1","prompt":[{"type":"text","text":"err 2"}]}}
                         """, 202);
                 SseFrame err2 = nextEvent(output);
-                assertThat(err2.id()).isEqualTo("67");
+                assertThat(err2.id()).isEqualTo("68");
                 assertThat(err2.payload().path("id").asInt()).isEqualTo(11);
 
                 post(connection, SESSION, """
@@ -752,6 +752,44 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(bindings).isZero();
         } finally {
             release.countDown();
+            close(connection);
+        }
+    }
+
+    @Test
+    void resumedStreamPromptErrorStaysStrictlyAboveLastEventId() throws Exception {
+        AtomicInteger submits = new AtomicInteger();
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(ignored -> {
+            if (submits.incrementAndGet() == 1) {
+                events.add(event(7, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                return new CommandAdmission(SESSION, TURN, "running", false);
+            }
+            throw new ManagedAgentException(400, "invalid_request", "Bad prompt after resume.");
+        });
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            String lastId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                SseFrame completed = nextEvent(first);
+                assertThat(completed.id()).isEqualTo("700");
+                lastId = completed.id();
+            }
+            // Reconnect with Last-Event-ID: 700 (eventCursor=6); a subsequent prompt error must still land > 700.
+            try (BufferedReader resumed = stream(connection, SESSION, lastId)) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"Fail after resume"}]}}
+                        """, 202);
+                SseFrame errorFrame = nextEvent(resumed);
+                assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(700L);
+                assertThat(errorFrame.id()).isEqualTo("767");
+                assertThat(errorFrame.payload().path("id").asInt()).isEqualTo(4);
+                assertThat(errorFrame.payload().at("/error/data/code").asText()).isEqualTo("invalid_request");
+            }
+        } finally {
             close(connection);
         }
     }

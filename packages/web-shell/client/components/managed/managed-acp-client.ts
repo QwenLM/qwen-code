@@ -169,10 +169,12 @@ export class ManagedAcpClient {
       connection.loadingSessionId = undefined;
       if (activeTurn) {
         connection.adoptedTurnActive = true;
-        this.options.onTurnState?.(sessionId, 'running');
       }
       await this.openStream(connection, sessionId);
       connection.abort.signal.throwIfAborted();
+      if (connection.adoptedTurnActive) {
+        this.options.onTurnState?.(sessionId, 'running');
+      }
       return sessionId;
     } catch (error) {
       this.retire(connection, errorValue(error));

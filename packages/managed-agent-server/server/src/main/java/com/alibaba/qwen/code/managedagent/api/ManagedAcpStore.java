@@ -391,6 +391,7 @@ public final class ManagedAcpStore {
         }
         SessionBinding current = existing.getFirst();
         if (current.streamClosedAt() != null) {
+            requireSessionSpace(connectionHash);
             return jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = 0, stream_lease_until = NULL,"
                             + " stream_closed_at = NULL, stream_floor_seq = ?, last_emitted_id = 0,"
                             + " adopt_turn_id = ?, adopt_cursor = ?, adopt_actions_json = NULL,"

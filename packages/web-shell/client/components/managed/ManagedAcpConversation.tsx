@@ -258,8 +258,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             if (
               active.current === conversation &&
               conversation.generation === generation
-            )
+            ) {
+              conversation.prompting = false;
               report(error);
+            }
           });
         }
       },
@@ -304,8 +306,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         if (
           active.current === conversation &&
           conversation.generation === generation
-        )
+        ) {
+          conversation.prompting = false;
           report(error);
+        }
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

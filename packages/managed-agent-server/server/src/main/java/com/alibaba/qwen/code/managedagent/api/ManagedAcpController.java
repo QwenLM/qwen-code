@@ -73,9 +73,9 @@ public class ManagedAcpController {
     private static final long SESSION_STRIDE = ManagedAcpStore.SESSION_STRIDE;
     private static final long ADOPT_SLOT_START = 2L;
     private static final long ADOPT_SLOT_MAX = 65L;
-    private static final long ERROR_SLOT_START = 66L;
-    private static final long ERROR_SLOT_MAX = 98L;
-    private static final long ADOPTED_TERMINAL_SLOT = 99L;
+    private static final long ADOPTED_TERMINAL_SLOT = 66L;
+    private static final long ERROR_SLOT_START = 67L;
+    private static final long ERROR_SLOT_MAX = 99L;
     private static final long CONTROL_STRIDE = ManagedAcpStore.CONTROL_STRIDE;
     private static final long CONTROL_REPLY_SLOT = ManagedAcpStore.CONTROL_REPLY_SLOT;
     private static final long LEASE_RENEW_NANOS = Duration.ofSeconds(10).toNanos();
@@ -545,7 +545,8 @@ public class ManagedAcpController {
                 }
                 if ("ERROR".equals(binding.promptState()) && binding.promptRpcIdJson() != null) {
                     requireReadable(tenant, sessionId);
-                    long strideBase = Math.max(eventCursor, binding.streamFloorSeq()) * SESSION_STRIDE;
+                    long strideBase = Math.max(lastSentId / SESSION_STRIDE,
+                            Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
                     long errId = Math.min(Math.max(lastSentId + 1L, strideBase + ERROR_SLOT_START),
                             strideBase + ERROR_SLOT_MAX);
                     JsonNode frame = promptErrorFrame(binding);
@@ -657,7 +658,8 @@ public class ManagedAcpController {
                             eventCursor = drained.cursor();
                             lastSentId = drained.lastSentId();
                             if (!drained.terminalEmitted()) {
-                                long strideBase = Math.max(eventCursor, binding.streamFloorSeq()) * SESSION_STRIDE;
+                                long strideBase = Math.max(lastSentId / SESSION_STRIDE,
+                                        Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
                                 long termId = strideBase + ADOPTED_TERMINAL_SLOT;
                                 requireReadable(tenant, sessionId);
                                 emitTerminal(connection, sessionId, binding, settled, termId, output);

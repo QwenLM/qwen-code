@@ -597,4 +597,69 @@ describe('Managed ACP conversation transport', () => {
       client.close();
     }
   });
+
+  it('does not publish running turn state when opening the adopted session stream fails', async () => {
+    const encoder = new TextEncoder();
+    let control!: ReadableStreamDefaultController<Uint8Array>;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        if (headers.has('Acp-Session-Id')) {
+          return new Response('unavailable', { status: 500 });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              control = controller;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Frame;
+      if (frame.method === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'conn-adopt-fail' } },
+        );
+      }
+      if (frame.method === 'session/load') {
+        control.enqueue(
+          encoder.encode(
+            `id: 1\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: { _meta: { qwen: { activeTurn: true } } },
+            })}\n\n`,
+          ),
+        );
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    const onTurnState = vi.fn();
+    const client = new ManagedAcpClient({
+      baseUrl: 'http://localhost',
+      fetch,
+      reconnectDelaysMs: [],
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onTurnState,
+      onDisconnect: vi.fn(),
+    });
+    try {
+      await expect(client.open('/workspaces/ws', 's1')).rejects.toThrow();
+      expect(onTurnState).not.toHaveBeenCalledWith('s1', 'running');
+    } finally {
+      client.close();
+    }
+  });
 });

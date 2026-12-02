@@ -328,4 +328,26 @@ class ManagedAcpStoreTest {
                 .extracting(error -> ((ManagedAgentException) error).getStatus())
                 .isEqualTo(404);
     }
+
+    @Test
+    void reopeningClosedBindingEnforcesPerConnectionSessionCap() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+        for (int index = 0; index < ManagedAcpStore.MAX_SESSIONS; index++) {
+            assertThat(store.bindSession(hash, "s-" + index, 0L, null, 0L)).isTrue();
+        }
+        var closedStream = store.openSessionStream(tenant, id, "s-0", null, 0L);
+        store.closeSessionStream(hash, "s-0", closedStream.generation());
+        // Closing s-0 frees one active slot for a 17th distinct session.
+        assertThat(store.bindSession(hash, "s-16", 0L, null, 0L)).isTrue();
+        // Attempting to reopen s-0 while 16 active sessions exist must fail with 429 acp_session_limit.
+        assertThatThrownBy(() -> store.bindSession(hash, "s-0", 0L, null, 0L))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException refused = (ManagedAgentException) error;
+                    assertThat(refused.getStatus()).isEqualTo(429);
+                    assertThat(refused.getCode()).isEqualTo("acp_session_limit");
+                });
+    }
 }
