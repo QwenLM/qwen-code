@@ -6,34 +6,30 @@
 
 import { describe, expect, it } from 'vitest';
 import { reply } from './helpers/fake-model.js';
-import { pending } from './helpers/pending.js';
 import { FAKE_MODEL, frames, runQwen } from './helpers/run-qwen.js';
 
 // Each consumer's exact invocation, asserted the way that consumer reads
 // the output.
 describe('consumers', () => {
-  pending(
-    '[H-USE-action-qwen-ci-flaky-rerun][H-USE-action-qwen-issue-followup-bot] qwen-code-action: .[-1].result of the json output',
-    [/json output is an array: expected false to be true/, /"result":"hi"/],
-    async () => {
-      const r = await runQwen({
-        args: [
-          '--yolo',
-          '--prompt',
-          'say hi',
-          '--channel=CI',
-          '--output-format',
-          'json',
-        ],
-        auth: 'openai-env',
-        model: [reply('hi')],
-      });
-      expect(r.exitCode, 'exit code').toBe(0);
-      const messages = JSON.parse(r.stdout) as Array<Record<string, unknown>>;
-      expect(Array.isArray(messages), 'json output is an array').toBe(true);
-      expect(messages.at(-1)?.['result']).toBe('hi');
-    },
-  );
+  // Not planned: json output stays a single result object.
+  it.skip('[H-USE-action-qwen-ci-flaky-rerun][H-USE-action-qwen-issue-followup-bot] qwen-code-action: .[-1].result of the json output', async () => {
+    const r = await runQwen({
+      args: [
+        '--yolo',
+        '--prompt',
+        'say hi',
+        '--channel=CI',
+        '--output-format',
+        'json',
+      ],
+      auth: 'openai-env',
+      model: [reply('hi')],
+    });
+    expect(r.exitCode, 'exit code').toBe(0);
+    const messages = JSON.parse(r.stdout) as Array<Record<string, unknown>>;
+    expect(Array.isArray(messages), 'json output is an array').toBe(true);
+    expect(messages.at(-1)?.['result']).toBe('hi');
+  });
 
   it('[H-USE-workflow-qwen-triage] qwen-triage: .result of the last result frame', async () => {
     const r = await runQwen({

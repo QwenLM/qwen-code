@@ -1921,9 +1921,15 @@ importers:
       '@qwen-code/cli':
         specifier: workspace:*
         version: link:../harness/cli
+      '@qwen-code/core':
+        specifier: workspace:*
+        version: link:../harness/core
       '@qwen-code/resource':
         specifier: workspace:*
         version: link:../harness/resource
+      dotenv:
+        specifier: ^17.1.0
+        version: 17.4.2
     devDependencies:
       typescript:
         specifier: 5.8.3

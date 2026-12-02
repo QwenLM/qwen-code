@@ -1,13 +1,39 @@
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
 import { formatRuntime } from './formatRuntime';
 
-/** A task the chip row can show: the child's own, or a send it made. */
+interface RemoteRunChipTask {
+  kind: 'remote-run';
+  id: string;
+  label: string;
+  status: 'queued' | 'running' | 'awaiting_approval';
+}
+
+/** Background work of this session, its sends, and its managed-host runs. */
 export type ComposerChipTask =
   | DaemonSessionTaskWithWorkflowStatus
-  | DaemonSessionSubSessionTaskStatus;
+  | DaemonSessionSubSessionTaskStatus
+  | RemoteRunChipTask;
+
+export function getRemoteRunChipTasks(
+  runs: readonly SessionAgentRunFrame[],
+): RemoteRunChipTask[] {
+  const tasks: RemoteRunChipTask[] = [];
+  for (const { executionMode, runId, author, status } of runs) {
+    if (
+      executionMode === 'managed-host' &&
+      (status === 'queued' ||
+        status === 'running' ||
+        status === 'awaiting_approval')
+    ) {
+      tasks.push({ kind: 'remote-run', id: runId, label: author.name, status });
+    }
+  }
+  return tasks;
+}
 
 /**
  * Tasks that belong to THIS session's live background state — what the
@@ -52,6 +78,7 @@ function chipKindFor(
   task: ComposerChipTask,
   includeAgents: boolean,
 ): ComposerTaskChipKind | undefined {
+  if (task.kind === 'remote-run') return 'session';
   // A message sent to another session: shown until its turn there ends.
   if (task.kind === 'session') {
     return task.status === 'running' ? 'session' : undefined;
