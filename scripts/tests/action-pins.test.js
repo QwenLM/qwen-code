@@ -19,6 +19,11 @@ import { parse } from 'yaml';
 // `github/codeql-action/init@<sha>` are legitimate and a bare `owner/repo@sha`
 // pattern would reject them.
 const PINNED = /^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/;
+// `docker://` steps run a container image, not a GitHub action repository,
+// so they have no `owner/repo@sha` form to pin; local `./` actions are
+// repo-reviewed code. The pin requirement covers remote action refs only.
+const requiresPin = (uses) =>
+  Boolean(uses) && !uses.startsWith('./') && !uses.startsWith('docker://');
 const WORKFLOW_DIR = '.github/workflows';
 
 const workflowFiles = readdirSync(WORKFLOW_DIR)
@@ -37,7 +42,7 @@ describe('workflow action pins', () => {
       const jobs = Object.values(doc.jobs ?? {});
       const steps = jobs.flatMap((job) => job.steps ?? []);
       for (const { uses } of [...jobs, ...steps, ...(doc.runs?.steps ?? [])]) {
-        if (uses && !uses.startsWith('./')) expect(uses).toMatch(PINNED);
+        if (requiresPin(uses)) expect(uses).toMatch(PINNED);
       }
     },
   );
@@ -68,6 +73,23 @@ describe('workflow action pins', () => {
       'dtolnay/rust-toolchain@1.97.1',
     ]) {
       expect(uses).not.toMatch(PINNED);
+    }
+  });
+
+  it('exempts local and docker:// steps from the action-pin requirement', () => {
+    for (const uses of [
+      './.github/actions/local-composite',
+      'docker://ghcr.io/acme/scanner:1.4.0',
+      'docker://ghcr.io/acme/scanner@sha256:' + 'a'.repeat(64),
+    ]) {
+      expect(requiresPin(uses)).toBe(false);
+    }
+    for (const uses of [
+      'actions/checkout@' + 'a'.repeat(40),
+      'actions/checkout@v4',
+      'QwenLM/qwen-code/.github/workflows/reusable.yml@' + 'a'.repeat(40),
+    ]) {
+      expect(requiresPin(uses)).toBe(true);
     }
   });
 });
