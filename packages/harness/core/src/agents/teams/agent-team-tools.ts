@@ -37,7 +37,6 @@ import {
 } from '../../tools/tools.js';
 import { signalTeammateController } from './agent-team-controller.js';
 import {
-  queueMessageForRunningAgent,
   resumeBackgroundAgentWithMessage,
 } from './agent-message-delivery.js';
 import { enqueueTeammateMessageForMain } from './agent-team-main-delivery.js';
@@ -533,7 +532,6 @@ async function sendMessageAndWake(params: {
     customContext: params.toolContext.customContext,
     allowStaleRunning: true,
   });
-
   return { ...wake, msgId: mailboxMessage.id };
 }
 
@@ -920,27 +918,6 @@ const sendMessageToolConfig: DefineDeclarativeToolConfig<
             { success: false, from: senderName, to: params.to },
           );
         }
-        if (backgroundAgent.status === 'running') {
-          queueMessageForRunningAgent({
-            context: loopContext,
-            recipient: backgroundAgent,
-            message: params.message,
-            origin: sender.origin,
-          });
-          const message =
-            `Message queued for delivery to ${backgroundAgent.agentName} ` +
-            'at its next tool round.';
-          return toolResult(message, {
-            success: true,
-            message,
-            routing: {
-              sender: senderName,
-              target: backgroundAgent.agentId,
-              summary: params.summary,
-              content: params.message,
-            },
-          });
-        }
         if (backgroundAgent.status === 'killed') {
           const message = `Agent "${backgroundAgent.agentName}" was stopped and was not resumed.`;
           return toolResult(message, {
@@ -959,8 +936,16 @@ const sendMessageToolConfig: DefineDeclarativeToolConfig<
             parentToolUseId: toolContext.callId,
             customContext: toolContext.customContext,
           });
-          const message =
-            `Agent "${backgroundAgent.agentName}" was stopped ` +
+          if (resumed.delivery !== 'resumed') {
+            const message = resumed.delivery === 'joined'
+              ? `Message included in the background wake for ${backgroundAgent.agentName}.`
+              : `Message queued for delivery to ${backgroundAgent.agentName} at its next tool round.`;
+            return toolResult(message, {
+              success: true, message,
+              routing: { sender: senderName, target: resumed.agentId, summary: params.summary, content: params.message },
+            });
+          }
+          const message = `Agent "${backgroundAgent.agentName}" was stopped ` +
             `(${backgroundAgent.status}); resumed it in the background with your message.`;
           return toolResult(message, {
             success: true,

@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   BRAND_CLI_BIN,
   BRAND_ENV_PREFIX,
+  BRAND_EVENT_NAMESPACE,
   ENV_CLI_HOME,
   ENV_TEST_VAR,
   ENV_INTEGRATION_TEST,
@@ -95,7 +96,7 @@ export function createToolCallErrorMessage(
 
 // Helper to print debug information when tests fail
 export function printDebugInfo(
-  _rig: TestRig,
+  rig: TestRig,
   result: string,
   context: Record<string, unknown> = {},
 ) {
@@ -111,6 +112,15 @@ export function printDebugInfo(
   Object.entries(context).forEach(([key, value]) => {
     console.error(`${key}:`, value);
   });
+
+  // Check what tools were actually called
+  const allTools = rig.readToolLogs();
+  console.error(
+    'All tool calls found:',
+    allTools.map((t) => t.toolRequest.name),
+  );
+
+  return allTools;
 }
 
 // Helper to assert that the model returned some output
@@ -198,6 +208,51 @@ export function checkModelOutputContent(
   }
 
   return isValid;
+}
+
+export interface ParsedLog {
+  eventName?: string;
+  timestamp?: string | number;
+  attributes?: {
+    function_name?: string;
+    function_args?: string;
+    success?: boolean;
+    duration_ms?: number;
+    request_text?: string;
+    hook_event_name?: string;
+    hook_name?: string;
+    hook_input?: Record<string, unknown>;
+    hook_output?: Record<string, unknown>;
+    exit_code?: number;
+    stdout?: string;
+    stderr?: string;
+    error?: string;
+    error_type?: string;
+    prompt_id?: string;
+  };
+  scopeMetrics?: {
+    metrics: {
+      descriptor: {
+        name: string;
+      };
+    }[];
+  }[];
+}
+
+function normalizeTelemetryEventSuffix(eventName: string): string {
+  return eventName
+    .trim()
+    .replace(/^[._-]+/, '')
+    .replace(/[.-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function isTelemetryEvent(logData: ParsedLog, eventName: string): boolean {
+  if (typeof logData.eventName !== 'string') return false;
+  const actual = normalizeTelemetryEventSuffix(logData.eventName);
+  const expected = normalizeTelemetryEventSuffix(eventName);
+  return actual === expected || actual.endsWith(`_${expected}`);
 }
 
 export class InteractiveRun {
@@ -406,12 +461,21 @@ export class TestRig {
     const userConfigDir = join(this.homeDir!, CONFIG_DIR);
     mkdirSync(userConfigDir, { recursive: true });
 
+    // Keep telemetry isolated in the test home directory.
+    const telemetryPath = join(this.homeDir!, 'telemetry.log'); // Always use home directory for telemetry
+
     const settings = deepMerge(
       {
         general: {
           // Nightly releases sometimes becomes out of sync with local code and
           // triggers auto-update, which causes tests to fail.
           enableAutoUpdate: false,
+        },
+        telemetry: {
+          enabled: true,
+          target: 'local',
+          otlpEndpoint: '',
+          outfile: telemetryPath,
         },
         security: {
           auth: {
@@ -938,6 +1002,267 @@ export class TestRig {
     }
   }
 
+  async waitForTelemetryReady() {
+    // Telemetry is always written to the test directory
+    const logFilePath = join(this.homeDir!, 'telemetry.log');
+
+    if (!logFilePath) return;
+
+    // Wait for telemetry file to exist and have content
+    await poll(
+      () => {
+        if (!fs.existsSync(logFilePath)) return false;
+        try {
+          const content = readFileSync(logFilePath, 'utf-8');
+          // Check if file has meaningful content (at least one complete JSON object)
+          return content.includes('"scopeMetrics"');
+        } catch {
+          return false;
+        }
+      },
+      2000, // 2 seconds max - reduced since telemetry should flush on exit now
+      100, // check every 100ms
+    );
+  }
+
+  async waitForTelemetryEvent(eventName: string, timeout?: number) {
+    if (!timeout) {
+      timeout = getDefaultTimeout();
+    }
+
+    await this.waitForTelemetryReady();
+
+    return poll(
+      () => {
+        const logs = this._readAndParseTelemetryLog();
+        return logs.some((logData) => isTelemetryEvent(logData, eventName));
+      },
+      timeout,
+      100,
+    );
+  }
+
+  async waitForToolCall(
+    toolName: string,
+    timeout?: number,
+    matchArgs?: (args: string) => boolean,
+  ) {
+    // Use environment-specific timeout
+    if (!timeout) {
+      timeout = getDefaultTimeout();
+    }
+
+    // Wait for telemetry to be ready before polling for tool calls
+    await this.waitForTelemetryReady();
+
+    return poll(
+      () => {
+        const toolLogs = this.readToolLogs();
+        return toolLogs.some(
+          (log) =>
+            log.toolRequest.name === toolName &&
+            (matchArgs?.call(this, log.toolRequest.args) ?? true),
+        );
+      },
+      timeout,
+      100,
+    );
+  }
+
+  async expectToolCallSuccess(
+    toolNames: string[],
+    timeout?: number,
+    matchArgs?: (args: string) => boolean,
+  ) {
+    // Use environment-specific timeout
+    if (!timeout) {
+      timeout = getDefaultTimeout();
+    }
+
+    // Wait for telemetry to be ready before polling for tool calls
+    await this.waitForTelemetryReady();
+
+    const success = await poll(
+      () => {
+        const toolLogs = this.readToolLogs();
+        return toolNames.some((name) =>
+          toolLogs.some(
+            (log) =>
+              log.toolRequest.name === name &&
+              log.toolRequest.success &&
+              (matchArgs?.call(this, log.toolRequest.args) ?? true),
+          ),
+        );
+      },
+      timeout,
+      100,
+    );
+
+    expect(
+      success,
+      `Expected to find successful toolCalls for ${JSON.stringify(toolNames)}`,
+    ).toBe(true);
+  }
+
+  async waitForAnyToolCall(toolNames: string[], timeout?: number) {
+    if (!timeout) {
+      timeout = getDefaultTimeout();
+    }
+
+    // Wait for telemetry to be ready before polling for tool calls
+    await this.waitForTelemetryReady();
+
+    return poll(
+      () => {
+        const toolLogs = this.readToolLogs();
+        return toolNames.some((name) =>
+          toolLogs.some((log) => log.toolRequest.name === name),
+        );
+      },
+      timeout,
+      100,
+    );
+  }
+
+  private _readAndParseTelemetryLog(): ParsedLog[] {
+    // Telemetry is always written to the test directory
+    const logFilePath = join(this.homeDir!, 'telemetry.log');
+
+    if (!logFilePath || !fs.existsSync(logFilePath)) {
+      return [];
+    }
+
+    const content = readFileSync(logFilePath, 'utf-8');
+
+    // Split the content into individual JSON objects
+    // They are separated by "}\n{"
+    const jsonObjects = content
+      .split(/}\n{/)
+      .map((obj, index, array) => {
+        // Add back the braces we removed during split
+        if (index > 0) obj = '{' + obj;
+        if (index < array.length - 1) obj = obj + '}';
+        return obj.trim();
+      })
+      .filter((obj) => obj);
+
+    const logs: ParsedLog[] = [];
+
+    for (const jsonStr of jsonObjects) {
+      try {
+        const logData = JSON.parse(jsonStr);
+        logs.push(logData);
+      } catch (e) {
+        // Skip objects that aren't valid JSON
+        if (env['VERBOSE'] === 'true') {
+          console.error('Failed to parse telemetry object:', e);
+        }
+      }
+    }
+
+    return logs;
+  }
+
+  readToolLogs() {
+    const parsedLogs = this._readAndParseTelemetryLog();
+    const logs: {
+      toolRequest: {
+        name: string;
+        args: string;
+        success: boolean;
+        duration_ms: number;
+        prompt_id?: string;
+        error?: string;
+        error_type?: string;
+      };
+    }[] = [];
+
+    for (const logData of parsedLogs) {
+      // Look for tool call logs
+      if (logData.attributes && isTelemetryEvent(logData, 'tool_call')) {
+        const toolName = logData.attributes.function_name!;
+        logs.push({
+          toolRequest: {
+            name: toolName,
+            args: logData.attributes.function_args ?? '{}',
+            success: logData.attributes.success ?? false,
+            duration_ms: logData.attributes.duration_ms ?? 0,
+            prompt_id: logData.attributes.prompt_id,
+            error: logData.attributes.error,
+            error_type: logData.attributes.error_type,
+          },
+        });
+      }
+    }
+
+    return logs;
+  }
+
+  readAllApiRequest(): ParsedLog[] {
+    const logs = this._readAndParseTelemetryLog();
+    const apiRequests = logs.filter(
+      (logData) =>
+        logData.attributes && isTelemetryEvent(logData, 'api_request'),
+    );
+    return apiRequests;
+  }
+
+  readLastApiRequest(): ParsedLog | null {
+    const logs = this._readAndParseTelemetryLog();
+    const apiRequests = logs.filter(
+      (logData) =>
+        logData.attributes && isTelemetryEvent(logData, 'api_request'),
+    );
+    return apiRequests.pop() || null;
+  }
+
+  async waitForMetric(metricName: string, timeout?: number) {
+    await this.waitForTelemetryReady();
+
+    const fullName = metricName.startsWith(`${BRAND_EVENT_NAMESPACE}.`)
+      ? metricName
+      : `${BRAND_EVENT_NAMESPACE}.${metricName}`;
+
+    return poll(
+      () => {
+        const logs = this._readAndParseTelemetryLog();
+        for (const logData of logs) {
+          if (logData.scopeMetrics) {
+            for (const scopeMetric of logData.scopeMetrics) {
+              for (const metric of scopeMetric.metrics) {
+                if (metric.descriptor.name === fullName) {
+                  return true;
+                }
+              }
+            }
+          }
+        }
+        return false;
+      },
+      timeout ?? getDefaultTimeout(),
+      100,
+    );
+  }
+
+  readMetric(metricName: string): Record<string, unknown> | null {
+    const logs = this._readAndParseTelemetryLog();
+    for (const logData of logs) {
+      if (logData.scopeMetrics) {
+        for (const scopeMetric of logData.scopeMetrics) {
+          for (const metric of scopeMetric.metrics) {
+            if (
+              metric.descriptor.name ===
+              `${BRAND_EVENT_NAMESPACE}.${metricName}`
+            ) {
+              return metric;
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   async runInteractive(options?: {
     args?: string | string[];
     permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan';
@@ -986,6 +1311,46 @@ export class TestRig {
     // Wait for the app to be ready
     await run.expectText('  Type your message or @path/to/file', 30000);
     return run;
+  }
+
+  readHookLogs() {
+    const parsedLogs = this._readAndParseTelemetryLog();
+    const logs: {
+      hookCall: {
+        hook_event_name: string;
+        hook_name: string;
+        hook_input: Record<string, unknown>;
+        hook_output: Record<string, unknown>;
+        exit_code: number;
+        stdout: string;
+        stderr: string;
+        duration_ms: number;
+        success: boolean;
+        error: string;
+      };
+    }[] = [];
+
+    for (const logData of parsedLogs) {
+      // Look for tool call logs
+      if (logData.attributes && isTelemetryEvent(logData, 'hook_call')) {
+        logs.push({
+          hookCall: {
+            hook_event_name: logData.attributes.hook_event_name ?? '',
+            hook_name: logData.attributes.hook_name ?? '',
+            hook_input: logData.attributes.hook_input ?? {},
+            hook_output: logData.attributes.hook_output ?? {},
+            exit_code: logData.attributes.exit_code ?? 0,
+            stdout: logData.attributes.stdout ?? '',
+            stderr: logData.attributes.stderr ?? '',
+            duration_ms: logData.attributes.duration_ms ?? 0,
+            success: logData.attributes.success ?? false,
+            error: logData.attributes.error ?? '',
+          },
+        });
+      }
+    }
+
+    return logs;
   }
 
   async pollCommand(

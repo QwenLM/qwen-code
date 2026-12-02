@@ -2156,7 +2156,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
   return {
     ModelDialog: (props: {
       mode?: string;
-      models?: Array<{ id: string }>;
+      models?: Array<{ id: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
     }) =>
@@ -2164,6 +2164,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
         'button',
         {
           'data-testid': 'model-select',
+          'data-models': JSON.stringify(props.models ?? []),
           type: 'button',
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
@@ -55065,8 +55066,10 @@ describe('App session callbacks', () => {
 
   it('opens a settings-launched voice picker allowed by the allowlist across rerenders', async () => {
     const { voiceStatus, voiceResult } = armVoiceWorkspacePicker();
+    const onToast = vi.fn();
     const { container, rerender } = renderApp({
       settings: { includeItems: ['setting:voice-model'] },
+      onToast,
     });
     await flush();
     testState.prompt = '/settings';
@@ -55079,11 +55082,21 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(qualifiedWorkspaceVoice).toHaveBeenCalledOnce();
+    expect(qualifiedWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+      refreshModels: true,
+    });
     await act(async () => {
-      voiceResult.resolve(voiceStatus);
+      voiceResult.resolve({
+        ...voiceStatus,
+        modelCatalogWarning: 'Using cached account models',
+      });
       await Promise.resolve();
     });
     await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'warning',
+      'Using cached account models',
+    );
     expect(
       container.querySelector('[data-testid="model-select"]'),
     ).not.toBeNull();
@@ -55600,6 +55613,62 @@ describe('App session callbacks', () => {
     return { voiceStatus, voiceResult };
   }
 
+  it('reports unavailable direct voice selection without fetching or writing', async () => {
+    armVoiceWorkspacePicker();
+    mockWorkspace.capabilities!.features = [];
+    const onToast = vi.fn();
+    const { container } = renderApp({ onToast });
+    await flush();
+    testState.prompt = '/model --voice qwen-subscription:server-asr';
+    await clickSubmit(container);
+    await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      expect.stringContaining(
+        'Voice model settings are unavailable for this workspace.',
+      ),
+    );
+    expect(qualifiedWorkspaceVoice).not.toHaveBeenCalled();
+    expect(rootWorkspaceVoice).not.toHaveBeenCalled();
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'refreshes models before a direct voice selection and guards workspace changes (%s)',
+    async (changeWorkspace) => {
+      const { voiceStatus, voiceResult } = armVoiceWorkspacePicker();
+      const { container, rerender } = renderApp();
+      await flush();
+      testState.prompt = '/model --voice qwen-subscription:server-asr';
+      await clickSubmit(container);
+      expect(qualifiedWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+        refreshModels: true,
+      });
+      expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      if (changeWorkspace) {
+        mockConnection.workspaceCwd = '/work/primary';
+        rerender();
+        await flush();
+      }
+      await act(async () => {
+        voiceResult.resolve(voiceStatus);
+        await Promise.resolve();
+      });
+      await flush();
+      if (changeWorkspace) {
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      } else {
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+          'workspace',
+          'voiceModel',
+          'qwen-subscription:server-asr',
+        );
+      }
+      expect(rootWorkspaceVoice).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['exclusion', 'allowlist'] as const)(
     'closes a settings fallbacks dialog when its item is hidden (%s)',
     async (filter) => {
@@ -55640,6 +55709,88 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
     expect(testState.latestSettingsPresentation).toBe(settings);
+  });
+
+  it('shows the inherited image model in the settings picker without marking it disabled', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="model-select"]')
+        ?.getAttribute('data-current-model-id'),
+    ).toBe(selected);
+  });
+
+  it('does not mark the current image model unavailable before its catalog request completes', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const pending = deferred<{ models: [] }>();
+    const scopedClient = {
+      ...mockWorkspace.client.workspaceByCwd('/workspace'),
+      imageModelConfigurations: vi.fn(() => pending.promise),
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(scopedClient.imageModelConfigurations).toHaveBeenCalledOnce();
+    const currentRow = () =>
+      (
+        JSON.parse(
+          container
+            .querySelector('[data-testid="model-select"]')
+            ?.getAttribute('data-models') ?? '[]',
+        ) as Array<{ id: string; disabled?: boolean }>
+      ).find((model) => model.id === selected);
+    expect(currentRow()?.disabled).not.toBe(true);
+    await act(async () => pending.resolve({ models: [] }));
+    await flush();
+    expect(currentRow()?.disabled).toBe(true);
   });
 
   it.each([
