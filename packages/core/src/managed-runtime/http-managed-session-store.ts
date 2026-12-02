@@ -73,6 +73,9 @@ import {
 } from './managed-tool-result.js';
 import {
   MANAGED_MESSAGE_CHUNKS_KIND,
+  MANAGED_MESSAGE_INLINE_BYTES,
+  MANAGED_MESSAGE_KIND,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
   managedMessageChunkParts,
 } from './managed-message-chunks.js';
 import {
@@ -930,6 +933,35 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     return this.client.readResource(validated);
   }
 
+  async readMessageBodies(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]> {
+    const validated = refs.map((ref) =>
+      assertManagedSessionDurableRef(
+        ref as unknown as ManagedSessionJsonValue,
+        'resource',
+      ),
+    );
+    if (
+      this.client &&
+      validated.length > 1 &&
+      validated.length <= MANAGED_MESSAGE_READ_BATCH_SIZE &&
+      validated.every(
+        (ref) =>
+          ref.kind === MANAGED_MESSAGE_KIND &&
+          ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES &&
+          !this.staged.has(ref.resourceId),
+      ) &&
+      new Set(validated.map((ref) => ref.resourceId)).size === validated.length
+    ) {
+      const bodies = await this.client.readMessageBatch(validated);
+      if (bodies) return bodies;
+    }
+    const bodies: Buffer[] = [];
+    for (const ref of validated) bodies.push(await this.read(ref));
+    return bodies;
+  }
+
   // Existence probe for the commit-side closure walk: a staged resource is
   // present; a persisted one is present unless the store answers 404. Any other
   // failure stays fatal (R6-1).
@@ -1153,6 +1185,7 @@ class ManagedSessionStoreHttpClient {
   private renewalStopped = false;
   private retirementJoin?: Promise<void>;
   private readonly writerRenewalFailures: unknown[] = [];
+  private messageBatchUnavailable = false;
   private preparedRetirement?: {
     recordDigest: string;
     commitBodyBase64: string;
@@ -2698,7 +2731,7 @@ class ManagedSessionStoreHttpClient {
           throw corrupt(
             'Publication response is missing Cache-Control: no-store.',
           );
-        return readBoundedPublicationJson(response);
+        return readBoundedStoreJson(response, 'Publication');
       },
       contentionDeadline,
     );
@@ -2801,6 +2834,78 @@ class ManagedSessionStoreHttpClient {
       }
       return bytes;
     });
+  }
+
+  async readMessageBatch(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[] | undefined> {
+    if (this.messageBatchUnavailable) return undefined;
+    await this.ensureWriter();
+    const path = '/resources:read-batch';
+    try {
+      return await this.withRetry(true, 'POST', path, async (timeoutMs) => {
+        const response = await this.request(
+          path,
+          'POST',
+          {
+            workspaceId: this.sessionKey.workspaceId,
+            resourceIds: refs.map((ref) => ref.resourceId),
+          },
+          timeoutMs,
+        );
+        const value = await readBoundedStoreJson(
+          response,
+          'Message batch',
+        ).catch((error: unknown) => {
+          if (error instanceof TypeError || error instanceof DOMException) {
+            throw new ManagedSessionStoreTransportError(
+              `Managed Session Store response failed: ${error.message}.`,
+            );
+          }
+          if (error instanceof SyntaxError)
+            throw corrupt('Invalid message batch response.');
+          throw error;
+        });
+        if (!Array.isArray(value) || value.length !== refs.length)
+          throw corrupt('Invalid message batch response.');
+        return refs.map((ref, index) => {
+          const row = asRecord(value[index], 'message batch resource');
+          const bytes = decodeBase64(string(row['bytes'], 'bytes'), 'bytes');
+          if (
+            row['resourceId'] !== ref.resourceId ||
+            row['kind'] !== ref.kind ||
+            row['schemaVersion'] !== ref.schemaVersion ||
+            row['byteLength'] !== ref.byteLength ||
+            row['digest'] !== ref.digest ||
+            bytes.byteLength !== ref.byteLength ||
+            sha256(bytes) !== ref.digest
+          ) {
+            throw corrupt(
+              `resource ${ref.resourceId} failed batch integrity verification.`,
+            );
+          }
+          return bytes;
+        });
+      });
+    } catch (error) {
+      if (error instanceof ManagedSessionStoreHttpError) {
+        if (
+          (error.status === 404 && error.remoteCode === 'not_found') ||
+          (error.status === 405 && error.remoteCode === 'method_not_allowed') ||
+          ((error.status === 404 || error.status === 405) &&
+            error.remoteCode === 'managed_session_store_http_error')
+        ) {
+          this.messageBatchUnavailable = true;
+          return undefined;
+        }
+        if (
+          error.status === 409 &&
+          error.remoteCode === 'managed_session_message_read_batch_unsupported'
+        )
+          return undefined;
+      }
+      throw error;
+    }
   }
 
   async assertWritable(): Promise<void> {
@@ -4218,11 +4323,12 @@ async function readHttpError(response: Response): Promise<{
   }
 }
 
-async function readBoundedPublicationJson(
+async function readBoundedStoreJson(
   response: Response,
+  label: string,
 ): Promise<unknown> {
   const reader = response.body?.getReader();
-  if (!reader) throw corrupt('Publication response has no body.');
+  if (!reader) throw corrupt(`${label} response has no body.`);
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
@@ -4230,8 +4336,9 @@ async function readBoundedPublicationJson(
       const item = await reader.read();
       if (item.done) break;
       length += item.value.byteLength;
-      if (length > 4 * 1024 * 1024)
-        throw corrupt('Publication response exceeds its byte limit.');
+      if (length > 4 * 1024 * 1024) {
+        throw corrupt(`${label} response exceeds its byte limit.`);
+      }
       chunks.push(item.value);
     }
   } finally {
