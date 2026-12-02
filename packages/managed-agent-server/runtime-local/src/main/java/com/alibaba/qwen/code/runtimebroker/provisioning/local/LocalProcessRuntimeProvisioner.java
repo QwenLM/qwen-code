@@ -830,6 +830,10 @@ public final class LocalProcessRuntimeProvisioner
             if (!store.sameBoot(original)) {
                 throw LocalRuntimeStore.blocked();
             }
+            if (original.state() == LocalRuntimeStore.State.RETIRING) {
+                stopCgroup(resource, original, false);
+                throw LocalRuntimeStore.blocked();
+            }
             requireLaunchRecipe(request, document, original);
             LocalRuntimeStore.Registration registration = original;
             if (registration.state() == LocalRuntimeStore.State.INTENT) {
@@ -912,14 +916,17 @@ public final class LocalProcessRuntimeProvisioner
             try {
                 lease = readyLease(request, seed, document, ready);
             } catch (RuntimeException rejection) {
-                // A definitive rejection recurs on every retry and
-                // reconcile, so retire the binding and reap the worker
-                // instead of wedging both.
-                ProcessHandle worker = registration.process();
-                if (worker != null) {
-                    worker.destroyForcibly();
-                }
-                if (!contained) {
+                if (contained) {
+                    // Persist the stop intent before killing the group so recovery
+                    // can finish proving retirement even after the leader exits.
+                    var retiring = registration.withState(LocalRuntimeStore.State.RETIRING);
+                    resource.save(retiring);
+                    stopCgroup(resource, retiring, false);
+                } else {
+                    ProcessHandle worker = registration.process();
+                    if (worker != null) {
+                        worker.destroyForcibly();
+                    }
                     resource.save(registration.withState(LocalRuntimeStore.State.RETIRED));
                 }
                 throw rejection;
@@ -985,6 +992,10 @@ public final class LocalProcessRuntimeProvisioner
                     return RuntimeObservation.unknown(handle);
                 }
                 boolean retired = registration.state() == LocalRuntimeStore.State.RETIRED;
+                if (registration.state() == LocalRuntimeStore.State.RETIRING) {
+                    stopCgroup(resource, registration, false);
+                    retired = true;
+                }
                 if (retired || registration.processAbsent()) {
                     boolean contained = RuntimeProviderKinds.isLocalProcessCgroup(handle);
                     if (!retired) {

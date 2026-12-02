@@ -729,6 +729,40 @@ public class RuntimeHarnessDrainTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void invalidReadyRecordRetiresTheOriginalCgroup(@TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            var command = List.of("node",
+                    Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString(),
+                    "--ready-version=2.0000000000000001D");
+            var store = new LocalRuntimeStore(directory, LocalRuntimeStore.HostIdentity.linux(), delegated);
+            try (var local = new LocalProcessRuntimeProvisioner(command, directory, new HttpRuntimeTransport(),
+                    ignored -> "storage", store)) {
+                var seed = bindings.findOrCreate(request).getProvisionSeed();
+                var handle = local.ensureResource(request, seed, null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var unit = LinuxRuntimeCgroup.saved(handle);
+                Path leaf = delegated.resolve("qwen-runtime-" + unit.resourceId());
+                assertTrue(Files.isDirectory(leaf));
+
+                var rejected = assertThrows(ExecutionException.class,
+                        () -> local.provision(request, seed).toCompletableFuture().get(15, TimeUnit.SECONDS));
+                var error = assertInstanceOf(RuntimeBrokerException.class, rejected.getCause());
+                assertEquals("runtime_provision_failed", error.getCode());
+                assertFalse(error.isRetryable());
+                assertEquals("Managed context startup failed; recovery is blocked.", error.getMessage());
+                var registration = store.locked(request, seed, handle, false, (resource, saved) -> saved);
+                assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                assertTrue(registration.processAbsent());
+                assertTrue(Files.notExists(leaf) || unit.empty());
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
     void cgroupWorkerRequiresBothRealMembershipAndTheLaunchGate(@TempDir Path directory) throws Exception {
         Path delegated = newTestDelegation();
         try {

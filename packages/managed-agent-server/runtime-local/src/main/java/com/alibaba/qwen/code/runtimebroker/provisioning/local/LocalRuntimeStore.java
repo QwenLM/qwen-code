@@ -100,7 +100,7 @@ final class LocalRuntimeStore {
         }
     }
 
-    enum State { INTENT, LAUNCHING, REGISTERED, READY, RETIRED }
+    enum State { INTENT, LAUNCHING, REGISTERED, READY, RETIRING, RETIRED }
 
     record Registration(RuntimeResourceHandle handle, State state, long pid, String started, URI endpoint) {
         Registration {
@@ -108,6 +108,8 @@ final class LocalRuntimeStore {
                     || pid < 0 || (pid == 0) != (started == null)
                     || ((state == State.REGISTERED || state == State.READY) && pid == 0)
                     || ((state == State.INTENT || state == State.LAUNCHING) && pid != 0)
+                    || (state == State.RETIRING
+                            && (pid == 0 || endpoint != null || !RuntimeProviderKinds.isLocalProcessCgroup(handle)))
                     || (state == State.READY && endpoint == null)) {
                 throw new IllegalArgumentException("Invalid local worker registration");
             }
