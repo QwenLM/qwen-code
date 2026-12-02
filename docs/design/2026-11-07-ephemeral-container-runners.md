@@ -425,8 +425,10 @@ Three things follow from joining the fleet:
 - The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
   bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
   browser download the pool skips on top of the same two render passes. Both
-  self-hosted arms use 90 and hosted keeps 45; the first fleet run confirmed
-  that pricing (measured below).
+  self-hosted arms used 90 and hosted kept 45 at that fleet split. The later
+  capture-budget change raised only the self-hosted arms to 120 and kept
+  hosted at 45. The first fleet run's data below used the historical
+  90-minute ceiling.
 - The capture inherits the fleet's reused workspace, so it adopts the standard
   pre-checkout pair and joins the checkout matrix. Adding that row exposed a
   gap in the shared guard: it pinned the heal step's NAME but not its `if`, so a
