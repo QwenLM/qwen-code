@@ -103,11 +103,12 @@ the affected entries. `workspaceDiagnostics` replays cached reports for
 delivered documents from `-32601` servers after parsing each URI with
 `fileURLToPath()` and checking the normalized path against the workspace. It
 never uses a raw URI prefix match and does not claim complete workspace
-coverage. Before replaying, it waits a bounded time for tracked documents that
-have no cached report yet. A non-empty pushed report whose entries all fail
-normalization is a failure, not a clean workspace. The result covers documents
-the client opened, not files the server analyzed without the client opening
-them.
+coverage. Before replaying, it waits a bounded time for tracked documents the
+server can own that have no cached report yet. A non-empty pushed report whose
+entries all fail normalization is a failure, not a clean workspace. An empty
+pushed report is a clean answer and is not blamed as an unsupported pull. The
+result covers documents the client opened, not files the server analyzed
+without the client opening them.
 
 ## Boundaries
 

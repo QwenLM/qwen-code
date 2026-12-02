@@ -2585,15 +2585,7 @@ export class NativeLspService {
           )
             ? this.trustedPushedDiagnostics(name, handle, uri)
             : await this.waitForPushedDiagnostics(name, handle, uri);
-          if (!pushed) {
-            // A silent server is indistinguishable from one that never
-            // analyzed the file; an empty cache must not certify it clean.
-            unsupported.push({
-              name,
-              handle,
-              error: new Error(PULL_UNSUPPORTED_REASON),
-            });
-          } else if (
+          if (
             handle.connection !== connection ||
             handle.status !== 'READY' ||
             this.serverManager.getHandles().get(name) !== handle
@@ -2604,6 +2596,14 @@ export class NativeLspService {
               error: new Error(
                 'server connection is no longer active while waiting for pushed diagnostics',
               ),
+            });
+          } else if (!pushed) {
+            // A silent server is indistinguishable from one that never
+            // analyzed the file; an empty cache must not certify it clean.
+            unsupported.push({
+              name,
+              handle,
+              error: new Error(PULL_UNSUPPORTED_REASON),
             });
           } else {
             // The server pushed a complete report for this document. An empty
@@ -2891,6 +2891,15 @@ export class NativeLspService {
               if (handle.pushedDiagnostics?.has(trackedUri)) {
                 return false;
               }
+              if (
+                this.serverDeclaredIrrelevant(
+                  handle,
+                  this.diagnosticFileExtension(trackedUri),
+                  serverName,
+                )
+              ) {
+                return false;
+              }
               try {
                 return this.workspaceContext.isPathWithinWorkspace(
                   fileURLToPath(trackedUri),
@@ -2924,6 +2933,7 @@ export class NativeLspService {
             // through a string prefix match on the raw URI.
             let replayed = 0;
             let unusable = 0;
+            let answered = false;
             const pushed = handle.pushedDiagnostics;
             if (pushed) {
               for (const [pushedUri, entry] of pushed) {
@@ -2942,6 +2952,7 @@ export class NativeLspService {
                 if (!this.workspaceContext.isPathWithinWorkspace(filePath)) {
                   continue;
                 }
+                answered = true;
                 const normalized: LspDiagnostic[] = [];
                 for (const item of entry.diagnostics) {
                   const diagnostic = this.normalizer.normalizeDiagnostic(
@@ -2973,7 +2984,7 @@ export class NativeLspService {
                   name,
                   error: new Error('server returned only unusable diagnostics'),
                 });
-              } else {
+              } else if (!answered) {
                 unsupported.push({
                   name,
                   error: new Error(PULL_UNSUPPORTED_REASON),

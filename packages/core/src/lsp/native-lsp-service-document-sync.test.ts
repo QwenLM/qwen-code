@@ -4606,6 +4606,34 @@ describe('NativeLspService disk document synchronization', () => {
       },
     );
 
+    it('reports an inactive connection before an unsupported pull', async () => {
+      const [, targetUri] = addFile('swapped.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+      const replacement = createConnection();
+      vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      ).mockImplementation(async () => {
+        targetHandle.connection = replacement;
+        return undefined;
+      });
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'server connection is no longer active while waiting for pushed diagnostics',
+      );
+    });
+
     it('replays only in-workspace pushed reports for workspace diagnostics', async () => {
       const [, insideUri] = addFile('inside.ts', 'const x = 1;\n');
       const outsideUri = pathToFileURL(
@@ -4689,6 +4717,37 @@ describe('NativeLspService disk document synchronization', () => {
       );
     });
 
+    it('does not call a clean pushed workspace report a pull refusal', async () => {
+      const [, trackedUri] = addFile('clean.ts', 'const x = 1;\n');
+      const emptyTarget = createConnection();
+      emptyTarget.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      const deadTarget = createConnection();
+      deadTarget.request.mockRejectedValue(new Error('crash on startup'));
+      withServers([
+        ['empty', serverOn('empty', ['typescript'], emptyTarget)],
+        ['dead', serverOn('dead', ['typescript'], deadTarget)],
+      ]);
+
+      await run(service.hover({ uri: trackedUri, range }));
+      pushDiagnostics(emptyTarget, trackedUri, []);
+      const result = await execute(lspTool(), {
+        operation: 'workspaceDiagnostics',
+      });
+
+      expect(result.error?.message).toContain('dead: crash on startup');
+      expect(result.error?.message).not.toContain(
+        'does not support pull diagnostics',
+      );
+    });
+
     it('does not replay pushed reports for in-workspace documents the client never opened', async () => {
       const [, unopenedUri] = addFile('unopened.ts', 'const x = 1;\n');
       const target = createConnection();
@@ -4707,6 +4766,35 @@ describe('NativeLspService disk document synchronization', () => {
       withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
 
       await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+    });
+
+    it('does not wait for a pushed report from an irrelevant server in workspace diagnostics', async () => {
+      const [, pyUri] = addFile('tracked.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+      await run(service.hover({ uri: pyUri, range }));
+      const wait = vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      );
+
+      await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+      expect(wait).not.toHaveBeenCalled();
     });
 
     it('does not wait for or replay a pushed report outside the workspace', async () => {
