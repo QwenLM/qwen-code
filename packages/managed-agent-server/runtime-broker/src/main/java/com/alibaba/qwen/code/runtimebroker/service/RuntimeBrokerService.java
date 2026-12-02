@@ -1117,7 +1117,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String harnessSessionId, String runtimeSessionId, String executionCallId) {
         requireOpen(closed);
         String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
-        CompletionStage<ToolExecutionRecord> started = bindingRegistry.requireReadySession(
+        CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(
                 harnessSessionId, runtimeSessionId)
                 .thenApply(context -> {
                     context.lock();
@@ -1251,41 +1251,39 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 harnessSessionId, writerId, writerGeneration, executionCallId, throughSeq)));
     }
 
-    private CompletionStage<Map<String, Object>> acknowledgeLocalExecution(String harnessSessionId,
-            String runtimeSessionId, String executionCallId, Map<String, Object> receipt) {
+    private CompletionStage<Map<String, Object>> acknowledgeLocalExecution(
+            SessionContext context, String executionCallId, Map<String, Object> receipt) {
         requireOpen(closed);
         Map<String, Object> savedReceipt = immutableMap(receipt, "receipt");
-        return bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId).thenCompose(context -> {
-            ToolExecutionRecord record;
-            context.lock();
-            try {
-                bindingRegistry.requireReadySessionRecord(context);
-                record = executionState.requireExecution(context, executionCallId);
-                if (!record.isSettled()
-                        || !isProtocolV3(record.getReference())
-                        || !record.getExecutionCallId().equals(savedReceipt.get("executionCallId"))) {
-                    throw conflict("runtime_execution_conflict", "Only the original settled Tool v3 result can be acknowledged");
-                }
-                Map<String, Object> noStart = sshNoStartReceipt(context.binding(), record);
-                if (noStart != null && !sameReceipt(noStart, savedReceipt)) {
-                    throw conflict("runtime_execution_conflict", "Session receipt conflicts with the durable no-start result");
-                }
-                context.beginControl();
-            } finally {
-                context.unlock();
+        ToolExecutionRecord record;
+        context.lock();
+        try {
+            bindingRegistry.requireReadySessionRecord(context);
+            record = executionState.requireExecution(context, executionCallId);
+            if (!record.isSettled()
+                    || !isProtocolV3(record.getReference())
+                    || !record.getExecutionCallId().equals(savedReceipt.get("executionCallId"))) {
+                throw conflict("runtime_execution_conflict", "Only the original settled Tool v3 result can be acknowledged");
             }
-            return safeStage(() -> {
-                bindingRegistry.requireUsableLease(context);
-                return RuntimeToolMeasurements.selected(record.getReference())
-                        ? executionReconciler.acknowledgeMeasured(context, record, savedReceipt)
-                        : transport.acknowledge(context.lease(), context.session(), record.getReference(), savedReceipt);
-            }).thenApply(status -> {
-                if (!"settled".equals(status.get("state"))) {
-                    throw conflict("runtime_execution_conflict", "Runtime did not confirm the result acknowledgement");
-                }
-                return status;
-            }).whenComplete((ignored, error) -> context.endControl());
-        });
+            Map<String, Object> noStart = sshNoStartReceipt(context.binding(), record);
+            if (noStart != null && !sameReceipt(noStart, savedReceipt)) {
+                throw conflict("runtime_execution_conflict", "Session receipt conflicts with the durable no-start result");
+            }
+            context.beginControl();
+        } finally {
+            context.unlock();
+        }
+        return safeStage(() -> {
+            bindingRegistry.requireUsableLease(context);
+            return RuntimeToolMeasurements.selected(record.getReference())
+                    ? executionReconciler.acknowledgeMeasured(context, record, savedReceipt)
+                    : transport.acknowledge(context.lease(), context.session(), record.getReference(), savedReceipt);
+        }).thenApply(status -> {
+            if (!"settled".equals(status.get("state"))) {
+                throw conflict("runtime_execution_conflict", "Runtime did not confirm the result acknowledgement");
+            }
+            return status;
+        }).whenComplete((ignored, error) -> context.endControl());
     }
 
     public CompletionStage<Map<String, Object>> acknowledgeExecution(
@@ -1293,11 +1291,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String executionCallId, Map<String, Object> receipt) {
         requireOpen(closed);
         String id = BrokerValues.requireId(executionCallId, "executionCallId");
-        return mapStoreFailure(safeStage(() -> bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId)
+        return mapStoreFailure(safeStage(() -> observationCoordinator.requireRequestSession(
+                        harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
                     ToolExecutionRecord execution = executionState.requireExecution(context, id);
                     if (!isPublicationV3(execution.getReference())) {
-                        return acknowledgeLocalExecution(harnessSessionId, runtimeSessionId, id, receipt);
+                        return acknowledgeLocalExecution(context, id, receipt);
                     }
                     context.lock();
                     try {
@@ -1584,9 +1583,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     harnessSessionId)) {
                         return drainCoordinator.releaseSavedSession(binding, record, null).thenApply(ignored -> true);
                     }
-                    if (RuntimeObservationCoordinator.isExternalFilesBinding(binding) && binding.getState() == RuntimeBindingRecord.State.READY
+                    if (RuntimeObservationCoordinator.isExternalRequestBinding(binding)
+                            && binding.getGeneration() == record.getRuntimeGeneration()
+                            && binding.getState() == RuntimeBindingRecord.State.READY
                             && (record.getState() == RuntimeSessionRecord.State.READY || record.getState() == RuntimeSessionRecord.State.RELEASING)) {
-                        return observationCoordinator.adoptExternalFileRelease(record, binding)
+                        return observationCoordinator.adoptExternalRelease(record, binding)
                                 .thenCompose(ignored -> release(harnessSessionId, runtimeSessionId, drain, authority));
                     }
                     // A Broker that died mid-acquire or mid-release leaves the
