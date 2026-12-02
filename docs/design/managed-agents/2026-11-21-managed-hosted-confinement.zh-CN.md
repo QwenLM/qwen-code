@@ -22,6 +22,8 @@ Broker 可以显式为本地、持久且 Session 独占的 Hosted Workspace Runt
 
 Broker 和 worker 是受信服务进程。部署端控制状态目录、cgroup 层级和挂载 namespace。部署必须阻止工具、同 UID 的不可信宿主进程及其他管理者把 Runtime 进程移出绑定单元、将其他进程移入该单元或修改恢复记录。委派根及其上级路径须保持稳定，只有 Broker 能在资源锁下创建或删除其单元。运维须避免其他挂载覆盖这些路径。从版本 3 worker 的启动环境移除 `QWEN_MANAGED_HOOK_CGROUP_ROOT`。前台工具与 stdio MCP 继承原单元。依赖独立委派 supervisor 的命令型 Hook、后台 Shell 和 Monitor 继续使用已有的隔离不可用拒绝。隔离 Hosted profile 通过私有根将 cgroup 控制面置于 payload 的视图之外。
 
+只启用 cgroup 时，普通 Hosted 工具及其后代由部署端强制遵守这一边界。内核停止证据描述的是原 cgroup。只有部署端能保证 Workspace 写入者在整个生命周期内都留在该单元，才能用该证据证明所有写入者已停止。
+
 部署端控制根镜像、bwrap 二进制、解释器、relay、状态目录和 Workspace 挂载源。部署端须保证源路径的完整解析链保持稳定，包含其上级路径，并在运行期间保护预置镜像不被修改。与 worker 共用 UID 的宿主进程属于信任边界，因为它们可访问宿主控制文件及回执。独立构建镜像，排除宿主凭据和其他 Workspace 数据。在整个执行期间，两个挂载源目录树都必须排除子挂载、设备节点、通向外部服务的路径型 socket，以及源目录树之外文件的 inode 别名。导入 Workspace 时须把外部文件复制到独立 inode。部署端必须对所有可修改 Workspace 的宿主写入者维持这些约束。执行器检查启动输入，挂载源的配置及持续约束由调用方负责。
 
 ## Bubblewrap 私有根执行契约

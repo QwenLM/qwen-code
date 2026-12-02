@@ -785,6 +785,24 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 assertHeld(context);
             });
         }
+        return reclaimLocalMount(context);
+    }
+
+    @Override
+    public CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+        if (!managed(session) || confined(session) || resolver == null || !resolver.privateRootEnabled()) {
+            return reclaimMount(lease, session);
+        }
+        Context context = context(lease, session, false);
+        if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(context.runtime().getRequest().getProvisionerKind())) {
+            return reclaimMount(lease, session);
+        }
+        // Recovery keeps the saved placement even when execution admission would select a different profile.
+        resolver.requireMountCurrent(session.getScope(), context.binding().getStorageId());
+        return reclaimLocalMount(context);
+    }
+
+    private CompletionStage<Void> reclaimLocalMount(Context context) {
         if (!isHeld(context)) {
             ownership.claim(context.binding(), context.session());
         }

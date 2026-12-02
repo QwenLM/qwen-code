@@ -282,4 +282,9 @@ public interface RuntimeTransport {
             RuntimeSession session) {
         return CompletableFuture.completedFuture(null);
     }
+
+    /** Claims the recorded mount when the Broker recovers an existing Session. */
+    public default CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+        return reclaimMount(lease, session);
+    }
 }

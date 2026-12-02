@@ -735,8 +735,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             BindingContext live = bindingRegistry.requireLiveBinding(record);
             var context = CompletableFuture.completedFuture(new SessionContext(saved.getSession(), record, live.lease()));
             var existing = bindingRegistry.registerSession(runtimeSessionId, context);
-            SessionContext selected = context.join();
-            if (existing != null) {
+            SessionContext selected;
+            if (existing == null) {
+                selected = context.join();
+            } else {
                 if (!existing.isDone() || existing.isCompletedExceptionally()) {
                     throw conflict("workspace_close_identity_unverified", "Original Hook Session is not attested in this Broker");
                 }
@@ -747,7 +749,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
             }
             selected.mountClaim(mountClaimId);
-            return reclaimMount(selected, saved);
+            return safeStage(() -> transport.reclaimRecoveryMount(selected.lease(), selected.session()))
+                    .thenApply(ignored -> saved);
         });
     }
 

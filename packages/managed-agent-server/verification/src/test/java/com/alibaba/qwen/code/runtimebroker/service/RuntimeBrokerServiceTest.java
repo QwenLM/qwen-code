@@ -254,6 +254,7 @@ class RuntimeBrokerServiceTest {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeSessionRecord original = join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));
             int acquires = fixture.transport.acquireCalls.get();
+            int reclaims = fixture.transport.reclaimMountCalls.get();
             int provisions = fixture.provisioner.calls.get();
             assertUnchanged(original, join(fixture.service.acquireRecovery("harness-a", "runtime-a",
                     original.getBindingId(), original.getRuntimeGeneration())));
@@ -267,6 +268,8 @@ class RuntimeBrokerServiceTest {
             assertEquals("workspace_close_identity_unverified", failure(fixture.service.acquireRecovery("harness-a", "runtime-a",
                     original.getBindingId(), original.getRuntimeGeneration())).getCode());
             assertEquals(acquires, fixture.transport.acquireCalls.get());
+            assertEquals(reclaims, fixture.transport.reclaimMountCalls.get());
+            assertEquals(1, fixture.transport.reclaimRecoveryMountCalls.get());
             assertEquals(provisions, fixture.provisioner.calls.get());
         }
     }
@@ -8368,6 +8371,7 @@ class RuntimeBrokerServiceTest {
                 CompletableFuture.completedFuture(true);
         final AtomicInteger releaseMountCalls = new AtomicInteger();
         final AtomicInteger reclaimMountCalls = new AtomicInteger();
+        final AtomicInteger reclaimRecoveryMountCalls = new AtomicInteger();
         final AtomicInteger reclaimMcpCalls = new AtomicInteger();
         volatile CompletableFuture<Void> reclaimMcpResult = CompletableFuture.completedFuture(null);
         volatile CompletableFuture<Boolean> releaseMountResult =
@@ -8524,6 +8528,12 @@ class RuntimeBrokerServiceTest {
         public CompletionStage<Void> reclaimMount(RuntimeLease lease,
                 RuntimeSession session) {
             reclaimMountCalls.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+            reclaimRecoveryMountCalls.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
 

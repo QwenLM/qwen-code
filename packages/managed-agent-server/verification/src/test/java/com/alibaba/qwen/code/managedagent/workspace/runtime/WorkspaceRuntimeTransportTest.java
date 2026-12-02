@@ -403,6 +403,41 @@ class WorkspaceRuntimeTransportTest {
     }
 
     @Test
+    void recoveryReclaimsAnOrdinaryLocalMountDuringPrivateRootOptIn() throws Exception {
+        var fixture = fixture("local-process");
+        var session = fixture.session();
+        var scope = session.getScope();
+        var binding = fixture.resolver().savedBinding(session.getHarnessSessionId());
+        when(fixture.resolver().privateRootEnabled()).thenReturn(true);
+        when(fixture.resolver().resolve(session.getHarnessSessionId(), null))
+                .thenThrow(WorkspaceExecutionProfile.confinementDenied());
+
+        assertThatThrownBy(() -> fixture.transport().reclaimMount(fixture.lease(), session))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
+                        assertThat(error.getCode()).isEqualTo("managed_runtime_confinement_denied"));
+        verifyNoInteractions(fixture.ownership());
+
+        fixture.transport().reclaimRecoveryMount(fixture.lease(), session).toCompletableFuture().join();
+        var order = inOrder(fixture.resolver(), fixture.ownership());
+        order.verify(fixture.resolver()).requireMountCurrent(scope, binding.getStorageId());
+        order.verify(fixture.ownership()).claim(binding, fixture.record());
+        verifyNoInteractions(fixture.http());
+    }
+
+    @Test
+    void ordinaryRecoveryKeepsOwnershipUnchangedWhenTheOriginalMountCannotBeVerified() throws Exception {
+        var fixture = fixture("local-process");
+        var session = fixture.session();
+        var binding = fixture.resolver().savedBinding(session.getHarnessSessionId());
+        when(fixture.resolver().privateRootEnabled()).thenReturn(true);
+        doThrow(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable())
+                .when(fixture.resolver()).requireMountCurrent(session.getScope(), binding.getStorageId());
+
+        unavailable(() -> fixture.transport().reclaimRecoveryMount(fixture.lease(), session));
+        verifyNoInteractions(fixture.ownership(), fixture.http());
+    }
+
+    @Test
     void externalReclaimRefusesUnavailableRegistrationBeforeClaimingStorage() throws Exception {
         var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
         doThrow(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable()).when(fixture.ownership()).requireExternalExecution(any());
@@ -532,14 +567,18 @@ class WorkspaceRuntimeTransportTest {
     }
 
     private static Fixture fixture() throws Exception {
+        return fixture("ssh-process");
+    }
+
+    private static Fixture fixture(String provisionerKind) throws Exception {
         var scope = new RuntimeScope("tenant-a", "workspace-a", "7", "/runtime/workspaces/workspace-a",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
         var session = new RuntimeSession("session-a", "runtime-session-a", "continuation", scope);
         var seed = new RuntimeProvisionSeed("provision-01", "runtime-01", "boot-01", "lease-01", 4, "fixture-token");
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch());
-        var provision = new RuntimeProvisionRequest(scope, null, "ssh-process", "storage://workspace-a");
+        var provision = new RuntimeProvisionRequest(scope, null, provisionerKind, "storage://workspace-a");
         var runtime = new RuntimeBindingRecord("binding-a", provision, seed, 9, RuntimeBindingRecord.State.DRAINING,
-                lease, new RuntimeResourceHandle("ssh-process", 1, Map.of("fixture", "wrapper-only")),
+                lease, new RuntimeResourceHandle(provisionerKind, 1, Map.of("fixture", "wrapper-only")),
                 3, true, null, null, 0, 1, null, Instant.now(), Instant.now());
         var record = new RuntimeSessionRecord(session, "binding-a", 9, RuntimeSessionRecord.State.READY, 1, Instant.now());
         var binding = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), 7, provision.getStorageId(), ".", "config-a", 1);
