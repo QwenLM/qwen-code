@@ -226,7 +226,7 @@ public class JdbcWorkspaceExecutionStore
         } catch (IllegalArgumentException invalid) {
             throw unavailable();
         }
-        if (externalAdmission == null || !externalAdmission.externalFilesAllowed(candidate)) {
+        if (externalAdmission == null || !externalAdmission.externalWarmAllowed(candidate)) {
             throw unavailable();
         }
         authorizer.authorizeExternalWorkspace(tenantId, workspaceId, workspaceGeneration, actorId);

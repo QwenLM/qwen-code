@@ -404,9 +404,12 @@ public final class WorkspaceRuntimeResolver {
                 || !"workspace".equals(externalIsolationClass(registered))) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        String capabilityDigest = externalExecutionConfigured
+                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
         RuntimeScope scope = new RuntimeScope(tenantId, workspaceId,
                 Long.toString(workspaceGeneration), registered.mountRoot(),
-                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+                capabilityDigest, "workspace");
         requireExternalWorkspaceCurrent(scope, workspaceId);
         return scope;
     }
