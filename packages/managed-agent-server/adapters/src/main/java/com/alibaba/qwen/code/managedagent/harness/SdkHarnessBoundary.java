@@ -106,6 +106,32 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSideQueries() {
+        return call(delegate::supportsSideQueries);
+    }
+
+    @Override
+    public SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
+        return call(() -> {
+            var prepared = delegate.prepareSideQuery(tenantId, sessionId);
+            return new SideQueryTarget() {
+                @Override public String instanceId() { return prepared.instanceId(); }
+                @Override public String bootId() { return prepared.bootId(); }
+                @Override public Map<String, Object> submit(Map<String, Object> body) {
+                    return call(() -> prepared.submit(body));
+                }
+                @Override public Map<String, Object> status(String queryId, Map<String, Object> claim) {
+                    return call(() -> prepared.status(queryId, claim));
+                }
+                @Override public void cancel(String queryId, Map<String, Object> claim) {
+                    run(() -> prepared.cancel(queryId, claim));
+                }
+                @Override public void close() { run(prepared::close); }
+            };
+        });
+    }
+
+    @Override
     public boolean supportsEventIngest() {
         return call(delegate::supportsEventIngest);
     }
@@ -128,6 +154,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean pullOnly() {
         return call(delegate::pullOnly);
+    }
+
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return call(() -> delegate.unclaimedDemandAgeMillis(tenantId, sessionId));
     }
 
     @Override

@@ -13,7 +13,7 @@
  * permission mode resolves (default/acceptEdits prompt, auto classifies,
  * bypassPermissions allows, dontAsk denies), and a tool-level allow rule fills
  * it. Reading output and resizing are observation/viewport only and stay
- * allowed, but keep their own decision points so permission reports can tell
+ * allowed, but keep their own decision points so permission telemetry can tell
  * them apart.
  */
 

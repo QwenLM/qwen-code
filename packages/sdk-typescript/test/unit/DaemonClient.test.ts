@@ -1930,6 +1930,18 @@ describe('DaemonClient', () => {
   });
 
   describe('model configuration', () => {
+    it('requests image catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.imageModelConfigurations();
+      await client.workspaceById('secondary').imageModelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/image-models',
+        'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),
@@ -12634,7 +12646,7 @@ describe('DaemonClient', () => {
     });
 
     it('streams stateless workspace generation with the session envelope', async () => {
-      const { fetch } = recordingFetch(() =>
+      const { fetch, calls } = recordingFetch(() =>
         sseResponse(
           `data: ${JSON.stringify({ v: 1, type: 'started', requestId: 'request-1', model: 'qwen-plus', modelSource: 'fast' })}\n\n` +
             `data: ${JSON.stringify({ v: 1, type: 'delta', requestId: 'request-1', seq: 0, text: 'hello' })}\n\n` +
@@ -12671,7 +12683,68 @@ describe('DaemonClient', () => {
           modelSource: 'fast',
         },
       ]);
+      expect(calls.map(({ url, body }) => ({ url, body }))).toEqual([
+        {
+          url: 'http://daemon/workspace/generate',
+          body: JSON.stringify({ prompt: 'say hello' }),
+        },
+      ]);
     });
+
+    it('negotiates workspace generation options before sending them', async () => {
+      const { fetch, calls } = recordingFetch(({ url }) =>
+        url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: ['workspace_generation_options'] })
+          : sseResponse(
+              'data: {"v":1,"type":"done","requestId":"r","model":"fast","modelSource":"fast"}\n\n',
+            ),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const events = client.generateWorkspaceContent('say hello', {
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+        clientId: 'host',
+      });
+      await expect(events.next()).resolves.toMatchObject({
+        value: { type: 'done', modelSource: 'fast' },
+      });
+      await events.next();
+      expect(calls.map(({ url }) => url)).toEqual([
+        'http://daemon/capabilities',
+        'http://daemon/workspace/generate',
+      ]);
+      expect(calls[1]?.headers['x-qwen-client-id']).toBe('host');
+      expect(JSON.parse(calls[1]!.body!)).toEqual({
+        prompt: 'say hello',
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+      });
+    });
+
+    it.each([
+      { workspaceId: 'secondary' },
+      { modelPolicy: 'fast-only' as const },
+      { reasoningEffort: 'low' as const },
+    ])(
+      'refuses workspace generation options on older daemons',
+      async (options) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: ['workspace_generation'] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.generateWorkspaceContent('say hello', options).next(),
+        ).rejects.toMatchObject({
+          name: 'DaemonCapabilityMissingError',
+          capability: 'workspace_generation_options',
+        });
+        expect(calls.map(({ url }) => url)).toEqual([
+          'http://daemon/capabilities',
+        ]);
+      },
+    );
 
     it('keeps structured workspace agent generation compatible', async () => {
       const generated = {
@@ -12844,6 +12917,22 @@ describe('DaemonClient', () => {
       );
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    });
+
+    it('requests fresh model discovery only when explicitly requested', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { status: 'applied' }),
+      );
+      const workspace = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+      }).workspaceByCwd('/work');
+      await workspace.reloadModelProviders();
+      await workspace.reloadModelProviders({ refreshModels: true });
+      expect(JSON.parse(calls[0]!.body as string)).toEqual({});
+      expect(JSON.parse(calls[1]!.body as string)).toEqual({
+        refreshModels: true,
+      });
     });
 
     it('workspaceById and workspaceByCwd call workspace-qualified agents routes', async () => {

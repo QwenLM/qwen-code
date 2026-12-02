@@ -26,7 +26,8 @@ import java.util.Set;
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
  * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, close) lock
  * only that item, in ascending id order, and leave its tenant, Session and epoch unchanged; a scan locks a
- * Session's items in the same order, so the two never wait on each other in a cycle.
+ * Session's items in the same order, so the two never wait on each other in a cycle. An unaddressed item has no
+ * Session to lock: no scan but the sweep reads it, and the sweep locks no row for it.
  */
 @Repository
 @Transactional(transactionManager = "managedAgentTransactionManager")
@@ -40,6 +41,9 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     private static final String NOW = ManagedSchemaTime.SQL_NOW;
     private final JdbcTemplate jdbc;
 
+    private record LockedPlacement(Placement placement, Long reservedUntil, long now) {
+    }
+
     public JdbcHarnessRequestStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
@@ -49,21 +53,26 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         if (timeoutMillis < 1) {
             throw new IllegalArgumentException("Request timeout must be positive");
         }
-        // A takeover holds this lock while it expires the older epochs, so no item can land behind it.
+        // Takeover and abandon hold this lock while expiring items, so no item can land behind either.
         var current = jdbc.query("SELECT harness_instance_id, harness_owner_boot_id, harness_placement_epoch,"
-                + " harness_placement_state FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                (row, index) -> new Placement(expected.tenantId(), expected.sessionId(), expected.workspaceId(),
-                        row.getString(1), row.getString(2), row.getLong(3), row.getString(4)),
+                + " harness_placement_state, harness_claim_reserved_until, " + NOW + " FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                (row, index) -> new LockedPlacement(
+                        new Placement(expected.tenantId(), expected.sessionId(), expected.workspaceId(),
+                                row.getString(1), row.getString(2), row.getLong(3), row.getString(4)),
+                        row.getObject(5, Long.class), row.getLong(6)),
                 expected.tenantId(), expected.sessionId());
-        if (current.isEmpty() || current.getFirst().epoch() != expected.epoch()
-                || !Objects.equals(current.getFirst().instanceId(), expected.instanceId())
-                || !Objects.equals(current.getFirst().bootId(), expected.bootId())) {
+        if (current.isEmpty() || current.getFirst().placement().epoch() != expected.epoch()
+                || !Objects.equals(current.getFirst().placement().instanceId(), expected.instanceId())
+                || !Objects.equals(current.getFirst().placement().bootId(), expected.bootId())) {
             throw JdbcHarnessPlacementStore.blocked("harness_placement_changed");
         }
-        if ("RELEASED".equals(current.getFirst().state())) {
+        LockedPlacement locked = current.getFirst();
+        if ("RELEASED".equals(locked.placement().state())
+                || locked.reservedUntil() != null && locked.reservedUntil() <= locked.now()) {
             throw JdbcHarnessPlacementStore.blocked("harness_placement_released");
         }
-        long now = JdbcHarnessPlacementStore.now(jdbc);
+        long now = locked.now();
         long deadline = now + timeoutMillis;
         jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
                 + " holder_boot_id, method, path, headers_json, body, state, deadline, gmt_create, gmt_modified)"
@@ -71,6 +80,20 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
                 exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, now, now);
         return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
+    }
+
+    @Override
+    public Request enqueueUnaddressed(String tenantId, String requestId, Exchange exchange, long timeoutMillis) {
+        if (timeoutMillis < 1) {
+            throw new IllegalArgumentException("Request timeout must be positive");
+        }
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        long deadline = now + timeoutMillis;
+        jdbc.update("INSERT INTO ma_harness_request (tenant_id, request_id, placement_epoch, method, path, headers_json,"
+                + " body, state, deadline, gmt_create, gmt_modified) VALUES (?, ?, 0, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                tenantId, requestId, exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(),
+                deadline, now, now);
+        return new Request(tenantId, null, requestId, 0, deadline, exchange);
     }
 
     @Override
@@ -91,12 +114,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
                     + ", gmt_modified = " + NOW + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW,
                     item[0]) == 1) {
-                delivered.add(jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
-                        + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
-                        (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
-                                row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
-                                        headers(row.getString(8)), row.getBytes(9))),
-                        item[0]));
+                delivered.add(read(item[0]));
                 bytes += item[1];
             }
         }
@@ -104,9 +122,44 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    public List<Request> deliverUnaddressed(String bootId, int limit) {
+        BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
+        requireLimit(limit);
+        // As in deliver: an unlocked read, then one compare-and-set per item, so each goes to one poll only.
+        var due = jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
+                + " AND deadline > " + NOW + " ORDER BY id LIMIT ?", Long.class, limit);
+        List<Request> delivered = new ArrayList<>();
+        for (long id : due) {
+            if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', holder_boot_id = ?, delivered_at = " + NOW
+                    + ", gmt_modified = " + NOW + " WHERE id = ? AND holder_boot_id IS NULL AND state = 'PENDING'"
+                    + " AND deadline > " + NOW, bootId, id) == 1) {
+                delivered.add(read(id));
+            }
+        }
+        return List.copyOf(delivered);
+    }
+
+    @Override
+    public boolean hasPendingUnaddressed() {
+        return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
+                + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
+    }
+
+    private Request read(long id) {
+        return jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
+                + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
+                (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
+                        row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
+                                headers(row.getString(8)), row.getBytes(9))),
+                id);
+    }
+
+    @Override
     public void undeliver(String bootId, List<Request> requests) {
         for (Request request : requests) {
-            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL, gmt_modified = " + NOW
+            // An unaddressed item goes back to every capable poller, not to this boot.
+            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL,"
+                    + " holder_boot_id = CASE WHEN session_id IS NULL THEN NULL ELSE holder_boot_id END, gmt_modified = " + NOW
                     + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'",
                     request.tenantId(), request.requestId(), bootId);
         }
@@ -178,7 +231,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         long cutoff = JdbcHarnessPlacementStore.now(jdbc) - RETENTION_MILLIS;
         // Sessions in key order, so two sweeps take their row locks in the same order.
         var sessions = jdbc.query("SELECT DISTINCT tenant_id, session_id FROM ma_harness_request"
-                + " WHERE deadline <= ? ORDER BY tenant_id, session_id LIMIT ?",
+                + " WHERE session_id IS NOT NULL AND deadline <= ? ORDER BY tenant_id, session_id LIMIT ?",
                 (row, index) -> new String[] {row.getString(1), row.getString(2)}, cutoff, limit);
         int deleted = 0;
         for (String[] session : sessions) {
@@ -189,6 +242,10 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                     rs -> {}, session[0], session[1]);
             deleted += jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
                     + " AND deadline <= ? LIMIT ?", session[0], session[1], cutoff, limit - deleted);
+        }
+        if (deleted < limit) {
+            deleted += jdbc.update("DELETE FROM ma_harness_request WHERE session_id IS NULL AND deadline <= ? LIMIT ?",
+                    cutoff, limit - deleted);
         }
         return deleted;
     }

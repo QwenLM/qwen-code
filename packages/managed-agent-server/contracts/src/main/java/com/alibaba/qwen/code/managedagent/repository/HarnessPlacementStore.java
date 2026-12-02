@@ -81,11 +81,24 @@ public interface HarnessPlacementStore {
     public long recordDemand(String tenant, String session);
 
     /**
+     * Age in database milliseconds of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when no demand is recorded or a live pull holder holds the Session.
+     */
+    public Long unclaimedDemandAgeMillis(String tenant, String session);
+
+    /**
      * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
      * that poller alone; a pull-held claim is then reached only through the poller's own poll.
      */
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld);
+
+    /**
+     * Lapses a claim its poller refused before acquiring a writer, while this instance and boot still hold that
+     * epoch's live reservation, and expires the epoch's holder requests. The demand stays for another poller. False
+     * when the claim was already consumed, lapsed or superseded.
+     */
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
     /** Whether this instance and boot hold a pull-held placement that has not been released. */
     public boolean holdsPullHeld(String instance, String boot);

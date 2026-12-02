@@ -2303,6 +2303,28 @@ describe('ChatEditor attachment reporting', () => {
         ?.querySelectorAll('button'),
     ).toHaveLength(2);
   });
+
+  it('labels the image remove button in Chinese', () => {
+    const container = renderChatEditor({
+      language: 'zh-CN',
+      pastedImages: [{ data: 'abc', media_type: 'image/png' }],
+    });
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    const remove = img!.nextElementSibling as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('移除图片');
+  });
+
+  it('labels the file chip remove button in Chinese', () => {
+    const container = renderChatEditor({
+      language: 'zh-CN',
+      pastedFiles: [{ name: 'notes.txt', media_type: 'text/plain', size: 16 }],
+    });
+    const remove = container.querySelector<HTMLButtonElement>(
+      'button[class*="fileChipRemove"]',
+    );
+    expect(remove?.getAttribute('aria-label')).toBe('移除 notes.txt');
+  });
 });
 
 describe('ChatEditor composer tag icons', () => {
@@ -9412,6 +9434,22 @@ describe('ChatEditor Workflow mode', () => {
     expect(
       container.querySelector('[data-web-shell-workflow-chip]'),
     ).toBeNull();
+  });
+
+  it('keeps the zh-CN workflow chip visible text a substring of its accessible name', () => {
+    const container = renderChatEditor({
+      ...ready,
+      language: 'zh-CN',
+      visibleToolbarActions: ['addMenu', 'workflowMode', 'model'],
+      onWorkflowModeChange: vi.fn(),
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-workflow-chip]',
+    )!;
+    const aria = chip.getAttribute('aria-label') ?? '';
+    expect(aria).toBe('工作流模式');
+    expect(chip.textContent?.trim()).toBe('工作流');
+    expect(aria).toContain(chip.textContent!.trim());
   });
 
   it('keeps the chip dismissible but marked while the requested mode is unavailable', () => {

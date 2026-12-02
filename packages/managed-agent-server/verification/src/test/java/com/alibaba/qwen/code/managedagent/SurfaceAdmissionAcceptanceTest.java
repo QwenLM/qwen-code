@@ -356,7 +356,8 @@ public class SurfaceAdmissionAcceptanceTest {
         return Stream.of(SurfaceRegistry.values())
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
-                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY);
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON);
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -1965,6 +1966,9 @@ public class SurfaceAdmissionAcceptanceTest {
             return "{\"reference\":{\"providerId\":\"test\",\"kind\":\"skill\",\"resourceId\":\"source\",\"revision\":\"1\"},"
                     + "\"target\":{\"platform\":\"linux\",\"arch\":\"any\"}}";
         }
+        if (entry == SurfaceRegistry.INTERNAL_RESOURCE_READ_BATCH) {
+            return "{\"workspaceId\":\"ws\",\"resourceIds\":[\"resource-probe\"]}";
+        }
         if (entry == SurfaceRegistry.INTERNAL_WRITER_QUIESCE_OWNERSHIP
                 || entry == SurfaceRegistry.INTERNAL_WRITER_RELEASE_OWNERSHIP) {
             String scope = "\"workspaceId\":\"ws\",\"writerId\":\"boot-probe\",\"writerGeneration\":1,"
@@ -1989,7 +1993,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case CLIENT_FILES_RESPOND -> "{\"sessionId\":\"" + session
                     + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}";
             case INTERNAL_CLIENT_FILES_MCP -> "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"tools/list\"}";
-            case HARNESS_WORK_POLL, HARNESS_WORK_REPLY -> "{}";
+            case HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {

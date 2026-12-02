@@ -22,7 +22,10 @@ if ('error' in translated) {
     defaultThemePair: { dark: 'Qwen Dark', light: 'Qwen Light' },
     prepareSettings: async () => {
       const { prepareQwenSettings } = await import('./settings-preparation.js');
-      return prepareQwenSettings();
+      return prepareQwenSettings({
+        cliModel: translated.model,
+        explicitHeadless: translated.headless,
+      });
     },
     declarations: async () => {
       const { createCommandDeclarations } = await import(

@@ -230,6 +230,16 @@ public class JdbcHarnessPlacementStore
         return Math.max(0, now - requestedAt);
     }
 
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        var rows = jdbc.query("SELECT m.harness_claim_requested_at, " + ManagedSchemaTime.SQL_NOW
+                + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?"
+                + " AND m.harness_claim_requested_at IS NOT NULL"
+                + " AND NOT (m.is_harness_pull_held = 1 AND m.harness_placement_state <> 'RELEASED'"
+                + " AND " + LIVE + " = 1)",
+                (row, index) -> Math.max(0L, row.getLong(2) - row.getLong(1)), tenant, session);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
     @Transactional
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld) {
@@ -239,6 +249,20 @@ public class JdbcHarnessPlacementStore
     @Transactional
     public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot) {
         return takeover(expected.tenantId(), expected.sessionId(), expected, instance, boot, lifecycle, true, true);
+    }
+
+    @Transactional
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
+        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
+                + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
+                + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
+                tenant, session, instance, boot, epoch) == 1;
+        if (abandoned) {
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+        return abandoned;
     }
 
     public List<Placement> findClaimCandidates(int limit) {

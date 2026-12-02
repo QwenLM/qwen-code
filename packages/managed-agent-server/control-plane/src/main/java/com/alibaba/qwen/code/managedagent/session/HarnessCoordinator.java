@@ -30,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -114,10 +115,8 @@ public class HarnessCoordinator {
     private final Duration batchInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    private final boolean sessionCreateWarm;
     @Value("${qwen.managed-agent.event-ingest.enabled:false}")
     private boolean eventIngestEnabled;
-    @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}")
     private Duration claimDeadline = Duration.ofSeconds(120);
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
@@ -132,6 +131,11 @@ public class HarnessCoordinator {
     // pace until the holder's pusher ingests the terminal.
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
 
+    @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}")
+    private void setClaimDeadline(String value) {
+        claimDeadline = DurationStyle.detectAndParse(value);
+    }
+
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness, HarnessEventProjector projector,
             RuntimeWarmer runtimeWarmer, @Qualifier("managedAgentExecutor") ExecutorService executor,
@@ -142,7 +146,6 @@ public class HarnessCoordinator {
         this.runtimeWarmer = runtimeWarmer;
         this.executor = executor;
         this.clock = clock;
-        this.sessionCreateWarm = properties.getRuntimeBroker().isSessionCreateWarm();
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch()
                 .getLeaseRenewInterval();
@@ -217,37 +220,9 @@ public class HarnessCoordinator {
                 turnId, false));
     }
 
-    public void warmSession(String tenantId, String sessionId) {
-        if (!sessionCreateWarm || !runtimeWarmer.isEnabled()
-                || !harness.isWorkspaceFilesAvailable() || !worktreeReady(tenantId, sessionId)) {
-            return;
-        }
-        executor.execute(() -> {
-            try {
-                if (!worktreeReady(tenantId, sessionId)) {
-                    return;
-                }
-                runtimeWarmer.warm(sessionId).whenComplete(
-                        (ignored, error) -> {
-                            if (error != null) {
-                                sessionWarmFailed(tenantId, sessionId, error);
-                            }
-                        });
-            } catch (RuntimeException error) {
-                sessionWarmFailed(tenantId, sessionId, error);
-            }
-        });
-    }
-
     private boolean worktreeReady(String tenantId, String sessionId) {
         var worktree = store.findSessionWorktree(tenantId, sessionId);
         return worktree == null || "ready".equals(worktree.state());
-    }
-
-    private static void sessionWarmFailed(String tenantId, String sessionId,
-            Throwable error) {
-        LOG.warn("Managed Runtime create warm failed tenant={} session={}",
-                tenantId, sessionId, error);
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
@@ -256,14 +231,13 @@ public class HarnessCoordinator {
         if (!harness.isAvailable()) {
             return;
         }
-        long now = clock.millis();
-        for (DispatchTarget target : store.findDispatchable(now, 50)) {
+        for (DispatchTarget target : store.findDispatchable(50)) {
             dispatch(target.tenantId(), target.sessionId(), target.turnId());
         }
-        for (DispatchTarget target : store.findRuntimeRecoveryParked(now, 50)) {
+        for (DispatchTarget target : store.findRuntimeRecoveryParked(50)) {
             executor.execute(() -> recoverParkedRuntime(target));
         }
-        for (DispatchTarget target : store.findPullHeldCancels(now, 50)) {
+        for (DispatchTarget target : store.findPullHeldCancels(50)) {
             executor.execute(() -> cancelAdmittedTurn(target.tenantId(), target.sessionId(),
                     target.turnId(), false));
         }
@@ -477,6 +451,59 @@ public class HarnessCoordinator {
         }
     }
 
+    /**
+     * In pull-only mode a Turn not yet submitted waits for its claim in this
+     * drive, pass after pass, until the claim deadline: a claim that lands
+     * while it waits reaches it within a tick, before the claimer suspends
+     * the Session at idle. Only a virtual thread waits in the gate, so only
+     * there does another pass wait rather than spin. Null when the Turn
+     * changed state meanwhile; the next drive handles it.
+     */
+    private Attachment attach(SessionRecord session, TurnRecord claimed,
+            boolean recoveringCancellation, AtomicBoolean leaseLost) {
+        while (true) {
+            try {
+                if (session.harnessBootId() == null) {
+                    return harness.createOrLoad(session.tenantId(),
+                            session.sessionId(), false);
+                }
+                // A previously attached Session may hold a parked Turn; the
+                // takeover load settles or reports it. Plain loads stay inert.
+                return recoveringCancellation && session.workspace() != null
+                        ? harness.recoverManagedRuntime(session.tenantId(), session.sessionId(),
+                                true, claimed.promptId())
+                        : harness.recoverManagedRuntime(session.tenantId(),
+                                session.sessionId(), recoveringCancellation);
+            } catch (HarnessClaimWait wait) {
+                Thread thread = Thread.currentThread();
+                if (claimed.submissionAttempted() || !thread.isVirtual()
+                        || thread.isInterrupted()
+                        || claimWaitLeft(claimed, wait) <= 0) {
+                    throw wait;
+                }
+                requireLease(leaseLost);
+                TurnRecord current = store.findTurn(claimed.tenantId(),
+                        claimed.sessionId(), claimed.turnId()).orElse(null);
+                if (current == null
+                        || !claimed.status().equals(current.status())) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    // A Turn's claim wait starts at the later of its acceptance and the
+    // Session's current demand.
+    private long claimWaitLeft(TurnRecord turn, HarnessClaimWait wait) {
+        return claimWaitLeft(turn, wait.demandAgeMillis());
+    }
+
+    private long claimWaitLeft(TurnRecord turn, long demandAgeMillis) {
+        long now = clock.millis();
+        return Math.max(turn.createdAt(), now - demandAgeMillis)
+                + claimDeadline.toMillis() - now;
+    }
+
     private boolean runClaimed(TurnRecord claimed,
             AtomicBoolean leaseLost, AtomicBoolean submissionAttempted,
             AtomicBoolean recoveryPath) {
@@ -544,18 +571,10 @@ public class HarnessCoordinator {
             return false;
         }
         requireLease(leaseLost);
-        Attachment attachment;
-        if (session.harnessBootId() != null) {
-            // A previously attached Session may hold a parked Turn; the
-            // takeover load settles or reports it. Plain loads stay inert.
-            attachment = recoveringCancellation && session.workspace() != null
-                    ? harness.recoverManagedRuntime(session.tenantId(), session.sessionId(),
-                            true, claimed.promptId())
-                    : harness.recoverManagedRuntime(session.tenantId(),
-                            session.sessionId(), recoveringCancellation);
-        } else {
-            attachment = harness.createOrLoad(session.tenantId(),
-                    session.sessionId(), false);
+        Attachment attachment = attach(session, claimed,
+                recoveringCancellation, leaseLost);
+        if (attachment == null) {
+            return false;
         }
         HarnessRuntimeRecovery runtimeRecovery = attachment.runtimeRecovery();
         if (runtimeRecovery != null
@@ -1176,7 +1195,7 @@ public class HarnessCoordinator {
                         turn.sessionId(), turn.turnId()).orElse(null);
                 if (current == null || !owner.equals(current.dispatchOwner())
                         || current.dispatchLeaseUntil() == null
-                        || current.dispatchLeaseUntil() < clock.millis()
+                        || current.dispatchLeaseUntil() < store.databaseNow()
                         || !Set.of("ACCEPTED", "RUNNING", "CANCELLING")
                                 .contains(current.status())) {
                     return false;
@@ -1189,6 +1208,14 @@ public class HarnessCoordinator {
                 if (ready) {
                     return true;
                 }
+                Long demandAge = warming != null && warming.isDone() ? null
+                        : harness.unclaimedDemandAgeMillis(
+                                session.tenantId(), session.sessionId());
+                long claimLeft = demandAge == null ? Long.MAX_VALUE
+                        : claimWaitLeft(current, demandAge);
+                if (claimLeft <= 0) {
+                    throw new HarnessClaimWait(demandAge);
+                }
                 long remaining = preparationTimeout.toNanos()
                         - (System.nanoTime() - started);
                 if (remaining <= 0) {
@@ -1196,18 +1223,21 @@ public class HarnessCoordinator {
                             "runtime_preparation_timeout",
                             "Managed Runtime preparation timed out.", false);
                 }
+                long waitNanos = Math.min(remaining, TimeUnit.SECONDS.toNanos(1));
+                if (claimLeft < 1_000) {
+                    waitNanos = Math.min(waitNanos,
+                            TimeUnit.MILLISECONDS.toNanos(claimLeft));
+                }
                 if (warming == null) {
                     long delay = retryAt - System.nanoTime();
                     if (delay > 0) {
-                        TimeUnit.NANOSECONDS.sleep(Math.min(remaining,
-                                Math.min(delay, TimeUnit.SECONDS.toNanos(1))));
+                        TimeUnit.NANOSECONDS.sleep(Math.min(waitNanos, delay));
                         continue;
                     }
                     warming = warmRuntime(session, turn);
                 }
                 try {
-                    warming.get(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
-                            TimeUnit.NANOSECONDS);
+                    warming.get(waitNanos, TimeUnit.NANOSECONDS);
                     ready = true;
                 } catch (TimeoutException pending) {
                     // Recheck cancellation and the dispatch lease while waiting.
@@ -1611,12 +1641,10 @@ public class HarnessCoordinator {
     }
 
     private boolean parkRuntimeRecovery(TurnRecord turn, String diagnostic) {
-        long retryAfter = Math.addExact(clock.millis(),
-                OperationReconciler.RECHECK.toMillis());
         if (!store.parkTurnForRuntimeRecovery(turn.tenantId(),
                 turn.sessionId(), turn.turnId(), owner,
                 diagnostic,
-                retryAfter)) {
+                OperationReconciler.RECHECK.toMillis())) {
             LOG.warn("Managed runtime recovery park lost to a lease CAS"
                             + " tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId());
@@ -1733,9 +1761,7 @@ public class HarnessCoordinator {
         // demand left by an earlier failed Turn does not shorten its wait.
         long claimWaitLeft = Long.MAX_VALUE;
         if (!submissionAttempted && error instanceof HarnessClaimWait wait) {
-            long now = clock.millis();
-            claimWaitLeft = Math.max(turn.createdAt(), now - wait.demandAgeMillis())
-                    + claimDeadline.toMillis() - now;
+            claimWaitLeft = claimWaitLeft(turn, wait);
             if (claimWaitLeft <= 0) {
                 LOG.error("Managed Turn found no Hosted Harness claim in time"
                                 + " tenant={} session={} turn={}",
@@ -1850,9 +1876,8 @@ public class HarnessCoordinator {
         }
         long delay = Math.min(retryDelay(retryInitialDelay, retryMaxDelay,
                 current.retryCount()), claimWaitLeft);
-        long retryAfter = Math.addExact(clock.millis(), delay);
         store.scheduleTurnRetry(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, retryAfter, exempt);
+                turn.turnId(), owner, delay, exempt);
         LOG.warn("Managed Turn coordination will retry tenant={} session={}"
                         + " turn={} retry={} delayMs={} failure={}",
                 turn.tenantId(), turn.sessionId(), turn.turnId(),
@@ -1887,7 +1912,7 @@ public class HarnessCoordinator {
         long delay = retryDelay(retryInitialDelay, retryMaxDelay,
                 turn.retryCount());
         store.deferTurnRetry(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, clock.millis() + delay);
+                turn.turnId(), owner, delay);
         LOG.warn("Managed Turn coordination deferred tenant={} session={}"
                         + " turn={} retry={} delayMs={}",
                 turn.tenantId(), turn.sessionId(), turn.turnId(),

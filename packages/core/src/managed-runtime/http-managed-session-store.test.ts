@@ -53,6 +53,10 @@ import {
   encodeHarnessCheckpointV1,
 } from './managed-harness-checkpoint.js';
 import { MANAGED_TOOL_RESULT_KINDS } from './managed-tool-result.js';
+import {
+  MANAGED_MESSAGE_INLINE_BYTES,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
+} from './managed-message-chunks.js';
 
 // monitor_run is enabled by H3; the Stage H case below runs ahead of it.
 vi.mock('./managed-session-records.js', async (importOriginal) => {
@@ -6880,6 +6884,248 @@ describe('HTTP Managed Session store', () => {
           requestUrl(input).includes('/restore?'),
         ),
       ).toHaveLength(2);
+    } finally {
+      await stores.close();
+    }
+  });
+
+  it.each([
+    { name: 'ordered response', status: 200, code: '', singles: 0 },
+    { name: 'reordered response', status: 200, code: '', singles: 0 },
+    { name: 'corrupt response', status: 200, code: '', singles: 0 },
+    { name: 'missing route', status: 404, code: 'not_found', singles: 2 },
+    { name: 'empty missing route', status: 404, code: '', singles: 2 },
+    {
+      name: 'method unsupported',
+      status: 405,
+      code: 'method_not_allowed',
+      singles: 2,
+    },
+    {
+      name: 'unsupported storage',
+      status: 409,
+      code: 'managed_session_message_read_batch_unsupported',
+      singles: 2,
+    },
+    {
+      name: 'missing body',
+      status: 404,
+      code: 'managed_session_resource_not_found',
+      singles: 0,
+    },
+    {
+      name: 'invalid writer',
+      status: 403,
+      code: 'writer_credential_invalid',
+      singles: 0,
+    },
+  ])(
+    'reads message bodies with $name',
+    async ({ name, status, code, singles }) => {
+      const bodies = [Buffer.from('{}'), Buffer.from('[]')];
+      const refs = bodies.map((body, index) => ({
+        resourceId: `message-${index}`,
+        kind: 'managed-message',
+        schemaVersion: 1,
+        byteLength: body.byteLength,
+        digest: createHash('sha256').update(body).digest('hex'),
+      }));
+      const server = new FakeManagedSessionStore();
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(requestUrl(input)).pathname;
+        if (path.endsWith('/resources:read-batch')) {
+          expect(init?.method).toBe('POST');
+          expect(JSON.parse(String(init?.body))).toEqual({
+            workspaceId: SESSION_KEY.workspaceId,
+            resourceIds: refs.map((ref) => ref.resourceId),
+          });
+          if (status !== 200)
+            return code
+              ? jsonResponse({ error: { code, message: name } }, status)
+              : new Response(null, { status });
+          const rows = refs.map((ref, index) => ({
+            ...ref,
+            bytes: bodies[index]!.toString('base64'),
+          }));
+          if (name === 'reordered response') rows.reverse();
+          if (name === 'corrupt response') rows[0]!.bytes = rows[1]!.bytes;
+          return jsonResponse(rows);
+        }
+        const index = refs.findIndex((ref) =>
+          path.endsWith(`/resources/${ref.resourceId}`),
+        );
+        if (index === -1) return server.fetch(input, init);
+        const ref = refs[index]!;
+        return new Response(bodies[index], {
+          headers: {
+            'Cache-Control': 'no-store',
+            'X-Qwen-Resource-Kind': ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
+            'X-Qwen-Resource-Digest': ref.digest,
+          },
+        });
+      });
+      const stores = createHttpManagedSessionStores({
+        baseUrl: 'http://session-store.test',
+        allowInsecureHttp: true,
+        sessionKey: SESSION_KEY,
+        writerId: 'harness-a',
+        writerToken: TOKEN_A,
+        fetchFn,
+      });
+      try {
+        await stores.journalStore.open({ sessionKey: SESSION_KEY });
+        const read = stores.resourceStore.readMessageBodies!(refs);
+        if (name === 'ordered response' || singles > 0) {
+          await expect(read).resolves.toEqual(bodies);
+        } else if (status === 200) {
+          await expect(read).rejects.toThrow('integrity verification');
+        } else {
+          await expect(read).rejects.toMatchObject({
+            status,
+            remoteCode: code,
+          });
+        }
+        expect(
+          fetchFn.mock.calls.filter(([url]) =>
+            requestUrl(url).includes('/resources/'),
+          ),
+        ).toHaveLength(singles);
+        if (singles > 0 && status !== 409) {
+          await expect(
+            stores.resourceStore.readMessageBodies!(refs),
+          ).resolves.toEqual(bodies);
+          expect(
+            fetchFn.mock.calls.filter(([url]) =>
+              requestUrl(url).endsWith('/resources:read-batch'),
+            ),
+          ).toHaveLength(1);
+        } else if (status === 409) {
+          await expect(
+            stores.resourceStore.readMessageBodies!(refs),
+          ).resolves.toEqual(bodies);
+          expect(
+            fetchFn.mock.calls.filter(([url]) =>
+              requestUrl(url).endsWith('/resources:read-batch'),
+            ),
+          ).toHaveLength(2);
+        }
+      } finally {
+        await stores.close();
+      }
+    },
+  );
+
+  it('falls back to single reads when batch preconditions are not met', async () => {
+    const server = new FakeManagedSessionStore();
+    const persisted = new Map<
+      string,
+      { ref: ManagedSessionDurableRef; bytes: Buffer }
+    >();
+    const addPersisted = (
+      resourceId: string,
+      bytes: Buffer,
+      kind: string = 'managed-message',
+    ): ManagedSessionDurableRef => {
+      const ref: ManagedSessionDurableRef = {
+        resourceId,
+        kind,
+        schemaVersion: 1,
+        byteLength: bytes.byteLength,
+        digest: createHash('sha256').update(bytes).digest('hex'),
+      };
+      persisted.set(resourceId, { ref, bytes });
+      return ref;
+    };
+    const inlineRef = addPersisted('message-inline', Buffer.from('{"a":1}'));
+    const oversizeBytes = Buffer.alloc(MANAGED_MESSAGE_INLINE_BYTES + 1, 0x61);
+    const oversizeRef = addPersisted('message-oversize', oversizeBytes);
+    const nonMessageRef = addPersisted(
+      'other-kind',
+      Buffer.from('{"other":true}'),
+      'managed-checkpoint',
+    );
+    const batchOverLimitRefs = Array.from(
+      { length: MANAGED_MESSAGE_READ_BATCH_SIZE + 1 },
+      (_, index) =>
+        addPersisted(`message-limit-${index}`, Buffer.from(`{"i":${index}}`)),
+    );
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const pathname = new URL(requestUrl(input)).pathname;
+      if (pathname.endsWith('/resources:read-batch')) {
+        throw new Error('resources:read-batch must not be called');
+      }
+      const marker = '/resources/';
+      const idx = pathname.indexOf(marker);
+      if (idx !== -1) {
+        const id = decodeURIComponent(pathname.slice(idx + marker.length));
+        const entry = persisted.get(id);
+        if (entry) {
+          return new Response(new Uint8Array(entry.bytes), {
+            headers: {
+              'Cache-Control': 'no-store',
+              'X-Qwen-Resource-Kind': entry.ref.kind,
+              'X-Qwen-Resource-Schema-Version': String(entry.ref.schemaVersion),
+              'X-Qwen-Resource-Digest': entry.ref.digest,
+            },
+          });
+        }
+      }
+      return server.fetch(input, init);
+    });
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://session-store.test',
+      allowInsecureHttp: true,
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      const stagedBytes = Buffer.from('{"staged":true}');
+      const stagedRef = await stores.resourceStore.publish(
+        'managed-message',
+        stagedBytes,
+      );
+
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef]),
+      ).resolves.toEqual([persisted.get(inlineRef.resourceId)!.bytes]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([stagedRef, inlineRef]),
+      ).resolves.toEqual([
+        stagedBytes,
+        persisted.get(inlineRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, oversizeRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        oversizeBytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, nonMessageRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        persisted.get(nonMessageRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, inlineRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        persisted.get(inlineRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!(batchOverLimitRefs),
+      ).resolves.toEqual(
+        batchOverLimitRefs.map((ref) => persisted.get(ref.resourceId)!.bytes),
+      );
+      expect(
+        fetchFn.mock.calls.filter(([url]) =>
+          requestUrl(url).endsWith('/resources:read-batch'),
+        ),
+      ).toHaveLength(0);
     } finally {
       await stores.close();
     }

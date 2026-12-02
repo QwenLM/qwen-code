@@ -6,7 +6,7 @@
  */
 
 import type React from 'react';
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { Box, Text, useStdin } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { Colors } from '../colors.js';
@@ -17,10 +17,18 @@ import {
   type ActionHandler,
 } from '../contexts/ActionHandlerRegistry.js';
 import type { ShortcutHint } from '../hooks/useContainerKeyboard.js';
-import type { Config, EditorType } from '@qwen-code/core';
+import {
+  applyAuthorSkillRestriction,
+  type Config,
+  type EditorType,
+  type ResolvedSkillState,
+  type SkillOverrideState,
+} from '@qwen-code/core';
 import type { LoadedSettings } from '../../config/settings.js';
-import { enableSkill, disableSkill } from '../../utils/skillSettings.js';
-import { getScopeForAgentSource } from '../../utils/scopeUtils.js';
+import {
+  editSkillOverride,
+  restoreSkillInheritance,
+} from '../../utils/skillSettings.js';
 import { openFileInEditor } from '../utils/editorUtils.js';
 import { DeleteConfirmation } from './shared/DeleteConfirmation.js';
 import { BaseTabDialog } from './shared/BaseTabDialog.js';
@@ -42,17 +50,25 @@ interface ConfigField {
   actionLabel?: string;
 }
 
+type SkillDetailStateChoice = boolean | SkillOverrideState | 'inherit';
+
 export interface SkillDetailViewProps {
   skill: SkillDisplayInfo;
   config: Config;
   settings: LoadedSettings;
   onClose: () => void;
-  onSave?: () => void;
   /** Warning from a tolerated load error (e.g. YAML fallback to simple parser) */
   loadWarning?: import('@qwen-code/core').ConfigLoadError;
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
+
+const skillStateOptions = [
+  'on',
+  'name-only',
+  'user-invocable-only',
+  'off',
+] as const;
 
 function buildConfigFields(skill: SkillDisplayInfo): ConfigField[] {
   // Shadowed skills cannot be toggled, edited, or deleted
@@ -65,14 +81,32 @@ function buildConfigFields(skill: SkillDisplayInfo): ConfigField[] {
   }
   const fields: ConfigField[] = [
     {
-      key: 'enabled',
-      label: 'Enabled',
+      key: skill.source === 'managed' ? 'enabled' : 'state',
+      label: skill.source === 'managed' ? 'Enabled' : 'State',
       type: 'select',
-      options: [
-        { label: 'Yes', value: true },
-        { label: 'No', value: false },
-      ],
+      options:
+        skill.source === 'managed'
+          ? [
+              { label: 'Yes', value: true },
+              { label: 'No', value: false },
+            ]
+          : skillStateOptions
+              .filter(
+                (state) =>
+                  applyAuthorSkillRestriction(state, skill.lockedBy) === state,
+              )
+              .map((state) => ({ label: state, value: state })),
     },
+  ];
+  if (skill.source !== 'managed') {
+    fields.push({
+      key: 'inheritState',
+      label: 'Restore Inheritance',
+      type: 'action',
+      actionLabel: '⏎ Restore',
+    });
+  }
+  fields.push(
     {
       key: 'editSkill',
       label: 'Edit Source',
@@ -85,7 +119,7 @@ function buildConfigFields(skill: SkillDisplayInfo): ConfigField[] {
       type: 'action',
       actionLabel: `⏎ ${SHORTCUT_HINTS.ENTER_DELETE_ITEM}`,
     },
-  ];
+  );
   return fields;
 }
 
@@ -97,12 +131,14 @@ const ConfigFieldRow = ({
   isActive,
   disabled,
   disabledLabel,
+  valueDetail,
 }: {
   field: ConfigField;
   value: unknown;
   isActive: boolean;
   disabled?: boolean;
   disabledLabel?: string;
+  valueDetail?: string;
 }): React.JSX.Element => {
   const isDisabled = disabled === true;
   const labelColor = isDisabled
@@ -156,6 +192,7 @@ const ConfigFieldRow = ({
       </Box>
       <Text color={valueColor} bold={isActive}>
         {displayValue}
+        {valueDetail ? ` · ${valueDetail}` : ''}
       </Text>
     </Box>
   );
@@ -168,52 +205,112 @@ export function SkillDetailView({
   config,
   settings,
   onClose,
-  onSave,
   loadWarning,
 }: SkillDetailViewProps): React.JSX.Element {
   const { columns: terminalWidth } = useTerminalSize();
 
   const [detailFieldIndex, setDetailFieldIndex] = useState(0);
   const [isEnabled, setIsEnabled] = useState(skill.enabled);
+  const [skillState, setSkillState] = useState<ResolvedSkillState>({
+    state: skill.state ?? (skill.enabled ? 'on' : 'off'),
+    configuredBy: skill.stateSource,
+  });
+  const editing = useRef(false);
   const [isDeleteConfirmMode, setIsDeleteConfirmMode] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>();
   const { stdin, setRawMode } = useStdin();
 
   const configFields = useMemo(() => buildConfigFields(skill), [skill]);
+  const hasLocalOverride = Object.hasOwn(
+    settings.local.originalSettings.skillOverrides ?? {},
+    skill.name,
+  );
 
   const canModify =
     !skill.isBuiltin && skill.source !== 'plugin' && skill.source !== 'managed';
+  const stateLocked = !!skill.lockedBy && skill.lockedBy !== 'author';
 
   // ─── Detail Operations ─────────────────────────────────────────────────────
 
-  const handleToggleEnabled = useCallback(
-    async (newEnabled: boolean) => {
+  const handleSetState = useCallback(
+    async (value: SkillDetailStateChoice) => {
       // Plugin skills are read-only — cannot toggle individually
-      if (skill.source === 'plugin') return;
+      if (skill.source === 'plugin' || editing.current) return;
       if (skill.source === 'managed') {
-        await config.setManagedSkillEnabled(skill.name, newEnabled);
-        setIsEnabled(newEnabled);
-        onSave?.();
+        await config.setManagedSkillEnabled(skill.name, value === true);
+        setIsEnabled(value === true);
         return;
       }
-      const scope = getScopeForAgentSource(skill.source);
-      const result = newEnabled
-        ? enableSkill(settings, skill.name, scope)
-        : disableSkill(settings, skill.name, scope);
-      if (result.status === 'error') return;
-      setIsEnabled(newEnabled);
-      await config.reloadSkills();
-      onSave?.();
+      if (stateLocked)
+        throw new Error(`Skill state is locked by ${skill.lockedBy}.`);
+      editing.current = true;
+      let saved = false;
+      try {
+        await config.waitForSkillState();
+        const identities = config.getSkillManager().getAllDiscoveredSkills();
+        if (value === 'inherit') {
+          restoreSkillInheritance(settings, skill.name, identities);
+        } else {
+          editSkillOverride(
+            settings,
+            { name: skill.name, state: value as SkillOverrideState },
+            { identities },
+          );
+        }
+        saved = true;
+        await config.reloadSkills();
+        const manager = config.getSkillManager();
+        const definition = manager
+          .getAllDiscoveredSkills()
+          .find(
+            (entry) =>
+              entry.name === skill.name && entry.location === skill.location,
+          );
+        setSkillState(manager.getSkillState(definition ?? skill.name));
+      } catch (error) {
+        if (!saved) throw error;
+        throw new Error(
+          `Configuration saved; session refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        editing.current = false;
+      }
     },
-    [skill.name, skill.source, settings, config, onSave],
+    [
+      skill.name,
+      skill.location,
+      skill.source,
+      skill.lockedBy,
+      stateLocked,
+      settings,
+      config,
+    ],
+  );
+
+  const saveState = useCallback(
+    (value: SkillDetailStateChoice) => {
+      setStatusMessage(undefined);
+      handleSetState(value).catch((error: unknown) => {
+        setStatusMessage(
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    },
+    [handleSetState],
   );
 
   const handleDetailCycle = useCallback(
     (direction: 1 | -1) => {
       const field = configFields[detailFieldIndex];
-      if (!field || !field.options || field.key !== 'enabled') return;
+      if (
+        !field ||
+        !field.options ||
+        (field.key !== 'enabled' && field.key !== 'state')
+      )
+        return;
 
-      const currentValue = isEnabled;
+      const currentValue =
+        field.key === 'enabled' ? isEnabled : skillState.state;
       const idx = field.options.findIndex((o) => o.value === currentValue);
       let newIdx: number;
       if (idx === -1) {
@@ -224,15 +321,12 @@ export function SkillDetailView({
           Math.min(field.options.length - 1, idx + direction),
         );
       }
-      const newValue = field.options[newIdx].value as boolean;
-      setStatusMessage(undefined);
-      handleToggleEnabled(newValue).catch((error: unknown) => {
-        setStatusMessage(
-          error instanceof Error ? error.message : String(error),
-        );
-      });
+      const newValue = field.options[newIdx].value as
+        | boolean
+        | SkillOverrideState;
+      saveState(newValue);
     },
-    [configFields, detailFieldIndex, isEnabled, handleToggleEnabled],
+    [configFields, detailFieldIndex, isEnabled, skillState.state, saveState],
   );
 
   const handleDeleteSkill = useCallback(async () => {
@@ -273,15 +367,20 @@ export function SkillDetailView({
       'dialog:confirm': () => {
         if (isDeleteConfirmMode) return false;
         const field = configFields[detailFieldIndex];
+        if (field?.key === 'state' && !hasLocalOverride) {
+          saveState(skillState.state);
+          return true;
+        }
+        if (field?.key === 'inheritState' && hasLocalOverride) {
+          saveState('inherit');
+          return true;
+        }
         if (field?.key === 'editSkill' && canModify) {
           const editorType = settings.merged.general?.preferredEditor as
             | EditorType
             | undefined;
           openFileInEditor(skill.location, stdin, setRawMode, editorType)
-            .then(async () => {
-              await config.reloadSkills();
-              onSave?.();
-            })
+            .then(() => config.reloadSkills())
             .catch(() => {});
           return true;
         }
@@ -311,6 +410,9 @@ export function SkillDetailView({
       configFields,
       detailFieldIndex,
       handleDetailCycle,
+      saveState,
+      skillState,
+      hasLocalOverride,
       isDeleteConfirmMode,
       canModify,
       skill,
@@ -318,7 +420,6 @@ export function SkillDetailView({
       setRawMode,
       settings,
       config,
-      onSave,
     ],
   );
 
@@ -354,6 +455,15 @@ export function SkillDetailView({
       ? 'Enterprise'
       : SKILL_SOURCE_LABELS[skill.source];
   const detailTitle = `Skills > ${sourceLabel} > ${skill.name}`;
+  const stateDetail =
+    hasLocalOverride && skillState.configuredBy === 'local'
+      ? 'local'
+      : [
+          skillState.configuredBy
+            ? `from ${skillState.configuredBy}`
+            : 'default',
+          ...(stateLocked || hasLocalOverride ? [] : ['⏎ Save locally']),
+        ].join(' · ');
 
   return (
     <BaseTabDialog title={detailTitle} isActive={true} extraHints={extraHints}>
@@ -362,6 +472,15 @@ export function SkillDetailView({
           <Text color={theme.text.secondary}>{skill.description}</Text>
         ) : null}
         <Text color={theme.text.secondary}>Location: {skill.location}</Text>
+        {skill.lockedBy === 'author' ? (
+          <Text color={theme.status.warning}>
+            Author restrictions limit which states can be saved.
+          </Text>
+        ) : skill.lockedBy ? (
+          <Text color={theme.status.warning}>
+            State locked by {skill.lockedBy}.
+          </Text>
+        ) : null}
         {skill.pluginName ? (
           <Text color={theme.text.secondary}>Plugin: {skill.pluginName}</Text>
         ) : null}
@@ -401,7 +520,12 @@ export function SkillDetailView({
       ) : (
         <Box flexDirection="column">
           {configFields.map((field, idx) => {
-            const value = field.key === 'enabled' ? isEnabled : undefined;
+            const value =
+              field.key === 'enabled'
+                ? isEnabled
+                : field.key === 'state'
+                  ? skillState.state
+                  : undefined;
             const isActionDisabled =
               (field.key === 'deleteSkill' || field.key === 'editSkill') &&
               !canModify;
@@ -428,8 +552,20 @@ export function SkillDetailView({
                   field={field}
                   value={value}
                   isActive={idx === detailFieldIndex}
-                  disabled={isActionDisabled}
-                  disabledLabel={actionDisabledLabel}
+                  disabled={
+                    isActionDisabled ||
+                    (field.key === 'state' && stateLocked) ||
+                    (field.key === 'inheritState' &&
+                      (!hasLocalOverride || stateLocked))
+                  }
+                  disabledLabel={
+                    field.key === 'inheritState'
+                      ? stateLocked
+                        ? '(state locked)'
+                        : '(already inherited)'
+                      : actionDisabledLabel
+                  }
+                  valueDetail={field.key === 'state' ? stateDetail : undefined}
                 />
               </Box>
             );

@@ -79,6 +79,8 @@ systemd 布局下，改为把这三个模型变量以纯 `KEY=value` 行写入 `
 
 Harness 保持监听 loopback。Hosted Harness profile 不会换到其他端口：`--port` 被占用时 Harness 启动失败，并给出端口号。
 
+在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
+
 不使用 bootstrap 生成的文件时，选择一个 token 与 capability digest，并让 Harness 和 Java 控制面使用相同值：
 
 ```bash

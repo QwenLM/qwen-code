@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -17,6 +19,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -55,6 +58,7 @@ public class HarnessWorkPoll {
     private static final int ATTEMPT_THREADS = 4;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
+    private static final int MAX_PREPARATIONS = 8;
     private static final String HOLDER_CHANNEL = "holder-channel/1";
     private static final List<String> HOLDER_FEATURES = List.of(HOLDER_CHANNEL, "event-ingest/1");
     // A holder-channel poller that takes claims without a load: the caller's create reaches it through its poll.
@@ -72,6 +76,7 @@ public class HarnessWorkPoll {
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
+    private final HolderRequestCredentials bodyCredentials;
     private final boolean pullEnabled;
     private final boolean ingestEnabled;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
@@ -80,18 +85,27 @@ public class HarnessWorkPoll {
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
     private DemandMark demand;
+    private volatile PackagePreparationLinks links;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
         return thread;
     });
 
-    /** {@code capabilities} is the poller's own capabilities document, sent by a Harness that serves events/push. */
+    /**
+     * {@code capabilities} is the poller's own capabilities document, sent by a Harness that serves events/push.
+     * {@code preparationSlots}: how many package preparations it can take now.
+     */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
-            int freeSlots, long waitMillis, JsonNode capabilities) {
+            int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0);
         }
     }
 
@@ -108,6 +122,7 @@ public class HarnessWorkPoll {
         static final Offers NONE = new Offers(List.of(), false);
     }
 
+    /** {@code sessionId} is null for Session-free work, such as a package preparation. */
     public record RequestItem(String requestId, String tenantId, String sessionId, long placementEpoch,
             String method, String path, Map<String, String> headers, byte[] body, long deadline) {
     }
@@ -118,6 +133,11 @@ public class HarnessWorkPoll {
 
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
             Map<String, String> headers, byte[] body) {
+    }
+
+    /** A claim the poller's own load refused before it acquired a writer. */
+    public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
+            String bootId) {
     }
 
     private record ProcessKey(String instanceId, String bootId) {
@@ -142,8 +162,15 @@ public class HarnessWorkPoll {
         this.pullEnabled = pullEnabled;
         this.ingestEnabled = ingestEnabled;
         this.credentials = new WriterCredentialPolicy(settings);
+        this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Delivers package preparations with signed links to their objects; without it no poller receives one. */
+    @Autowired(required = false)
+    public void usePackagePreparationLinks(ToolPublicationObjectStore objects) {
+        links = new PackagePreparationLinks(objects);
     }
 
     @PreDestroy
@@ -197,12 +224,26 @@ public class HarnessWorkPoll {
         harness.requestAnswered(reply.tenantId(), requestId);
     }
 
+    /**
+     * Lapses a claim its poller refused, so another poller can claim the Session at once; a refusal of a claim
+     * already consumed, lapsed or superseded changes nothing. Each instance's tick then sees the demand unreserved.
+     */
+    public void abandon(String token, ClaimRefusal refusal) {
+        authenticate(token, refusal.instanceId(), refusal.bootId(), true);
+        if (placements.abandonClaim(refusal.tenantId(), refusal.sessionId(), refusal.instanceId(), refusal.bootId(),
+                refusal.placementEpoch())) {
+            LOG.info("work poll abandoned a refused claim tenant={} session={} epoch={} instance={}",
+                    refusal.tenantId(), refusal.sessionId(), refusal.placementEpoch(), refusal.instanceId());
+        }
+    }
+
     private void authenticate(String token, Poll poll) {
         var expected = settings.getHarness();
         authenticate(token, poll.instanceId(), poll.bootId(),
                 expected.getCapabilityDigest().equals(poll.capabilityDigest())
                         && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
-                        && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS);
+                        && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
+                        && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS);
     }
 
     private void authenticate(String token, String instanceId, String bootId, boolean valid) {
@@ -261,6 +302,8 @@ public class HarnessWorkPoll {
                 }
             });
             Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots);
+            boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
+                    && requests.hasPendingUnaddressed();
             boolean demanded = false;
             if (pullEnabled) {
                 DemandMark mark = placements.unreservedDemand();
@@ -268,7 +311,7 @@ public class HarnessWorkPoll {
                 demand = mark;
             }
             for (Waiter waiter : waiters.values()) {
-                if (demanded || pending.contains(waiter.key().bootId())) {
+                if (demanded || pending.contains(waiter.key().bootId()) || preparations && preparing(waiter.poll())) {
                     poller.execute(() -> check(waiter));
                 }
             }
@@ -424,8 +467,24 @@ public class HarnessWorkPoll {
     }
 
     private List<Request> deliver(Poll poll) {
-        return poll.features().contains(HOLDER_CHANNEL)
-                ? requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES) : List.of();
+        List<Request> delivered = new ArrayList<>(poll.features().contains(HOLDER_CHANNEL)
+                ? requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES) : List.of());
+        if (preparing(poll)) {
+            try {
+                delivered.addAll(requests.deliverUnaddressed(poll.bootId(),
+                        Math.min(poll.preparationSlots(), MAX_PREPARATIONS)));
+            } catch (RuntimeException failure) {
+                // The holder's own items still leave; the preparations stay pending for any poller.
+                LOG.warn("work poll could not deliver package preparations instance={} failure={}",
+                        poll.instanceId(), failure.getMessage(), failure);
+            }
+        }
+        return delivered;
+    }
+
+    /** Whether this poller takes package preparations now. */
+    private boolean preparing(Poll poll) {
+        return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE);
     }
 
     /** A poll that ended while this attempt ran never carried its requests, so the next poll gets them. */
@@ -438,13 +497,31 @@ public class HarnessWorkPoll {
         }
     }
 
-    /** The channel stored each body without its writer token; it is issued again for the delivering placement. */
+    /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
         List<RequestItem> items = new ArrayList<>();
         for (Request request : delivered) {
-            byte[] body = HolderRequestCredentials.restore(request.exchange().body(), () -> credentials.issue(
-                    request.tenantId(), workspace(request), request.sessionId(), poll.instanceId(), poll.bootId(),
-                    request.placementEpoch()));
+            if (request.sessionId() == null) {
+                byte[] body;
+                try {
+                    body = links.restore(request.requestId(), request.exchange().path(), request.exchange().body(),
+                            request.deadline());
+                } catch (RuntimeException failure) {
+                    // Fails this preparation at once, rather than every poll that would deliver it.
+                    LOG.warn("work poll could not sign package preparation links request={} failure={}",
+                            request.requestId(), failure.getMessage(), failure);
+                    requests.close(request.tenantId(), request.requestId());
+                    continue;
+                }
+                items.add(new RequestItem(request.requestId(), request.tenantId(), null, 0,
+                        request.exchange().method(), request.exchange().path(),
+                        PackagePreparationLinks.headers(request.exchange().headers(), poll.bootId()), body,
+                        request.deadline()));
+                continue;
+            }
+            byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
+                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
