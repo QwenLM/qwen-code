@@ -1624,6 +1624,92 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void pullOnlyAcceptsPackagePreparationOnlyFromNegotiatedLinkPollers() {
+        String missing = UUID.randomUUID().toString();
+        String invalid = UUID.randomUUID().toString();
+        String linkOnly = UUID.randomUUID().toString();
+        String noLink = UUID.randomUUID().toString();
+        String capable = UUID.randomUUID().toString();
+        try (var pool = pullOnly(placementStore())) {
+            assertThat(pool.acceptsPackagePreparation("a", missing)).isFalse();
+            pool.recordHolderPoller("a", invalid, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true);
+            pool.recordHolderPoller("a", linkOnly, capabilities("a", linkOnly, "event-ingest/1",
+                    "managed-package-preparation-link/1"), true);
+            pool.recordHolderPoller("a", noLink, capabilities("a", noLink, "event-ingest/1",
+                    "managed-package-preparation/1"), true);
+            pool.recordHolderPoller("a", capable, capabilities("a", capable, "event-ingest/1",
+                    "managed-package-preparation/1", "managed-package-preparation-link/1"), true);
+
+            assertThat(pool.acceptsPackagePreparation("a", invalid)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", linkOnly)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", noLink)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", capable)).isTrue();
+        }
+        try (var pushPool = new HarnessPoolConnector(settings(), placementStore(),
+                () -> new HarnessDiscovery.Snapshot(List.of(endpoint("a", 8081)), true),
+                ignored -> leaf(), null, null, ignored -> client("a"))) {
+            assertThat(pushPool.acceptsPackagePreparation("a", missing)).isTrue();
+        }
+    }
+
+    @Test
+    void concurrentChannelCreationAfterLockEvictionClosesTheRedundantChannel() throws Exception {
+        var placements = placementStore();
+        var profileLeaf = leaf();
+        var firstLeaf = leaf();
+        var secondLeaf = leaf();
+        when(firstLeaf.serves("tenant", "session", null)).thenReturn(true);
+        when(secondLeaf.serves("tenant", "session", null)).thenReturn(true);
+        String boot = UUID.randomUUID().toString();
+        var firstEntered = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var channelLeaves = new AtomicInteger();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        var executor = Executors.newFixedThreadPool(2);
+        try (var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(), true),
+                        endpoint -> {
+                            if ("session-profiles".equals(endpoint.instanceId())) {
+                                return profileLeaf;
+                            }
+                            if (channelLeaves.getAndIncrement() == 0) {
+                                firstEntered.countDown();
+                                try {
+                                    assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                                } catch (InterruptedException interrupted) {
+                                    Thread.currentThread().interrupt();
+                                    throw new AssertionError(interrupted);
+                                }
+                                return firstLeaf;
+                            }
+                            return secondLeaf;
+                        }, null, null, ignored -> {
+                            throw new AssertionError("pull-only mode has no member to connect");
+                        })) {
+            pool.useHolderChannel(mock(HarnessRequestStore.class));
+            pool.enableWorkPull(true);
+            pool.enableFirstPlacement();
+            pool.enablePullOnly();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1"), true);
+
+            var first = executor.submit(() -> pool.servesClaim(placement, null));
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            ((Map<?, ?>) ReflectionTestUtils.getField(pool, "channelLocks")).clear();
+            var second = executor.submit(() -> pool.servesClaim(placement, null));
+            assertThat(second.get(5, TimeUnit.SECONDS)).isTrue();
+            releaseFirst.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS)).isTrue();
+
+            verify(firstLeaf).close();
+            verify(firstLeaf, never()).serves(any(), any(), any());
+            verify(secondLeaf, never()).close();
+            verify(secondLeaf, times(2)).serves("tenant", "session", null);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void unclaimedDemandAgeDelegatesOnlyInPullOnlyModeWhileOpen() {
         var placements = placementStore();
         when(placements.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(4_200L);

@@ -511,30 +511,48 @@ public class HarnessPoolConnector implements HarnessConnector {
             return existing.member();
         }
         synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
+            if (closed) {
+                throw unavailable();
+            }
             existing = channels.get(owner);
             if (existing != null) {
                 return existing.member();
             }
             var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, store, waits,
                     () -> demandListener.run(), () -> polledCapabilities(owner));
+            HostedHarnessClient unownedClient = null;
             try {
                 HostedHarnessClient client = transport.forSession(placement.sessionId(),
                         () -> channelClient(transport));
+                unownedClient = client;
                 var capabilities = client.capabilities();
                 if (!owner.instanceId().equals(capabilities.getInstanceId())
                         || !owner.bootId().equals(capabilities.getBootId())
                         || !agrees(Contract.of(capabilities))) {
-                    client.close();
                     throw unavailable();
                 }
                 var endpoint = new HarnessDiscovery.Endpoint(owner.instanceId(), CHANNEL_URI, true);
                 var leaf = connectors.apply(endpoint);
                 leaf.configurePool(endpoint, client, tls, skills);
-                var member = new Member(endpoint, client, leaf);
-                member.reachable = true;
-                channels.put(owner, new Channel(member, transport));
-                return member;
+                unownedClient = null;
+                var created = new Channel(new Member(endpoint, client, leaf), transport);
+                created.member().reachable = true;
+                Channel raced = channels.putIfAbsent(owner, created);
+                if (raced != null) {
+                    created.member().connector.close();
+                    created.transport().close();
+                    return raced.member();
+                }
+                if (closed) {
+                    channels.remove(owner, created);
+                    created.member().connector.close();
+                    throw unavailable();
+                }
+                return created.member();
             } catch (RuntimeException failure) {
+                if (unownedClient != null) {
+                    unownedClient.close();
+                }
                 transport.close();
                 throw failure;
             }
@@ -722,6 +740,17 @@ public class HarnessPoolConnector implements HarnessConnector {
         // Members share one contract; pollers in pull-only mode may not.
         return !pullOnly || holderPoller(new Owner(placement.instanceId(), placement.bootId()))
                 && channel(placement).connector.serves(placement.tenantId(), placement.sessionId(), lifecycle);
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        if (!pullOnly) {
+            return true;
+        }
+        Owner owner = new Owner(instanceId, bootId);
+        PolledCapabilities polled = holderPollers.get(owner);
+        return polled != null && polled.contract() != null && holderPoller(owner)
+                && HarnessFeature.PACKAGE_PREPARATION_LINK.in(polled.contract().features());
     }
 
     @Override
@@ -1149,6 +1178,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             channel.transport().close();
         });
         channels.clear();
+        channelLocks.clear();
         accepting = List.of();
         if (sessionProfiles != null) {
             sessionProfiles.close();

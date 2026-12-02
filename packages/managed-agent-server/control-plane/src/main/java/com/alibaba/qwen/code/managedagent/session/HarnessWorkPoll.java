@@ -487,7 +487,8 @@ public class HarnessWorkPoll {
 
     /** Whether this poller takes package preparations now. */
     private boolean preparing(Poll poll) {
-        return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE);
+        return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE)
+                && (!harness.pullOnly() || harness.acceptsPackagePreparation(poll.instanceId(), poll.bootId()));
     }
 
     /** A poll that ended while this attempt ran never carried its requests, so the next poll gets them. */

@@ -105,6 +105,11 @@ public interface HarnessConnector extends AutoCloseable {
         return true;
     }
 
+    /** Whether the poller negotiated linked package preparation in pull-only mode. */
+    public default boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return true;
+    }
+
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
         throw new UnsupportedOperationException("Work-pull claims are unavailable");

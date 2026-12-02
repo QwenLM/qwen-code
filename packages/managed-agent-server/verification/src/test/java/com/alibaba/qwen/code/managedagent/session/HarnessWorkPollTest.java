@@ -74,6 +74,7 @@ class HarnessWorkPollTest {
         when(harness.acceptsWorkPullClaims("pod-b", "boot-b")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-b", "boot-b")).thenReturn(true);
         when(harness.servesClaim(any(), any())).thenReturn(true);
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(true);
     }
 
     @AfterEach
@@ -203,6 +204,23 @@ class HarnessWorkPollTest {
         // Well before the waiter's own 5-second recheck.
         assertThat(pending.get(3, TimeUnit.SECONDS).requests()).extracting(HarnessWorkPoll.RequestItem::requestId)
                 .containsExactly("prep-2");
+    }
+
+    @Test
+    void aPullOnlyPollerWithoutNegotiatedPackagePreparationReceivesNoSessionFreeWork() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        when(objects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://bucket.example/object"));
+        work.usePackagePreparationLinks(objects);
+        when(harness.pullOnly()).thenReturn(true);
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(false);
+        when(requests.deliverUnaddressed("boot-b", 2)).thenReturn(List.of(preparation("prep-4")));
+
+        assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        verify(requests, never()).deliverUnaddressed(anyString(), anyInt());
+
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(true);
+        assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("prep-4");
     }
 
     @Test
