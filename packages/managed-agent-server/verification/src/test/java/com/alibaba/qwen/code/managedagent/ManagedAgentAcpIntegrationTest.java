@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
@@ -9,7 +10,9 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -184,6 +187,8 @@ class ManagedAgentAcpIntegrationTest {
         var user = item("input-1", "input_text", "Historic question", 1);
         var agent = item("output-1", "output_text", "Historic answer", 2);
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenThrow(new ManagedAgentException(503, "message_projection_pending",
+                        "Retry after pending messages have been projected."))
                 .thenReturn(new PublicItemList("list", List.of(user), true, "page-2", 2));
         when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "page-2", 0, 50))
                 .thenReturn(new PublicItemList("list", List.of(agent), false, null, 2));
@@ -224,6 +229,153 @@ class ManagedAgentAcpIntegrationTest {
             close(connection);
         }
         verify(sessions, never()).cancelTurn(anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void resumesDetachedSessionStreamWithinGraceUsingLastEventId() throws Exception {
+        stubApproval();
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "After resume"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            String lastId;
+            String approvalRpcId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                var delta = nextEvent(first);
+                assertThat(delta.id()).isEqualTo("100");
+                assertThat(delta.payload().at("/params/update/content/text").asText()).isEqualTo("Before");
+                var tool = nextEvent(first);
+                assertThat(tool.id()).isEqualTo("200");
+                var approval = nextEvent(first);
+                assertThat(approval.id()).isEqualTo("201");
+                approvalRpcId = approval.payload().path("id").asText();
+                lastId = approval.id();
+                // Drop the SSE socket while the Turn waits on approval.
+            }
+            // Invalid Last-Event-ID is refused with 400; out-of-range returns 410.
+            assertThat(streamResponse(connection, SESSION, "not-a-number").statusCode()).isEqualTo(400);
+            assertThat(streamResponse(connection, SESSION, "999").statusCode()).isEqualTo(410);
+            // Submit the approval while detached; reply and deltas replay from persistent MA events.
+            String reply = """
+                    {"jsonrpc":"2.0","id":"%s","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                    """.formatted(approvalRpcId);
+            post(connection, SESSION, reply, 202);
+            try (BufferedReader resumed = stream(connection, SESSION, lastId)) {
+                var after = nextEvent(resumed);
+                assertThat(after.id()).isEqualTo("300");
+                assertThat(after.payload().at("/params/update/content/text").asText()).isEqualTo("After resume");
+                var terminal = nextEvent(resumed);
+                assertThat(terminal.id()).isEqualTo("400");
+                assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
+                assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionLoadAdoptsActiveTurnAndPendingApprovalOnANewConnection() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        var user = item("input-1", "input_text", "Continue after reload", 1);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(user), false, null, 2));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        JsonNode pendingAction = json.readTree("""
+                {"actionId":"tool_approval_example","turnId":"turn-1","state":"requested","kind":"permission",
+                 "functionCallId":"call-1","toolName":"run_shell_command","inputRevision":1,"policyRevision":"policy-1",
+                 "inputPreview":{"text":"Example input","truncated":false,"byteLength":13},
+                 "options":[{"id":"allow","label":"Allow"},{"id":"deny","label":"Deny"}]}
+                """);
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32))
+                .thenReturn(new WebShellPage<>(List.of(pendingAction), null, false));
+        when(actions.get(TENANT, ACTOR, SESSION, ACTION, true)).thenReturn(pendingAction);
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Resumed!"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/params/update/content/text").asText()).isEqualTo("Continue after reload");
+            JsonNode loadReply = next(control);
+            assertThat(loadReply.path("id").asInt()).isEqualTo(2);
+            assertThat(loadReply.at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+            try (BufferedReader output = stream(connection, SESSION)) {
+                var tool = next(output);
+                var approval = next(output);
+                assertThat(tool.at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                String reply = """
+                        {"jsonrpc":"2.0","id":%s,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                        """.formatted(approval.path("id"));
+                post(connection, SESSION, reply, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Resumed!");
+                JsonNode settled = next(output);
+                assertThat(settled.at("/params/update/sessionUpdate").asText()).isEqualTo("notice");
+                assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                        .isEqualTo("completed");
+                assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/stopReason").asText())
+                        .isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+        verify(actions, times(1)).respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq("allow"));
+    }
+
+    @Test
+    void cancelsAnAdoptedActiveTurnViaSessionCancel() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(invocation -> {
+            events.add(event(1, TURN, "turn.cancelled", null, Map.of(), true));
+            return new CommandAdmission(SESSION, TURN, "cancelled", false);
+        });
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION,
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}", 202);
+                JsonNode settled = next(output);
+                assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                        .isEqualTo("cancelled");
+            }
+        } finally {
+            close(connection);
+        }
+        verify(sessions, times(1)).cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN));
     }
 
     private void stubApproval() throws IOException {
@@ -273,14 +425,35 @@ class ManagedAgentAcpIntegrationTest {
         return response.headers().firstValue("Acp-Connection-Id").orElseThrow();
     }
 
+    private String initializeWithNotices() throws Exception {
+        var response = post(null, null, """
+                {"jsonrpc":"2.0","id":1,"method":"initialize",
+                 "params":{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}}}}}
+                """, 200);
+        assertThat(json.readTree(response.body()).at("/result/protocolVersion").asInt()).isEqualTo(1);
+        return response.headers().firstValue("Acp-Connection-Id").orElseThrow();
+    }
+
     private BufferedReader stream(String connection, String session) throws Exception {
-        var response = http.send(request(connection, session, ACTOR).header("Accept", "text/event-stream").GET().build(),
-                HttpResponse.BodyHandlers.ofInputStream());
+        return stream(connection, session, null);
+    }
+
+    private BufferedReader stream(String connection, String session, String lastEventId) throws Exception {
+        var response = streamResponse(connection, session, lastEventId);
         if (response.statusCode() != 200) {
             response.body().close();
         }
         assertThat(response.statusCode()).isEqualTo(200);
         return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+    }
+
+    private HttpResponse<java.io.InputStream> streamResponse(String connection, String session, String lastEventId)
+            throws Exception {
+        var builder = request(connection, session, ACTOR).header("Accept", "text/event-stream");
+        if (lastEventId != null) {
+            builder.header("Last-Event-ID", lastEventId);
+        }
+        return http.send(builder.GET().build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 
     private void create(String connection, BufferedReader control) throws Exception {
@@ -296,12 +469,19 @@ class ManagedAgentAcpIntegrationTest {
     }
 
     private JsonNode next(BufferedReader stream) throws Exception {
+        return nextEvent(stream).payload();
+    }
+
+    private SseFrame nextEvent(BufferedReader stream) throws Exception {
         try (var reader = Executors.newVirtualThreadPerTaskExecutor()) {
             var future = reader.submit(() -> {
                 String line;
+                String id = null;
                 while ((line = stream.readLine()) != null) {
-                    if (line.startsWith("data: ")) {
-                        return json.readTree(line.substring(6));
+                    if (line.startsWith("id: ")) {
+                        id = line.substring(4);
+                    } else if (line.startsWith("data: ")) {
+                        return new SseFrame(id, json.readTree(line.substring(6)));
                     }
                 }
                 throw new IOException("ACP stream ended before the next frame.");
@@ -312,5 +492,8 @@ class ManagedAgentAcpIntegrationTest {
                 future.cancel(true);
             }
         }
+    }
+
+    private record SseFrame(String id, JsonNode payload) {
     }
 }

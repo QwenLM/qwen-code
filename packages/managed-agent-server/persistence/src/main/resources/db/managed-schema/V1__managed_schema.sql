@@ -1593,3 +1593,76 @@ CREATE TABLE ma_harness_request (
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
+
+CREATE TABLE ma_acp_connection (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the ACP connection identifier, never the plaintext.',
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    actor_id VARCHAR(256) NOT NULL COMMENT 'Authenticated actor owning this ACP connection.',
+    is_notices_enabled TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the client negotiated session.notices.',
+    control_stream_gen BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic generation of the active control SSE writer.',
+    control_lease_until BIGINT UNSIGNED COMMENT 'Control SSE writer lease deadline in Unix epoch milliseconds, or NULL when detached.',
+    control_last_emitted_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Highest SSE frame id emitted on the control stream.',
+    closed_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when explicitly closed, or NULL while active.',
+    expires_at BIGINT UNSIGNED NOT NULL COMMENT 'Connection expiry deadline in Unix epoch milliseconds.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_connection_business_key UNIQUE (connection_hash),
+    CONSTRAINT ck_ma_acp_connection_notices CHECK (is_notices_enabled >= 0 AND is_notices_enabled <= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_connection_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Stateless multi-replica ACP v1 connections, stored by hash only.';
+
+CREATE INDEX idx_ma_acp_connection_tenant ON ma_acp_connection (tenant_id, closed_at, expires_at);
+CREATE INDEX idx_ma_acp_connection_expiry ON ma_acp_connection (expires_at);
+
+CREATE TABLE ma_acp_session_binding (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Bound Managed Session identifier.',
+    stream_gen BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic generation of the active Session SSE writer.',
+    stream_lease_until BIGINT UNSIGNED COMMENT 'Session SSE writer lease deadline in Unix epoch milliseconds, or NULL when detached.',
+    stream_closed_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when terminally closed, or NULL while resumable.',
+    stream_floor_seq BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Session event sequence floor captured at Session bind or load time.',
+    last_emitted_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Highest SSE frame id emitted on this Session stream.',
+    adopt_turn_id VARCHAR(64) COMMENT 'Active Managed Turn identifier pending adoption after session/load, or NULL when none.',
+    adopt_cursor BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Snapshot sequence through which session/load replayed history before adopting the active Turn.',
+    prompt_rpc_id_json VARCHAR(160) COMMENT 'Serialized JSON-RPC id of the active or latest session/prompt on this binding.',
+    prompt_turn_id VARCHAR(64) COMMENT 'Managed Turn identifier admitted for prompt_rpc_id_json, or NULL while admitting or rejected before admission.',
+    prompt_key VARCHAR(64) COMMENT 'Idempotency key for submitTurn and cancelTurn of the current prompt.',
+    prompt_state VARCHAR(16) NOT NULL DEFAULT 'IDLE' COMMENT 'Current prompt RPC state: IDLE, ADMITTING, TRACKING, ERROR, or DONE.',
+    prompt_error_code VARCHAR(128) COMMENT 'Safe error code when session/prompt failed before Turn admission.',
+    prompt_error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when session/prompt failed before Turn admission.',
+    prompt_error_message VARCHAR(512) COMMENT 'Safe error message when session/prompt failed before Turn admission.',
+    prompt_answered_actions_json MEDIUMTEXT COMMENT 'JSON array of action IDs already answered for the current prompt to deduplicate retries across replicas.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_session_binding_business_key UNIQUE (connection_hash, session_id),
+    CONSTRAINT ck_ma_acp_session_binding_prompt_state CHECK ((CASE prompt_state WHEN 'IDLE' THEN 4 WHEN 'ADMITTING' THEN 9 WHEN 'TRACKING' THEN 8 WHEN 'ERROR' THEN 5 WHEN 'DONE' THEN 4 ELSE -1 END = CHAR_LENGTH(prompt_state))),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_session_binding_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Stateless multi-replica ACP Session bindings, stream leases, adoption state, and active prompt correlation.';
+
+CREATE INDEX idx_ma_acp_session_binding_session ON ma_acp_session_binding (session_id);
+
+CREATE TABLE ma_acp_control_request (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
+    request_key CHAR(36) NOT NULL COMMENT 'Unique identifier of this control-stream ACP request.',
+    rpc_id_json VARCHAR(160) NOT NULL COMMENT 'Serialized JSON-RPC id of the control request.',
+    method VARCHAR(32) NOT NULL COMMENT 'ACP control method: session/new or session/load.',
+    session_id VARCHAR(64) COMMENT 'Target or created Managed Session identifier.',
+    workspace_id VARCHAR(128) NOT NULL COMMENT 'Validated Managed Workspace identifier.',
+    cwd_relative VARCHAR(512) NOT NULL COMMENT 'Validated workspace-relative working directory.',
+    state VARCHAR(16) NOT NULL COMMENT 'Control request state: PENDING, COMPLETED, or FAILED.',
+    result_json MEDIUMTEXT COMMENT 'Serialized JSON-RPC result payload once completed, or NULL while pending.',
+    error_code VARCHAR(128) COMMENT 'Safe error code when the control request failed.',
+    error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when the control request failed.',
+    error_message VARCHAR(512) COMMENT 'Safe error message when the control request failed.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_control_request_business_key UNIQUE (connection_hash, request_key),
+    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 ELSE -1 END = CHAR_LENGTH(method))),
+    CONSTRAINT ck_ma_acp_control_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'COMPLETED' THEN 9 WHEN 'FAILED' THEN 6 ELSE -1 END = CHAR_LENGTH(state))),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_control_request_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Low-frequency ACP control-stream requests (session/new, session/load) for stateless cross-node delivery.';
+
+CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
