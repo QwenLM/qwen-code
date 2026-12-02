@@ -2321,9 +2321,17 @@ export class NativeLspService {
       pushed.delete(params.uri);
       pushed.set(params.uri, entry);
       if (pushed.size > DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES) {
-        const oldest = pushed.keys().next().value;
-        if (oldest !== undefined) {
-          pushed.delete(oldest);
+        const opened = this.openedDocuments.get(serverName);
+        let victim: string | undefined;
+        for (const candidate of pushed.keys()) {
+          if (!opened?.has(candidate)) {
+            victim = candidate;
+            break;
+          }
+        }
+        victim ??= pushed.keys().next().value;
+        if (victim !== undefined) {
+          pushed.delete(victim);
         }
       }
       const waiters = this.pushedDiagnosticsWaiters
@@ -2342,6 +2350,30 @@ export class NativeLspService {
   /** Drop a cached report whose document is about to change or close. */
   private clearPushedDiagnostics(handle: LspServerHandle, uri: string): void {
     handle.pushedDiagnostics?.delete(uri);
+  }
+
+  /**
+   * A cached report is current only for a document the client delivered, so
+   * only that document has a lifecycle able to invalidate it after an edit.
+   */
+  private trustedPushedDiagnostics(
+    serverName: string,
+    handle: LspServerHandle,
+    uri: string,
+  ): LspPushedDiagnostics | undefined {
+    const pushed = handle.pushedDiagnostics;
+    if (!pushed) {
+      return undefined;
+    }
+    const cached = pushed.get(uri);
+    if (!cached) {
+      return undefined;
+    }
+    if (!this.openedDocuments.get(serverName)?.has(uri)) {
+      pushed.delete(uri);
+      return undefined;
+    }
+    return cached;
   }
 
   /**
@@ -2551,7 +2583,7 @@ export class NativeLspService {
             extension,
             serverName,
           )
-            ? handle.pushedDiagnostics?.get(uri)
+            ? this.trustedPushedDiagnostics(name, handle, uri)
             : await this.waitForPushedDiagnostics(name, handle, uri);
           if (!pushed) {
             // A silent server is indistinguishable from one that never
@@ -2892,14 +2924,13 @@ export class NativeLspService {
             // through a string prefix match on the raw URI.
             let replayed = 0;
             let unusable = 0;
-            const opened = this.openedDocuments.get(name);
             const pushed = handle.pushedDiagnostics;
             if (pushed) {
               for (const [pushedUri, entry] of pushed) {
                 if (results.length >= limit) {
                   break;
                 }
-                if (!opened?.has(pushedUri)) {
+                if (!this.trustedPushedDiagnostics(name, handle, pushedUri)) {
                   continue;
                 }
                 let filePath: string;

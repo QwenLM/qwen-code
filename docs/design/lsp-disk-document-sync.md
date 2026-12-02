@@ -83,28 +83,31 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
 Pull diagnostics remains the primary path. The client advertises
 `textDocument.publishDiagnostics` and keeps the latest notification per server
 connection and URI. A `-32601` reply to `textDocument/diagnostic` reads that
-cache; when the cache has no report and the server can own the file, the query
+cache. When the cache has no report and the server can own the file, the query
 waits a bounded time for the matching notification instead of sampling after a
-fixed delay. A server the file provably excludes reads only an already-cached
-report and pays no wait. Silence is not a clean report, so an empty cache
-leaves the existing unsupported refusal intact. Every other pull failure still
-rejects: the cache never hides a crash, timeout or malformed report.
+fixed delay. A server that the file provably excludes reads only an
+already-cached report for an opened document and skips the wait. An empty
+cache is not evidence that the file is clean, so the existing unsupported
+refusal remains. Every other pull failure still rejects: the cache never hides
+a crash, timeout or malformed report.
 
-Only a document the client delivered can answer from the cache. A report for a
-URI with no open document has no lifecycle that could invalidate it after a
-disk edit, so it is dropped when read. A server that supports no open/close
-notification also drops the entry before the no-notification return. Reports
-whose version does not match the delivered document are ignored when received.
-The cache is connection-local and capped at 1000 entries; a new entry evicts
-the oldest. `didOpen`, `didChange`, `didClose`, stop, restart and reconnect
-discard the affected entries. `workspaceDiagnostics` replays cached reports
-for delivered documents from `-32601` servers after parsing each URI with
-`fileURLToPath()` and checking the normalized path against the workspace; it
-never uses a raw URI prefix match and never claims a complete workspace. Before
-replaying, it waits a bounded time for tracked documents that have no cached
-report yet. A non-empty pushed report whose entries all fail normalization is a
-failure, not a clean workspace. The result covers documents the client opened,
-not files the server merely analyzed.
+Only documents the client opened may be served from the cache. A report for a
+URI with no open document has no lifecycle record to invalidate it after the
+file changes on disk, so it is dropped when read. A server that supports no
+open/close notification also drops the entry before the no-notification
+return. Reports whose version does not match the delivered document are
+ignored when received. The cache is connection-local and capped at 1000
+entries. When full, untracked entries are evicted first, then the oldest
+entry. `didOpen`, `didChange`, `didClose`, stop, restart and reconnect discard
+the affected entries. `workspaceDiagnostics` replays cached reports for
+delivered documents from `-32601` servers after parsing each URI with
+`fileURLToPath()` and checking the normalized path against the workspace. It
+never uses a raw URI prefix match and does not claim complete workspace
+coverage. Before replaying, it waits a bounded time for tracked documents that
+have no cached report yet. A non-empty pushed report whose entries all fail
+normalization is a failure, not a clean workspace. The result covers documents
+the client opened, not files the server analyzed without the client opening
+them.
 
 ## Boundaries
 
@@ -123,10 +126,11 @@ not files the server merely analyzed.
   connection. A fixed delay does not prove server analysis has completed. Pending closes are retried without rediscovering documents. The tool's optional top-symbol
   reference lookup is document-targeted and also synchronizes.
 - No file watchers, edit-time feedback, IDE buffers, installation, workspace-wide
-  dependency freshness, or diagnostic push/pull redesign. Reads observe disk
-  snapshots, not an atomic transaction with concurrent external writers. For
-  disk-reading servers, unchanged text has no client-delivered version; external
-  edits that return to identical text between observations cannot be detected.
+  dependency freshness, or a broader diagnostic push/pull redesign than the
+  fallback described above. Reads observe disk snapshots, not an atomic
+  transaction with concurrent external writers. For disk-reading servers,
+  unchanged text has no client-delivered version; external edits that return to
+  identical text between observations cannot be detected.
 - Document and workspace diagnostics reject synchronization failures even after
   an earlier server returned diagnostics. Workspace synchronization failures
   (unreadable/deleted tracked files, thrown sends, or unsupported changes) escape
