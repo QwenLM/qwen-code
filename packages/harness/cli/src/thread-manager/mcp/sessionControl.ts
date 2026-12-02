@@ -39,11 +39,9 @@ import {
   mcpServerRequiresOAuth,
   normalizeMcpServerConfigs,
   isMcpAppToolVisible,
-  refreshActivePlugins,
 } from '@qwen-code/core';
 
 import { refreshMcpServersFromDisk } from '../../config/config.js';
-import { McpServerEnablementManager } from '../../config/mcp/mcpServerEnablement.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -103,7 +101,7 @@ export function createMcpControlModule(
   async function handleMcpSetServers(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -199,7 +197,7 @@ export function createMcpControlModule(
   async function handleMcpReconnect(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -230,7 +228,7 @@ export function createMcpControlModule(
   async function handleMcpToggle(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -248,31 +246,18 @@ export function createMcpControlModule(
     }
 
     const managed = config.getManagedMcpServer(serverName);
-    if (managed) {
-      if (!managed.userVisible)
-        return { ok: false, error: 'MCP server is not available in this session' };
-      try {
-        if (enabled) await mcpManager.enableMcpServer(serverName);
-        else await mcpManager.disableMcpServer(serverName);
-        return { ok: true };
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
-    }
-    const enablement = McpServerEnablementManager.getInstance();
-    if (enabled) {
-      enablement.clearSessionDisable(serverName);
-    } else {
-      enablement.disableForSession(serverName);
-    }
-
+    if (managed?.userVisible === false)
+      return { ok: false, error: 'MCP server is not available in this session' };
     try {
-      await mcpManager.restartServer(serverName);
+      // Session enablement is owned by SessionMcpManager: it keeps the
+      // per-session disabled set and reloads activeKeys on the way back.
+      if (enabled) await mcpManager.enableMcpServer(serverName);
+      else await mcpManager.disableMcpServer(serverName);
       return { ok: true };
-    } catch (err) {
+    } catch (error) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: error instanceof Error ? error.message : String(error),
       };
     }
   }
@@ -282,7 +267,7 @@ export function createMcpControlModule(
    * connection state and discovered tools.
    */
   async function handleMcpStatus(): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return { ok: true, response: { servers: [] } };
     }
@@ -367,7 +352,7 @@ export function createMcpControlModule(
   async function handleMcpGetServerInfo(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -389,7 +374,7 @@ export function createMcpControlModule(
   async function handleMcpGetServerTools(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -415,7 +400,7 @@ export function createMcpControlModule(
     const serverName = asStringProp(request, 'serverName');
     if (!serverName) return { ok: false, error: '`serverName` is required' };
 
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     const cancelled = mcpManager?.cancelAuthorization?.(serverName) === true;
     const hostCancelled =
       mcpManager?.cancelHostAuthorization?.(serverName) === true;
@@ -436,8 +421,9 @@ export function createMcpControlModule(
    */
   async function handleMcpListResources(
     request: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -448,7 +434,9 @@ export function createMcpControlModule(
     if (!serverName) return { ok: false, error: '`serverName` is required' };
     const cursor = asStringProp(request, 'cursor') || undefined;
     try {
-      const result = await mcpManager.listResources(serverName, cursor);
+      const result = signal
+        ? await mcpManager.listResources(serverName, cursor, { signal })
+        : await mcpManager.listResources(serverName, cursor);
       return { ok: true, response: result as unknown as Record<string, unknown> };
     } catch (err) {
       return {
@@ -466,7 +454,7 @@ export function createMcpControlModule(
     request: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -491,6 +479,112 @@ export function createMcpControlModule(
   }
 
   /**
+   * `mcp_subscribe_resource` — subscribe to `notifications/resources/updated`
+   * for one URI on a session-visible server.
+   */
+  async function handleMcpSubscribeResource(
+    request: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<McpControlResult> {
+    const mcpManager = config.getSessionMcpManager?.();
+    if (!mcpManager) {
+      return {
+        ok: false,
+        error: 'MCP client manager is not available in this session',
+      };
+    }
+    const serverName = asStringProp(request, 'serverName');
+    if (!serverName) return { ok: false, error: '`serverName` is required' };
+    const uri = asStringProp(request, 'uri');
+    if (!uri) return { ok: false, error: '`uri` is required' };
+    try {
+      if (signal) {
+        await mcpManager.subscribeResource(serverName, uri, { signal });
+      } else {
+        await mcpManager.subscribeResource(serverName, uri);
+      }
+      return { ok: true, response: {} };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * `mcp_unsubscribe_resource` — release a resource subscription on a
+   * session-visible server.
+   */
+  async function handleMcpUnsubscribeResource(
+    request: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<McpControlResult> {
+    const mcpManager = config.getSessionMcpManager?.();
+    if (!mcpManager) {
+      return {
+        ok: false,
+        error: 'MCP client manager is not available in this session',
+      };
+    }
+    const serverName = asStringProp(request, 'serverName');
+    if (!serverName) return { ok: false, error: '`serverName` is required' };
+    const uri = asStringProp(request, 'uri');
+    if (!uri) return { ok: false, error: '`uri` is required' };
+    try {
+      if (signal) {
+        await mcpManager.unsubscribeResource(serverName, uri, { signal });
+      } else {
+        await mcpManager.unsubscribeResource(serverName, uri);
+      }
+      return { ok: true, response: {} };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * `mcp_message` — inbound unsolicited JSON-RPC message (such as
+   * `notifications/tools/list_changed` or `notifications/resources/updated`)
+   * from an SDK-hosted in-process MCP server.
+   */
+  async function handleMcpMessage(
+    request: Record<string, unknown>,
+  ): Promise<McpControlResult> {
+    const mcpManager = config.getSessionMcpManager?.();
+    if (!mcpManager) {
+      return {
+        ok: false,
+        error: 'MCP client manager is not available in this session',
+      };
+    }
+    const serverName =
+      asStringProp(request, 'serverName') ??
+      asStringProp(request, 'server_name');
+    if (!serverName) return { ok: false, error: '`serverName` is required' };
+    const message = request['message'];
+    if (!isNonNullObject(message)) {
+      return { ok: false, error: '`message` must be an object' };
+    }
+    const delivered = mcpManager.deliverSdkMcpMessage?.(
+      serverName,
+      message as unknown as Parameters<
+        NonNullable<typeof mcpManager.deliverSdkMcpMessage>
+      >[1],
+    );
+    if (!delivered) {
+      return {
+        ok: false,
+        error: `Unknown or disconnected SDK MCP server "${serverName}"`,
+      };
+    }
+    return { ok: true, response: {} };
+  }
+
+  /**
    * `mcp_call_tool` — a tool call from the Apps surface, on the session's own
    * connection. Only tools declared visible to apps may be called this way.
    */
@@ -498,7 +592,7 @@ export function createMcpControlModule(
     request: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -509,6 +603,18 @@ export function createMcpControlModule(
     if (!serverName) return { ok: false, error: '`serverName` is required' };
     const toolName = asStringProp(request, 'toolName');
     if (!toolName) return { ok: false, error: '`toolName` is required' };
+    const rawMeta = request['_meta'];
+    if (
+      rawMeta !== undefined &&
+      (typeof rawMeta !== 'object' ||
+        rawMeta === null ||
+        Array.isArray(rawMeta))
+    ) {
+      return {
+        ok: false,
+        error: '`_meta` must be an object when provided',
+      };
+    }
     const entry = mcpManager
       .getAllDiscoveredMcpTools?.()
       .find(
@@ -536,6 +642,9 @@ export function createMcpControlModule(
       const params = {
         name: entry.toolName,
         arguments: args,
+        ...(rawMeta !== undefined
+          ? { _meta: rawMeta as Record<string, unknown> }
+          : {}),
       };
       const result = signal
         ? await mcpManager.callTool(serverName, params, { signal })
@@ -609,7 +718,7 @@ export function createMcpControlModule(
   async function handleMcpInjectToken(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     const serverName = asStringProp(request, 'serverName');
     if (!serverName) {
       return { ok: false, error: '`serverName` is required' };
@@ -699,7 +808,7 @@ export function createMcpControlModule(
       return { ok: false, error: '`serverName` is required' };
     }
 
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -741,7 +850,7 @@ export function createMcpControlModule(
       };
     }
 
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     if (!mcpManager) {
       return {
         ok: false,
@@ -771,7 +880,7 @@ export function createMcpControlModule(
       return { ok: false, error: '`serverName` is required' };
     }
 
-    const mcpManager = config.getMcpClientManager?.();
+    const mcpManager = config.getSessionMcpManager?.();
     const serverConfig =
       mcpManager?.getMcpServers()[serverName] ??
       config.getMcpServers?.()?.[serverName];
@@ -827,7 +936,6 @@ export function createMcpControlModule(
     request: Record<string, unknown>,
   ): Promise<McpControlResult> {
     return reloadSessionMcpServers(config, {
-      plugins: request['plugins'] === true,
       serverNames: asStringArray(request['serverNames']),
     });
   }
@@ -872,11 +980,17 @@ export function createMcpControlModule(
       case 'mcp_cancel_authorization':
         return handleMcpCancelAuthorization(request);
       case 'mcp_list_resources':
-        return handleMcpListResources(request);
+        return handleMcpListResources(request, options?.signal);
       case 'mcp_read_resource':
         return handleMcpReadResource(request, options?.signal);
+      case 'mcp_subscribe_resource':
+        return handleMcpSubscribeResource(request, options?.signal);
+      case 'mcp_unsubscribe_resource':
+        return handleMcpUnsubscribeResource(request, options?.signal);
       case 'mcp_call_tool':
         return handleMcpCallTool(request, options?.signal);
+      case 'mcp_message':
+        return handleMcpMessage(request);
       case 'mcp_inject_token':
         return handleMcpInjectToken(request);
       case 'mcp_authenticate':
@@ -933,9 +1047,10 @@ function asStringArray(val: unknown): string[] | undefined {
  * `mcp_reload` — re-read a session's MCP sources from disk (user and project
  * settings, `.mcp.json`) and register only what changed: added servers connect,
  * removed ones are released, unchanged ones keep their pooled connection.
- * `plugins: true` also reloads the session's plugins so plugin-declared servers
- * follow. Unlike `/mcp reload`, nothing unchanged is reconnected. Project
- * servers never approved are reported as `pending`.
+ * Plugin-declared servers follow the session's current plugin snapshot; the
+ * plugin source itself is only re-read by `reload_plugins`. Unlike
+ * `/mcp reload`, nothing unchanged is reconnected. Project servers never
+ * approved are reported as `pending`.
  *
  * Needs only the session's Config, so it works before the session's control
  * module exists (that is installed with the query runner, on the first turn).
@@ -943,13 +1058,12 @@ function asStringArray(val: unknown): string[] | undefined {
 export async function reloadSessionMcpServers(
   config: Config,
   options: {
-    readonly plugins?: boolean;
     /** Re-evaluate only these servers; every other server is left untouched. */
     readonly serverNames?: readonly string[];
   } = {},
   enterprise?: { targets?: readonly ManagedMcpRefreshTarget[]; assertCurrent: () => void },
 ): Promise<McpControlResult> {
-  const mcpManager = config.getMcpClientManager?.();
+  const mcpManager = config.getSessionMcpManager?.();
   if (!mcpManager) {
     return {
       ok: false,
@@ -957,6 +1071,7 @@ export async function reloadSessionMcpServers(
     };
   }
   let before: Record<string, MCPServerConfig> = {};
+  let knownBefore: Set<string> | undefined;
   let nameTargets: Set<string> | undefined;
   let pending: string[] = [];
   try {
@@ -966,15 +1081,32 @@ export async function reloadSessionMcpServers(
       beforeReload: async () => {
         before = config.getMcpServers() ?? {};
         if (!enterprise && options.serverNames?.length) {
-          const unknown = options.serverNames.find((name) => !(name in before));
-          if (unknown) throw new Error(`Unknown MCP server "${unknown}"`);
+          // A just-installed target is legitimately absent from the pre-reread
+          // maps. Remember what the session already knew so a removal still
+          // counts as a known target after the reload drops it.
+          knownBefore = new Set([
+            ...Object.keys(before),
+            ...Object.keys(mcpManager.getMcpServers()),
+          ]);
         }
         pending = Object.keys(refreshMcpServersFromDisk(config, config.getSessionArtifactProjectRoot()).pending);
-        if (options.plugins === true) {
-          await refreshActivePlugins({ config, reason: 'reload-command', emitToFeed: false });
-        }
+        // Bind the plugins this session already knows; the plugin source is
+        // refreshed by `reload_plugins`, never by an MCP reload.
+        await mcpManager.syncPluginsFromSnapshot();
       },
     });
+    if (!enterprise && options.serverNames?.length) {
+      // Judge the targets against what this reload produced, not against the
+      // old session config: a new server enters that config only through this
+      // reread (or through the plugin set it started).
+      const known = new Set([
+        ...(knownBefore ?? []),
+        ...Object.keys(config.getMcpServers() ?? {}),
+        ...Object.keys(mcpManager.getMcpServers()),
+      ]);
+      const unknown = options.serverNames.find((name) => !known.has(name));
+      if (unknown) throw new Error(`Unknown MCP server "${unknown}"`);
+    }
     if (names?.length === 0) return { ok: true, response: { skipped: 'not_applicable' } };
     nameTargets = names ? new Set(names) : undefined;
   } catch (err) {
