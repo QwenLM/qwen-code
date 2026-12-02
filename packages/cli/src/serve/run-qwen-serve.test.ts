@@ -1657,9 +1657,10 @@ describe('workspace skill settings persistence', () => {
       sessionsFailed: 0,
     });
     expect(bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills.enabled).toEqual([
-      'review',
-    ]);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills).toEqual({
+      enabled: ['review'],
+    });
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(1);
     expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'settings_changed',
