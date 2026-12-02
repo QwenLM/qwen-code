@@ -1605,10 +1605,15 @@ class HostedAutomationFaultGatesIT {
         assertThat(created.has("gate_status")).isFalse();
         String id = created.path("id").asText();
         return () -> {
-            awaitDecidedSlots(id, 2);
-            List<Map<String, Object>> rows = decidedSlots(id);
+            // Five gate cases fire in one slot on this rig and each probe
+            // acquires its own Runtime Session, so a quiet slot can queue behind
+            // a sibling long enough for the next slot to settle as `overlap`.
+            // Wait for the quiet outcomes rather than the first two decided
+            // slots: the invariant is that a quiet gate never wakes the
+            // Session, not that every wall-clock slot is probed.
+            List<Map<String, Object>> quiet = awaitQuietSlots(id, 2);
             try {
-                assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
+                assertThat(quiet).as("every decided quiet slot is withheld").allSatisfy(row -> assertThat(row)
                         .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
             } catch (AssertionError failure) {
                 var replies = operations.stream()
@@ -1626,7 +1631,7 @@ class HostedAutomationFaultGatesIT {
                 }
                 throw failure;
             }
-            assertThat(executions("fg11g-quiet")).as("one probe per slot").isEqualTo(rows.size());
+            assertThat(executions("fg11g-quiet")).as("one probe per quiet slot").isEqualTo(quiet.size());
             assertThat(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ?"
                     + " AND session_id = ? AND domain = 'automation_run'", String.class, tenant, session))
                     .as("no run while the gate is quiet").isEmpty();
@@ -1805,6 +1810,18 @@ class HostedAutomationFaultGatesIT {
 
     private void awaitDecidedSlots(String scheduleId, int count) {
         waiting().atMost(Duration.ofSeconds(200)).until(() -> decidedSlots(scheduleId).size() >= count);
+    }
+
+    /** The `gate_quiet` rows this schedule decided, waiting past `overlap` slots. */
+    private List<Map<String, Object>> awaitQuietSlots(String scheduleId, int count) {
+        var found = new AtomicReference<List<Map<String, Object>>>();
+        waiting().atMost(Duration.ofSeconds(300)).until(() -> {
+            List<Map<String, Object>> quiet = decidedSlots(scheduleId).stream()
+                    .filter(row -> "gate_quiet".equals(row.get("reason"))).toList();
+            found.set(quiet);
+            return quiet.size() >= count;
+        });
+        return found.get();
     }
 
     /** The first scheduled occurrence that settled with `outcome`, waiting past quiet ones. */

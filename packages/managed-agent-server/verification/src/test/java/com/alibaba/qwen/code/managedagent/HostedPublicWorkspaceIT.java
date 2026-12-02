@@ -3724,8 +3724,10 @@ class HostedPublicWorkspaceIT {
                 worker.destroyForcibly();
                 worker.onExit().get(5, TimeUnit.SECONDS);
                 if (index == 1) {
+                    // register() already pins CONFIG_REF, so the saved binding only
+                    // goes stale when the row names another execution config.
                     jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                            + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
+                            + " AND workspace_id = ?", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, tenant, "workspace-" + index);
                     String failedTurn = request("POST", "/v1/agents/sessions/" + session + "/events",
                             Map.of("type", "agent.session.input.message", "input",
                                     List.of(Map.of("type", "input_text", "text", "G0_AGAIN"))),
