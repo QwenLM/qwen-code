@@ -115,6 +115,86 @@ describe('ExtensionStore', () => {
   };
 
   it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+    'changes an exact workspace override while a different workspace holds a pinned turn',
+    async () => {
+      const { store, identity } = await initStore('b'.repeat(64));
+      const writer = makeStore();
+      const a = workspacePath('a');
+      const b = workspacePath('b');
+      const c = workspacePath('c');
+      const initial = await writer.setWorkspaceActivation(
+        identity,
+        b,
+        'disabled',
+      );
+      const releaseA = await store.acquireTurnReader(initial.generation, a);
+      try {
+        await Promise.all([
+          writer.setWorkspaceActivation(identity, b, 'enabled'),
+          store.setWorkspaceActivation(identity, c, 'disabled'),
+        ]);
+        const changed = await store.readSnapshot();
+        expect(changed.generation).toBe(initial.generation + 2);
+        expect(
+          store.getActivation(changed, identity.id, identity.name, b).effective,
+        ).toBe('enabled');
+        expect(
+          store.getActivation(changed, identity.id, identity.name, c).effective,
+        ).toBe('disabled');
+        expect(
+          store.getActivation(changed, identity.id, identity.name, a).effective,
+        ).toBe('enabled');
+        const releaseB = await writer.acquireTurnReader(changed.generation, b);
+        try {
+          await expect(
+            writer.clearWorkspaceActivation(identity, b),
+          ).rejects.toMatchObject({
+            code: 'extension_store_in_use',
+          });
+        } finally {
+          await releaseB();
+        }
+        await expect(
+          writer.clearWorkspaceActivation(identity, b),
+        ).resolves.toMatchObject({
+          generation: changed.generation + 1,
+        });
+        await expect(
+          writer.setWorkspaceActivation(identity, a, 'disabled'),
+        ).rejects.toMatchObject({
+          code: 'extension_store_in_use',
+        });
+        await expect(
+          writer.setDefaultActivation(identity, 'disabled'),
+        ).rejects.toMatchObject({
+          code: 'extension_store_in_use',
+        });
+        await expect(
+          writer.commitArtifact({
+            operation: 'uninstall',
+            identity,
+            destinationDirectory: path.join(extensionsDir, identity.name),
+          }),
+        ).rejects.toMatchObject({ code: 'extension_store_in_use' });
+      } finally {
+        await releaseA();
+      }
+      const releaseLegacy = await store.acquireTurnReader(
+        (await store.readSnapshot()).generation,
+      );
+      try {
+        await expect(
+          writer.setWorkspaceActivation(identity, b, 'disabled'),
+        ).rejects.toMatchObject({
+          code: 'extension_store_in_use',
+        });
+      } finally {
+        await releaseLegacy();
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
     'ignores uncommitted journal temp files but still rejects an unrecoverable transaction',
     async () => {
       const { store, initial } = await initStore('4'.repeat(64));

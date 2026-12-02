@@ -301,4 +301,35 @@ describe('translateLegacyArgv', () => {
       '--yolo',
     ]);
   });
+
+  it('reports the last -m / --model value', () => {
+    const model = (...argv: string[]) => {
+      const result = translateLegacyArgv(argv);
+      if ('error' in result) throw new Error(result.error);
+      return result.model;
+    };
+    expect(model('-m', 'a', '-p', 'hi')).toBe('a');
+    expect(model('--model', 'a', '-p', 'hi')).toBe('a');
+    expect(model('--model=a', '-p', 'hi')).toBe('a');
+    expect(model('-m', 'a', '--model=b', '-m', 'c', '-p', 'hi')).toBe('c');
+    expect(model('-p', 'hi')).toBeUndefined();
+    // A value of another option, the prompt, and anything after -- are not -m.
+    expect(model('--system-prompt', '-m', '-p', 'hi')).toBeUndefined();
+    expect(model('-p', 'use -m x')).toBeUndefined();
+    expect(model('-p', 'hi', '--', '-m', 'x')).toBeUndefined();
+    expect(model('mcp', 'add', '-m', 'x')).toBeUndefined();
+  });
+
+  it('reports whether the argv asks for a headless run', () => {
+    const headless = (...argv: string[]) => {
+      const result = translateLegacyArgv(argv);
+      if ('error' in result) throw new Error(result.error);
+      return result.headless;
+    };
+    expect(headless('-p', 'hi')).toBe(true);
+    expect(headless('--prompt=hi')).toBe(true);
+    expect(headless('--input-format', 'stream-json')).toBe(true);
+    expect(headless('-m', 'x')).toBe(false);
+    expect(headless('--system-prompt', '-p')).toBe(false);
+  });
 });

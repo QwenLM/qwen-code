@@ -5,6 +5,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Text } from 'ink';
+import { App } from './App.js';
+import { AppContext } from './contexts/AppContext.js';
+import { UIStateContext } from './contexts/UIStateContext.js';
+import { PendingHistoryContext } from './contexts/PendingHistoryContext.js';
+import { UIActionsContext } from './contexts/UIActionsContext.js';
+import { ConfigContext } from './contexts/ConfigContext.js';
+import { SessionGateContext } from './contexts/SessionGateContext.js';
+import { ToolActionsProvider } from './contexts/ToolActionsContext.js';
+import { MouseProvider } from './contexts/MouseContext.js';
+import { ScrollProvider } from './contexts/ScrollProvider.js';
+import { FullScreenPanelProvider } from './contexts/FullScreenPanelContext.js';
+import { RewindDialog } from './components/RewindDialog.js';
+import { UnifiedTaskPanel } from './components/UnifiedTaskPanel.js';
+import { TaskRegistryProvider } from './contexts/TaskRegistryContext.js';
+import { InputStateProvider } from './contexts/InputStateProvider.js';
+
 import type { AppContainerProps } from './AppContainerProps.js';
 import { createStartupModelApplier } from '../startup/applyStartupModel.js';
 import {
@@ -19,7 +36,6 @@ import {
 } from 'react';
 import {
   type DOMElement,
-  Text,
   useApp,
   useStdout,
   useStdin,
@@ -29,7 +45,7 @@ import {
   useAfterLayout,
   AFTER_LAYOUT_PRIORITY,
 } from 'ink';
-import { App } from './App.js';
+
 import { historyDisplay } from './session/sessionDisplayState.js';
 import {
   createSessionUiBinding,
@@ -37,22 +53,17 @@ import {
 } from './session/prepareSessionUi.js';
 import { useSession } from './session/useSession.js';
 import { createSessionConfig } from './session/sessionConfig.js';
-import { AppContext } from './contexts/AppContext.js';
+
 import {
-  UIStateContext,
   useUIState,
   type SessionRailSelectionMode,
   type ModelNextActionSuggestions,
   type ConversationScreen,
   type UIState,
 } from './contexts/UIStateContext.js';
-import { PendingHistoryContext } from './contexts/PendingHistoryContext.js';
-import {
-  UIActionsContext,
-  type UIActions,
-} from './contexts/UIActionsContext.js';
-import { ConfigContext } from './contexts/ConfigContext.js';
-import { SessionGateContext } from './contexts/SessionGateContext.js';
+
+import { type UIActions } from './contexts/UIActionsContext.js';
+
 import {
   INITIAL_SESSION_GATE,
   OPEN_SESSION_GATE,
@@ -66,13 +77,11 @@ import {
   type HistoryItemWithoutId,
   type SlashCommandProcessorResult,
 } from './types.js';
-import { ToolActionsProvider } from './contexts/ToolActionsContext.js';
+
 import { useOptionalPermissionQueueStore } from './permissions/PermissionQueueContext.js';
 import { useOptionalPermissionQueue } from './permissions/usePermissionQueue.js';
 import { useFoldState } from './contexts/FoldStateContext.js';
-import { MouseProvider } from './contexts/MouseContext.js';
-import { ScrollProvider } from './contexts/ScrollProvider.js';
-import { FullScreenPanelProvider } from './contexts/FullScreenPanelContext.js';
+
 import { useI18nService } from './i18n/index.js';
 import stringWidth from 'string-width';
 import { getHookStatusText } from './utils/hookStatusText.js';
@@ -112,10 +121,12 @@ import {
   getNextPermissionMode,
   sessionLogger,
   createSystemMessage,
+  registerUserActivityClock,
   countCronTasksSync,
   createSessionStartupRuntime,
   ownsWorktreeLifecycle,
   TaskRegistry,
+  ExecutionLifecycleService,
   bridgeExecutionLifecycleToRegistry,
   isAgentSessionsEnabled,
   isBashTask,
@@ -134,8 +145,12 @@ import {
   type TurnCompletePayload,
   type QueuedCommand,
   type ProcessInputResult,
+  type CancelOrigin,
+  type CancelSource,
 } from '@qwen-code/core';
+import { getLastInteractionTime } from '../ink/stubs/state.js';
 import {
+  flushStartupMetrics,
   runAfterConfigInitializedStartup,
 } from '../startup/startupCoordinator.js';
 import { waitForTuiFirstTurnReady } from '../startup/startupModePolicy.js';
@@ -197,7 +212,7 @@ import {
   EMPTY_EXTERNAL_IMPORT_STATE,
   NOOP_RUNTIME_PROJECTION,
 } from './hooks/localSession.shared.js';
-import { RewindDialog } from './components/RewindDialog.js';
+
 import { convertMessagesToHistoryFormats } from '../utils/sessionUtils.js';
 
 const AUTO_MEMORY_SAVED_STATUS_DURATION_MS = 3_000;
@@ -224,7 +239,7 @@ import {
   approveProjectMcpServer,
   rejectProjectMcpServer,
   approveAllProjectMcpServers,
-} from '../config/mcp/projectMcpApproval.js';
+} from '@qwen-code/core';
 import { appEvents, AppEvent, TransientMessageType } from '../utils/events.js';
 import { type UpdateObject } from './utils/updateCheck.js';
 import { setUpdateHandler } from '../utils/handleAutoUpdate.js';
@@ -257,14 +272,11 @@ import {
   QUEUE_ERROR_DISPLAY_DURATION_MS,
   EXPAND_HINT_DURATION_MS,
 } from './constants.js';
-import { UnifiedTaskPanel } from './components/UnifiedTaskPanel.js';
+
 import { dismissTask } from './utils/taskActions.js';
 import { getBackgroundTaskStatusCount } from './utils/backgroundTaskStatus.js';
 import { buildBackgroundAgentWaitingItem } from './utils/backgroundAgentWaiting.js';
-import {
-  TaskRegistryProvider,
-  useTaskRegistry,
-} from './contexts/TaskRegistryContext.js';
+import { useTaskRegistry } from './contexts/TaskRegistryContext.js';
 import { useTaskRegistryState } from './hooks/useTaskRegistryState.js';
 import { useWorkflowHistory } from './hooks/useWorkflowHistory.js';
 import { isSlashCommand } from './utils/commandUtils.js';
@@ -388,7 +400,6 @@ import {
   PERMISSION_MODE_REVEAL_DURATION_MS,
 } from './hooks/useVisibilityToggle.js';
 
-import { InputStateProvider } from './contexts/InputStateProvider.js';
 import { buildTaskNotificationHistoryItem } from './components/messages/TaskNotificationMessage.js';
 import { buildTeammateMessageHistoryItem } from './components/messages/TeammateMessage.js';
 import { buildPeerMessageHistoryItem } from './components/messages/PeerMessage.js';
@@ -1568,9 +1579,14 @@ export const AppContainer = (props: AppContainerProps) => {
     if (!isConfigInitialized || sessionGateState.status === 'checking') {
       return;
     }
-    void runAfterConfigInitializedStartup(config).catch((err: unknown) => {
+    void (async () => {
+      await runAfterConfigInitializedStartup(config, {
+        authenticated: sessionGateState.status === 'ready',
+      });
+      await flushStartupMetrics(config);
+    })().catch((err: unknown) => {
       runLogger.debug(
-        '[startup] Failed to run post-config startup work:',
+        '[startup] Failed to flush startup profiler after auth:',
         err instanceof Error ? err.message : err,
       );
     });
@@ -1815,6 +1831,7 @@ export const AppContainer = (props: AppContainerProps) => {
       toggleCorgiMode: () =>
         setCorgiMode((prev) => {
           const enabled = !prev;
+
           return enabled;
         }),
       toggleDebugProfiler,
@@ -2140,6 +2157,8 @@ export const AppContainer = (props: AppContainerProps) => {
       commandCatalogReady: slashCommandCatalogReadyRef.current,
     });
   }, []);
+  const pendingSlashCommandSourceRef =
+    useRef<import('@qwen-code/core').SlashCommandSource>('typed');
   const slashCommandHandlerRef = useRef<
     | ((
         input: string,
@@ -2148,6 +2167,7 @@ export const AppContainer = (props: AppContainerProps) => {
         addToHistory?: boolean,
         skipProcessingLock?: boolean,
         pastedContents?: Record<number, PastedContent>,
+        slashCommandSource?: import('@qwen-code/core').SlashCommandSource,
       ) => Promise<SlashCommandProcessorResult | false>)
     | null
   >(null);
@@ -2221,6 +2241,8 @@ export const AppContainer = (props: AppContainerProps) => {
     runtimeProjectionRef,
     isSlashCommandInput: classifySlashCommandInput,
     onSlashCommand: async (input, pastedContents) => {
+      const slashCommandSource = pendingSlashCommandSourceRef.current;
+      pendingSlashCommandSourceRef.current = 'typed';
       const result = await (slashCommandHandlerRef.current?.(
         input,
         undefined,
@@ -2228,6 +2250,7 @@ export const AppContainer = (props: AppContainerProps) => {
         true,
         false,
         pastedContents,
+        slashCommandSource,
       ) ?? Promise.resolve(false));
       if (result !== false && result !== undefined) {
         return result;
@@ -2332,7 +2355,8 @@ export const AppContainer = (props: AppContainerProps) => {
       : localOrchestrator.activeModelQueue,
     thought: hasUiSession ? sessionView.thought : localProjection.thought,
     cancelOngoingRequest: hasSessionBinding
-      ? () => sessionView.cancelOngoingRequest()
+      ? (_source?: CancelSource, _origin?: CancelOrigin) =>
+          sessionView.cancelOngoingRequest()
       : hasUiSession
         ? sessionView.cancelOngoingRequest
         : localOrchestrator.cancelOngoingRequest,
@@ -2453,6 +2477,14 @@ export const AppContainer = (props: AppContainerProps) => {
     // picked up without restarting the scheduler. That used to need an external
     // registration, and every path that skipped it — headless, daemon — silently
     // froze on the id the scheduler started with.
+
+    // Hands the scheduled-task telemetry its user-presence clock. The TUI already
+    // tracks the last real keypress for notification timing, and that is a far
+    // better presence signal than turn submission: a task firing every few minutes
+    // means someone reading its output without typing looks identical to someone
+    // who left. Interactive mode only — headless runs do not mount this component
+    // and fall back to the submission clock, which is all they have.
+    registerUserActivityClock(getLastInteractionTime);
 
     // Restore persisted cron tasks on startup. The scheduler is otherwise
     // only lazily started by CronCreate, which means scheduled tasks created
@@ -3023,7 +3055,7 @@ export const AppContainer = (props: AppContainerProps) => {
   // drains as the next turn once the stream goes idle.
   const sendQueuedNow = useCallback(() => {
     if (!getCommandQueueSnapshot().some(isUserPrompt)) return;
-    cancelOngoingRequest?.();
+    cancelOngoingRequest?.('send_now', 'user');
   }, [cancelOngoingRequest]);
 
   cancelHandlerRef.current = useCallback(
@@ -3082,7 +3114,7 @@ export const AppContainer = (props: AppContainerProps) => {
       submittedValue: string,
       imagePastedContents: Record<number, PastedContent> = {},
       preExpansionText?: string,
-      slashCommandSource: import('./commands/types.js').SlashCommandSource = 'typed',
+      slashCommandSource: import('@qwen-code/core').SlashCommandSource = 'typed',
       suppressWorkflowKeyword?: boolean,
       allowAutomaticInputRecovery = false,
     ) => {
@@ -3121,12 +3153,16 @@ export const AppContainer = (props: AppContainerProps) => {
         isKnownCommand: Boolean(parsedSlashCommand.commandToExecute),
         commandCatalogReady: slashCommands !== undefined,
       });
+      if (isSlash) {
+        pendingSlashCommandSourceRef.current = slashCommandSource;
+      }
       const isIdle = streamingState === StreamingState.Idle;
       const slashCommandToExecute = isSlash
         ? parsedSlashCommand.commandToExecute
         : undefined;
 
       if (slashCommandToExecute?.isSafeConcurrent) {
+        pendingSlashCommandSourceRef.current = 'typed';
         void handleSlashCommand(
           submittedValue,
           undefined,
@@ -3134,6 +3170,7 @@ export const AppContainer = (props: AppContainerProps) => {
           true,
           true, // skipProcessingLock: safe local commands should not show Thinking.
           imagePastedContents,
+          slashCommandSource,
         );
         addInput(submittedValue);
         return;
@@ -3336,7 +3373,7 @@ export const AppContainer = (props: AppContainerProps) => {
       submittedValue: string,
       imagePastedContents?: Record<number, PastedContent>,
       preExpansionText?: string,
-      slashCommandSource?: import('./commands/types.js').SlashCommandSource,
+      slashCommandSource?: import('@qwen-code/core').SlashCommandSource,
       suppressWorkflowKeyword?: boolean,
     ) => {
       const prompt = submittedValue.trim();
@@ -3377,6 +3414,7 @@ export const AppContainer = (props: AppContainerProps) => {
           false,
           false,
           undefined,
+          'programmatic',
         );
       }
     },
@@ -3542,7 +3580,7 @@ export const AppContainer = (props: AppContainerProps) => {
         }
 
         bufferRef.current?.handleInput(key);
-        cancelOngoingRequest?.();
+        cancelOngoingRequest?.('ctrl_c', 'user');
         handleCtrlCPress();
         return true;
       },
@@ -3690,8 +3728,14 @@ export const AppContainer = (props: AppContainerProps) => {
           triggerCancellableCallbacks?.();
           return true;
         }
-        if (streamingState === StreamingState.Responding) {
-          cancelOngoingRequest?.();
+        if (
+          streamingState === StreamingState.Responding ||
+          (!hasSessionBinding &&
+            ExecutionLifecycleService.backgroundShellIdsForSession(
+              config.getSessionId(),
+            ).length > 0)
+        ) {
+          cancelOngoingRequest?.('esc', 'user');
           return true;
         }
         return false;
@@ -3718,8 +3762,15 @@ export const AppContainer = (props: AppContainerProps) => {
 
         if (nextMode !== currentMode) {
           try {
+            // Whether a prompt was open is only knowable here, before the mode is set: the
+            // orchestrator drains or re-judges the queue right after, so by then the answer
+            // has already changed. The effect on the queue is not passed -- setPermissionMode
+            // derives that from the target mode so the rule lives in one place.
+            const inPermissionPrompt =
+              (permissionQueueStore?.getSnapshot().length ?? 0) > 0;
             uiConfig.setPermissionMode(nextMode, {
               trigger: 'shortcut',
+              inPermissionPrompt,
             });
             handlePermissionModeChangeWithUiReveal?.(nextMode);
             // Transient WARNING when entering yolo / dontAsk so users notice
@@ -3747,6 +3798,8 @@ export const AppContainer = (props: AppContainerProps) => {
               try {
                 uiConfig.setPermissionMode(fallback, {
                   trigger: 'shortcut',
+                  inPermissionPrompt:
+                    (permissionQueueStore?.getSnapshot().length ?? 0) > 0,
                 });
                 handlePermissionModeChangeWithUiReveal?.(fallback);
               } catch {
@@ -4404,7 +4457,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // bucket so future `mcpClientManager.restart()` calls (e.g. another
       // /mcp reload) continue to see them as live members of the
       // settings-backed set.
-      const mcpClientManager = config.getMcpClientManager();
+      const mcpClientManager = config.getSessionMcpManager();
       const existingMcp = { ...(config.getDiskMcpServers() ?? {}) };
       let mcpServersChanged = false;
       for (const result of results) {

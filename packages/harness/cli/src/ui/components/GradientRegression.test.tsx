@@ -47,7 +47,7 @@ const mockSessionStats: SessionStatsState = {
   sessionStartTime: new Date(),
   lastPromptTokenCount: 0,
   promptCount: 0,
-  stats: {
+  metrics: {
     models: {},
     tools: {
       totalCalls: 0,

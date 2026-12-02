@@ -721,10 +721,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public boolean parkTurnForRuntimeRecovery(String tenantId,
-            String sessionId, String turnId, String owner, String message,
-            long retryAfter) {
-        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message, retryAfter);
+    public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
+            String owner, String message, long recheckDelayMillis) {
+        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
+                recheckDelayMillis);
     }
 
     @Override
@@ -736,15 +736,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryAfter) {
-        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryAfter);
+    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryDelayMillis) {
+        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis);
     }
 
     @Transactional
     public void scheduleTurnRetry(String tenantId, String sessionId,
-            String turnId, String owner, long retryAfter,
+            String turnId, String owner, long retryDelayMillis,
             boolean budgetExempt) {
-        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryAfter, budgetExempt);
+        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis, budgetExempt);
     }
 
     @Transactional

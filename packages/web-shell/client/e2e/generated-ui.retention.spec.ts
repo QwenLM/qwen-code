@@ -632,11 +632,12 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
       }),
   ).toBe(false);
   await view.locator('#rate').fill('7');
-  await view.getByRole('button', { name: 'Apply', exact: true }).click();
+  // The virtual row can move its nested iframe during pointer dispatch.
+  // Activate the controls by keyboard while exercising their real click handlers.
+  const apply = view.getByRole('button', { name: 'Apply', exact: true });
+  await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('1:7');
-  await view.getByRole('button', { name: 'Insert controls' }).click();
-  // Nested iframe layout can move during pointer dispatch; this case tests
-  // retained input state, so select through the radio's keyboard interaction.
+  await view.getByRole('button', { name: 'Insert controls' }).press('Enter');
   await view.locator('#two').focus();
   await view.locator('#two').press('Space');
   await expect(view.locator('#two')).toBeChecked();
@@ -657,7 +658,7 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   await expect(view.locator('#one')).not.toBeChecked();
   await expect(view.locator('#choice')).toHaveValue('b');
   await expect(app().locator('#continue-analysis')).toBeDisabled();
-  await view.getByRole('button', { name: 'Apply', exact: true }).click();
+  await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('2:9');
   await expect(app().locator('#continue-analysis')).toBeEnabled();
   await testInfo.attach('retained-runtime-identities', {
