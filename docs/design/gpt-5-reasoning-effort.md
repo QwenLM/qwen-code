@@ -1,5 +1,7 @@
 # GPT reasoning effort
 
+[English](gpt-5-reasoning-effort.md) | [简体中文](gpt-5-reasoning-effort.zh-CN.md)
+
 GPT-5 models currently lack model-specific reasoning controls in ACP and Web
 Shell previews. The OpenAI pipeline also sends the internal `reasoning.effort`
 object to Chat Completions, which expects `reasoning_effort`. Configuring
@@ -167,6 +169,12 @@ mandatory-thinking unit tests.
 - [gpt-5.5-pro](https://developers.openai.com/api/docs/models/gpt-5.5-pro)
 - [gpt-5.6-terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra)
 - [gpt-5.6-luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna)
+- [gpt-6-luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+- [gpt-6-sol](https://developers.openai.com/api/docs/models/gpt-6-sol)
+- [gpt-6.1-terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+- [gpt-6.1-sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
+- [gpt-6.2-astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)
+- [gpt-6.2-sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 - [Model catalog, including the GPT-5.6 alias](https://developers.openai.com/api/docs/models)
 
 Raw gateway extensions are preserved; their internal behavior cannot be inferred
