@@ -1659,6 +1659,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'هيّئ النماذج في settings.modelProviders وتأكّد من ضبط متغيرات البيئة المطلوبة. في الوضع التفاعلي، شغّل /auth لتهيئة المزوّدين أو تبديلهم، أو شغّل /model --compaction دون نموذج للاختيار من النماذج المهيّأة.',
   'Voice Model': 'نموذج الصوت',
+  'No voice detected. Please start speaking':
+    'لم يتم رصد أي صوت. يرجى البدء بالتحدث.',
   'Selected compaction model is unavailable.': 'نموذج الضغط المحدد غير متاح.',
   'Selected voice model is unavailable.': 'نموذج الصوت المحدد غير متاح.',
   'Selected image model is unavailable.': 'نموذج الصور المحدد غير متاح.',
