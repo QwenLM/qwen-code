@@ -32,11 +32,7 @@ const IGNORABLE_FSYNC_ERRORS = new Set([
   'EPERM',
   'ENOSYS',
 ]);
-const RETRYABLE_WINDOWS_RENAME_ERRORS = new Set([
-  'EPERM',
-  'EBUSY',
-  'EACCES',
-]);
+const RETRYABLE_WINDOWS_RENAME_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 export type SettingsFileMutation = (
   latest: Record<string | symbol, unknown>,
@@ -185,6 +181,24 @@ function resolveWriteTarget(logicalPath: string): string {
   throw error;
 }
 
+function settingsLockPath(logicalPath: string): string {
+  const target = resolveWriteTarget(logicalPath);
+  try {
+    return fs.realpathSync(target);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    try {
+      return path.join(
+        fs.realpathSync(path.dirname(target)),
+        path.basename(target),
+      );
+    } catch (parentError) {
+      if (errorCode(parentError) !== 'ENOENT') throw parentError;
+      return target;
+    }
+  }
+}
+
 function createTemporaryFile(
   targetPath: string,
   mode: number,
@@ -223,10 +237,7 @@ function flushFile(descriptor: number): void {
   }
 }
 
-function renameTemporaryFile(
-  temporaryPath: string,
-  targetPath: string,
-): void {
+function renameTemporaryFile(temporaryPath: string, targetPath: string): void {
   const attempts = process.platform === 'win32' ? WINDOWS_RENAME_ATTEMPTS : 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
@@ -297,19 +308,20 @@ export function mutateSettingsFile(
   options: SettingsMutationOptions = {},
 ): SettingsWriteResult {
   const normalizedPath = path.normalize(path.resolve(logicalPath));
-  if (activeMutations.has(normalizedPath)) {
+  fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
+  const lockPath = settingsLockPath(normalizedPath);
+  if (activeMutations.has(lockPath)) {
     const error = new Error('Reentrant settings mutation is not allowed');
     (error as NodeJS.ErrnoException).code = 'ELOCKED';
     throw error;
   }
 
-  fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
-  activeMutations.add(normalizedPath);
+  activeMutations.add(lockPath);
   let release: (() => void) | undefined;
   let sourceUpdated = false;
 
   try {
-    release = acquireSettingsLock(normalizedPath, options);
+    release = acquireSettingsLock(lockPath, options);
     const exists = fs.existsSync(normalizedPath);
     const rawJson = exists ? fs.readFileSync(normalizedPath, 'utf8') : '{}\n';
     let parsed: unknown;
@@ -320,7 +332,11 @@ export function mutateSettingsFile(
       (error as NodeJS.ErrnoException).code = 'EINVAL';
       throw error;
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
       const error = new Error('Settings file must contain a JSON object');
       (error as NodeJS.ErrnoException).code = 'EINVAL';
       throw error;
@@ -362,6 +378,6 @@ export function mutateSettingsFile(
         reportInfrastructureFailure('unlock', normalizedPath, error, options);
       }
     }
-    activeMutations.delete(normalizedPath);
+    activeMutations.delete(lockPath);
   }
 }

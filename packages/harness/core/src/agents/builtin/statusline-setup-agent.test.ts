@@ -115,6 +115,17 @@ describe('StatusLineSetupAgent config paths', () => {
  * lists have to be checked against each other in both directions.
  */
 describe('StatusLineSetupAgent shell capability', () => {
+  it('follows the default shell selected after authentication', () => {
+    const getDefaultShellToolName = vi.fn().mockReturnValue('Bash');
+    const definition = StatusLineSetupAgent({
+      config: { getDefaultShellToolName },
+    } as unknown as AgentLoopContext);
+    expect(definition.toolConfig?.tools).toContain('Bash');
+    getDefaultShellToolName.mockReturnValue('PowerShell');
+    expect(definition.toolConfig?.tools).toContain('PowerShell');
+    expect(definition.toolConfig?.tools).not.toContain('Bash');
+  });
+
   it.each(['Bash', 'PowerShell'] as const)(
     'uses its own Config shell: %s',
     (shell) => {

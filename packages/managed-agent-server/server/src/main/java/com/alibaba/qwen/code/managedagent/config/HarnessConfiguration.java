@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.harness.HarnessDiscovery;
@@ -17,12 +18,19 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -50,8 +58,10 @@ public class HarnessConfiguration {
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords,
+            JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
+            @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}") String claimDeadline,
             @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            @Value("${qwen.managed-agent.harness-pull.first-placement.enabled:false}") boolean firstPlacement,
             @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest) {
         BrokerSecurity.checkHarnessTransport(properties, new ArrayList<>());
         var pool = properties.getHarness().getPool();
@@ -62,7 +72,13 @@ public class HarnessConfiguration {
         if (pool.isEnabled()) {
             HarnessDiscovery discovery;
             if ("static".equals(pool.getDiscovery())) {
-                if (pool.getInstances().isEmpty() || pool.getInstances().size() > 256) {
+                // Without instances the pool is pull-only: pollers claim every Session, so nothing may assign one.
+                if (pool.getInstances().isEmpty() && !(workPull && eventIngest && firstPlacement)) {
+                    throw new IllegalStateException("A Harness pool without instances requires"
+                            + " qwen.managed-agent.harness-pull.enabled, qwen.managed-agent.event-ingest.enabled"
+                            + " and qwen.managed-agent.harness-pull.first-placement.enabled");
+                }
+                if (pool.getInstances().size() > 256) {
                     throw new IllegalStateException("Static Harness pool requires 1..256 instances");
                 }
                 var identities = new HashSet<String>();
@@ -87,9 +103,19 @@ public class HarnessConfiguration {
                 if (workPull) {
                     // A poller outside the pool claims only with ingest, which serves its Sessions' Turns.
                     pooled.enableWorkPull(eventIngest);
+                    if (firstPlacement) {
+                        pooled.enableFirstPlacement();
+                    }
+                }
+                if (pool.getInstances().isEmpty()) {
+                    pooled.enablePullOnly();
                 }
                 // Whatever the flag says now, a Session a poller holds is reached only through its poll.
                 pooled.useHolderChannel(requests);
+                ToolPublicationObjectStore store = pool.getInstances().isEmpty() ? objects.getIfAvailable() : null;
+                if (store != null) {
+                    pooled.usePackagePreparationLinks(store, DurationStyle.detectAndParse(claimDeadline).toMillis());
+                }
                 return new SdkHarnessBoundary(pooled);
             } catch (RuntimeException error) {
                 discovery.close();
@@ -100,6 +126,27 @@ public class HarnessConfiguration {
         connector.configureSessionSkills(skills);
         connector.configureExtensionResources(extensionRecords, json);
         return new SdkHarnessBoundary(connector);
+    }
+
+    /** {@code harnessContract}: a pull-only deployment includes it in its readiness group. Actuator is optional. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class ContractHealth {
+        @Bean
+        HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
+            return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
+        }
+    }
+
+    /** Claim demand gauges for scaling a pull deployment. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
+    static class ClaimDemandGauges {
+        @Bean
+        MeterBinder harnessClaimDemandGauges(HarnessPlacementStore placements) {
+            return new HarnessClaimDemandGauges(placements);
+        }
     }
 
     @Bean
