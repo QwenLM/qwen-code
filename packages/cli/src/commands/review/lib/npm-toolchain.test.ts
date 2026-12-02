@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -1266,8 +1267,11 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
 
     // Skip chmod-based EACCES assertions only when running as root (uid 0).
     if (process.getuid?.() !== 0) {
-      // 2. R3-2a: unwritable workspace directory -> fail closed BEFORE exec,
-      // naming the manifest, and restore root manifest byte-for-byte.
+      // 2a. Verify R5 Finding 1 (M9): a read-only (`0444`) manifest inside a
+      // writable (`0755`) directory MUST succeed via atomic temp+rename (never
+      // throwing `EACCES` from an in-place `writeFileSync`), strip `scripts`
+      // during Phase 1, run install once, and restore both manifests
+      // byte-for-byte with `0444` permissions preserved.
       const roWs = join(root, 'packages', 'ro-ws');
       mkdirSync(join(roWs, 'src'), { recursive: true });
       const rootManifestRaw = JSON.stringify({
@@ -1294,6 +1298,56 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
           },
         }),
       );
+      chmodSync(join(roWs, 'package.json'), 0o444);
+      let roHasScriptsInPhase1 = true;
+      let phase1Calls = 0;
+      try {
+        const atomicReport = npmToolchainAdapter.run({
+          root,
+          changedFiles: ['packages/ro-ws/src/a.ts'],
+          timeout: 30,
+          install: true,
+          isolateInstallScriptsOffline: true,
+          exec: (cmd) => {
+            if (cmd.includes('--ignore-scripts')) {
+              phase1Calls++;
+              roHasScriptsInPhase1 =
+                'scripts' in
+                (JSON.parse(
+                  readFileSync(join(roWs, 'package.json'), 'utf8'),
+                ) as Record<string, unknown>);
+              mkdirSync(join(root, 'node_modules'), { recursive: true });
+              writeFileSync(
+                join(root, 'node_modules', '.package-lock.json'),
+                '{}',
+              );
+            }
+            return {
+              command: cmd,
+              exitCode: 0,
+              seconds: 1,
+              timedOut: false,
+              output: 'ok',
+            };
+          },
+        });
+        expect(atomicReport.ok).toBe(true);
+        expect(phase1Calls).toBe(1);
+        expect(roHasScriptsInPhase1).toBe(false);
+        expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(
+          rootManifestRaw,
+        );
+        expect(readFileSync(join(roWs, 'package.json'), 'utf8')).toBe(
+          roManifestRaw,
+        );
+        expect(statSync(join(roWs, 'package.json')).mode & 0o777).toBe(0o444);
+      } finally {
+        chmodSync(join(roWs, 'package.json'), 0o644);
+        rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+      }
+
+      // 2b. R3-2a: unwritable workspace directory (`0555`) -> fail closed
+      // BEFORE exec, naming the manifest, and restore root manifest byte-for-byte.
       chmodSync(join(roWs, 'package.json'), 0o444);
       chmodSync(roWs, 0o555);
       try {
