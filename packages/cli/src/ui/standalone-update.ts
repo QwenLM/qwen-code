@@ -848,6 +848,14 @@ function isProcessProvablyGone(pid: number): boolean {
   }
 }
 
+function windowsProcessWaitCommand(powershellExe: string, pid: number): string {
+  const command = [
+    `try { $target = [System.Diagnostics.Process]::GetProcessById(${pid}) } catch [System.ArgumentException] { exit 0 } catch { exit 1 };`,
+    'try { if ($target.WaitForExit(30000)) { exit 0 } } catch { exit 1 }; exit 1',
+  ].join(' ');
+  return `"${powershellExe}" -NoLogo -NoProfile -NonInteractive -Command "${command}"`;
+}
+
 function atomicReplace(
   standaloneDir: string,
   newDir: string,
@@ -855,25 +863,33 @@ function atomicReplace(
 ): 'done' | 'deferred' {
   const oldDir = `${standaloneDir}.old`;
   const pendingDir = `${standaloneDir}.new`;
+  const powershellExe =
+    os.platform() === 'win32'
+      ? path.win32.join(
+          process.env['SystemRoot'] || 'C:\\Windows',
+          'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        )
+      : undefined;
+
+  if (
+    powershellExe &&
+    (UNSAFE_CMD_CHARS.test(standaloneDir) ||
+      UNSAFE_CMD_CHARS.test(oldDir) ||
+      UNSAFE_CMD_CHARS.test(pendingDir) ||
+      !path.win32.isAbsolute(powershellExe) ||
+      UNSAFE_CMD_CHARS.test(powershellExe))
+  ) {
+    throw new Error('Path is unsafe for the deferred update script');
+  }
 
   if (fs.existsSync(oldDir)) {
     fs.rmSync(oldDir, { recursive: true, force: true });
   }
 
-  if (os.platform() === 'win32') {
+  if (powershellExe) {
     // On Windows, the running node.exe holds file locks. Stage the new dir
     // as a sibling, then spawn a helper script that waits for this process
     // to exit before completing the swap.
-    // Validate paths BEFORE any filesystem mutations
-    if (
-      UNSAFE_CMD_CHARS.test(standaloneDir) ||
-      UNSAFE_CMD_CHARS.test(oldDir) ||
-      UNSAFE_CMD_CHARS.test(pendingDir)
-    ) {
-      throw new Error(
-        'Installation path contains characters unsafe for deferred update script',
-      );
-    }
     if (fs.existsSync(pendingDir)) {
       fs.rmSync(pendingDir, { recursive: true, force: true });
     }
@@ -882,31 +898,35 @@ function atomicReplace(
     const lockFile = lockPath;
     const deferredMarker = `${standaloneDir}.deferred`;
     const logFile = path.join(path.dirname(standaloneDir), 'qwen-update.log');
+    const waitPids = [process.pid];
+    const launcherPidText = process.env['QWEN_CODE_LAUNCHER_PID'] ?? '';
+    const launcherPid = Number(launcherPidText);
+    if (
+      /^\d+$/.test(launcherPidText) &&
+      launcherPid > 0 &&
+      launcherPid <= 2147483647
+    ) {
+      waitPids.push(launcherPid);
+    }
     // Bat script runs detached after Node exits. It must:
-    // 1. Wait for the CLI and its launcher to release file locks (<= 30s).
+    // 1. Wait for the CLI and launcher to release their locks (up to 30s each).
     // 2. Run both moves with errorlevel checks; if move #2 fails, roll back
     //    move #1 so the user is never left without a working install.
     // 3. Log success/failure to qwen-update.log for post-mortem (the bat
     //    runs with stdio:ignore — the log is the only diagnostic surface).
-    // 4. Delete the .deferred marker so future `qwen update` calls know the
-    //    swap is complete (the lock file alone is insufficient because
-    //    acquireLock falls through when the Node PID is dead).
+    // 4. Delete the .deferred marker after moving files. If a wait fails,
+    //    keep it with .new so the next update can confirm this bat has exited.
     const script = [
       '@echo off',
-      'set /a TRIES=0',
-      ':wait',
-      'set /a TRIES+=1',
-      'if %TRIES% GTR 30 goto proceed',
-      `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul && (timeout /t 1 >nul & goto wait)`,
-      ...(process.env['QWEN_CODE_LAUNCHER_PID']?.match(/^\d+$/)
-        ? [
-            'set /a LAUNCHER_TRIES=0',
-            ':wait_launcher',
-            'set /a LAUNCHER_TRIES+=1',
-            'if %LAUNCHER_TRIES% GTR 30 goto proceed',
-            `tasklist /FI "PID eq ${process.env['QWEN_CODE_LAUNCHER_PID']}" 2>nul | find "${process.env['QWEN_CODE_LAUNCHER_PID']}" >nul && (timeout /t 1 >nul & goto wait_launcher)`,
-          ]
-        : []),
+      ...waitPids.map(
+        (pid) =>
+          `${windowsProcessWaitCommand(powershellExe, pid)} || goto wait_failed`,
+      ),
+      'goto proceed',
+      ':wait_failed',
+      `echo [%DATE% %TIME%] ERROR: could not confirm the CLI and launcher exited; swap deferred >> "${logFile}"`,
+      `del /F /Q "${lockFile}" 2>nul`,
+      'del "%~f0" & exit /b 1',
       ':proceed',
       `echo [%DATE% %TIME%] starting swap >> "${logFile}"`,
       `move /Y "${standaloneDir}" "${oldDir}"`,
