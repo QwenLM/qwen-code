@@ -13,8 +13,8 @@ _css_rule_matches() {
   [ -f "${file}" ] || return 1
   awk_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/stage-web-shell-layout.awk"
   local -a mode=()
-  if [ "${3:-}" = 'coarse' ]; then
-    mode=(-v coarse_only=1)
+  if [ -n "${3:-}" ]; then
+    mode=(-v selector_kind_filter="$3")
   fi
   awk "${mode[@]}" -f "${awk_source}" "${file}" | grep -E -- "${regex}" >/dev/null
 }
@@ -61,18 +61,20 @@ fi
 
 current_width_matches=0
 legacy_width_matches=0
-if _css_rule_matches '(^|[[:space:]])@media[[:space:]]' "${sidebar_css}"; then
+if _css_rule_matches '(^|[[:space:]])@media([[:space:]]|\()' "${sidebar_css}"; then
   if _css_rule_matches "${current_width_re}" "${sidebar_css}" coarse; then
     current_width_matches=1
-  fi
-  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" coarse; then
+    if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" coarse; then
+      legacy_width_matches=1
+    fi
+  elif _css_rule_matches "${legacy_width_re}" "${sidebar_css}" root; then
     legacy_width_matches=1
   fi
 else
-  if _css_rule_matches "${current_width_re}" "${sidebar_css}"; then
+  if _css_rule_matches "${current_width_re}" "${sidebar_css}" root; then
     current_width_matches=1
   fi
-  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}"; then
+  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" root; then
     legacy_width_matches=1
   fi
 fi
@@ -107,27 +109,37 @@ else
   if [ "${e2e_diff_status}" -ne 0 ]; then
     compatible_e2e_delta=0
     echo "::warning::could not compare e2e inputs (status ${e2e_diff_status}); preserving the base scenario and helpers."
-  elif [ -n "${e2e_delta}" ] && [ "${e2e_delta}" != 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
-    [ "${e2e_delta}" != $'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\npackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
+  elif [ -n "${e2e_delta}" ]; then
     e2e_status_diff_status=0
     e2e_status_delta="$(git diff --name-status HEAD "$(git -C .. rev-parse HEAD)" -- packages/web-shell/client/e2e)" || e2e_status_diff_status=$?
     if [ "${e2e_status_diff_status}" -ne 0 ]; then
       compatible_e2e_delta=0
       echo "::warning::could not compare e2e inputs (status ${e2e_status_diff_status}); preserving the base scenario and helpers."
     else
-      # Only wholly new, known scenarios/helpers can be added together;
-      # a modified dependency must not be mixed with the base.
-      while IFS=$'\t' read -r change_status changed_path; do
-        case "${change_status}:${changed_path}" in
-          A:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts | \
-            A:packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts | \
-            A:packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts) ;;
-          *)
+      case "${e2e_delta}" in
+        packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts) ;;
+        $'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\npackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts')
+          if [ "${e2e_status_delta}" != $'A\tpackages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\nM\tpackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+            [ "${e2e_status_delta}" != $'M\tpackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts\nA\tpackages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts' ]; then
             compatible_e2e_delta=0
-            break
-            ;;
-        esac
-      done <<< "${e2e_status_delta}"
+          fi
+          ;;
+        *)
+          # Only wholly new, known scenarios/helpers can be added together;
+          # a modified dependency must not be mixed with the base.
+          while IFS=$'\t' read -r change_status changed_path; do
+            case "${change_status}:${changed_path}" in
+              A:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts | \
+                A:packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts | \
+                A:packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts) ;;
+              *)
+                compatible_e2e_delta=0
+                break
+                ;;
+            esac
+          done <<< "${e2e_status_delta}"
+          ;;
+      esac
     fi
     if [ "${compatible_e2e_delta}" -eq 0 ]; then
       echo '::warning::coupled e2e changes preserve the available base scenario and helpers.'
@@ -138,9 +150,7 @@ fi
 # Establish runtime compatibility before injecting a scenario into the
 # rendered base. A missing head, a real production delta, or a failed
 # comparison must not be repaired by injecting and then selecting that scenario.
-if [ "${compatible_e2e_delta}" -eq 1 ] && \
-  [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
-  [ "${base_current_layout}" = '1' ]; then
+if [ "${compatible_e2e_delta}" -eq 1 ]; then
   repo_diff_status=0
   git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- . \
     ':!packages/web-shell/client/e2e' \

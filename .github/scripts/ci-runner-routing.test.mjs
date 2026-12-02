@@ -1467,6 +1467,7 @@ describe('credential-free jobs on the disposable pool', () => {
       baseHasCurrentContract = false,
       scenarioHasBaseProtocol = true,
       singleSpecChange = false,
+      execChange = 'add',
       fetchFails = false,
       compareFailure,
       layoutVariant = 'canonical',
@@ -1577,6 +1578,9 @@ describe('credential-free jobs on the disposable pool', () => {
             ),
           );
         }
+        if (execChange !== 'add') {
+          write(execFixture, 'legacy exec fixture\n');
+        }
         if (e2eSupportChange) {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
@@ -1591,7 +1595,7 @@ describe('credential-free jobs on the disposable pool', () => {
           `@media (pointer: fine) { ${sidebarWidth(factor)} }`;
         const layoutCssByVariant = {
           compact:
-            'width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85);',
+            '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85); }',
           'production-current': readFileSync(
             join(
               workflowsDir,
@@ -1632,6 +1636,50 @@ describe('credential-free jobs on the disposable pool', () => {
             '}',
             '}',
           ].join('\n'),
+          'conditional-container': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@container (min-width: 1000px) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-layer': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@layer narrow {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'nested-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) {',
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'unrelated-selector': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '.drawerBackdrop { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '.sidebar.mobileOpen { border: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '}',
+          ].join('\n'),
+          'compact-fine': [
+            '.sidebar.mobileOpen { width: 80%; }',
+            '@media(pointer:fine) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'compact-coarse': coarseWidth(0.85),
+          'legacy-unrelated-media': [
+            sidebarWidth(0.7),
+            '@media (prefers-reduced-motion: reduce) {',
+            '.sessionRow { transition: none; }',
+            '}',
+          ].join('\n'),
           'coarse-nested-fine': [
             sidebarWidth(0.7),
             '@media (pointer: coarse) {',
@@ -1647,14 +1695,11 @@ describe('credential-free jobs on the disposable pool', () => {
             '/* width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); */',
             "width: 80%; content: '/* quoted delimiter */';",
           ].join('\n'),
-          'short-legacy':
-            'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7);',
+          'short-legacy': sidebarWidth(0.7),
         };
         const layoutCss =
           layoutCssByVariant[layoutVariant] ??
-          (legacyLayout
-            ? 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.70);'
-            : 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);');
+          sidebarWidth(legacyLayout ? 0.7 : 0.85);
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
           layoutCss,
@@ -1731,10 +1776,17 @@ describe('credential-free jobs on the disposable pool', () => {
         } else {
           write(fixture, scenarioContents);
         }
-        if (!singleSpecChange) {
+        if (execChange === 'delete') {
+          rmSync(join(head, execFixture), { force: true });
+        } else if (!singleSpecChange) {
           write(
             execFixture,
-            readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
+            execChange === 'modify'
+              ? 'changed exec fixture\n'
+              : readFileSync(
+                  join(workflowsDir, '..', '..', execFixture),
+                  'utf8',
+                ),
           );
         }
         if (e2eSupportChange) {
@@ -1746,28 +1798,6 @@ describe('credential-free jobs on the disposable pool', () => {
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
             "export const density = 'updated density helper';\n",
           );
-        }
-        if (copyFailureTarget && compareFailure) {
-          const realGit = run(
-            'bash',
-            ['--noprofile', '--norc', '-c', 'command -v git'],
-            head,
-          );
-          assert.match(realGit, /^\/[\w./-]+$/, label);
-          const faultGitDir = join(root, 'fault-git-bin');
-          mkdirSync(faultGitDir, { recursive: true });
-          const option =
-            compareFailure === 'e2e-status'
-              ? '--name-status'
-              : compareFailure === 'e2e'
-                ? '--name-only'
-                : '--quiet';
-          writeFileSync(
-            join(faultGitDir, 'git'),
-            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'repo' ? 128 : 2}\nfi\nexec "${realGit}" "$@"\n`,
-            { mode: 0o755 },
-          );
-          env.PATH = `${faultGitDir}:${env.PATH}`;
         }
         if (usesRealFixture || baseHasCurrentContract) {
           write(
@@ -1833,7 +1863,7 @@ describe('credential-free jobs on the disposable pool', () => {
         );
         assert.equal(
           existsSync(join(head, execFixture)),
-          !singleSpecChange,
+          !singleSpecChange && execChange !== 'delete',
           `${label}: the head exec scenario must match the declared input`,
         );
         assert.equal(
@@ -1932,6 +1962,7 @@ describe('credential-free jobs on the disposable pool', () => {
           layoutVariant === 'comment-only' ||
           (inlinePin && !legacyLayout);
         const shouldBackport =
+          execChange === 'add' &&
           !headDeletesFixture &&
           !e2eSupportChange &&
           !expectsUnknownBaseLayout &&
@@ -2047,9 +2078,39 @@ describe('credential-free jobs on the disposable pool', () => {
             ? readFileSync(join(base, fixture), 'utf8')
             : undefined;
         if (hasProductionDelta && !hasBaseFixture) {
-          assert.ok(
-            !existsSync(join(base, fixture)),
-            `${label}: a production delta must not introduce a missing base scenario`,
+          for (const relative of [
+            fixture,
+            execFixture,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a production delta must not inject ${relative}`,
+            );
+          }
+        }
+        if (execChange !== 'add') {
+          assert.equal(stagedContents, baseFixtureContents, label);
+          assert.equal(
+            readFileSync(join(base, execFixture), 'utf8'),
+            'legacy exec fixture\n',
+            `${label}: the coupled exec fixture must preserve its base bytes`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+            ),
+            false,
+            `${label}: coupled exec changes must not inject a different helper`,
+          );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes preserve the available base scenario and helpers/,
+            label,
           );
         }
         const expectedInjectedFixture =
@@ -2527,6 +2588,83 @@ describe('credential-free jobs on the disposable pool', () => {
       expectedBaseLayout: 'unknown',
       label:
         'an additional supports condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-container',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional container condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-layer',
+      expectedBaseLayout: 'unknown',
+      label: 'an additional layer blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'nested-viewport',
+      expectedBaseLayout: 'unknown',
+      label: 'an outer viewport condition cannot expose a nested coarse width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'unrelated-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'another selector or property cannot establish sidebar width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'compact fine media cannot establish current coarse selection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact-coarse',
+      label: 'a complete single-line coarse rule remains selectable',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      inlinePin: true,
+      layoutVariant: 'legacy-unrelated-media',
+      expectedBaseLayout: 0,
+      label: 'unrelated media does not erase a known root legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasBaseFixture: false,
+      hasProductionDelta: true,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'a production delta blocks all staging on a legacy base',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'modify',
+      label: 'a modified exec scenario preserves the coupled base inputs',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'delete',
+      label: 'a deleted exec scenario preserves the coupled base inputs',
     });
     runStaging({
       hasActionSheet: true,

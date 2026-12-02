@@ -439,7 +439,15 @@ or other unsuitable scenario target stops that group with one warning rather
 than retrying a failed replacement. A compatible single-scenario backport keeps
 its own atomic sibling-copy replacement.
 
-The real Git regressions now cover 50 staging invocations, including these
+Layout recognition only accepts width/min-width declarations on the recognized
+sidebar selectors. Conditional current widths come from a root-level pure
+coarse query (including an equivalent single-line block), while unrelated media
+cannot hide a known root-level legacy width. Unrecognized nested contexts and
+unrelated selectors or properties cannot establish compatibility independently.
+Every missing-scenario injection now depends on the same exclusion-aware runtime
+comparison, and a modified or deleted exec scenario retains coupled base inputs.
+
+The real Git regressions now cover 60 staging invocations, including these
 failure paths, mixed-width and comment-only layouts, the historical 0.7
 spelling, supported/unknown helper changes, and the base-before selection with a
 missing output. They verify exact injected scenario/helper contents, the full

@@ -4,9 +4,13 @@ BEGIN {
   depth = 0
   coarse_depth = 0
   media_header = ""
+  selector_kind = ""
+  selector_depth = 0
+  declaration = ""
+  property_name_pending = 0
+  property_matches = 0
   unsupported_pointer_query = 0
-  pointer_kind = ""
-  pointer_depth = 0
+  if (coarse_only) selector_kind_filter = "coarse"
 }
 {
   text = $0
@@ -41,7 +45,7 @@ BEGIN {
     out = out c
   }
 
-  if (coarse_only && coarse_depth > 0 &&
+  if (selector_kind_filter != "" && coarse_depth > 0 &&
       out ~ /(^|[[:space:]])@(supports|container|layer)([[:space:]]|\()/) {
     unsupported_pointer_query = 1
   }
@@ -49,49 +53,83 @@ BEGIN {
   for (i = 1; i <= length(out); i++) {
     c = substr(out, i, 1)
     if (media_header == "" && substr(out, i, 6) == "@media") {
-      media_header = substr(out, i)
+      media_header = c
     } else if (media_header != "") {
       media_header = media_header c
     }
     if (c == "{" && media_header != "") {
-      query = out
+      query = media_header
       media_header = ""
       sub(/\{[[:space:]]*$/, "", query)
-      if (query ~ /pointer[[:space:]]*:[[:space:]]*coarse/) {
-        query_pointer_kind = "coarse"
-      } else if (query ~ /pointer[[:space:]]*:[[:space:]]*fine/) {
-        query_pointer_kind = "fine"
-      } else {
-        query_pointer_kind = ""
-      }
       query_normalized = query
       gsub(/[[:space:]]+/, "", query_normalized)
-      if (query_normalized == "@media(pointer:coarse)") {
-        if (pointer_kind != "") {
+      if (selector_kind_filter != "" &&
+          query_normalized == "@media(pointer:coarse)") {
+        if (depth != 0) {
           unsupported_pointer_query = 1
         }
-        if (pointer_kind == "") {
-          pointer_kind = "coarse"
-          pointer_depth = depth + 1
-        }
         coarse_depth = depth + 1
-      } else if (coarse_depth > 0) {
+      } else if (selector_kind_filter != "" && coarse_depth > 0) {
         unsupported_pointer_query = 1
-      } else if (query_pointer_kind != "" && pointer_kind == "") {
-        pointer_kind = query_pointer_kind
-        pointer_depth = depth + 1
       }
     }
-    if (!coarse_only || (coarse_depth > 0 && depth >= coarse_depth)) {
+    if (c == "{" && media_header == "" && selector_kind_filter != "") {
+      selector = substr(out, 1, i - 1)
+      sub(/^.*\{[[:space:]]*/, "", selector)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", selector)
+      if (selector == ".sidebar" || selector == ".sidebar.mobileOpen") {
+        if (depth == 0) {
+          selector_kind = "root"
+        } else if (coarse_depth > 0 && depth == coarse_depth) {
+          selector_kind = "coarse"
+        } else {
+          selector_kind = "unknown"
+        }
+        selector_depth = depth + 1
+        declaration = ""
+        property_name_pending = 1
+        property_matches = 0
+      }
+      if (selector_depth > 0 && depth >= selector_depth) {
+        unsupported_pointer_query = 1
+      }
+    }
+    if (selector_depth > 0 && depth == selector_depth) {
+      if (c == "{" || c == ";") {
+        declaration = ""
+        property_name_pending = 1
+        property_matches = 0
+      } else if (c == ":" && property_name_pending) {
+        declaration_name = declaration
+        gsub(/[[:space:]]+/, "", declaration_name)
+        property_matches = declaration_name == "width" ||
+            declaration_name == "min-width"
+        property_name_pending = 0
+      } else if (property_name_pending) {
+        declaration = declaration c
+      }
+      if (property_matches && c != "{") {
+        if (selector_kind == "unknown") {
+          unsupported_pointer_query = 1
+        } else if (selector_kind == selector_kind_filter) {
+          visible = visible c
+        }
+      }
+    } else if (selector_kind_filter == "") {
       visible = visible c
     }
     if (c == "{") {
       depth++
     } else if (c == "}") {
       depth--
-      if (pointer_depth > 0 && depth < pointer_depth) {
-        pointer_kind = ""
-        pointer_depth = 0
+      if (selector_depth > 0 && depth < selector_depth) {
+        selector_kind = ""
+        selector_depth = 0
+        declaration = ""
+        property_name_pending = 0
+        property_matches = 0
+      }
+      if (coarse_depth > 0 && depth < coarse_depth) {
         coarse_depth = 0
       }
     }
