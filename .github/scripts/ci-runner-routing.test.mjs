@@ -1465,12 +1465,15 @@ describe('credential-free jobs on the disposable pool', () => {
       hasBaseFixture = true,
       usesRealFixture = false,
       baseHasCurrentContract = false,
+      scenarioHasBaseProtocol = true,
       singleSpecChange = false,
       fetchFails = false,
       compareFailure,
       layoutVariant = 'canonical',
+      expectedBaseLayout,
       legacyLayout = false,
       inlinePin = legacyLayout,
+      inlineActionItems = inlinePin ? " ['pin'];" : ' [];',
       directoryTarget = false,
       label,
     }) => {
@@ -1580,9 +1583,45 @@ describe('credential-free jobs on the disposable pool', () => {
             "export const density = 'original density helper';\n",
           );
         }
+        const sidebarWidth = (factor) =>
+          `.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * ${factor}); }`;
+        const coarseWidth = (factor) =>
+          `@media (pointer: coarse) { ${sidebarWidth(factor)} }`;
+        const fineWidth = (factor) =>
+          `@media (pointer: fine) { ${sidebarWidth(factor)} }`;
         const layoutCssByVariant = {
           compact:
             'width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85);',
+          'production-current': readFileSync(
+            join(
+              workflowsDir,
+              '..',
+              '..',
+              'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+            ),
+            'utf8',
+          ),
+          'fine-85-coarse-70': [
+            sidebarWidth(0.7),
+            fineWidth(0.85),
+            coarseWidth(0.7),
+          ].join('\n'),
+          'default-85-coarse-70': [sidebarWidth(0.85), coarseWidth(0.7)].join(
+            '\n',
+          ),
+          'fine-only-85': [sidebarWidth(0.7), fineWidth(0.85)].join('\n'),
+          'fine-nested-coarse': [
+            sidebarWidth(0.7),
+            '@media (pointer: fine) {',
+            coarseWidth(0.85),
+            '}',
+          ].join('\n'),
+          'coarse-nested-fine': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            fineWidth(0.85),
+            '}',
+          ].join('\n'),
           unknown: 'width: 80%;',
           'mixed-widths': [
             '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
@@ -1604,10 +1643,13 @@ describe('credential-free jobs on the disposable pool', () => {
           'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
           layoutCss,
         );
-        const inlineActions = inlinePin ? " ['pin'];" : ' [];';
+        const inlineActionDeclaration =
+          inlineActionItems === null
+            ? ''
+            : `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActionItems}`;
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
-          `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActions}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
+          `${inlineActionDeclaration}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
         );
         if (hasActionSheet) {
           write(
@@ -1655,17 +1697,19 @@ describe('credential-free jobs on the disposable pool', () => {
           ? '// The long source makes the real cp hit its write cap.\n'.repeat(
               2048,
             )
-          : usesRealFixture || baseHasCurrentContract
-            ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
-            : e2eSupportChange
-              ? [
-                  "import { density } from '../utils/sessionListDensityFixture.ts';",
-                  "import { dependency } from './sessionListDependency.mjs';",
-                  "if (density !== 'updated density helper') throw new Error('stale helper');",
-                  "if (dependency !== 'staged') throw new Error('stale dependency');",
-                  '',
-                ].join('\n')
-              : 'corrected fixture';
+          : !scenarioHasBaseProtocol
+            ? 'const expectedWidth = Math.min(Math.max(390 * 0.7, 276), 420);\n'
+            : usesRealFixture || baseHasCurrentContract
+              ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+              : e2eSupportChange
+                ? [
+                    "import { density } from '../utils/sessionListDensityFixture.ts';",
+                    "import { dependency } from './sessionListDependency.mjs';",
+                    "if (density !== 'updated density helper') throw new Error('stale helper');",
+                    "if (dependency !== 'staged') throw new Error('stale dependency');",
+                    '',
+                  ].join('\n')
+                : 'const usesCurrentBase = process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT;\n';
         if (headDeletesFixture) {
           run('git', ['rm', '--quiet', fixture], head);
         } else {
@@ -1867,6 +1911,7 @@ describe('credential-free jobs on the disposable pool', () => {
           `${label}: the e2e compatibility comparison imports the PR head object`,
         );
         const expectsUnknownBaseLayout =
+          expectedBaseLayout === 'unknown' ||
           layoutVariant === 'unknown' ||
           layoutVariant === 'comment-only' ||
           (inlinePin && !legacyLayout);
@@ -1881,21 +1926,26 @@ describe('credential-free jobs on the disposable pool', () => {
           !compareFailure &&
           !copyFailureTarget &&
           !copyFails;
+        const expectedCurrentCapability = shouldBackport
+          ? scenarioHasBaseProtocol
+          : baseHasCurrentContract;
+        const resolvedBaseLayout =
+          expectedBaseLayout ??
+          (expectsUnknownBaseLayout ? 'unknown' : legacyLayout ? 0 : 1);
         const expectedBeforeInclusion =
-          !expectsUnknownBaseLayout &&
+          resolvedBaseLayout !== 'unknown' &&
           existsSync(join(base, fixture)) &&
           statSync(join(base, fixture)).isFile() &&
-          (legacyLayout ||
-            baseHasCurrentContract ||
-            shouldBackport ||
-            !hasBaseFixture)
+          (resolvedBaseLayout === 0 ||
+            expectedCurrentCapability ||
+            (!hasBaseFixture && scenarioHasBaseProtocol))
             ? 1
             : 0;
         assert.equal(
           readFileSync(outputPath, 'utf8').trim(),
           [
             `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
-            `baseCurrentLayout=${expectsUnknownBaseLayout ? 'unknown' : legacyLayout ? 0 : 1}`,
+            `baseCurrentLayout=${resolvedBaseLayout}`,
             `baseIncludeSessionList=${expectedBeforeInclusion}`,
           ].join('\n'),
           label,
@@ -2060,7 +2110,13 @@ describe('credential-free jobs on the disposable pool', () => {
             /File size limit exceeded/,
             `${label}: the real copy must reach its injected write limit`,
           );
-          if (hasBaseFixture && !legacyLayout && !inlinePin) {
+          if (singleSpecChange) {
+            assert.match(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: a failed direct backport must be reported`,
+            );
+          } else if (hasBaseFixture && !legacyLayout && !inlinePin) {
             assert.doesNotMatch(
               stagingOutput,
               /could not copy the corrected scenario/,
@@ -2390,6 +2446,71 @@ describe('credential-free jobs on the disposable pool', () => {
     runStaging({
       hasActionSheet: true,
       hasTouchHook: true,
+      layoutVariant: 'production-current',
+      label: 'the real coarse 85 layout remains recognized and selectable',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'fine-pointer 85 does not overwrite coarse 70 recognition',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'default-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'default 85 with a coarse 70 override is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-only-85',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine-only rule cannot establish coarse 85 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-nested-coarse',
+      expectedBaseLayout: 'unknown',
+      label: 'a coarse rule nested inside fine remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-nested-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine rule nested inside coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: null,
+      expectedBaseLayout: 'unknown',
+      label:
+        'a missing inline-action declaration cannot establish current compatibility',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: " ['pin', 'delete'];",
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unrecognized inline-action list is not treated as no inline pin',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      baseHasCurrentContract: true,
+      scenarioHasBaseProtocol: false,
+      singleSpecChange: true,
+      label: 'copying a protocol-unaware head spec does not make it compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
       hasProductionDelta: false,
       usesRealFixture: true,
       layoutVariant: 'compact',
@@ -2460,6 +2581,14 @@ describe('credential-free jobs on the disposable pool', () => {
         hasProductionDelta: false,
         copyFails: true,
         label: 'a partial copy preserves the original base fixture',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        singleSpecChange: true,
+        copyFails: true,
+        label:
+          'a failed corrected-spec backport preserves the original base content',
       });
       runStaging({
         hasActionSheet: false,

@@ -514,9 +514,9 @@ delta outside this capture recipe, its meta-test and the accompanying
 runner-design notes and README. Runtime aliases can cross package boundaries,
 so every other repository input must match the installed base. Otherwise,
 the original before-side fixture and its compatibility helpers stay untouched.
-Coupled e2e inputs are checked before any injection. A multi-file delta is
-accepted only when all its entries are additions of the supported scene/helper
-paths. Modified or unknown dependencies never mix a head scenario with stale
+Coupled e2e inputs are checked before any injection. Apart from the targeted
+mobile correction, alone or paired with a newly added exec scenario, every other
+multi-file entry must be an addition of a supported scene/helper path. Modified or unknown dependencies never mix a head scenario with stale
 base helpers, including when that scenario was previously missing. The backport correction itself remains limited to that one scenario; coupled
 helper revisions stay out of the base. The upstream
 `exec-tool-code-view.spec.ts` is injected only when it is missing from this
@@ -524,7 +524,7 @@ base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 37 Linux staging cases using independently
+compatibility backport verified with 46 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
@@ -533,7 +533,9 @@ and temporary-file cleanup. Additional cases exercise compact current-width synt
 trigger a later backport.
 
 The before arm separately receives the base's layout and touch-menu
-signatures from staging. A known current layout without inline Pin keeps its 85%
+signatures from staging. Width matching keeps coarse-pointer media blocks separate from
+fine-only conditions. Nested pointer conditions and unrecognized width or
+inline-action combinations remain unknown. A known current layout without inline Pin keeps its 85%
 and action-sheet checks; a confirmed historical 70% layout with inline Pin keeps
 its legacy width and inline-Pin checks. Comments and quoted strings are not
 treated as declarations. A current width with ambiguous Pin state, or an
@@ -543,9 +545,9 @@ menu and current width.
 
 The before command includes the mobile scenario only when
 `baseIncludeSessionList=1`, which requires a recognized `0` or `1` layout and a
-regular staged scenario file. For a current layout, an existing fixture must
-already understand base-layout capabilities, or have been fully corrected by
-injection or backport. If degradation retains a protocol-unaware fixture, its
+regular staged scenario file. For a current layout, the final staged fixture
+must declare base-layout capabilities. Copy success alone is not compatibility:
+a protocol-unaware replacement is still excluded. If degradation retains a protocol-unaware fixture, its
 mobile before is skipped rather than running incompatible expectations. Unknown
 or missing output excludes only this one before scene, including when base
 already has the old spec; all other before

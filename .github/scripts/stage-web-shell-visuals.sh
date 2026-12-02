@@ -12,38 +12,86 @@ _css_rule_matches() {
   local awk_source
   [ -f "${file}" ] || return 1
   awk_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/stage-web-shell-layout.awk"
-  awk -f "${awk_source}" "${file}" | grep -E -- "${regex}" >/dev/null
+  local -a mode=()
+  if [ "${3:-}" = 'coarse' ]; then
+    mode=(-v coarse_only=1)
+  fi
+  awk "${mode[@]}" -f "${awk_source}" "${file}" | grep -E -- "${regex}" >/dev/null
 }
 
 current_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]85\)'
 legacy_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]70?\)'
+
+_inline_action_state() {
+  local declaration normalized assignment items
+  [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' ] || {
+    printf 'unknown\n'
+    return
+  }
+  declaration="$(grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' \
+    'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' || true)"
+  normalized="${declaration//[[:space:]]/}"
+  assignment="${normalized#*=}"
+  case "${assignment}" in
+    *\[*]*) ;;
+    *)
+      printf 'unknown\n'
+      return
+      ;;
+  esac
+  items="${assignment#*\[}"
+  if [ "${items}" = "${assignment}" ]; then
+    printf 'unknown\n'
+    return
+  fi
+  items="${items%%\]*}"
+  if [ -z "${items}" ]; then
+    printf 'non-inline\n'
+  elif [ "${items}" = "'pin'" ]; then
+    printf 'legacy-pin\n'
+  else
+    printf 'unknown\n'
+  fi
+}
+
 if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] && \
   grep -Fq -- 'useTouchSidebarActions(' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx'; then
   base_touch_actions=1
 fi
+
+current_width_matches=0
+legacy_width_matches=0
+if _css_rule_matches '(^|[[:space:]])@media[[:space:]]' "${sidebar_css}"; then
+  if _css_rule_matches "${current_width_re}" "${sidebar_css}" coarse; then
+    current_width_matches=1
+  fi
+  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" coarse; then
+    legacy_width_matches=1
+  fi
+else
+  if _css_rule_matches "${current_width_re}" "${sidebar_css}"; then
+    current_width_matches=1
+  fi
+  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}"; then
+    legacy_width_matches=1
+  fi
+fi
+
 # Unknown layouts must not silently select historical expectations.
-if _css_rule_matches "${current_width_re}" "${sidebar_css}" && \
-  [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' ] && \
-  ! grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' | grep -Fq -- "['pin']"; then
+inline_action_state="$(_inline_action_state)"
+if [ "${current_width_matches}" -eq 1 ] && \
+  [ "${legacy_width_matches}" -eq 0 ] && \
+  [ "${inline_action_state}" = 'non-inline' ]; then
   base_current_layout=1
-elif _css_rule_matches "${current_width_re}" "${sidebar_css}"; then
-  : # A known current width with ambiguous Pin remains unknown.
-elif _css_rule_matches "${legacy_width_re}" "${sidebar_css}" && \
-  grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' | grep -Fq -- "['pin']"; then
+elif [ "${legacy_width_matches}" -eq 1 ] && \
+  [ "${current_width_matches}" -eq 0 ] && \
+  [ "${inline_action_state}" = 'legacy-pin' ]; then
   base_current_layout=0
 fi
 {
   echo "baseTouchActions=${base_touch_actions}"
   echo "baseCurrentLayout=${base_current_layout}"
 } >> "${GITHUB_OUTPUT}"
-
-base_scenario_current_capable=0
-if [ "${base_current_layout}" = '1' ] && \
-  [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
-  grep -Fq -- 'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT' \
-    'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
-  base_scenario_current_capable=1
-fi
 
 # Validate coupled e2e inputs before any injection, so a new scenario
 # cannot be paired with an older helper.
@@ -138,12 +186,6 @@ stage_missing_scenarios() {
     echo "::warning::could not stage ${failed_scenario}; restored base files without mixing e2e inputs."
     return 1
   fi
-
-  for scenario in "${injected[@]}"; do
-    if [ "${scenario}" = 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
-      base_scenario_current_capable=1
-    fi
-  done
 }
 
 if [ "${compatible_e2e_delta}" -eq 1 ] && ! stage_missing_scenarios; then
@@ -183,13 +225,19 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
       rm -f -- "${temporary}"
       echo '::warning::could not copy the corrected scenario; preserving the available base fixture.'
-    else
-      base_scenario_current_capable=1
     fi
   fi
 fi
 
-# Selection follows completed staging, not just the file existing.
+# Copy success is not protocol compatibility; inspect the final fixture.
+base_scenario_current_capable=0
+if [ "${base_current_layout}" = '1' ] && \
+  [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+  grep -Fq -- 'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT' \
+    'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
+  base_scenario_current_capable=1
+fi
+
 if [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
   [ "${base_current_layout}" = '0' ]; then
   base_include_session_list=1
