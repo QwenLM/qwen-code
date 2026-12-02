@@ -568,8 +568,10 @@
   word-break: break-all;
 }
 
-.slowRoutesNum {
-  text-align: end !important;
+.slowRoutesNum,
+.slowRoutesTable th.slowRoutesNum,
+.slowRoutesTable td.slowRoutesNum {
+  text-align: end;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }

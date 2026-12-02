@@ -49,7 +49,6 @@ import { MachineText } from '../ui/machine-text';
 import { SvgLineChart, type ChartSeries } from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
 import {
-  DEFAULT_OVERLOAD_THRESHOLDS,
   formatOverloadDiagnosticsText,
   getDaemonOverloadCopy,
   resolveOverloadReasonCopy,
@@ -709,7 +708,7 @@ function OverloadDiagnosticsCard({
 
   const la = report.runtime.loadAdmission;
   const liveOverloaded = la?.overloaded === true;
-  const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
+  const thresholds = la?.thresholds;
   const isRefusalCooldown =
     !liveOverloaded && la !== undefined && overloadHintSource !== 'poll';
   const reasonCopy = resolveOverloadReasonCopy(
@@ -728,9 +727,11 @@ function OverloadDiagnosticsCard({
   const hintLabel =
     overloadHintSource === 'poll' ? copy.pollHintLabel : copy.reactiveHintLabel;
   const slowRoutes = report.runtime.metrics?.slowRoutes;
-  const sustainSeconds = Math.round(
-    (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
-  );
+  const sustainSeconds = thresholds
+    ? Math.round(
+        (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
+      )
+    : 0;
   const sampledLabel =
     la && la.sampledAtMs > 0
       ? new Date(la.sampledAtMs).toLocaleTimeString()
@@ -788,30 +789,56 @@ function OverloadDiagnosticsCard({
 
       {la && (
         <div className={styles.overloadMetricsGrid}>
-          <div className={styles.overloadMetric}>
+          <div
+            className={styles.overloadMetric}
+            data-overload-metric="load-ratio"
+          >
             <span className={styles.rowLabel}>{copy.loadRatioLabel}</span>
             <strong className={styles.overloadMetricValue}>
               {la.loadRatio.toFixed(2)}
             </strong>
             <span className={styles.overloadThreshold}>
-              {copy.triggerRecover(
-                `≥ ${thresholds.loadRatioEnter.toFixed(1)} (p99 ≥ ${thresholds.loadCorroborationEnterMs} ms)`,
-                `< ${thresholds.loadRatioExit.toFixed(1)} / p99 < ${thresholds.loadCorroborationExitMs} ms`,
-              )}{' '}
-              · {copy.sustainSuffix(thresholds.sustainSamples, sustainSeconds)}
+              {thresholds ? (
+                <>
+                  {copy.triggerRecover(
+                    `≥ ${thresholds.loadRatioEnter.toFixed(1)} (p99 ≥ ${thresholds.loadCorroborationEnterMs} ms)`,
+                    `< ${thresholds.loadRatioExit.toFixed(1)} ${copy.orWord} p99 < ${thresholds.loadCorroborationExitMs} ms`,
+                  )}{' '}
+                  ·{' '}
+                  {copy.sustainSuffix(
+                    thresholds.sustainSamples,
+                    sustainSeconds,
+                  )}
+                </>
+              ) : (
+                copy.thresholdsUnavailable
+              )}
             </span>
           </div>
-          <div className={styles.overloadMetric}>
+          <div
+            className={styles.overloadMetric}
+            data-overload-metric="event-loop-lag"
+          >
             <span className={styles.rowLabel}>{copy.eventLoopLagLabel}</span>
             <strong className={styles.overloadMetricValue}>
               {Math.round(la.eventLoopLagP99Ms)} ms
             </strong>
             <span className={styles.overloadThreshold}>
-              {copy.triggerRecover(
-                `≥ ${thresholds.eventLoopLagEnterMs} ms`,
-                `< ${thresholds.eventLoopLagExitMs} ms`,
-              )}{' '}
-              · {copy.sustainSuffix(thresholds.sustainSamples, sustainSeconds)}
+              {thresholds ? (
+                <>
+                  {copy.triggerRecover(
+                    `≥ ${thresholds.eventLoopLagEnterMs} ms`,
+                    `< ${thresholds.eventLoopLagExitMs} ms`,
+                  )}{' '}
+                  ·{' '}
+                  {copy.sustainSuffix(
+                    thresholds.sustainSamples,
+                    sustainSeconds,
+                  )}
+                </>
+              ) : (
+                copy.thresholdsUnavailable
+              )}
             </span>
           </div>
           <div className={styles.overloadMetric}>
@@ -1291,18 +1318,21 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
-  // Pick the fresher overload source between summary and full so a failed or
-  // stale summary payload can never override a fresher full report (R2-1).
+  // Pick the fresher overload source between summary and full: compare
+  // timestamps first so a failed poll retaining a strictly newer summary
+  // payload never gets overridden by an older full report (R2-1 / R3-1).
   const summaryReport = summary.report;
   const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
   const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
+  const summaryStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
+  const fullStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && fullTs > summaryTs;
   const fullFresherThanSummary =
     fullReport !== undefined &&
     (!summaryReport ||
-      Boolean(summary.error) ||
-      (Number.isFinite(fullTs) &&
-        Number.isFinite(summaryTs) &&
-        fullTs > summaryTs));
+      fullStrictlyFresher ||
+      (!summaryStrictlyFresher && Boolean(summary.error)));
   const overloadReport = fullFresherThanSummary ? fullReport : report;
   const liveLoadAdmission = overloadReport.runtime.loadAdmission;
   const showOverloadCard =
@@ -1310,10 +1340,9 @@ function DaemonStatusDialogInner({
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
     overloadReport === rollupReport ||
-    (!summary.error &&
-      Number.isFinite(summaryTs) &&
+    (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
-      summaryTs >= rollupTs);
+      (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
     overloadSourceAtLeastAsFreshAsRollup &&
@@ -1574,7 +1603,9 @@ function DaemonStatusDialogInner({
                     ? overloadCopy.stateDisabled
                     : liveLoadAdmission.overloaded
                       ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
-                      : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                      : showOverloadCard
+                        ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                        : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                 }
               />
             )}

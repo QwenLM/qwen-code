@@ -68603,9 +68603,10 @@ describe('overload pause guards in App', () => {
     );
     expect(dialog!.getAttribute('data-overload-hint-source')).toBe('poll');
 
-    // R1-8 & R2-16: overload status live region sits outside `.mobileDrawer`
+    // R1-8, R2-16, R3-7: overload status live region sits outside `.mobileDrawer`
     // (`[data-sidebar-shell]`) so compact closed drawers do not hide it from AT,
-    // and its text stays stable across volatile 5 s poll number updates.
+    // and its text stays stable across volatile 5 s poll number updates AND
+    // mid-pause reason transitions (`cpu_load` -> `event_loop_lag`).
     const liveRegion = container.querySelector(
       '[data-web-shell-overload-status]',
     );
@@ -68614,16 +68615,15 @@ describe('overload pause guards in App', () => {
     expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
     expect(liveRegion!.closest('[data-sidebar-shell]')).toBeNull();
     const initialLiveText = liveRegion!.textContent;
-    expect(initialLiveText).toContain('System overloaded');
-    expect(initialLiveText).not.toContain('2.50');
+    expect(initialLiveText).toBe('System overloaded — new tasks paused');
 
-    // Update volatile poll numbers and re-render: live region text stays identical.
+    // Update BOTH volatile poll numbers and reason mid-pause: live region text stays identical.
     overloadPauseStub.loadAdmission = {
       enabled: true,
       overloaded: true,
-      reason: 'cpu_load',
+      reason: 'event_loop_lag',
       loadRatio: 3.17,
-      eventLoopLagP99Ms: 412,
+      eventLoopLagP99Ms: 1412,
       sampledAtMs: 6_000,
     };
     const keyAfterInspect = Number(
@@ -68645,6 +68645,27 @@ describe('overload pause guards in App', () => {
     expect(Number(dialog!.getAttribute('data-tab-request-key'))).toBe(
       keyAfterInspect + 1,
     );
+
+    // R3-7b: refusal-only pause (pollOverloaded=false, refusalHint set) does NOT
+    // mount the overload live region since pushToast already announces via ToastHost.
+    overloadPauseStub.pollOverloaded = false;
+    overloadPauseStub.loadAdmission = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.4,
+      eventLoopLagP99Ms: 18,
+      sampledAtMs: 12_000,
+    };
+    overloadPauseStub.overloadPaused = true;
+    overloadPauseStub.refusalMessage = 'System overloaded (cpu_load)';
+    act(() => {
+      statusButton!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-overload-status]'),
+    ).toBeNull();
   });
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {

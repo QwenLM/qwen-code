@@ -97,7 +97,7 @@
 - 轮询为每个打开的 Web Shell 每 5 秒增加一次 summary 请求；summary 是 status 对话框已在用的廉价内存视图。
 - 剥离新 status 字段的代理后面的 daemon 退化为仅被动行为，即今天的行为加警示条。
 - 警示条出现/消失时除自身行外不得移动布局；它渲染在现有 nav 容器内。
-- **单窗慢路由上限（256 条）。** `MAX_ROUTES_PER_WINDOW = 256` 高于 daemon 自身约 155 条归一化路由模板基数，常规流量不触发驱逐；作为极端兜底，当 256 槽满额且到达慢请求（`>= 250 ms`）时，先驱逐最快的纯快路由，若 256 槽均已为慢路由则仅在新请求峰值大于现有最小峰值时驱逐最小峰值项（保留最高峰值热点，不高于全部 256 个已有峰值的慢请求会被丢弃）。
+- **单窗慢路由上限（256 条）。** `MAX_ROUTES_PER_WINDOW = 256` 高于 daemon 自身约 155 条归一化路由模板基数，常规流量不触发驱逐；作为极端兜底，当 256 槽满额且到达慢请求（`>= 250 ms`）时，先驱逐最快的纯快路由，若 256 槽均已为慢路由则仅在新请求峰值大于现有最小峰值时驱逐最小峰值项（保留最高峰值热点，不高于最小驻留峰值的慢请求会被丢弃）。
 - **单飞扫描边界。** 合并键取有序 worktree 列表并在 `finally` 立即清理；各调用方在共享 Promise 外独立执行 `assertGenerationOpen`，单个工作区关闭不会中止或泄漏至其他调用方。
 
 ## 验证计划
@@ -171,7 +171,7 @@
 | `packages/cli/src/commands/autofix-pr/state.test.ts`                                   | 线性扩展、同步/异步一致性与事件循环让出测试                  |
 | `packages/cli/src/commands/autofix-pr/status.ts`                                       | 导出 `STATE_FILE_RE` 与可选 `preVouched` 开关                |
 | `packages/cli/src/serve/daemon-metrics-ring.ts`                                        | 约 60 秒有界慢路由窗口与 `slowRoutesSnapshot()`              |
-| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | 慢路由聚合、过期与 64 上限慢路由优先保留测试                 |
+| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | 慢路由聚合、过期与 256 上限慢路由优先保留测试                |
 | `packages/cli/src/serve/daemon-status.ts`                                              | 暴露 `runtime.metrics.slowRoutes`（含已测空 `[]`）           |
 | `packages/cli/src/serve/daemon-status.test.ts`                                         | `slowRoutes` 非空、已测空 `[]` 与省略对照测试                |
 | `packages/cli/src/serve/load-admission.ts`                                             | `LoadAdmissionSnapshot` 暴露实时 `thresholds`                |

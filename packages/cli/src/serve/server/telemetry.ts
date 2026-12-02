@@ -1235,6 +1235,10 @@ export function daemonTelemetryMiddleware(
             }
             recordDaemonHttpResponse(span, res.statusCode);
             const durationMs = Date.now() - startMs;
+            const successfulSessionEventsSse =
+              route.route === 'GET /session/:id/events' &&
+              res.statusCode === 200 &&
+              res.headersSent;
             const rawContentType =
               typeof res.getHeader === 'function'
                 ? res.getHeader('content-type')
@@ -1242,14 +1246,12 @@ export function daemonTelemetryMiddleware(
             const contentType = Array.isArray(rawContentType)
               ? rawContentType.join('; ')
               : String(rawContentType ?? '');
-            const isGetEventStream =
+            const successfulGetEventStream =
               req.method === 'GET' &&
-              contentType.toLowerCase().includes('text/event-stream');
-            const successfulSse =
-              (route.route === 'GET /session/:id/events' || isGetEventStream) &&
+              contentType.toLowerCase().includes('text/event-stream') &&
               res.statusCode === 200 &&
               res.headersSent;
-            if (!successfulSse) {
+            if (!successfulSessionEventsSse) {
               recordDaemonHttpRequest(
                 durationMs,
                 route.route,
@@ -1257,12 +1259,13 @@ export function daemonTelemetryMiddleware(
                 deferredRuntime?.path,
               );
             }
-            // Exclude the dashboard's own status poll from the metrics-ring
-            // request rate/latency, or the Requests chart shows a baseline of
-            // ≥1/window with no external traffic (the dashboard counting itself)
-            // — misleading an operator investigating load. OTel still counts it.
+            // Exclude the dashboard's own status poll and long-lived GET SSE
+            // subscriptions from the metrics-ring request rate/latency so open
+            // streams do not pollute slow-route hotspots. OTel keeps its
+            // existing GET /session/:id/events exclusion scope.
             if (
-              !successfulSse &&
+              !successfulSessionEventsSse &&
+              !successfulGetEventStream &&
               route.route !== 'GET /daemon/status' &&
               route.route !== 'POST /session/:id/heartbeat'
             ) {

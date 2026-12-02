@@ -1658,6 +1658,32 @@ describe('buildDaemonStatusResponse', () => {
     expect(without.runtime.metrics).toBeUndefined();
   });
 
+  it('wires DaemonMetricsRing recordRequest into runtime.metrics.slowRoutes', async () => {
+    const { DaemonMetricsRing } = await import('./daemon-metrics-ring.js');
+    const ring = new DaemonMetricsRing({ capacity: 10 });
+    ring.recordRequest(
+      1_450,
+      200,
+      'GET /workspaces/:workspace/autofix-pr/watches',
+      10_000,
+    );
+    const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions({}),
+      getMetricsSeries: () => ring.snapshot(),
+      getSlowRoutes: () => ring.slowRoutesSnapshot(),
+    });
+    expect(response.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 1,
+        maxMs: 1_450,
+        avgMs: 1_450,
+        slowCount: 1,
+        lastSeenAtMs: 10_000,
+      },
+    ]);
+  });
+
   it('reports permanently failed channel worker snapshots as errors', async () => {
     const response = await buildDaemonStatusResponse(
       'summary',

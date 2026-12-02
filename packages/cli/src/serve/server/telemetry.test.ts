@@ -856,7 +856,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     expect(recordRequest).not.toHaveBeenCalled();
   });
 
-  it('excludes long-lived GET text/event-stream responses on any matched route from recordRequest', () => {
+  it('excludes long-lived GET text/event-stream responses from recordRequest while preserving OTel request accounting (R3-3)', () => {
     const recordRequest = vi.fn();
     const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
     const res = mockRes(200);
@@ -872,6 +872,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     res.emit('close');
 
     expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+    expect(coreMocks.recordDaemonHttpRequest).toHaveBeenCalledTimes(1);
     expect(recordRequest).not.toHaveBeenCalled();
   });
 

@@ -248,7 +248,15 @@
     border-color 120ms ease;
 }
 
-.overloadStrip:hover,
+.overloadStrip:hover {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+}
+
 .overloadStrip:focus-visible {
   background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
   border-color: color-mix(
@@ -256,12 +264,8 @@
     var(--warning-color) 55%,
     var(--warning-border)
   );
-  outline: none;
-}
-
-.overloadStrip:focus-visible {
-  box-shadow: 0 0 0 2px
-    color-mix(in srgb, var(--warning-color) 35%, transparent);
+  outline: 1px solid var(--warning-color);
+  outline-offset: -1px;
 }
 
 .overloadStripLabel {

@@ -40,6 +40,8 @@ export interface DaemonOverloadCopy {
   slowRoutesColAvg: string;
   slowRoutesEmpty: string;
   slowRoutesUnavailable: string;
+  thresholdsUnavailable: string;
+  orWord: string;
   reactiveHintLabel: string;
   pollHintLabel: string;
   triggerRecover: (trigger: string, recover: string) => string;
@@ -71,7 +73,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     copyButton: 'Copy diagnostics',
     copiedButton: 'Copied',
     viewMetricsButton: 'Open Metrics charts',
-    slowRoutesTitle: 'Recent slow requests (~60 s)',
+    slowRoutesTitle: 'Recent slow requests (~60 s, top 5 by peak)',
     slowRoutesColRoute: 'Route',
     slowRoutesColCount: 'Reqs',
     slowRoutesColSlow: 'Slow',
@@ -81,6 +83,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       'No slow HTTP routes (>= 250 ms) recorded in the last ~60 s. Pressure may come from host CPU work, ACP child processes, or non-HTTP background tasks.',
     slowRoutesUnavailable:
       'Slow-route breakdown was not reported by this daemon (older daemon version or metrics unavailable).',
+    thresholdsUnavailable: 'Thresholds not reported by this daemon',
+    orWord: 'or',
     reactiveHintLabel: 'Last refusal detail',
     pollHintLabel: 'Latest status detail',
     triggerRecover: (trigger, recover) =>
@@ -103,7 +107,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       observation_gap: {
         title: 'Daemon main-thread freeze (observation_gap)',
         explanation:
-          'The daemon event loop was blocked long enough that the 2 s load-sampling timer missed more than three consecutive intervals.',
+          'The daemon event loop was blocked long enough that the 2 s load-sampling timer missed more than three consecutive intervals (~6 s).',
         tip: 'Inspect the slow requests below and daemon logs for synchronous filesystem scans, huge ACP frames, or GC pauses.',
       },
       recovering: {
@@ -137,7 +141,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     copyButton: '复制诊断信息',
     copiedButton: '已复制',
     viewMetricsButton: '查看指标曲线',
-    slowRoutesTitle: '近期慢请求热点（约 60 秒）',
+    slowRoutesTitle: '近期慢请求热点（约 60 秒，按峰值前 5）',
     slowRoutesColRoute: '接口路由',
     slowRoutesColCount: '总次数',
     slowRoutesColSlow: '慢请求',
@@ -147,6 +151,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       '近 60 秒内未记录到超过 250 ms 的慢 HTTP 请求。压力可能来自外部进程、ACP 子进程编译/测试或后台任务。',
     slowRoutesUnavailable:
       '当前 daemon 未上报慢请求明细（可能是旧版 daemon 或指标暂不可用）。',
+    thresholdsUnavailable: '当前 daemon 未上报阈值',
+    orWord: '或',
     reactiveHintLabel: '最近拒绝详情',
     pollHintLabel: '最新状态详情',
     triggerRecover: (trigger, recover) => `触发 ${trigger} · 恢复 ${recover}`,
@@ -202,7 +208,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     copyButton: '複製診斷資訊',
     copiedButton: '已複製',
     viewMetricsButton: '檢視指標曲線',
-    slowRoutesTitle: '近期慢請求熱點（約 60 秒）',
+    slowRoutesTitle: '近期慢請求熱點（約 60 秒，按峰值前 5）',
     slowRoutesColRoute: '介面路由',
     slowRoutesColCount: '總次數',
     slowRoutesColSlow: '慢請求',
@@ -212,6 +218,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       '近 60 秒內未記錄到超過 250 ms 的慢 HTTP 請求。壓力可能來自外部處理程序、ACP 子處理程序或背景工作。',
     slowRoutesUnavailable:
       '目前 daemon 未回報慢請求明細（可能是舊版 daemon 或指標暫時不可用）。',
+    thresholdsUnavailable: '目前 daemon 未回報門檻',
+    orWord: '或',
     reactiveHintLabel: '最近拒絕詳情',
     pollHintLabel: '最新狀態詳情',
     triggerRecover: (trigger, recover) => `觸發 ${trigger} · 恢復 ${recover}`,
@@ -267,7 +275,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     copyButton: 'Копировать диагностику',
     copiedButton: 'Скопировано',
     viewMetricsButton: 'Открыть графики',
-    slowRoutesTitle: 'Медленные запросы за ~60 с',
+    slowRoutesTitle: 'Медленные запросы за ~60 с (топ-5 по пику)',
     slowRoutesColRoute: 'Маршрут',
     slowRoutesColCount: 'Всего',
     slowRoutesColSlow: 'Медл.',
@@ -277,6 +285,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       'За последние ~60 с медленных HTTP-запросов (>= 250 мс) не зафиксировано. Причиной могут быть внешние процессы, дочерние процессы ACP или фоновые задачи.',
     slowRoutesUnavailable:
       'Этот демон не передал статистику медленных маршрутов (более старая версия или метрики недоступны).',
+    thresholdsUnavailable: 'Пороги не переданы этим демоном',
+    orWord: 'или',
     reactiveHintLabel: 'Последний отказ',
     pollHintLabel: 'Последний статус',
     triggerRecover: (trigger, recover) =>
@@ -333,7 +343,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     copyButton: 'نسخ التشخيص',
     copiedButton: 'تم النسخ',
     viewMetricsButton: 'عرض مخططات المقاييس',
-    slowRoutesTitle: 'أبطأ الطلبات مؤخراً (~60 ث)',
+    slowRoutesTitle: 'أبطأ الطلبات مؤخراً (~60 ث، أعلى 5 بالذروة)',
     slowRoutesColRoute: 'المسار',
     slowRoutesColCount: 'الإجمالي',
     slowRoutesColSlow: 'بطيئة',
@@ -343,6 +353,8 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
       'لم تُسجّل طلبات HTTP بطيئة (>= 250 مللي ثانية) خلال آخر ~60 ثانية. قد يكون الضغط من معالج المضيف أو عمليات ACP الفرعية.',
     slowRoutesUnavailable:
       'لم تُبلّغ هذه الخدمة بتفاصيل المسارات البطيئة (إصدار أقدم أو المقاييس غير متاحة).',
+    thresholdsUnavailable: 'لم تُبلّغ هذه الخدمة بالحدود',
+    orWord: 'أو',
     reactiveHintLabel: 'تفاصيل آخر رفض',
     pollHintLabel: 'أحدث تفاصيل الحالة',
     triggerRecover: (trigger, recover) =>
@@ -404,17 +416,6 @@ export function resolveOverloadReasonCopy(
   return copy.reasons.unknown;
 }
 
-export const DEFAULT_OVERLOAD_THRESHOLDS = {
-  loadRatioEnter: 2.0,
-  loadRatioExit: 1.0,
-  loadCorroborationEnterMs: 250,
-  loadCorroborationExitMs: 100,
-  eventLoopLagEnterMs: 1000,
-  eventLoopLagExitMs: 250,
-  sustainSamples: 3,
-  sampleIntervalMs: 2000,
-} as const;
-
 export function formatOverloadDiagnosticsText(params: {
   report: DaemonStatusReport;
   overloadHint?: string;
@@ -439,6 +440,8 @@ export function formatOverloadDiagnosticsText(params: {
     } else {
       lines.push('Thresholds: not reported by daemon');
     }
+  } else {
+    lines.push('LoadAdmission: not reported by daemon');
   }
   if (overloadHint) {
     lines.push(`Detail: ${overloadHint}`);

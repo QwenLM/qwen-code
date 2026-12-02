@@ -89,7 +89,7 @@ describe('RTL shell keeps code surfaces LTR', () => {
     },
   );
 
-  it('aligns DaemonStatusDialog slow-route header and cells to the same left edge without pinning localized header text to LTR (R2-2)', () => {
+  it('aligns DaemonStatusDialog slow-route header, cells, and numeric columns with compound selectors and no !important (R2-2/R3-4)', () => {
     const css = readFileSync(
       fileURLToPath(
         new URL('./dialogs/DaemonStatusDialog.module.css', import.meta.url),
@@ -97,16 +97,51 @@ describe('RTL shell keeps code surfaces LTR', () => {
       'utf8',
     );
     const root = postcss.parse(css);
-    const textAligns = (selector: string): string[] => {
-      const values: string[] = [];
+    const declValuesForExactSelector = (
+      exactSelector: string,
+      prop: string,
+    ): Array<{ value: string; important: boolean }> => {
+      const hits: Array<{ value: string; important: boolean }> = [];
       root.walkRules((rule) => {
-        if (!rule.selectors.includes(selector)) return;
-        rule.walkDecls('text-align', (decl) => values.push(decl.value.trim()));
+        if (!rule.selectors.includes(exactSelector)) return;
+        rule.walkDecls(prop, (decl) =>
+          hits.push({
+            value: decl.value.trim(),
+            important: Boolean(decl.important),
+          }),
+        );
       });
-      return values;
+      return hits;
     };
-    expect(textAligns('.slowRoutesRoute')).toContain('left');
-    expect(textAligns('.slowRoutesRouteHeader')).toContain('left');
+    // Exact compound selectors out-specify `.slowRoutesTable th/td { text-align: start }`.
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesRouteHeader',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesRoute',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    // Base `.slowRoutesRoute` still pins LTR isolation; header keeps document direction.
+    expect(
+      declValuesForExactSelector('.slowRoutesRoute', 'unicode-bidi'),
+    ).toContainEqual({ value: 'isolate', important: false });
     expect(
       directions(
         './dialogs/DaemonStatusDialog.module.css',

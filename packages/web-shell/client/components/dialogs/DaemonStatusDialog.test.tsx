@@ -1948,14 +1948,22 @@ describe('DaemonStatusDialog', () => {
     expect(card).not.toBeNull();
     const cardText = card!.textContent ?? '';
     expect(cardText).toContain('系统过载诊断');
-    // R2-5: pin live Overloaded badge + custom thresholds + sustain on BOTH tiles.
+    // R2-5: pin live Overloaded badge + custom thresholds + R3-5 per-tile sustain + R3-6 OR recovery.
     expect(cardText).toContain('过载暂停新建');
     expect(cardText).toContain('event_loop_lag');
-    expect(cardText).toContain('0.39');
-    expect(cardText).toContain('≥ 3.5');
-    expect(cardText).toContain('≥ 1500 ms');
-    expect(cardText).toContain('连续 4 次采样（约 8 秒）');
-    expect(cardText).toContain('1102 ms');
+    const loadRatioTile = card!.querySelector(
+      '[data-overload-metric="load-ratio"]',
+    );
+    const eventLoopTile = card!.querySelector(
+      '[data-overload-metric="event-loop-lag"]',
+    );
+    expect(loadRatioTile?.textContent).toContain('0.39');
+    expect(loadRatioTile?.textContent).toContain('≥ 3.5');
+    expect(loadRatioTile?.textContent).toContain('< 1.5 或 p99 < 120 ms');
+    expect(loadRatioTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
+    expect(eventLoopTile?.textContent).toContain('1102 ms');
+    expect(eventLoopTile?.textContent).toContain('≥ 1500 ms');
+    expect(eventLoopTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
     expect(cardText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
     expect(cardText).toContain('2271 ms');
     expect(cardText).toContain('825 ms');
@@ -2174,7 +2182,7 @@ describe('DaemonStatusDialog', () => {
         <StandaloneContext.Provider value>
           <I18nProvider language="en">
             <DaemonStatusDialog
-              initialTab="metrics"
+              initialTab="overview"
               tabRequestKey={2}
               overloadHint="System overloaded (event_loop_lag)"
               overloadHintSource="refusal"
@@ -2196,9 +2204,18 @@ describe('DaemonStatusDialog', () => {
       'Recent overload refusal — cooling down',
     );
     expect(reactiveCard!.textContent).not.toContain('Overloaded');
+    // yiliang114 P2: omitted thresholds render "not reported" instead of hardcoded defaults.
+    expect(reactiveCard!.textContent).toContain(
+      'Thresholds not reported by this daemon',
+    );
+    expect(reactiveCard!.textContent).not.toContain('≥ 2.0');
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
       'Warning',
     );
+    // R3-2: Overview Runtime `Load admission` row agrees with Recovering and never says Healthy (.
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Recovering (0.40 · 18 ms)');
+    expect(container.textContent).not.toContain('Healthy (');
     // R1-7: undefined slowRoutes distinguishes older/unreported daemons from `[]`.
     expect(reactiveCard!.textContent).toContain(
       'Slow-route breakdown was not reported by this daemon',
@@ -2656,5 +2673,130 @@ describe('DaemonStatusDialog', () => {
     expect(
       container.querySelector('[data-web-shell-overload-diagnostics]'),
     ).toBeNull();
+
+    // R3-1 (Critical): strictly newer healthy summary retaining an error must NOT
+    // be overridden by an older warning full report.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'ok',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.7,
+            eventLoopLagP99Ms: 320,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={3} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+
+    // R3-1 / yiliang114 P2 mirror: strictly newer overloaded summary with error
+    // + older healthy full report with error must still display Warning & Overloaded.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 1150,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('summary refresh failed'),
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('full refresh failed'),
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={4} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]')
+        ?.textContent,
+    ).toContain('Overloaded');
   });
 });

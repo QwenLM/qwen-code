@@ -171,7 +171,7 @@ New keys in all four shipped catalogs (`en`, `zh-CN`, `zh-TW`, `ru`): `sidebar.o
 | `packages/cli/src/commands/autofix-pr/state.test.ts`                                   | Linear scaling, sync/async parity & event-loop yield tests        |
 | `packages/cli/src/commands/autofix-pr/status.ts`                                       | Export `STATE_FILE_RE` & optional `preVouched` flag               |
 | `packages/cli/src/serve/daemon-metrics-ring.ts`                                        | Bounded ~60 s slow-route window & `slowRoutesSnapshot()`          |
-| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | Slow-route aggregation, eviction & 64-cap slow-route priority     |
+| `packages/cli/src/serve/daemon-metrics-ring.test.ts`                                   | Slow-route aggregation, eviction & 256-cap slow-route priority    |
 | `packages/cli/src/serve/daemon-status.ts`                                              | Expose `runtime.metrics.slowRoutes` (incl. `[]` when measured)    |
 | `packages/cli/src/serve/daemon-status.test.ts`                                         | `slowRoutes` presence, measured-empty `[]` & omission tests       |
 | `packages/cli/src/serve/load-admission.ts`                                             | Expose active `thresholds` on `LoadAdmissionSnapshot`             |

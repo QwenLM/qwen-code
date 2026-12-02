@@ -3651,17 +3651,16 @@ export function WebShellSidebar({
   const newSessionDisabled = creatingSession || overloadPaused;
   const renderOverloadStrip = (compactRail = false) => {
     const showLabel = !compactRail && (!collapsed || homePreviewOpen);
+    const railTitle = overloadDetail
+      ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
+      : t('sidebar.overloadPaused');
     return (
       <button
         type="button"
         className={styles.overloadStrip}
         data-web-shell-overload-strip
-        title={overloadDetail}
-        aria-label={
-          overloadDetail
-            ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
-            : t('sidebar.overloadPaused')
-        }
+        title={compactRail ? railTitle : overloadDetail}
+        aria-label={railTitle}
         onClick={() => openNavigation(onInspectOverload ?? onOpenDaemonStatus)}
       >
         <TriangleAlertIcon size={14} strokeWidth={1.5} aria-hidden="true" />

@@ -11561,14 +11561,11 @@ export function App({
       : overloadRefusalMessage
         ? 'refusal'
         : undefined;
-  // Stable screen-reader onset announcement: omits volatile 5 s poll numbers
-  // so assistive tech speaks once on onset rather than repeating every 5 s.
+  // Stable onset announcement for poll-driven overload only: omits volatile
+  // 5 s numbers (R1-8) and mutable reason transitions (R3-7a), and stays empty
+  // on refusal-only pauses where pushToast already announces via ToastHost (R3-7b).
   const overloadLiveAnnouncement =
-    overloadPaused && !managedMode
-      ? pollOverloaded && pollLoadAdmission?.reason
-        ? `${t('sidebar.overloadPaused')} (${pollLoadAdmission.reason})`
-        : t('sidebar.overloadPaused')
-      : '';
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '';
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -27507,14 +27504,16 @@ export function App({
             </DialogShell>
           )}
 
-          <span
-            role="status"
-            aria-live="polite"
-            className={styles.srOnly}
-            data-web-shell-overload-status
-          >
-            {overloadLiveAnnouncement}
-          </span>
+          {overloadLiveAnnouncement && (
+            <span
+              role="status"
+              aria-live="polite"
+              className={styles.srOnly}
+              data-web-shell-overload-status
+            >
+              {overloadLiveAnnouncement}
+            </span>
+          )}
           <div
             className={styles.appShell}
             ref={sidebarLayoutRef}

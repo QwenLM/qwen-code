@@ -223,6 +223,11 @@ describe('daemon-overload-copy', () => {
     expect(noThresholdsText).toContain('Thresholds: not reported by daemon');
     expect(noThresholdsText).toContain('Recent slow routes: unavailable');
 
+    // Older daemon omitting loadAdmission entirely marks it unreported rather than dropping it.
+    expect(formatOverloadDiagnosticsText({ report: baseReport })).toContain(
+      'LoadAdmission: not reported by daemon',
+    );
+
     expect(
       formatOverloadDiagnosticsText({
         report: {
