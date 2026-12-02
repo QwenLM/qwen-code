@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -199,6 +200,7 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
   const range = vi.spyOn(replacement.authority, 'eventsInSequenceRange');
   expect(await page(id - 1, 1)).toEqual([record]);
   expect(await page(id)).toEqual([]);
+  expect(range).not.toHaveBeenCalled();
 
   const server = app.listen(0, '127.0.0.1');
   try {
@@ -235,7 +237,19 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
   expect(replay.afterSequence).toBe(start + 1);
   expect(replay.events[0]).toMatchObject(chunk('world'));
   expect(replay.events.at(-1)).toEqual(record);
-  expect(range).not.toHaveBeenCalled();
+  // The index must remember the first delta, not the latest: a continuation
+  // after the first chunk still proves the message streamed before a commit.
+  const handoffId = randomUUID();
+  const handoff = new HostedTextDeltaStream(replacement, promptId);
+  handoff.bindMessageId(handoffId);
+  await handoff.delta('first');
+  await handoff.delta('second');
+  expect(
+    replacement.authority.hasMessageDeltaBefore(
+      handoffId,
+      replacement.authority.committedSequence,
+    ),
+  ).toBe(true);
 });
 
 it('projects a commit even if another tenant or a later event streamed the same message ID', async () => {

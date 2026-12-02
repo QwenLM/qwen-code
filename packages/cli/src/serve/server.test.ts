@@ -25,6 +25,7 @@ import { updateModelContextWindow } from './model-configuration.js';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import type { MockInstance } from 'vitest';
 import {
   describe,
   it,
@@ -33,7 +34,6 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
-  onTestFinished,
   vi,
 } from 'vitest';
 import supertest from 'supertest';
@@ -509,6 +509,9 @@ function listenForRequests(app: express.Application) {
   const server = createServer(app);
   getServeAppLifecycle(app).bindServer(server);
   const listening = once(server, 'listening');
+  // A bind failure before the first request must not surface as an
+  // unattributed unhandled rejection; createConnection still handles it.
+  void listening.catch(() => undefined);
   server.listen(0, '127.0.0.1');
   server.unref();
   // An explicit host binds asynchronously. Preserve Supertest's synchronous
@@ -544,6 +547,7 @@ function request(target: Parameters<typeof supertest>[0]) {
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
+  expectFixtureIntervalsReleased();
   const deps = args[2];
   const app = createServeAppImpl(
     args[0],
@@ -576,26 +580,56 @@ async function stopCreatedApps() {
   }
 }
 
-afterEach(stopCreatedApps);
-
 // Observe real sweepers through the ordinary afterEach, so teardown failures
-// name the route fixture that left a repeating timer behind.
+// name the route fixture that left a repeating timer behind. The guard is
+// installed by every direct-app fixture, not only by tests that ask for it.
+let fixtureIntervalSpies:
+  | { scheduled: MockInstance; cleared: MockInstance }
+  | undefined;
 function expectFixtureIntervalsReleased() {
-  const scheduled = vi.spyOn(globalThis, 'setInterval');
-  const cleared = vi.spyOn(globalThis, 'clearInterval');
-  onTestFinished(() => {
-    try {
-      const released = new Set(cleared.mock.calls.map(([handle]) => handle));
-      const leaked = scheduled.mock.results.filter(
-        (result) => result.type === 'return' && !released.has(result.value),
-      );
-      expect(leaked, 'intervals surviving app teardown').toHaveLength(0);
-    } finally {
-      scheduled.mockRestore();
-      cleared.mockRestore();
-    }
-  });
+  if (fixtureIntervalSpies) return;
+  // A test that spied the timer API owns interval observation; wrapping its
+  // spy would hide the calls it asserts on.
+  if (vi.isMockFunction(globalThis.setInterval)) return;
+  fixtureIntervalSpies = {
+    scheduled: vi.spyOn(globalThis, 'setInterval'),
+    cleared: vi.spyOn(globalThis, 'clearInterval'),
+  };
 }
+function assertFixtureIntervalsReleased() {
+  const spies = fixtureIntervalSpies;
+  fixtureIntervalSpies = undefined;
+  if (!spies) return;
+  try {
+    const released = new Set(
+      spies.cleared.mock.calls.map(([handle]) => handle),
+    );
+    const calls = spies.scheduled.mock.calls;
+    const leaked = spies.scheduled.mock.results
+      .map((result, index) => ({ result, index }))
+      .filter(
+        ({ result }) => result.type === 'return' && !released.has(result.value),
+      )
+      .map(({ index }) => ({ delay: calls[index]?.[1], args: calls[index] }));
+    expect(
+      leaked.map((entry) => `${String(entry.delay)}ms`).join(', '),
+      'intervals surviving app teardown',
+    ).toBe('');
+  } finally {
+    spies.scheduled.mockRestore();
+    spies.cleared.mockRestore();
+  }
+}
+
+afterEach(async () => {
+  await stopCreatedApps();
+  // Socket 'close' handlers run after the destroy returns; give the event
+  // loop a few turns so their interval cleanup is observable.
+  for (let turn = 0; turn < 5; turn++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assertFixtureIntervalsReleased();
+});
 
 it('drains direct app fixtures even without a bound listener', async () => {
   const bridge = fakeBridge();

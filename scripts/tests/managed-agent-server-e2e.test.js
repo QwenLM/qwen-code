@@ -3126,6 +3126,11 @@ describe('managed-agent-server e2e runner', () => {
     const stop = source.indexOf('await stopChild(child.child);', teardown);
     expect(teardownWake).toBeGreaterThan(teardown);
     expect(stop).toBeGreaterThan(teardownWake);
+    // The call, not just the helper, must stay awaited inside the teardown
+    // finally before the temporary directory is reclaimed.
+    expect(source).toMatch(
+      /} finally \{\s*try \{\s*await stopResources\(\);\s*\} catch \(error\) \{\s*failure = error;\s*\}\s*cleanTemporaryDirectory\(/,
+    );
   });
 
   // Every mode now runs through the G0 public Workspace admission, and the

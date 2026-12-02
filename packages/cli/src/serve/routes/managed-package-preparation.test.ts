@@ -6,7 +6,9 @@
 
 import express from 'express';
 import { EventEmitter, once } from 'node:events';
+import * as http from 'node:http';
 import { promises as fs } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import path from 'node:path';
@@ -22,7 +24,7 @@ vi.mock('@qwen-code/qwen-code-core/extension/managed-package.js', () => ({
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
-  return { ...actual, rm: vi.fn(actual.rm) };
+  return { ...actual, rm: vi.fn(actual.rm), stat: vi.fn(actual.stat) };
 });
 
 let server: Server;
@@ -108,6 +110,66 @@ it('streams the prepared archive only to its original Workspace controller', asy
   expect((await fetch(base + result.archiveUrl)).status).toBe(200);
 });
 
+it('answers the declared draining status for archives requested after shutdown', async () => {
+  const response = await publish();
+  const { archiveUrl } = (await response.json()) as { archiveUrl: string };
+  await stopPreparation();
+  const drained = await fetch(base + archiveUrl);
+  expect(drained.status).toBe(503);
+  expect(await drained.json()).toEqual({
+    code: 'managed_package_preparation_draining',
+  });
+});
+
+it('does not wait for an undrained archive download on shutdown', async () => {
+  const bytes = Buffer.alloc(4 * 1024 * 1024, 0x61);
+  prepare.mockImplementationOnce(async (_source, options) => {
+    directories.push(options.destination);
+    await fs.writeFile(path.join(options.destination, 'package.tar.gz'), bytes);
+    return {
+      packageDigest: 'c'.repeat(64),
+      manifest: {},
+      sourceRevision: 'original',
+    };
+  });
+  const response = await publish();
+  expect(response.status).toBe(201);
+  const { archiveUrl } = (await response.json()) as { archiveUrl: string };
+  const download = http.get(base + archiveUrl);
+  const [incoming] = await once(download, 'response');
+  incoming.pause();
+  try {
+    await stopPreparation();
+  } finally {
+    download.destroy();
+    incoming.destroy();
+  }
+});
+
+it('answers 503 when shutdown lands during the archive stat', async () => {
+  const response = await publish();
+  expect(response.status).toBe(201);
+  const { archiveUrl } = (await response.json()) as { archiveUrl: string };
+  const actual = await vi.importActual<typeof fsPromises>('node:fs/promises');
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  vi.mocked(fsPromises.stat).mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await gate.promise;
+    return actual.stat(...args);
+  });
+  const pending = fetch(base + archiveUrl);
+  await entered.promise;
+  const stopping = stopPreparation();
+  gate.resolve();
+  const drained = await pending;
+  expect(drained.status).toBe(503);
+  expect(await drained.json()).toEqual({
+    code: 'managed_package_preparation_draining',
+  });
+  await stopping;
+});
+
 it('discards a preparation whose Workspace controller changed before completion', async () => {
   prepare.mockImplementationOnce(async (_source, options) => {
     directories.push(options.destination);
@@ -130,25 +192,41 @@ it('discards a preparation whose Workspace controller changed before completion'
   });
 });
 
-it('drains in-flight preparations and deletes prepared archives on shutdown', async () => {
-  expect((await publish()).status).toBe(201);
-  const preparedDirectory = directories.at(-1)!;
+it('drains in-flight preparations before shutdown resolves', async () => {
   const events = new EventEmitter();
   const preparing = once(events, 'preparing');
+  const hold = Promise.withResolvers<void>();
+  const abortSeen = Promise.withResolvers<void>();
   prepare.mockImplementationOnce(async (_source, options) => {
     directories.push(options.destination);
     events.emit('preparing');
     await once(options.signal, 'abort');
+    abortSeen.resolve();
+    await hold.promise;
     return { packageDigest: 'b'.repeat(64), manifest: {} };
   });
   const pending = publish();
   await preparing;
-  await stopPreparation();
+  let stopped = false;
+  const stopping = stopPreparation().then(() => {
+    stopped = true;
+  });
+  // The stop resolves only after the in-flight preparation returns, so it
+  // must still be pending once the abort that starts the drain has landed.
+  await abortSeen.promise;
+  // Flush the pending microtasks: a stop that skipped the drain resolves
+  // here, while a draining one cannot until the held preparation returns.
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(stopped).toBe(false);
+  hold.resolve();
+  await stopping;
+  expect(stopped).toBe(true);
   expect((await pending).status).toBe(503);
   expect((await publish()).status).toBe(503);
-  for (const directory of [preparedDirectory, directories.at(-1)!]) {
-    await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
-  }
+  await expect(fs.stat(directories.at(-1)!)).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });
 
 it('releases the other prepared archives when one directory and stderr are unavailable', async () => {

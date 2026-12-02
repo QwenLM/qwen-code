@@ -203,6 +203,12 @@ export function registerManagedPackagePreparation(
         return res
           .status(404)
           .json({ code: 'managed_package_preparation_not_found' });
+      // Shutdown can land while the stat is in flight: answer the declared
+      // draining status instead of destroying the response mid-handshake.
+      if (shutdown.signal.aborted)
+        return res
+          .status(503)
+          .json({ code: 'managed_package_preparation_draining' });
       res.setHeader('Cache-Control', 'no-store');
       res
         .type('application/octet-stream')
