@@ -1121,7 +1121,7 @@
               ]
             },
             "splitToolMedia": {
-              "description": "When true, media (images / audio / video / files) returned by tool calls — including the built-in read_file and MCP tools — is split into a follow-up user message instead of being embedded in the `role: \"tool\"` message. The OpenAI Chat Completions spec only permits text on tool messages, so strict OpenAI-compatible servers (e.g., doubao / new-api / LM Studio) silently drop or reject embedded media and the model never sees an image read via read_file (QwenLM/qwen-code#4876, #3616). Default true is spec-compliant and safe for permissive providers; set false only to restore the legacy embed-in-tool-message behavior.",
+              "description": "When true, media (images / audio / video / files) returned by tool calls — including the built-in read_file and MCP tools — is moved into a follow-up user message. On Chat Completions this keeps it out of the `role: \"tool\"` message, where the spec permits text only, so strict OpenAI-compatible servers (e.g., doubao / new-api / LM Studio) no longer drop or reject media the model should see (QwenLM/qwen-code#4876, #3616). On the OpenAI Responses wire it moves media out of `function_call_output.output`, which inline images are spec-valid in but not every compatible proxy accepts. Default true is safe for permissive providers; set false only to restore the legacy embed-in-tool-output behavior.",
               "type": "boolean",
               "default": true
             },
