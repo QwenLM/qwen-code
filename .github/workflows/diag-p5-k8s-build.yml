@@ -1,0 +1,45 @@
+name: P5 Kubernetes candidate images
+run-name: Build P5 Kubernetes images from 8bf7393041ad
+on:
+  push:
+    branches: [diag/p5-k8s-build-8bf7393041ad]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: 8bf7393041ada4b2547e6edf080865745eac790d
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: server
+            dockerfile: packages/managed-agent-server/Dockerfile
+          - role: harness
+            dockerfile: Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Build candidate image and export it for the isolated cluster
+        env:
+          ROLE: ${{ matrix.role }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git show -s --format='%H %s'
+          mkdir "$RUNNER_TEMP/p5-images"
+          image="qwen-p5-$ROLE:8bf7393041ad"
+          docker build --file "$DOCKERFILE" --label "org.opencontainers.image.revision=$CANDIDATE_SHA" --tag "$image" .
+          docker image inspect "$image" --format '{{.Id}} {{json .Config.Labels}}' > "$RUNNER_TEMP/p5-images/$ROLE.image.txt"
+          docker save "$image" | zstd -T2 -3 -o "$RUNNER_TEMP/p5-images/$ROLE.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p5-k8s-image-${{ matrix.role }}
+          path: ${{ runner.temp }}/p5-images/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
