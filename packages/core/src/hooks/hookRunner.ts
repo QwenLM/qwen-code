@@ -740,6 +740,13 @@ export class HookRunner {
     this.httpRunner.updateAllowedUrls(allowedUrls);
   }
 
+  hasExecutedOnce(hookConfig: HookConfig, eventName: HookEventName): boolean {
+    return (
+      hookConfig.type === HookType.Http &&
+      this.httpRunner.hasExecutedOnce(hookConfig, eventName)
+    );
+  }
+
   /**
    * Execute a single hook
    * @param hookConfig Hook configuration

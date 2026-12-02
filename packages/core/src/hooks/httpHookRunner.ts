@@ -169,12 +169,7 @@ export class HttpHookRunner {
 
     // Check once flag
     if (hookConfig.once) {
-      const onceKey = withOnFailure(
-        hookConfig,
-        `${hookConfig.url}:${eventName}`,
-        eventName,
-      );
-      if (this.executedOnceHooks.has(onceKey)) {
+      if (this.hasExecutedOnce(hookConfig, eventName)) {
         debugLogger.debug(
           `Skipping once hook ${hookId} - already executed for ${eventName}`,
         );
@@ -187,7 +182,7 @@ export class HttpHookRunner {
           output: { continue: true },
         };
       }
-      this.executedOnceHooks.add(onceKey);
+      this.executedOnceHooks.add(this.onceKey(hookConfig, eventName));
     }
 
     try {
@@ -509,6 +504,17 @@ export class HttpHookRunner {
     }
 
     return output;
+  }
+
+  hasExecutedOnce(config: HttpHookConfig, eventName: HookEventName): boolean {
+    return (
+      Boolean(config.once) &&
+      this.executedOnceHooks.has(this.onceKey(config, eventName))
+    );
+  }
+
+  private onceKey(config: HttpHookConfig, eventName: HookEventName): string {
+    return withOnFailure(config, `${config.url}:${eventName}`, eventName);
   }
 
   /**

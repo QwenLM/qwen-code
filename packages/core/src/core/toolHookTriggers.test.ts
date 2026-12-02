@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, type Mock } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  vi,
+  type Mock,
+} from 'vitest';
 import {
   generateToolUseId,
   firePreToolUseHook,
@@ -15,9 +23,26 @@ import {
   appendAdditionalContext,
   firePermissionRequestHook,
 } from './toolHookTriggers.js';
-import type { MessageBus } from '../confirmation-bus/message-bus.js';
-import { NotificationType } from '../hooks/types.js';
-import { MessageBusType } from '../confirmation-bus/types.js';
+import { MessageBus } from '../confirmation-bus/message-bus.js';
+import { HookRunner } from '../hooks/hookRunner.js';
+import { HookSystem } from '../hooks/hookSystem.js';
+import {
+  HookEventName,
+  HookType,
+  NotificationType,
+  PermissionMode,
+} from '../hooks/types.js';
+import type {
+  CommandHookConfig,
+  HookConfig,
+  HookOnFailure,
+  HookOutput,
+} from '../hooks/types.js';
+import {
+  MessageBusType,
+  type HookExecutionRequest,
+} from '../confirmation-bus/types.js';
+import type { Config } from '../config/config.js';
 
 const debugLoggerWarnSpy = vi.hoisted(() => vi.fn());
 
@@ -130,6 +155,303 @@ describe('toolHookTriggers', () => {
       expect(request).toHaveProperty('owner', owner);
       expect(request).not.toHaveProperty('input.owner');
     }
+  });
+
+  describe('permission hooks at the request deadline', () => {
+    const toolName = 'read_file';
+    const toolInput = { file_path: 'fixture.txt' };
+    let finishPending: (() => void) | undefined;
+    let relayFinished: Promise<void> | undefined;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(async () => {
+      try {
+        finishPending?.();
+        await relayFinished;
+      } finally {
+        finishPending = undefined;
+        relayFinished = undefined;
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    });
+
+    async function deadlineBus(
+      eventName: HookEventName.PreToolUse | HookEventName.PermissionRequest,
+      {
+        onFailure,
+        completedOutput,
+        sequentialOnceConsumed,
+      }: {
+        onFailure?: HookOnFailure;
+        completedOutput?: HookOutput;
+        sequentialOnceConsumed?: boolean;
+      } = {},
+    ) {
+      const bus = new MessageBus();
+      const pendingHook: CommandHookConfig = {
+        type: HookType.Command,
+        command: 'pending-fixture-hook',
+        onFailure,
+      };
+      const hooks: HookConfig[] = completedOutput
+        ? [
+            {
+              type: HookType.Command,
+              command: 'completed-fixture-hook',
+              name: 'Fixture policy',
+              onFailure: 'block',
+            },
+            pendingHook,
+          ]
+        : [pendingHook];
+      const sequential = sequentialOnceConsumed !== undefined;
+      if (sequential) {
+        hooks.push({
+          type: HookType.Http,
+          url: 'https://fixture.invalid/hook',
+          name: 'Next fixture policy',
+          onFailure: 'block',
+          once: true,
+        });
+        vi.spyOn(HookRunner.prototype, 'hasExecutedOnce').mockImplementation(
+          (hook) =>
+            hook.type === HookType.Http && sequentialOnceConsumed === true,
+        );
+      }
+      const config = {
+        getAllowedHttpHookUrls: () => undefined,
+        getAllowPrivateNetworkHooks: () => false,
+        getSystemHooks: () => undefined,
+        getUserHooks: () => ({
+          [eventName]: [{ matcher: toolName, hooks, sequential }],
+        }),
+        getProjectHooks: () => undefined,
+        getExtensions: () => [],
+        getSessionId: () => 'fixture-session',
+        getSessionSourceType: () => undefined,
+        getSessionSourceId: () => undefined,
+        getTranscriptPath: () => '/fixture/transcript',
+        getWorkingDir: () => '/fixture',
+        getApprovalMode: () => PermissionMode.Default,
+        getUsageStatisticsEnabled: () => false,
+        getMessageBus: () => bus,
+      } as unknown as Config;
+      const hookSystem = new HookSystem(config);
+      await hookSystem.initialize({ skipFileWatching: true });
+
+      const executeHook = vi
+        .spyOn(HookRunner.prototype, 'executeHook')
+        .mockImplementation(async (hookConfig, hookEvent) => {
+          const result = {
+            hookConfig,
+            eventName: hookEvent,
+            success: true,
+            duration: 0,
+          };
+          if (
+            hookConfig.type === HookType.Command &&
+            hookConfig.command === pendingHook.command
+          ) {
+            await new Promise<void>((resolve) => {
+              finishPending = resolve;
+            });
+            return { ...result, outcome: 'success' };
+          }
+          return { ...result, outcome: 'success', output: completedOutput };
+        });
+
+      const relay = async ({
+        correlationId,
+        signal,
+        registerTimeoutOutput,
+      }: HookExecutionRequest) => {
+        const output =
+          eventName === HookEventName.PreToolUse
+            ? await hookSystem.firePreToolUseEvent(
+                toolName,
+                toolInput,
+                'fixture-id',
+                PermissionMode.Default,
+                signal,
+                undefined,
+                registerTimeoutOutput,
+              )
+            : await hookSystem.firePermissionRequestEvent(
+                toolName,
+                toolInput,
+                PermissionMode.Default,
+                undefined,
+                signal,
+                registerTimeoutOutput,
+              );
+        await bus.publish({
+          type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+          correlationId,
+          success: true,
+          output: output && { ...output },
+        });
+      };
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        (request) => {
+          relayFinished = relay(request);
+        },
+      );
+      return { bus, executeHook };
+    }
+
+    async function decisionAtDeadline<T>(
+      pending: Promise<T>,
+    ): Promise<T | undefined> {
+      let decision: T | undefined;
+      void pending.then((result) => {
+        decision = result;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      return decision;
+    }
+
+    it('denies a PreToolUse request with a pending blocking policy hook', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+    });
+
+    it('denies a PermissionRequest with a pending blocking policy hook', async () => {
+      const { bus, executeHook } = await deadlineBus(
+        HookEventName.PermissionRequest,
+        { onFailure: 'block' },
+      );
+      const result = await decisionAtDeadline(
+        firePermissionRequestHook(bus, toolName, toolInput, 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ hasDecision: true, shouldAllow: false });
+    });
+
+    it('does not let malformed permission output hide a pending blocking policy', async () => {
+      const { bus, executeHook } = await deadlineBus(
+        HookEventName.PermissionRequest,
+        {
+          onFailure: 'block',
+          completedOutput: {
+            hookSpecificOutput: 'complete',
+          } as unknown as HookOutput,
+        },
+      );
+      const result = await decisionAtDeadline(
+        firePermissionRequestHook(bus, toolName, toolInput, 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ hasDecision: true, shouldAllow: false });
+    });
+
+    it('preserves a completed denial while another hook is pending', async () => {
+      const blockReason = 'The fixture policy denied the read';
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        completedOutput: {
+          hookSpecificOutput: {
+            hookEventName: HookEventName.PreToolUse,
+            permissionDecision: 'deny',
+            permissionDecisionReason: blockReason,
+          },
+        },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+        blockReason,
+      });
+    });
+
+    it('continues after the deadline when no hook requires blocking', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse);
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ shouldProceed: true });
+    });
+
+    it('continues when a blocking policy completed successfully but another hook is pending', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        completedOutput: { continue: true },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ shouldProceed: true });
+    });
+
+    it.each([
+      {
+        consumed: false,
+        expected: {
+          shouldProceed: false,
+          blockReason: expect.stringContaining('Next fixture policy'),
+        },
+      },
+      { consumed: true, expected: { shouldProceed: true } },
+    ])(
+      'checks an unstarted HTTP once policy according to whether it already ran ($consumed)',
+      async ({ consumed, expected }) => {
+        const { bus, executeHook } = await deadlineBus(
+          HookEventName.PreToolUse,
+          { sequentialOnceConsumed: consumed },
+        );
+        const result = await decisionAtDeadline(
+          firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+        );
+
+        expect(executeHook).toHaveBeenCalledOnce();
+        expect(result).toMatchObject(expected);
+      },
+    );
+
+    it('does not synthesize a policy denial after cancellation', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+      });
+      const controller = new AbortController();
+      const request = firePreToolUseHook(
+        bus,
+        toolName,
+        toolInput,
+        'fixture-id',
+        'default',
+        controller.signal,
+      );
+      expect(executeHook).toHaveBeenCalledOnce();
+      controller.abort();
+
+      const result = await decisionAtDeadline(request);
+
+      expect(result).toBeDefined();
+      expect(result?.blockType).toBeUndefined();
+    });
   });
 
   describe('generateToolUseId', () => {

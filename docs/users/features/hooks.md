@@ -1782,6 +1782,8 @@ Plain-text output, from a command's `stdout` or an HTTP response that is not `ap
 
 With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request.
 
+For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 seconds for the batch to finish. At that deadline, a matching `"block"` hook that still needs to run or finish causes a denial, even if its own timeout is longer. A denial already returned by a matching `"block"` hook still applies if another hook is pending.
+
 `onFailure` has no effect on `Stop`, `SubagentStop` and `TodoCompleted` hooks, where exit code 2 sends the model back to work and the model cannot repair a hook that does not run. It also has no effect on async command hooks and on prompt hooks. Qwen Code warns when a hook sets `"onFailure": "block"` where it has no effect, or sets a value other than `"continue"` or `"block"`.
 
 A hook that appears in several settings files runs once, but a copy with `"onFailure": "block"` is kept apart from a copy without it, so another file cannot drop the block.

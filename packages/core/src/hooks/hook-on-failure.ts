@@ -5,7 +5,18 @@
  */
 
 import { HookEventName, HookType, onFailureNoEffectReason } from './types.js';
-import type { HookExecutionResult, HookOutput } from './types.js';
+import type { HookConfig, HookExecutionResult, HookOutput } from './types.js';
+
+export function blocksOnFailure(
+  config: HookConfig,
+  eventName: HookEventName,
+): boolean {
+  return (
+    (config.type === HookType.Command || config.type === HookType.Http) &&
+    config.onFailure === 'block' &&
+    onFailureNoEffectReason(config, eventName) === undefined
+  );
+}
 
 /**
  * Turns a failed or timed-out hook with `onFailure: "block"` into the block
@@ -16,10 +27,7 @@ export function blockOnFailure(
 ): HookExecutionResult {
   const { hookConfig, eventName } = result;
   if (
-    (hookConfig.type !== HookType.Command &&
-      hookConfig.type !== HookType.Http) ||
-    hookConfig.onFailure !== 'block' ||
-    onFailureNoEffectReason(hookConfig, eventName) !== undefined ||
+    !blocksOnFailure(hookConfig, eventName) ||
     (result.outcome !== 'non_blocking_error' && result.outcome !== 'timeout')
   ) {
     return result;
