@@ -1289,6 +1289,7 @@ export class ExtensionStore {
   /** Reserve one verified generation atomically with all managed Store writes. */
   async acquireTurnReader(
     expectedGeneration: number,
+    workspacePath?: string,
   ): Promise<() => Promise<void>> {
     return this.withLock(async () => {
       const snapshot = await this.readSnapshotUnlocked();
@@ -1311,11 +1312,17 @@ export class ExtensionStore {
       ) {
         throw new Error('Extension store generation unavailable');
       }
-      return createExtensionTurnReader(this.storeDir);
+      return createExtensionTurnReader(
+        this.storeDir,
+        workspacePath && canonicalizeWorkspacePath(workspacePath),
+      );
     });
   }
 
-  private async withWritableLock<T>(write: () => Promise<T>): Promise<T> {
+  private async withWritableLock<T>(
+    write: () => Promise<T>,
+    workspace?: string,
+  ): Promise<T> {
     const wait = turnDrainWait.getStore();
     let retryDelay = 50;
     let waiting = false;
@@ -1326,7 +1333,7 @@ export class ExtensionStore {
           wait?.signal.throwIfAborted();
           wait?.checkOwnership?.();
           try {
-            await assertNoExtensionTurnReaders(this.storeDir);
+            await assertNoExtensionTurnReaders(this.storeDir, workspace);
           } catch (error) {
             if (error instanceof ExtensionStoreInUseError) busy = error;
             throw error;
@@ -1886,14 +1893,19 @@ export class ExtensionStore {
     workspacePath: string,
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.mutate(identity, (policy, snapshot) => {
-      this.setWorkspacePolicyActivation(
-        snapshot,
-        policy,
-        canonicalizeWorkspacePath(workspacePath),
-        activation,
-      );
-    });
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    return await this.mutate(
+      identity,
+      (policy, snapshot) => {
+        this.setWorkspacePolicyActivation(
+          snapshot,
+          policy,
+          workspace,
+          activation,
+        );
+      },
+      workspace,
+    );
   }
 
   /**
@@ -2107,9 +2119,14 @@ export class ExtensionStore {
     identity: ExtensionIdentity,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.mutate(identity, (policy) => {
-      clearWorkspaceActivation(policy, workspacePath);
-    });
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    return await this.mutate(
+      identity,
+      (policy) => {
+        clearWorkspaceActivation(policy, workspacePath, workspace);
+      },
+      workspace,
+    );
   }
 
   async clearWorkspaceActivations(
@@ -2138,6 +2155,8 @@ export class ExtensionStore {
   private async mutate(
     identity: ExtensionIdentity,
     update: (policy: ExtensionPolicy, snapshot: ExtensionStoreSnapshot) => void,
+    // Only callbacks that touch an exact workspace override may scope readers.
+    workspace?: string,
   ): Promise<ExtensionStoreSnapshot> {
     assertIdentity(identity);
     return await this.withWritableLock(async () => {
@@ -2162,9 +2181,9 @@ export class ExtensionStore {
       update(policy, snapshot);
       snapshot.extensions[identity.id] = policy;
       snapshot.generation += 1;
-      await this.writeSnapshotUnlocked(snapshot);
+      await this.writeSnapshotUnlocked(snapshot, workspace);
       return snapshot;
-    });
+    }, workspace);
   }
 
   private async mutateMany(
@@ -2463,8 +2482,9 @@ export class ExtensionStore {
 
   private async writeSnapshotUnlocked(
     snapshot: ExtensionStoreSnapshot,
+    workspace?: string,
   ): Promise<void> {
-    await assertNoExtensionTurnReaders(this.storeDir);
+    await assertNoExtensionTurnReaders(this.storeDir, workspace);
     await this.prepareDirectories();
     const projection = this.buildLegacyProjection(snapshot);
     snapshot.legacyProjectionHash = projectionHash(projection);

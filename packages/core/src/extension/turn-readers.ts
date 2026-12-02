@@ -9,7 +9,7 @@ import { statfsSync, type Dirent } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isNodeError } from '../utils/errors.js';
 
 export class ExtensionStoreInUseError extends Error {
@@ -81,8 +81,16 @@ async function unlinkIfPresent(file: string): Promise<void> {
   }
 }
 
+// UUIDv8 reserves a workspace prefix while preserving the socket name format
+// recognized by older writers. Legacy UUIDv4 readers remain Store-wide.
+function workspaceReaderPrefix(workspace: string): string {
+  const digest = createHash('sha256').update(workspace).digest('hex');
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(12, 15)}-`;
+}
+
 export async function createExtensionTurnReader(
   storeDir: string,
+  workspace?: string,
 ): Promise<() => Promise<void>> {
   const directory = path.join(storeDir, '.turn-readers');
   if (!localTypes.has((await fs.statfs(storeDir)).type >>> 0)) {
@@ -91,7 +99,10 @@ export async function createExtensionTurnReader(
     );
   }
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const name = randomUUID();
+  const uuid = randomUUID();
+  const name = workspace
+    ? workspaceReaderPrefix(workspace) + uuid.slice(19)
+    : uuid;
   const server = net.createServer((peer) => peer.destroy());
   await withSocketDirectory(directory, async (alias) => {
     await new Promise<void>((resolve, reject) => {
@@ -118,6 +129,7 @@ export async function createExtensionTurnReader(
 // closes the listener; PID reuse and wall clock/heartbeat delays do not matter.
 export async function assertNoExtensionTurnReaders(
   storeDir: string,
+  workspace?: string,
 ): Promise<void> {
   const directory = path.join(storeDir, '.turn-readers');
   let entries: Dirent[];
@@ -132,6 +144,7 @@ export async function assertNoExtensionTurnReaders(
   if (!entries.length) return;
   if (!localTypes.has((await fs.statfs(storeDir)).type >>> 0))
     throw new ExtensionStoreInUseError();
+  const targetPrefix = workspace && workspaceReaderPrefix(workspace);
   await withSocketDirectory(directory, async (alias) => {
     for (const { name } of entries) {
       if (!/^[0-9a-f-]{36}$/.test(name)) throw new ExtensionStoreInUseError();
@@ -150,7 +163,16 @@ export async function assertNoExtensionTurnReaders(
         );
         socket.setTimeout(1000, () => finish(true));
       });
-      if (held) throw new ExtensionStoreInUseError();
+      if (held) {
+        const scopedReader =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+            name,
+          );
+        if (!targetPrefix || !scopedReader || name.startsWith(targetPrefix)) {
+          throw new ExtensionStoreInUseError();
+        }
+        continue;
+      }
       await unlinkIfPresent(path.join(directory, name));
     }
   });

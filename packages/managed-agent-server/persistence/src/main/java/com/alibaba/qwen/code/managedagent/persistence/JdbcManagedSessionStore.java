@@ -315,6 +315,11 @@ public class JdbcManagedSessionStore
         return resourceReads.readOwnerResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
     }
 
+    public List<StoredResource> readOwnerMessageBatch(String tenantId, String workspaceId,
+            String sessionId, List<String> resourceIds, String writerToken) {
+        return resourceReads.readOwnerMessageBatch(tenantId, workspaceId, sessionId, resourceIds, writerToken);
+    }
+
     @Transactional
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions) {

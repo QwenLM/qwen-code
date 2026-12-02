@@ -79,6 +79,8 @@ On the systemd layout, put the three model variables in `harness.env` as plain `
 
 Keep the Harness on loopback. The Hosted Harness profile does not move to another port: when `--port` is in use, the Harness fails to start, naming the port.
 
+Set `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB` on the Hosted Harness process to change the memory budget for caching verified message bodies. The budget is shared across Sessions in that process and includes each cache entry's accounting overhead. The Harness reads it at startup as a positive integer in MiB. The default is `256`, including when the value is empty, invalid, or too large to represent exactly in bytes.
+
 Without the bootstrap's files, choose one token and capability digest and give the same values to the Harness and the Java control plane:
 
 ```bash
