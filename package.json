@@ -122,9 +122,9 @@
     "test:terminal-bench": "cross-env VERBOSE=true KEEP_OUTPUT=true vitest run --config ./vitest.terminal-bench.config.ts --root ./integration-tests",
     "test:terminal-bench:oracle": "cross-env VERBOSE=true KEEP_OUTPUT=true vitest run --config ./vitest.terminal-bench.config.ts --root ./integration-tests -t 'oracle'",
     "test:terminal-bench:qwen": "cross-env VERBOSE=true KEEP_OUTPUT=true vitest run --config ./vitest.terminal-bench.config.ts --root ./integration-tests -t 'qwen'",
-    "lint": "eslint . --ext .ts,.tsx && eslint integration-tests",
-    "lint:fix": "eslint . --fix && eslint integration-tests --fix",
-    "lint:ci": "eslint . --ext .ts,.tsx --max-warnings 0 && eslint integration-tests --max-warnings 0",
+    "lint": "oxlint && eslint . --ext .ts,.tsx --concurrency auto --cache --cache-strategy content --cache-location .eslint-cache/cache",
+    "lint:fix": "oxlint --fix && eslint . --fix --concurrency auto",
+    "lint:ci": "oxlint --deny-warnings && eslint . --ext .ts,.tsx --max-warnings 0 --concurrency auto --cache --cache-strategy content --cache-location .eslint-cache/cache",
     "lint:sdk:python": "python3 -m ruff check --config packages/sdk-python/pyproject.toml packages/sdk-python",
     "lint:all": "node scripts/lint.js",
     "audit:runtime:critical": "node scripts/audit-runtime-critical.js",
@@ -221,11 +221,12 @@
     "cross-env": "^7.0.3",
     "esbuild": "^0.25.0",
     "esbuild-plugin-wasm": "^1.1.0",
-    "eslint": "^9.24.0",
+    "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.2",
     "eslint-plugin-check-file": "^3.3.1",
     "eslint-plugin-import": "^2.31.0",
     "eslint-plugin-license-header": "^0.8.0",
+    "eslint-plugin-oxlint": "^1.96.0",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^5.2.0",
     "glob": "^14.0.6",
@@ -239,6 +240,7 @@
     "mock-fs": "^5.5.0",
     "msw": "^2.10.4",
     "npm-run-all": "^4.1.5",
+    "oxlint": "^1.96.0",
     "patch-package": "^8.0.1",
     "playwright": "1.61.1",
     "prettier": "^3.5.3",
@@ -270,6 +272,7 @@
   "lint-staged": {
     "*.{js,jsx,ts,tsx}": [
       "prettier --write",
+      "oxlint --fix --deny-warnings --no-error-on-unmatched-pattern",
       "eslint --fix --max-warnings 0 --no-warn-ignored"
     ],
     "*.{mjs,cjs,json,md,yml,yaml,css,html}": [

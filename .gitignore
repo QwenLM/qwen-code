@@ -70,6 +70,8 @@ Thumbs.db
 
 # TypeScript build info files
 *.tsbuildinfo
+.eslint-cache/
+.eslintcache
 
 # Ignore built ts files
 dist

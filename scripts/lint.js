@@ -10,13 +10,15 @@ import { execSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, posix } from 'node:path';
+import { dirname, join, posix, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getLintScope } from './lint-scope.js';
 
@@ -367,11 +369,47 @@ export function setupLinters(scope = { full: true }) {
   console.log('All required linters are available.');
 }
 
+const ESLINT_CACHE_DIR = '.eslint-cache';
+const ESLINT_CACHE_FILE = join(ESLINT_CACHE_DIR, 'cache');
+const ESLINT_CACHE_ROOT_FILE = join(ESLINT_CACHE_DIR, 'root');
+
+/**
+ * ESLint's file-entry-cache keys entries by absolute path, so a cache restored
+ * from another CI runner host misses every file unless its workspace prefix is
+ * rewritten to the current checkout root before ESLint opens it.
+ */
+export function prepareEslintCache(cwd = process.cwd()) {
+  const cachePath = join(cwd, ESLINT_CACHE_FILE);
+  const rootPath = join(cwd, ESLINT_CACHE_ROOT_FILE);
+  if (!existsSync(cachePath) || !existsSync(rootPath)) return false;
+  const savedRoot = readFileSync(rootPath, 'utf8').trim();
+  if (!savedRoot || savedRoot === cwd) return false;
+  const fromPrefix = JSON.stringify(
+    savedRoot.endsWith(sep) ? savedRoot : `${savedRoot}${sep}`,
+  ).slice(1, -1);
+  const toPrefix = JSON.stringify(
+    cwd.endsWith(sep) ? cwd : `${cwd}${sep}`,
+  ).slice(1, -1);
+  const content = readFileSync(cachePath, 'utf8');
+  if (!content.includes(fromPrefix)) return false;
+  writeFileSync(cachePath, content.replaceAll(fromPrefix, toPrefix), 'utf8');
+  writeFileSync(rootPath, `${cwd}\n`, 'utf8');
+  return true;
+}
+
+export function recordEslintCacheRoot(cwd = process.cwd()) {
+  const cachePath = join(cwd, ESLINT_CACHE_FILE);
+  if (!existsSync(cachePath)) return;
+  writeFileSync(join(cwd, ESLINT_CACHE_ROOT_FILE), `${cwd}\n`, 'utf8');
+}
+
 export function runESLint() {
   console.log('\nRunning ESLint...');
+  prepareEslintCache();
   if (!runCommand('npm run lint:ci')) {
     process.exit(1);
   }
+  recordEslintCacheRoot();
 }
 
 export function runActionlint() {
@@ -540,20 +578,38 @@ async function main() {
   announceHistoryFallback(scope);
   if (args.length === 0 || args.includes('--setup')) setupLinters(scope);
   const lanes = {
-    eslint: () =>
-      scope.full
-        ? runESLint()
-        : runChangedFiles(
-            'eslint',
-            // `lint:ci` in package.json stays the source of truth for the
-            // policy: flat-config `--ext` is additive to the config's own
-            // `files` scope, and `lint-scope.js` selects the same file types.
-            // Keep the three in step — a flag added only there is not applied
-            // to this path, and `--no-warn-ignored` is required because
-            // eslint.config.js globally ignores tracked vendored trees.
-            ['--ext', '.ts,.tsx', '--max-warnings', '0', '--no-warn-ignored'],
-            scope.eslint,
-          ),
+    eslint: () => {
+      if (scope.full) {
+        runESLint();
+        return;
+      }
+      if (existsSync(join(process.cwd(), '.oxlintrc.json'))) {
+        runChangedFiles(
+          'oxlint',
+          ['--deny-warnings', '--no-error-on-unmatched-pattern'],
+          scope.eslint,
+        );
+      }
+      runChangedFiles(
+        'eslint',
+        // `lint:ci` in package.json stays the source of truth for the
+        // policy: flat-config `--ext` is additive to the config's own
+        // `files` scope, and `lint-scope.js` selects the same file types.
+        // Keep the three in step — a flag added only there is not applied
+        // to this path, and `--no-warn-ignored` is required because
+        // eslint.config.js globally ignores tracked vendored trees.
+        [
+          '--ext',
+          '.ts,.tsx',
+          '--max-warnings',
+          '0',
+          '--no-warn-ignored',
+          '--concurrency',
+          'auto',
+        ],
+        scope.eslint,
+      );
+    },
     actionlint: () => {
       if (scope.full || scope.actionlint) runActionlint();
       else console.log('Skipping actionlint: no workflow or action changes.');

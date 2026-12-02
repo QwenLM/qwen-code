@@ -10,6 +10,7 @@ import reactPlugin from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import importPlugin from 'eslint-plugin-import';
+import oxlint from 'eslint-plugin-oxlint';
 import vitest from '@vitest/eslint-plugin';
 import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
@@ -57,6 +58,7 @@ export default tseslint.config(
     // Global ignores
     ignores: [
       'node_modules/*',
+      '.eslint-cache/**',
       'packages/**/dist/**',
       // Built host bundle; the glob above needs a literal `dist` segment.
       'packages/web-shell/dist-managed-host/**',
@@ -90,15 +92,39 @@ export default tseslint.config(
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
+  // Custom hooks frequently live in `.ts` modules (e.g. `useComposerCore.ts`),
+  // so react-hooks stays active across TS and TSX. Keep `react` registered
+  // globally so inline `eslint-disable react/*` comments stay resolvable, while
+  // scoping `eslint-plugin-react`'s heavy rules to JSX/TSX files only.
   reactHooks.configs['recommended-latest'],
-  reactPlugin.configs.flat.recommended,
-  reactPlugin.configs.flat['jsx-runtime'], // Add this if you are using React 17+
+  {
+    plugins: {
+      react: reactPlugin,
+    },
+  },
+  {
+    files: ['**/*.{jsx,tsx}'],
+    ...reactPlugin.configs.flat.recommended,
+  },
+  {
+    files: ['**/*.{jsx,tsx}'],
+    ...reactPlugin.configs.flat['jsx-runtime'],
+  },
   {
     // Settings for eslint-plugin-react
+    files: ['**/*.{jsx,tsx}'],
     settings: {
       react: {
         version: 'detect',
       },
+    },
+  },
+  {
+    // Rules delegated to Oxlint still keep their plugin definitions loaded so
+    // existing eslint-disable comments stay valid; disable unused-directive
+    // warnings in ESLint for those delegated rules.
+    linterOptions: {
+      reportUnusedDisableDirectives: 'off',
     },
   },
   {
@@ -705,4 +731,7 @@ export default tseslint.config(
       'react/react-in-jsx-scope': 'off',
     },
   },
+  // Disable rules already enforced by Oxlint (must stay last so every block
+  // above yields its delegated rules while keeping plugin definitions loaded).
+  ...oxlint.buildFromOxlintConfigFile(`${import.meta.dirname}/.oxlintrc.json`),
 );
