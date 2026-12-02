@@ -5,6 +5,20 @@
   "argsJson": "{\"harnessSessionId\":\"session-1\",\"runtimeSessionId\":\"runtime-session-1\",\"payloadJson\":\"{\\\"toolName\\\":\\\"run_shell_command\\\",\\\"input\\\":{\\\"command\\\":\\\"printf hi\\\",\\\"description\\\":\\\"capture\\\"}}\"}",
   "payloadVectors": [
     {
+      "id": "extension-shell-bound-session",
+      "valid": true,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"session-1\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}",
+      "requestDigest": "sha256:2f7cc42311df58800017d1de23af374a9deb0fe3226a9d1a854c1ec0b88d2a9b",
+      "argsDigest": "sha256:a5e4fd16366915d44017d3f97141249d368885422fc56444782a3a547ca349f0"
+    },
+    {
+      "id": "extension-shell-other-session",
+      "valid": false,
+      "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printf hi\",\"managedExtension\":{\"harnessSessionId\":\"another-session\",\"configRevision\":1,\"pin\":{\"extensionId\":\"fixture\",\"packageRevision\":1,\"packageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}}",
+      "requestDigest": "sha256:93972bce42de6b2f4fbe34558229e3f1b002959673b38cf4c6d98b7365f3c7a9",
+      "argsDigest": "sha256:a1659fb6425e8aa68824bd4e3e7244a3e9209e75fbfcff5363c512e5ba2f3fe4"
+    },
+    {
       "id": "background-shell",
       "valid": true,
       "payloadJson": "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 300\",\"description\":\"background capture\",\"is_background\":true}}",

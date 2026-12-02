@@ -6,6 +6,7 @@
 
 import {
   HookEventName,
+  HookType,
   DefaultHookOutput,
   PreToolUseHookOutput,
   PostToolUseHookOutput,
@@ -76,6 +77,9 @@ export class HookAggregator {
     const allOutputs: HookOutput[] = [];
     const errors: Error[] = [];
     let totalDuration = 0;
+    const isStopEvent =
+      eventName === HookEventName.Stop ||
+      eventName === HookEventName.SubagentStop;
     const isToolEvent =
       eventName === HookEventName.PreToolUse ||
       eventName === HookEventName.PostToolUse ||
@@ -113,6 +117,15 @@ export class HookAggregator {
             delete output.hookSpecificOutput['updatedInput'];
           }
           allOutputs.push(output);
+        } else if (
+          isStopEvent &&
+          result.hookConfig.type === HookType.Command &&
+          result.outcome === 'non_blocking_error' &&
+          result.output.hookSpecificOutput?.['additionalContext'] !== undefined
+        ) {
+          const specific = { ...result.output.hookSpecificOutput };
+          delete specific['additionalContext'];
+          allOutputs.push({ ...result.output, hookSpecificOutput: specific });
         } else if (
           !result.success &&
           (eventName === HookEventName.SessionStart ||
@@ -252,7 +265,10 @@ export class HookAggregator {
       this.extractAdditionalContext(output, additionalContexts);
 
       // Collect other hookSpecificOutput fields (later values win)
-      if (output.hookSpecificOutput) {
+      if (
+        output.hookSpecificOutput &&
+        typeof output.hookSpecificOutput === 'object'
+      ) {
         // PreToolUse permission decisions aggregate most-restrictive-first
         // (deny > ask > allow), independent of hook completion/config order.
         if (isPreToolUse) {
@@ -563,17 +579,9 @@ export class HookAggregator {
     output: HookOutput,
     contexts: string[],
   ): void {
-    const specific = output.hookSpecificOutput;
-    if (!specific) {
-      return;
-    }
-
-    // Extract additionalContext from various hook types
-    if (
-      'additionalContext' in specific &&
-      typeof specific['additionalContext'] === 'string'
-    ) {
-      contexts.push(specific['additionalContext']);
+    const context = output.hookSpecificOutput?.['additionalContext'];
+    if (typeof context === 'string') {
+      contexts.push(context);
     }
   }
 }

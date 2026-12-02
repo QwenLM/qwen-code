@@ -1,0 +1,95 @@
+name: 'Approval gate'
+
+# Posts the required `Approval gate` commit status: at least one current-head
+# approval from a write-access reviewer who is not an excluded bot
+# (`qwen-*-bot` or GitHub Bot; see .github/scripts/approval-gate.mjs). Every
+# trigger runs main's copy of this file and never checks out PR code, so a PR
+# cannot rewrite the gate that judges it. Reviews arrive through
+# approval-gate-signal.yml; pushes arrive directly on pull_request_target;
+# merge_group passes through once PR-stage checks have already admitted the PR.
+on:
+  pull_request_target:
+    types:
+      - 'opened'
+      - 'synchronize'
+      - 'reopened'
+      - 'ready_for_review'
+  workflow_run:
+    workflows:
+      - 'Approval gate signal'
+    types:
+      - 'completed'
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Pull request number to re-evaluate'
+        required: true
+        type: 'string'
+
+permissions:
+  contents: 'read'
+  pull-requests: 'read'
+  statuses: 'write'
+
+defaults:
+  run:
+    shell: 'bash'
+
+# Serialize every real trigger for the same PR into one queue so the status
+# posted last always reflects the latest read of the reviews. Intentionally
+# skipped signal runs (COMMENTED / untrusted reviews) and unapproved fork
+# action_required runs get a per-run group so entering concurrency before job
+# `if:` never evicts a queued real re-evaluation, while failed decisive signal
+# runs (and legacy same-repo runs that still carry workflow_run.pull_requests)
+# still wake the gate.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'merge_group'
+      && format('Approval gate merge-group {0}', github.event.merge_group.head_sha)
+      || (github.event_name == 'pull_request_target'
+        && format('Approval gate #{0}', github.event.pull_request.number)
+        || (github.event_name == 'workflow_dispatch'
+          && format('Approval gate #{0}', github.event.inputs.pr)
+          || (github.event.workflow_run.conclusion != 'skipped'
+            && github.event.workflow_run.conclusion != 'action_required'
+            && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
+              && github.event.workflow_run.display_title
+              || (github.event.workflow_run.pull_requests[0].number != null
+                && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number)))
+            || format('approval-gate-ignored-{0}', github.run_id)))) }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: 'Evaluate approvals'
+    if: >-
+      ${{ github.event_name != 'workflow_run'
+        || (github.event.workflow_run.conclusion != 'skipped'
+          && github.event.workflow_run.conclusion != 'action_required'
+          && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
+            || github.event.workflow_run.pull_requests[0].number != null)) }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Checkout trusted scripts'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.event.repository.default_branch }}'
+          sparse-checkout: '.github/scripts'
+          persist-credentials: false
+
+      - name: 'Post approval status'
+        env:
+          # The ruleset pins required status checks to GitHub Actions, so post
+          # the status with github.token. Reading collaborator permissions
+          # needs CI_BOT_PAT, which github.token lacks on contents:read.
+          GH_TOKEN: '${{ github.token }}'
+          PERMISSION_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          EVENT_NAME: '${{ github.event_name }}'
+          EVENT_PR: '${{ github.event.pull_request.number }}'
+          EVENT_HEAD_SHA: '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'
+          EVENT_WORKFLOW_RUN_PR: '${{ github.event.workflow_run.pull_requests[0].number }}'
+          DISPATCH_PR: '${{ github.event.inputs.pr }}'
+          SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
+        run: 'node .github/scripts/approval-gate.mjs "${GITHUB_REPOSITORY}"'

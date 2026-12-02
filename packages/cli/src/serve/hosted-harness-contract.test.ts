@@ -134,10 +134,16 @@ describe('Hosted Harness private contract', () => {
         'harness-instance-lifecycle/1',
         'work-pull/1',
         'holder-channel/1',
+        'first-placement/1',
+        'managed-package-preparation-link/1',
       ]),
+    );
+    expect(features('pod-a', false)).not.toContain(
+      'managed-package-preparation-link/1',
     );
     expect(features('pod-a', false)).not.toContain('work-pull/1');
     expect(features('pod-a', false)).not.toContain('holder-channel/1');
+    expect(features('pod-a', false)).not.toContain('first-placement/1');
     expect(features(undefined, true)).not.toContain('work-pull/1');
     expect(features(undefined, true)).not.toContain('holder-channel/1');
     vi.stubEnv(HOSTED_HARNESS_WORK_URL_ENV, 'http://127.0.0.1:8081');

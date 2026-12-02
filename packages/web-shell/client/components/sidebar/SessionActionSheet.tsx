@@ -20,6 +20,7 @@ import {
   DownloadIcon,
   EyeIcon,
   FolderInputIcon,
+  FolderSymlinkIcon,
   GitPullRequestIcon,
   PencilIcon,
   PinIcon,
@@ -43,6 +44,7 @@ export type SessionActionSheetItemId =
   | 'autofixResume'
   | 'autofixStart'
   | 'group'
+  | 'move'
   | 'archive'
   | 'unarchive'
   | 'export'
@@ -148,6 +150,10 @@ function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
       return <WrenchIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'group':
       return <FolderInputIcon className="size-4 shrink-0" aria-hidden="true" />;
+    case 'move':
+      return (
+        <FolderSymlinkIcon className="size-4 shrink-0" aria-hidden="true" />
+      );
     case 'archive':
       return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'unarchive':

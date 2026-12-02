@@ -18,6 +18,10 @@ import {
   extractSessionTitleText,
   getSessionTitleUserText,
 } from './sessionTitleText.js';
+import type { ResumeTranscriptResult } from './transcript/repository.js';
+import { canonicalizeTranscriptPath } from './transcript/paths.js';
+import { COMPACT_TAIL_THRESHOLD_BYTES } from './transcript/scanner.js';
+import { matchesTranscriptSnapshot, sameTranscriptSnapshots } from './transcript/snapshot.js';
 import { beginResumeRead } from './transcript/resume-read-budget.js';
 import { SessionTitleService } from './sessionTitleService.js';
 
@@ -55,10 +59,34 @@ export function hasTitleEligibleAssistantMessage(
   return messages.some(isTitleEligibleAssistantMessage);
 }
 
+/** Passed across a project switch; the owning session already carries the messages. */
+export function getResumeTitleSnapshot(result: ResumeTranscriptResult) {
+  if (result.resumeSessionAt || result.view === 'historical') return undefined;
+  return {
+    filePath: result.filePath,
+    sessionId: result.sessionId,
+    snapshot: result.snapshot,
+    writerState: { mainParentUuid: result.writerState.mainParentUuid },
+    metadata: {
+      customTitles: result.metadata.customTitles,
+      aiTitles: result.metadata.aiTitles,
+    },
+  };
+}
+
+export type ResumeTitleSnapshot = NonNullable<ReturnType<typeof getResumeTitleSnapshot>>;
+export type ResumeTitleState = ResumeTitleSnapshot & { readonly messages: readonly Message[] };
+
+export function getResumeTitleState(result: ResumeTranscriptResult): ResumeTitleState | undefined {
+  const snapshot = getResumeTitleSnapshot(result);
+  return snapshot && { ...snapshot, messages: result.messages };
+}
+
 export interface GenerateSessionTitleArgs {
   businessInfo?: Readonly<BusinessInfo>;
   config: Config;
   writer: TranscriptWriterHandle;
+  resumeTitleState?: ResumeTitleState;
   /**
    * Generate from the submitted prompt immediately, before the first model
    * response is available. When omitted, the persisted conversation is used.
@@ -97,14 +125,48 @@ export async function generateSessionTitleForCurrentSession(
 
     const repository = config.getTranscriptStore().repository();
     // Each read owns a short lease; never hold process admission over an LLM call.
+    let resumed = args.resumeTitleState;
     const readTitleState = async () => {
       const attempt = await beginResumeRead({ signal });
       try {
-        return await repository.readForResume(sessionPath, {
+        if (resumed?.sessionId === sessionId) {
+          const { filePath, snapshot } = resumed;
+          // Queue behind pending writer operations without appending cached metadata.
+          const matches = await attempt.run(() =>
+            writer.withTranscriptRead(async (writerPath, titleNeutralAppend) => {
+              try {
+                if (
+                  filePath !== writerPath &&
+                  (await canonicalizeTranscriptPath(filePath)) !== writerPath
+                )
+                  return false;
+                const expected =
+                  titleNeutralAppend && sameTranscriptSnapshots(snapshot, titleNeutralAppend.before)
+                    ? titleNeutralAppend.after
+                    : snapshot;
+                // An append can enable pre-compact pruning and change the selected leaf.
+                if (
+                  snapshot.size <= COMPACT_TAIL_THRESHOLD_BYTES &&
+                  expected.size > COMPACT_TAIL_THRESHOLD_BYTES
+                ) {
+                  return false;
+                }
+                return await matchesTranscriptSnapshot(writerPath, expected);
+              } catch {
+                return false;
+              }
+            }),
+          );
+          if (matches) return resumed;
+          resumed = undefined;
+        }
+        const fresh = await repository.readForResume(sessionPath, {
           sessionId,
           attempt,
           consistency: 'flush-pending',
         });
+        if (args.resumeTitleState && fresh) resumed = getResumeTitleState(fresh);
+        return fresh;
       } finally {
         attempt.finish();
       }

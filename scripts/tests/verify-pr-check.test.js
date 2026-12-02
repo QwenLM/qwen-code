@@ -1039,6 +1039,26 @@ describe('verdict line shape', () => {
     expect(result.warnings).toEqual([]);
   });
 
+  // The skill renders merge-ready with an at-a-glance ✅ inside the bold.
+  // The checker reads the verdict word by substring, so the marker must
+  // pass every shape check unchanged — on report.md and on comment.md.
+  it('accepts the ✅ marker on a merge-ready verdict line', () => {
+    const lead = shippedLead
+      .slice(2)
+      .replace('**Verdict: merge-ready**', '**Verdict: ✅ merge-ready**');
+    const methodology = '\n\n## Methodology\n\n**Boundary.** test boundary.\n';
+    const report = check({ report: `${lead}${methodology}` });
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    const footer =
+      '_— test-model via Qwen Code /verify-pr (v0.1.2; skill 0123456789ab)_';
+    const comment = check({
+      comment: `${lead}${methodology}\n${footer}\n`,
+    });
+    expect(comment.errors).toEqual([]);
+    expect(comment.warnings).toEqual([]);
+  });
+
   it('accepts a short title heading that carries no verdict', () => {
     const result = check({ report: `# Report\n\nmerge-ready · ${HEAD}\n` });
     expect(result.warnings.join('\n')).not.toMatch(/opens with a heading/);
