@@ -285,6 +285,15 @@ describe('verify-pr-vm-runner backend selection (fail-closed)', () => {
     expect(cliBwrapWithoutBackend.stderr).toMatch(
       /--bwrap requires --backend bwrap/,
     );
+    const cliBackendBwrapWithoutFlag = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--backend', 'bwrap'],
+      { encoding: 'utf8' },
+    );
+    expect(cliBackendBwrapWithoutFlag.status).toBe(2);
+    expect(cliBackendBwrapWithoutFlag.stderr).toMatch(
+      /--backend bwrap requires --bwrap/,
+    );
     const cliConflict = spawnSync(
       process.execPath,
       [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--probe', '--bwrap'],

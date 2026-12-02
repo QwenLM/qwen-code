@@ -88,6 +88,6 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 ## 5. 验证计划与验收标准
 
-- `scripts/tests/verify-pr-bwrap-host.test.js` 通过 BPF 生成单测、非法挂载/凭据环境变量拒绝单测，以及真实 Linux 集成测试：覆盖 `--preflight`、6 个命名空间隔离、真实 seccomp 拦截嵌套 `unshare --user` / `bwrap` 且 Node `worker_threads` 正常、凭据与符号链接隐藏、`--unshare-net` + UDS 模型代理全链路与令牌吊销、完整 `runBwrapRound` -> `verify-pr-check.mjs` 通过，以及各类 fail-closed 拒绝（升级/外部 PR、HEAD 不匹配的 clone、摘要篡改、超时回收、伪造 `boundary.json`）。
+- `scripts/tests/verify-pr-bwrap-host.test.js` 通过 BPF 生成单测、非法挂载/凭据环境变量拒绝单测，以及真实 Linux 集成测试（在缺少 `bwrap` 或非特权 userns 的宿主机上自动跳过）：覆盖 `--preflight`、6 个命名空间隔离、真实 seccomp 拦截嵌套 `unshare --user` / `bwrap` 且 Node `worker_threads` 正常、凭据与符号链接隐藏、`--unshare-net` + UDS 模型代理全链路与令牌吊销、完整 `runBwrapRound` -> `verify-pr-check.mjs` 通过，以及各类 fail-closed 拒绝（升级/外部 PR、HEAD 不匹配的 clone、摘要篡改、超时回收、伪造 `boundary.json`）。
 - 更新后的 `verify-pr-check.test.js`、`verify-pr-prepare.test.js`、`verify-pr-vm-lifecycle.test.js`、`verify-pr-vm-runner.test.js` 以及回归套件 `verify-pr-model-proxy.test.js`、`qwen-triage-workflow.test.js` 全量通过且无回归。
 - 所有新增与修改文件均通过 `npm run lint` 与 `npm run format` 检查。

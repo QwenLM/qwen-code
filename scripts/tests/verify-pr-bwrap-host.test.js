@@ -65,6 +65,9 @@ function initGitPrClone(dir, message = 'init') {
   mkdirSync(dir, { recursive: true });
   const gitEnv = {
     ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: 'Test',
     GIT_AUTHOR_EMAIL: 'test@example.com',
     GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z',
@@ -79,9 +82,34 @@ function initGitPrClone(dir, message = 'init') {
   if (initRes.status !== 0) {
     throw new Error(`git init failed: ${initRes.stderr}`);
   }
+  spawnSync('git', ['-C', dir, 'config', 'core.hooksPath', '/dev/null'], {
+    encoding: 'utf8',
+    env: gitEnv,
+  });
+  spawnSync('git', ['-C', dir, 'config', 'commit.gpgsign', 'false'], {
+    encoding: 'utf8',
+    env: gitEnv,
+  });
+  spawnSync('git', ['-C', dir, 'config', 'tag.gpgsign', 'false'], {
+    encoding: 'utf8',
+    env: gitEnv,
+  });
   const commitRes = spawnSync(
     'git',
-    ['-C', dir, 'commit', '--allow-empty', '-q', '-m', message],
+    [
+      '-C',
+      dir,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--allow-empty',
+      '--no-verify',
+      '-q',
+      '-m',
+      message,
+    ],
     { encoding: 'utf8', env: gitEnv },
   );
   if (commitRes.status !== 0) {
@@ -505,17 +533,54 @@ describe('verify-pr-bwrap-host unit tests', () => {
       }),
     ).toThrow(/credential environment variable/);
 
-    // R4-2: sibling account home under homesRoot and real passwd home under decoy HOME are refused.
+    // R5-5 & deferred credential dirs: exact temp roots and whole .docker/.kube trees refused.
     expect(() =>
       buildBwrapLaunchPlan({
-        runId: 'bw-sibling-home',
+        runId: 'bw-temp-root-art',
         prCloneDir: prClone,
-        artifactDir: siblingHome,
+        artifactDir: '/tmp',
         command: ['/usr/bin/true'],
         prlimitPath: '/usr/bin/prlimit',
         hostHome: fakeHome,
       }),
-    ).toThrow(/sensitive host path.*sibling-home-directory/);
+    ).toThrow(/sensitive host path.*temp-root-directory/);
+    const fakeDockerContexts = join(fakeHome, '.docker', 'contexts');
+    const fakeKubeCache = join(fakeHome, '.kube', 'cache');
+    mkdirSync(fakeDockerContexts, { recursive: true });
+    mkdirSync(fakeKubeCache, { recursive: true });
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-docker-contexts',
+        prCloneDir: prClone,
+        artifactDir: fakeDockerContexts,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/sensitive host path.*credential-path/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-kube-cache',
+        prCloneDir: prClone,
+        artifactDir: fakeKubeCache,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/sensitive host path.*credential-path/);
+
+    // R4-2 & R5-2: /home parent is always refused; temp-rooted mkdtemp parents
+    // (e.g. /tmp/vbw-plan-xxx) do not false-positive regular clones.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-home-parent',
+        prCloneDir: prClone,
+        artifactDir: '/home',
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/sensitive host path.*home-parent-directory/);
 
     let realPasswdHome = null;
     try {
@@ -773,7 +838,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
     ).toThrow(/duplicate toolchain/);
   });
 
-  it('refuses non-linux platforms, missing/symlinked/group-writable bwrap binaries, and missing prlimit in probeBwrapCapabilities', () => {
+  it('refuses non-linux platforms, missing/symlinked/group-writable bwrap binaries, missing prlimit, and probe setup failures in probeBwrapCapabilities', () => {
     const mac = probeBwrapCapabilities({ platform: 'darwin', arch: 'arm64' });
     expect(mac.ok).toBe(false);
     expect(mac.bwrapAvailable).toBe(false);
@@ -1005,6 +1070,25 @@ describe('verify-pr-bwrap-host unit tests', () => {
     ]);
   });
 
+  it('isolates git fixtures from hostile host gitconfig (R5-10)', () => {
+    const root = makeTempDir('vbw-git-iso-');
+    const hostileCfg = join(root, 'hostile-gitconfig');
+    writeFileSync(
+      hostileCfg,
+      '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n',
+    );
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = hostileCfg;
+    try {
+      const cloneDir = join(root, 'clone');
+      const oid = initGitPrClone(cloneDir, 'isolated');
+      expect(oid).toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
     'refuses pre-probe fail-closed gates in every lane: symlinks, overlap, tampered digest, hardware-isolated context, HEAD mismatch, promisor RCE, key overlap, and requireSeccomp=false (R1-10, M2/M7, R3-3, R3-4, R3-5, R4-1)',
     async () => {
@@ -1184,6 +1268,168 @@ describe('verify-pr-bwrap-host unit tests', () => {
       });
       expect(noSec.ok).toBe(false);
       expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
+
+      // Deferred readSingleLinkJsonFile refusals: symlink, hardlink, oversize, and non-object JSON shape.
+      const realCtxFile = join(root, 'real-ctx.json');
+      writeFileSync(
+        realCtxFile,
+        okCtx.snapshot ? JSON.stringify(okCtx.snapshot) : '{}',
+        { mode: 0o600 },
+      );
+      const symCtx = join(root, 'sym-ctx.json');
+      symlinkSync(realCtxFile, symCtx);
+      const jsonSymOut = await runBwrapRound({
+        contextPath: symCtx,
+        contextSha256: 'a'.repeat(64),
+        launcherDir: join(root, 'l-sym-ctx'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(jsonSymOut.ok).toBe(false);
+      expect(jsonSymOut.errors.join('\n')).toMatch(
+        /host context must not be a symlink/,
+      );
+
+      const hardCtxA = join(root, 'hard-ctx-a.json');
+      const hardCtxB = join(root, 'hard-ctx-b.json');
+      writeFileSync(hardCtxA, '{}', { mode: 0o600 });
+      linkSync(hardCtxA, hardCtxB);
+      const jsonHardOut = await runBwrapRound({
+        contextPath: hardCtxA,
+        contextSha256: 'a'.repeat(64),
+        launcherDir: join(root, 'l-hard-ctx'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(jsonHardOut.ok).toBe(false);
+      expect(jsonHardOut.errors.join('\n')).toMatch(
+        /host context must be a single-link file/,
+      );
+
+      const arrCtx = join(root, 'arr-ctx.json');
+      writeFileSync(arrCtx, '[1, 2, 3]\n', { mode: 0o600 });
+      const jsonArrOut = await runBwrapRound({
+        contextPath: arrCtx,
+        contextSha256: 'a'.repeat(64),
+        launcherDir: join(root, 'l-arr-ctx'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(jsonArrOut.ok).toBe(false);
+      expect(jsonArrOut.errors.join('\n')).toMatch(
+        /host context must be a JSON object/,
+      );
+
+      // R5-3: pre-existing scratch symlink to external directory refused before writing any fds.
+      const scratchTarget = join(root, 'external-scratch-target');
+      mkdirSync(scratchTarget, { recursive: true });
+      const scratchLauncher = join(root, 'l-scratch-sym');
+      mkdirSync(scratchLauncher, { recursive: true });
+      symlinkSync(scratchTarget, join(scratchLauncher, 'scratch'));
+      const scratchSymOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: scratchLauncher,
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(scratchSymOut.ok).toBe(false);
+      expect(scratchSymOut.errors.join('\n')).toMatch(/symbolic link/);
+      expect(existsSync(join(scratchTarget, 'fds'))).toBe(false);
+
+      // R5-1: --model-key-file inside trustedScriptsDir or toolchain bind refused in CLI and runBwrapRound.
+      const trustedDirForKey = join(root, 'trusted-for-key');
+      mkdirSync(trustedDirForKey, { recursive: true });
+      const inTrustedKey = join(trustedDirForKey, 'model.key');
+      writeFileSync(inTrustedKey, 'sk-trusted\n', { mode: 0o600 });
+      chmodSync(inTrustedKey, 0o600);
+      const cliTrustedKey = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          okCtx.path,
+          '--context-sha256',
+          okCtx.sha256,
+          '--launcher-dir',
+          join(root, 'l-trusted-key'),
+          '--artifact-dir',
+          safeArt,
+          '--pr-clone',
+          prClone,
+          '--trusted-scripts',
+          trustedDirForKey,
+          '--model-upstream',
+          'http://127.0.0.1:9999/v1',
+          '--model-key-file',
+          inTrustedKey,
+          '--',
+          '/usr/bin/true',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliTrustedKey.status).toBe(2);
+      expect(cliTrustedKey.stderr).toMatch(
+        /--model-key-file .*trustedScriptsDir/,
+      );
+
+      const toolDirForKey = join(root, 'tool-for-key');
+      mkdirSync(toolDirForKey, { recursive: true });
+      const inToolKey = join(toolDirForKey, 'model.key');
+      writeFileSync(inToolKey, 'sk-tool\n', { mode: 0o600 });
+      chmodSync(inToolKey, 0o600);
+      const cliToolKey = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          okCtx.path,
+          '--context-sha256',
+          okCtx.sha256,
+          '--launcher-dir',
+          join(root, 'l-tool-key'),
+          '--artifact-dir',
+          safeArt,
+          '--pr-clone',
+          prClone,
+          '--toolchain',
+          `${toolDirForKey}:t`,
+          '--model-upstream',
+          'http://127.0.0.1:9999/v1',
+          '--model-key-file',
+          inToolKey,
+          '--',
+          '/usr/bin/true',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliToolKey.status).toBe(2);
+      expect(cliToolKey.stderr).toMatch(/--model-key-file .*toolchain/);
+
+      const progTrustedKey = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-prog-trusted'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        trustedScriptsDir: trustedDirForKey,
+        proxyOptions: {
+          upstreamBaseUrl: 'http://127.0.0.1:9999/v1',
+          apiKey: 'sk-trusted',
+          keyFilePath: inTrustedKey,
+        },
+        command: ['/usr/bin/true'],
+      });
+      expect(progTrustedKey.ok).toBe(false);
+      expect(progTrustedKey.errors.join('\n')).toMatch(
+        /--model-key-file .*trustedScriptsDir/,
+      );
 
       // R2-2: unreadable context file (chmod 000) returns structured refusal and leaves no host dirs behind.
       if (typeof process.getuid === 'function' && process.getuid() !== 0) {
@@ -2169,6 +2415,26 @@ describe.skipIf(!liveProbe.ok)(
       });
       expect(dangEscape.ok).toBe(false);
       expect(dangEscape.errors.join('\n')).toMatch(/symbolic link/);
+
+      // R5-9: post-round artifact drift removes any sandbox-authored boundary.json.
+      const driftArt = join(prClone, 'drift-round');
+      mkdirSync(driftArt, { recursive: true });
+      const driftGuestArt = '/work/drift-round';
+      const driftOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-drift'),
+        artifactDir: driftArt,
+        prCloneDir: prClone,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          `echo '{"mode":"container"}' > ${driftGuestArt}/boundary.json && mv ${driftGuestArt} ${driftGuestArt}-real && ln -s drift-round-real ${driftGuestArt}`,
+        ],
+      });
+      expect(driftOut.ok).toBe(false);
+      expect(driftOut.boundaryPath).toBeNull();
+      expect(existsSync(join(driftArt, 'boundary.json'))).toBe(false);
 
       // 3. requireSeccomp=false is refused fail-closed in runBwrapRound.
       const noSec = await runBwrapRound({

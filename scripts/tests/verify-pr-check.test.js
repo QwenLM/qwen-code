@@ -6836,7 +6836,13 @@ describe('bwrap lightweight backend contract', () => {
       ).errors.join('\n'),
     ).toMatch(/executionClass=hardware-isolated requires backend in/);
 
-    // Missing namespaces, non-minimal root (--ro-bind / /), or bad budget mode refused.
+    // Missing namespaces, non-minimal root (--ro-bind / /), bad budget mode, or absent bwrapIsolation refused.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ bwrapIsolation: null })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/bwrapIsolation is required/);
     expect(
       checkExecutionRecord(
         JSON.stringify(

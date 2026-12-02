@@ -3106,6 +3106,16 @@ async function main(argv) {
     );
     return 2;
   }
+  if (
+    !opts.useProbe &&
+    opts.preferredBackend === 'bwrap' &&
+    !opts.bwrapAvailable
+  ) {
+    process.stderr.write(
+      'verify-pr vm-runner select: --backend bwrap requires --bwrap after confirming readiness with scripts/verify-pr-bwrap-host.mjs --preflight\n',
+    );
+    return 2;
+  }
   if (!opts.useProbe && opts.hasProbeOnlyFlag) {
     process.stderr.write(
       'verify-pr vm-runner select: probe-only flags (--firecracker-bin/--jailer-bin/--vfkit-bin/--seatbelt-profile/--vmm-uid/--vmm-gid) require --probe\n',

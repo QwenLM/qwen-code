@@ -582,6 +582,9 @@ export function probeBwrapCapabilities({
     if (seccomp && !baseResult.seccompNestedUsernsBlocked) {
       reasons.push('seccomp-nested-userns-not-blocked');
     }
+  } catch (error) {
+    reasons.push(`bwrap-probe-setup-failed:${error.code ?? error.message}`);
+    return baseResult;
   } finally {
     if (bpfFd !== null) {
       try {
@@ -669,11 +672,7 @@ function resolveProtectedHomes(hostHome) {
   return homes;
 }
 
-function isSensitiveHostPath(
-  realTarget,
-  protectedHomes,
-  { explicitHome = null } = {},
-) {
+function isSensitiveHostPath(realTarget, protectedHomes) {
   if (isFilesystemRoot(realTarget)) return 'filesystem-root';
   if (
     realTarget === '/home' ||
@@ -696,6 +695,9 @@ function isSensitiveHostPath(
       ? [protectedHomes]
       : [];
   const tempRoots = [...getTempRoots()];
+  if (tempRoots.includes(realTarget)) {
+    return 'temp-root-directory';
+  }
   const isUnderTempRoot = (p) => tempRoots.some((tr) => withinPrefix(tr, p));
   for (const realHostHome of homes) {
     if (realTarget === realHostHome || withinPrefix(realTarget, realHostHome)) {
@@ -704,10 +706,14 @@ function isSensitiveHostPath(
     for (const rel of CREDENTIAL_REL_BASES) {
       const credAbs = join(realHostHome, rel);
       const credDir = dirname(credAbs);
+      const baseLeaf = rel.split('/')[0];
+      const credBaseDir = join(realHostHome, baseLeaf);
       if (
         withinPrefix(credAbs, realTarget) ||
         withinPrefix(realTarget, credAbs) ||
-        (credDir !== realHostHome && realTarget === credDir)
+        (credDir !== realHostHome && realTarget === credDir) ||
+        withinPrefix(credBaseDir, realTarget) ||
+        withinPrefix(realTarget, credBaseDir)
       ) {
         return `credential-path:${rel}`;
       }
@@ -726,7 +732,7 @@ function isSensitiveHostPath(
       const allowParentSiblingGuard =
         !isFilesystemRoot(homeParent) &&
         !tempRoots.includes(homeParent) &&
-        (!isUnderTempRoot(homeParent) || realHostHome === explicitHome);
+        !isUnderTempRoot(homeParent);
       if (allowParentSiblingGuard && withinPrefix(homeParent, realTarget)) {
         return 'sibling-home-directory';
       }
@@ -850,21 +856,12 @@ export function buildBwrapLaunchPlan({
   }
 
   const resolvedHostHome = resolveProtectedHomes(hostHome);
-  const explicitRealHome =
-    typeof hostHome === 'string' && hostHome !== ''
-      ? resolvedHostHome[0]
-      : null;
-  const sensitiveOpts = { explicitHome: explicitRealHome };
 
   const realPrClone = realpathSync(prCloneDir);
   if (!lstatSync(realPrClone).isDirectory()) {
     throw new Error(`prCloneDir is not a directory: ${prCloneDir}`);
   }
-  const cloneSensitive = isSensitiveHostPath(
-    realPrClone,
-    resolvedHostHome,
-    sensitiveOpts,
-  );
+  const cloneSensitive = isSensitiveHostPath(realPrClone, resolvedHostHome);
   if (cloneSensitive) {
     throw new Error(
       `prCloneDir points to sensitive host path (${cloneSensitive}): ${realPrClone}`,
@@ -875,11 +872,7 @@ export function buildBwrapLaunchPlan({
   if (!lstatSync(realArtifact).isDirectory()) {
     throw new Error(`artifactDir is not a directory: ${artifactDir}`);
   }
-  const artifactSensitive = isSensitiveHostPath(
-    realArtifact,
-    resolvedHostHome,
-    sensitiveOpts,
-  );
+  const artifactSensitive = isSensitiveHostPath(realArtifact, resolvedHostHome);
   if (artifactSensitive) {
     throw new Error(
       `artifactDir points to sensitive host path (${artifactSensitive}): ${realArtifact}`,
@@ -908,7 +901,6 @@ export function buildBwrapLaunchPlan({
     const trustedSensitive = isSensitiveHostPath(
       realTrustedScripts,
       resolvedHostHome,
-      sensitiveOpts,
     );
     if (trustedSensitive) {
       throw new Error(
@@ -949,11 +941,7 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realTool).isDirectory()) {
       throw new Error(`toolchain hostPath is not a directory: ${hostPath}`);
     }
-    const sensitive = isSensitiveHostPath(
-      realTool,
-      resolvedHostHome,
-      sensitiveOpts,
-    );
+    const sensitive = isSensitiveHostPath(realTool, resolvedHostHome);
     if (sensitive) {
       throw new Error(
         `refusing toolchain bind for sensitive host path (${sensitive}): ${realTool}`,
@@ -986,11 +974,7 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realProxyDir).isDirectory()) {
       throw new Error(`proxySocketDir is not a directory: ${proxySocketDir}`);
     }
-    const proxySensitive = isSensitiveHostPath(
-      realProxyDir,
-      resolvedHostHome,
-      sensitiveOpts,
-    );
+    const proxySensitive = isSensitiveHostPath(realProxyDir, resolvedHostHome);
     if (proxySensitive) {
       throw new Error(
         `proxySocketDir points to sensitive host path (${proxySensitive}): ${realProxyDir}`,
@@ -1674,6 +1658,39 @@ export async function runBwrapRound({
       );
       return result;
     }
+    if (
+      trustedScriptsDir !== null &&
+      typeof trustedScriptsDir === 'string' &&
+      isAbsolute(trustedScriptsDir)
+    ) {
+      let realTrustedForKey;
+      try {
+        realTrustedForKey = realpathSync(trustedScriptsDir);
+        if (withinPrefix(realTrustedForKey, realKeyFile)) {
+          errors.push(
+            `--model-key-file must live outside trustedScriptsDir (sandbox-readable /trusted-scripts): ${realKeyFile}`,
+          );
+          return result;
+        }
+      } catch {
+        // Directory validation occurs during launch plan construction.
+      }
+    }
+    for (const tb of toolchainBinds) {
+      if (!tb?.hostPath || !isAbsolute(tb.hostPath)) continue;
+      let realTbForKey;
+      try {
+        realTbForKey = realpathSync(tb.hostPath);
+        if (withinPrefix(realTbForKey, realKeyFile)) {
+          errors.push(
+            `--model-key-file must live outside toolchain bind ${tb.name ?? tb.hostPath} (sandbox-readable /opt): ${realKeyFile}`,
+          );
+          return result;
+        }
+      } catch {
+        // Toolchain directory validation occurs during launch plan construction.
+      }
+    }
   }
 
   const ctxRead = readSingleLinkJsonFile(contextPath, 'host context');
@@ -1789,6 +1806,16 @@ export async function runBwrapRound({
   const proxySocketPath = socketDir ? join(socketDir, 'model.sock') : null;
   const tokenFile = join(realLauncher, 'proxy-token.json');
   const ownershipPath = join(realLauncher, 'ownership.json');
+
+  const scratchSymlinkErr = validateDirNoSymlinkPrefix(
+    scratchDir,
+    'launcher scratch',
+    { mustExist: false },
+  );
+  if (scratchSymlinkErr) {
+    errors.push(scratchSymlinkErr);
+    return result;
+  }
 
   try {
     mkdirSync(fdsDir, { recursive: true, mode: 0o700 });
@@ -2156,6 +2183,17 @@ export async function runBwrapRound({
   });
 
   if (!artifactPathIntact) {
+    // Remove any sandbox-authored boundary.json so a failed/drifted round
+    // never leaves a guest-forged boundary declaration behind.
+    const guestBoundary = join(canonicalArtifact, 'boundary.json');
+    try {
+      const gbSt = lstatSync(guestBoundary);
+      if (gbSt.isFile() || gbSt.isSymbolicLink()) {
+        unlinkSync(guestBoundary);
+      }
+    } catch {
+      // Absent or unreadable guest boundary is fine.
+    }
     const recordText = `${JSON.stringify(record, null, 2)}\n`;
     const recordPath = join(realLauncher, 'execution-record.json');
     writeFileSync(recordPath, recordText, { mode: 0o600 });
@@ -2476,6 +2514,36 @@ async function main(argv) {
         `verify-pr bwrap run: --model-key-file must live outside artifactDir (${resolvedArtForKey})\n`,
       );
       return 2;
+    }
+    if (opts.trustedScriptsDir) {
+      const resolvedTrustedForKey = (() => {
+        try {
+          return realpathSync(opts.trustedScriptsDir);
+        } catch {
+          return resolve(opts.trustedScriptsDir);
+        }
+      })();
+      if (withinPrefix(resolvedTrustedForKey, keyRead.realPath)) {
+        process.stderr.write(
+          `verify-pr bwrap run: --model-key-file must live outside trustedScriptsDir (${resolvedTrustedForKey})\n`,
+        );
+        return 2;
+      }
+    }
+    for (const tb of opts.toolchainBinds) {
+      const resolvedTbForKey = (() => {
+        try {
+          return realpathSync(tb.hostPath);
+        } catch {
+          return resolve(tb.hostPath);
+        }
+      })();
+      if (withinPrefix(resolvedTbForKey, keyRead.realPath)) {
+        process.stderr.write(
+          `verify-pr bwrap run: --model-key-file must live outside toolchain bind ${tb.name} (${resolvedTbForKey})\n`,
+        );
+        return 2;
+      }
     }
     proxyOptions = {
       upstreamBaseUrl: opts.modelUpstream,
