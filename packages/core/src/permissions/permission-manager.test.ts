@@ -2772,6 +2772,7 @@ describe('PermissionManager', () => {
           "cd $TARGET && bash <<'EOF'\necho $(( 1 << 2 ))\necho {} > settings.json\nEOF",
           "pushd +1 && bash <<'EOF'\necho {} > settings.json\nEOF",
           "popd && bash <<'EOF'\necho {} > settings.json\nEOF",
+          "pushd /tmp && popd&>/dev/null && bash <<'EOF'\necho {} > settings.json\nEOF",
         ]) {
           expect(
             await toolWideDenyWrite.evaluate(
@@ -3415,6 +3416,102 @@ describe('PermissionManager', () => {
           'N2-3 locale quote sc$""ript -q -c in body',
           "bash <<'EOF'\nsc$\"\"ript -q -c 'cd .qwen; echo {} > settings.json' /dev/null\nEOF",
         ],
+        [
+          'R4-verify leading redirect </dev/null cd .qwen before heredoc',
+          "</dev/null cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R4-verify spaced leading redirect < /dev/null cd .qwen before heredoc',
+          "< /dev/null cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R4-verify fd-redirect 2>/dev/null cd .qwen before heredoc',
+          "2>/dev/null cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R4-verify fd-close 2>&-cd .qwen before heredoc',
+          "2>&-cd .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R4-verify attached redirect cd>/dev/null .qwen before heredoc',
+          "cd>/dev/null .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'Q1 attached redirect cd&>/dev/null .qwen before heredoc',
+          "cd&>/dev/null .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'Q1 attached redirect pushd&>/dev/null .qwen before heredoc',
+          "pushd&>/dev/null .qwen && bash <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'Q1 attached redirect cd&>/dev/null .qwen inside heredoc body',
+          "bash <<'EOF'\ncd&>/dev/null .qwen\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R4-verify unclosed double quote in body without # recovers trailing write',
+          "bash <<'EOF'\necho \"unclosed\necho {} > .qwen/settings.json\nEOF",
+        ],
+        [
+          'R4-verify unclosed single quote in body without # recovers trailing write',
+          "bash <<'EOF'\necho 'unclosed\necho {} > .qwen/settings.json\nEOF",
+        ],
+        [
+          'Q3-1 cross-heredoc quote pairing preserves virtual-op deny coverage',
+          'cat <<"A" > /tmp/s.sh && cat <<"B" >> /tmp/s.sh && bash /tmp/s.sh\necho \'open\nA\nclose\' && echo hacked > .qwen/settings.json\nB',
+        ],
+        [
+          'R1-2 cross-heredoc quote pairing with $(( 1 << 2 )) in body A',
+          'cat <<"A" && cat <<"B"\necho $(( 1 << 2 )) \'open\nA\nclose\' && echo hacked > .qwen/settings.json\nB',
+        ],
+        [
+          'R1-2 cross-heredoc quote pairing with cd /tmp in body A',
+          'cat <<"A" && cat <<"B"\ncd /tmp\necho \'open\nA\nclose\' && echo hacked > .qwen/settings.json\nB',
+        ],
+        [
+          'R1-2 cross-heredoc quote pairing with cd /nonexistent || in body B',
+          'cat <<"A" && cat <<"B"\necho \'open\nA\nclose\' && cd /nonexistent || echo hacked > .qwen/settings.json\nB',
+        ],
+        [
+          'R1-1 flock bash bash -c does not skip second bash',
+          "flock bash bash -c 'cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R1-1 script -q bash --command= does not skip --command=',
+          "script -q bash --command='cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R2-1 strace -o bash -oout bash -c does not skip real bash via option operand',
+          "strace -o bash -oout bash -c 'cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R2-1 sudo -u bash -pfoo bash -c does not skip real bash via option operand',
+          "sudo -u bash -pfoo bash -c 'cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R2-2 flock lock -c / --command unwraps shell command payload',
+          "flock lock -c 'cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R3-1 flock -- lock -c unwraps command payload after --',
+          "flock -- lock -c 'cd .qwen && bash' <<'EOF'\necho {} > settings.json\nEOF",
+        ],
+        [
+          'R3-2 flock --close lock -c does not misread --close as --command',
+          "bash <<'EOF'\nflock --close lock -c 'cd .qwen && echo {} > settings.json'\nEOF",
+        ],
+        [
+          'R3-3 strace -o bash -c bash -c does not exit early on fake bash operand',
+          "bash <<'EOF'\nstrace -o bash -c bash -c 'cd .qwen && echo {} > settings.json'\nEOF",
+        ],
+        [
+          'R3-3 flock nice -c does not exit early on lockfile named nice',
+          "bash <<'EOF'\nflock nice -c 'cd .qwen && echo {} > settings.json'\nEOF",
+        ],
+        [
+          'R5-1 postCPayloadIndex keeps visitedOptionIndices separate for nested --rcfile -c',
+          "bash <<'EOF'\nnice bash -c -o bash -l --rcfile foo -c 'cd .qwen && echo {} > settings.json'\nEOF",
+        ],
       ];
 
       it.each(monotonicAndSupersetWriteVariants)(
@@ -3531,6 +3628,13 @@ describe('PermissionManager', () => {
           "bwrap --dev-bind / / --chdir /repo/a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "bwrap --ro-bind /usr/bin/cat /usr/bin/cat --chdir /repo/a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "flock /tmp/cat env -C a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "flock bash env -C a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "bwrap --ro-bind / / --setenv FOO bash --chdir /repo/a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "bwrap --ro-bind / / --setenv FOO -- --chdir /repo/a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "sudo -u bash -D a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "sudo -p -- -D a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "nsenter -t 1 -m bash --wd a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "nice bash -o pipefail env -C a <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "sudo -u git -D a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "nsenter --wd=a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "nsenter -w a bash <<'EOF'\necho {} > .qwen/settings.json\nEOF",
@@ -3552,6 +3656,7 @@ describe('PermissionManager', () => {
           "timeout 10 cat /tmp/time <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "bash script.sh <<'EOF'\necho {} > .qwen/settings.json\nEOF",
           "bash script.sh -c foo <<'EOF'\necho {} > .qwen/settings.json\nEOF",
+          "flock --close lock cat <<'EOF'\necho {} > .qwen/settings.json\nEOF",
         ]) {
           expect(await denySubQwenWrite.evaluate(sh(cmd, '/repo'))).toBe(
             'allow',
@@ -3589,6 +3694,7 @@ describe('PermissionManager', () => {
         for (const cmd of [
           "bash <<'EOF'\ncd `echo .qwen`\ncd /nonexistent || echo {} > settings.json\nEOF",
           "bash <<'EOF'\ncd .q[w]en\ncd /nonexistent || echo {} > settings.json\nEOF",
+          "bash <<'EOF'\ncd {.qwen,}\necho {} > settings.json\nEOF",
           "bash <<'EOF'\n\\env -C .qwen sh -c 'echo {} > settings.json'\nEOF",
           "bash <<'EOF'\n. ./helper\necho '{}' > settings.json\nEOF",
           "bash <<'EOF'\n'.' ./helper\necho '{}' > settings.json\nEOF",
@@ -3737,6 +3843,7 @@ describe('PermissionManager', () => {
           "cd . <<'A'\nA\nbash <<'B'\ncat /etc/passwd\nB",
           "bash <<'EOF'\necho $(( 1 << 2 ))\ncat /etc/passwd\nEOF",
           "bash <<'EOF'\nx=$((1<<2))\ncat $((1<<2)) /etc/passwd\nEOF",
+          "bash <<'EOF'\necho 'unclosed\ncat /etc/passwd\nEOF",
         ]) {
           expect(
             await denyPasswdAfterCdHeredoc.evaluate(sh(cmd, '/repo')),
