@@ -112,9 +112,24 @@ const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'untyped',
 ]);
 const TEMP_FILE_PATTERN = /^\.[0-9a-f]{40}\.json\.[0-9a-f-]+\.tmp$/;
+const STATE_FILE_PATTERN = /^[0-9a-f]{40}\.json$/;
 
 export function defaultPrWatchDir(): string {
   return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch');
+}
+
+/**
+ * Isolated observation-only watch directory scoped to one daemon's primary
+ * workspace. Used when no prompt transition events are subscribed so two
+ * observation-only daemons sharing HOME never contend on the global
+ * `pr-watch/owner.pid` or advance a drain-enabled daemon's baselines.
+ */
+export function defaultPrWatchUiDir(workspaceKey: string): string {
+  const digest = createHash('sha256')
+    .update(workspaceKey || 'default')
+    .digest('hex')
+    .slice(0, 16);
+  return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui', digest);
 }
 
 /**
@@ -150,6 +165,7 @@ function isTimestamp(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
+    value.length <= 64 &&
     !Number.isNaN(Date.parse(value))
   );
 }
@@ -583,7 +599,31 @@ export function deletePrWatchStateSync(
   watchDir: string,
   identity: PrWatchIdentity,
 ): boolean {
-  const filePath = prWatchFilePath(watchDir, identity);
+  return deletePrWatchStateFileSync(
+    watchDir,
+    path.basename(prWatchFilePath(watchDir, identity)),
+  );
+}
+
+/** Lists 40-hex `.json` PR state filenames currently on disk in `watchDir`. */
+export function listPrWatchStateFilesSync(watchDir: string): string[] {
+  try {
+    return readdirSync(watchDir).filter((name) =>
+      STATE_FILE_PATTERN.test(name),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** Deletes a single 40-hex `.json` state file under `watchDir` with uid/regular-file checks. */
+export function deletePrWatchStateFileSync(
+  watchDir: string,
+  fileName: string,
+): boolean {
+  if (!STATE_FILE_PATTERN.test(fileName)) return false;
+  const filePath = path.join(watchDir, fileName);
   let stats;
   try {
     stats = lstatSync(filePath);

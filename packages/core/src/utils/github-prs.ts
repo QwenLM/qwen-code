@@ -1054,6 +1054,7 @@ function commentCandidate(
     id.length > 256 ||
     hasControlChar(id) ||
     typeof createdAt !== 'string' ||
+    createdAt.length > 64 ||
     !Number.isFinite(Date.parse(createdAt))
   ) {
     return undefined;

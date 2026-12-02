@@ -1028,13 +1028,17 @@ export function updateSessionPrStates(
       ) {
         return entry;
       }
-      changed += 1;
-      return {
+      const candidate: SessionPr = {
         ...entry,
         ...(state ? { state } : {}),
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
       };
+      if (!isValidSessionPr(candidate)) {
+        return entry;
+      }
+      changed += 1;
+      return candidate;
     });
     if (changed === 0) return 0;
     await writeSessionPrs(filePath, next, options);

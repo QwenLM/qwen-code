@@ -2196,6 +2196,11 @@ describe('GitHub PR comment activity', () => {
           envelope(
             [
               comment('bad\u0007id', '2026-12-01T12:00:00Z'),
+              comment(
+                'overlong-ts',
+                `2026-12-01T12:00:00Z${' '.repeat(50)}`,
+                'alice',
+              ),
               comment('good', '2026-12-01T09:00:00Z', 'bad\nuser'),
             ],
             [],

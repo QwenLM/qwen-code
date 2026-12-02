@@ -317,7 +317,8 @@ describe('pr-watch-store', () => {
       }
       expect(log).toHaveBeenCalledWith(expect.stringContaining('preempting'));
 
-      // 2. Live drain-enabled owner (and legacy record without drainEnabled) remain mutually exclusive:
+      // 2. Live drain-enabled owner (and legacy record without drainEnabled) remain mutually exclusive,
+      //    and an observation-only claimant cannot preempt a drain-enabled owner:
       const { drainEnabled: _omit, ...legacyBase } = localRecord;
       for (const existingField of [{ drainEnabled: true }, {}]) {
         writeFileSync(
@@ -332,10 +333,50 @@ describe('pr-watch-store', () => {
         expect(
           claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: true }).kind,
         ).toBe('blocked');
+        expect(
+          claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: false })
+            .kind,
+        ).toBe('blocked');
       }
     } finally {
       sleeper.kill('SIGTERM');
     }
+  });
+
+  it('flips drainEnabled in place for the same process while preserving startedAt (R2-6)', () => {
+    const first = claimPrWatchOwnershipSync(dir, () => {}, {
+      drainEnabled: true,
+    });
+    expect(first.kind).toBe('claimed');
+    if (first.kind !== 'claimed') return;
+    const originalStartedAt = first.record.startedAt;
+
+    const downgraded = claimPrWatchOwnershipSync(dir, () => {}, {
+      drainEnabled: false,
+    });
+    expect(downgraded.kind).toBe('retained');
+    if (downgraded.kind === 'retained') {
+      expect(downgraded.record.drainEnabled).toBe(false);
+      expect(downgraded.record.startedAt).toBe(originalStartedAt);
+    }
+    expect(
+      JSON.parse(readFileSync(prWatchOwnerPath(dir), 'utf8')).drainEnabled,
+    ).toBe(false);
+
+    const upgraded = claimPrWatchOwnershipSync(dir, () => {}, {
+      drainEnabled: true,
+    });
+    expect(upgraded.kind).toBe('retained');
+    if (upgraded.kind === 'retained') {
+      expect(upgraded.record.drainEnabled).toBe(true);
+      expect(upgraded.record.startedAt).toBe(originalStartedAt);
+    }
+    expect(
+      releasePrWatchOwnershipSync(
+        dir,
+        upgraded.kind === 'retained' ? upgraded.record : first.record,
+      ),
+    ).toBe(true);
   });
 
   it('keeps an unverifiable owner record and names it on every attempt', () => {

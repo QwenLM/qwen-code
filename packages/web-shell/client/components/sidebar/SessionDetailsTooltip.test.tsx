@@ -392,6 +392,65 @@ describe('SessionDetailsTooltip', () => {
         'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
       );
       expect(link?.getAttribute('title')).toContain('Synced 2 min ago');
+
+      // Re-render with newer headSha and latestComment, then click the details anchor to acknowledge (R2-8).
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:00Z',
+                      commentsObservedAt: '2026-12-01T10:06:00Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                      latestComment: {
+                        id: 'IC_details_new',
+                        createdAt: '2026-12-01T10:05:30Z',
+                        author: 'octocat',
+                      },
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      expect(details.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+
+      act(() => {
+        link?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+      expect(details.querySelector('[data-pr-signal="remote"]')).toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();

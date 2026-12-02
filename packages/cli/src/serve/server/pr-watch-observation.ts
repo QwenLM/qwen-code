@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import {
   fetchGitHubPullRequestView,
   type fetchGitHubPullRequestCommentActivity,
@@ -20,6 +21,8 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
   claimPrWatchOwnershipSync,
+  deletePrWatchStateFileSync,
+  listPrWatchStateFilesSync,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_PENDING_CAP,
   prWatchFileKey,
@@ -646,8 +649,8 @@ export async function observeWorkspacePrBindings(
       result.view.state === 'open' &&
       (options.deadline === undefined || now() <= options.deadline)
     ) {
-      deps.assertGenerationOpen?.();
       try {
+        deps.assertGenerationOpen?.();
         const commentResult = await deps.viewCommentActivity(
           target.url,
           deps.watchDir,
@@ -796,23 +799,29 @@ export async function runPrWatchObservationTick(
   }
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
+  const activeStateFiles = new Set<string>();
+  let anyPartial = false;
   let observed = 0;
   for (const runtime of workspaces) {
     const bindings: SessionPrBindingSummary[] = [];
     try {
-      // The scan's `partial` flag is deliberately discarded here: the
-      // observation makes no negative decision (no deletion, no role-group
-      // skip), so it has no reader for it. The drain, which does make those
-      // decisions, already ORs each workspace scan's own flag into the one it
-      // seeds from the caller-side coverage flag and consumes it at both
-      // guards. Any future negative decision here must thread this flag first,
-      // or an unreadable workspace could delete a watch file.
-      await scanWorkspaceBindings(runtime, bindings);
+      if (await scanWorkspaceBindings(runtime, bindings)) anyPartial = true;
     } catch (error) {
+      anyPartial = true;
       log(
         `PR watch: bindings scan failed for ${runtime.workspaceCwd}: ${String(error)}`,
       );
       continue;
+    }
+    for (const summary of bindings) {
+      for (const entry of summary.prs) {
+        const identity = prWatchIdentityFromUrl(entry.url);
+        if (identity) {
+          activeStateFiles.add(
+            path.basename(prWatchFilePath(deps.watchDir, identity)),
+          );
+        }
+      }
     }
     const sweepStart = options.sweepOffsets.get(runtime.workspaceCwd) ?? 0;
     const result = await observeWorkspacePrBindings(
@@ -852,6 +861,27 @@ export async function runPrWatchObservationTick(
       sweepStart + result.consumed,
     );
     observed += result.observed;
+  }
+  // Observation-only daemons never run `pr-watch-drain`, so prune unbound
+  // watch files here when every workspace scan was complete (`!anyPartial`).
+  if (deps.drainEnabled === false && !anyPartial) {
+    try {
+      for (const fileName of listPrWatchStateFilesSync(deps.watchDir)) {
+        if (activeStateFiles.has(fileName)) continue;
+        const filePath = path.join(deps.watchDir, fileName);
+        await deps.locks.runExclusive(filePath, async () => {
+          try {
+            deletePrWatchStateFileSync(deps.watchDir, fileName);
+          } catch (error) {
+            log(
+              `PR watch: failed to prune unbound file ${fileName}: ${String(error)}`,
+            );
+          }
+        });
+      }
+    } catch (error) {
+      log(`PR watch: failed to list watch dir for pruning: ${String(error)}`);
+    }
   }
   // The daemon runs indefinitely, so a streak for a PR that left the watch
   // set (merged, unbound, workspace removed) must age out; otherwise a re-bound

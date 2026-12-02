@@ -952,25 +952,68 @@ describe('observeWorkspacePrBindings', () => {
     expect(comments).not.toHaveBeenCalled();
   });
 
-  it('observes a host with no prompt subscription without recording transitions', async () => {
-    const view = vi.fn(async (url: string) => okResult(url));
-    const result = await observeWorkspacePrBindings(
-      [binding(42, undefined, 'owner/repo', 'ghe.example.com')],
-      makeDeps(view, {
-        allowedHosts: new Set(['github.com', 'ghe.example.com']),
-        eventsForHost: (host) =>
-          host === 'github.com' ? new Set(['head_change']) : new Set(),
+  it('observes a host with no prompt subscription across head changes without recording transitions (R2-3)', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { headSha: 'a'.repeat(40), checks: 'passing' }),
+    );
+    const deps = makeDeps(view, {
+      allowedHosts: new Set(['github.com', 'ghe.example.com']),
+      eventsForHost: (host) =>
+        host === 'github.com' ? new Set(['head_change']) : new Set(),
+    });
+    const target = binding(42, undefined, 'owner/repo', 'ghe.example.com');
+    const first = await observeWorkspacePrBindings([target], deps);
+    expect(first).toEqual({ consumed: 1, observed: 1, failed: 0 });
+
+    // Second observation with changed headSha, failing CI, and conflict:
+    // empty event set must still record zero pending transitions.
+    view.mockImplementation(async (url: string) =>
+      okResult(url, {
+        headSha: 'b'.repeat(40),
+        checks: 'failing',
+        mergeable: 'conflicting',
       }),
     );
-    expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
-    expect(view).toHaveBeenCalledTimes(1);
+    const second = await observeWorkspacePrBindings([target], deps);
+    expect(second).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(view).toHaveBeenCalledTimes(2);
     const stored = readPrWatchStateSync(
       dir,
       prWatchIdentityFromUrl(prUrl(42, 'owner/repo', 'ghe.example.com'))!,
     );
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
+      expect(stored.state.headSha).toBe('b'.repeat(40));
       expect(stored.state.pending).toBeUndefined();
+    }
+  });
+
+  it('persists the viewed headSha if the generation guard throws before the comment query (R2-4)', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { headSha: 'e'.repeat(40), checks: 'passing' }),
+    );
+    const comments = vi.fn(async () => ({ kind: 'ok' as const }));
+    let calls = 0;
+    const assertGenerationOpen = vi.fn(() => {
+      calls += 1;
+      if (calls >= 2) throw new Error('workspace retired');
+    });
+    const result = await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        assertGenerationOpen,
+      }),
+    );
+    expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(comments).not.toHaveBeenCalled();
+    const stored = readPrWatchStateSync(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.headSha).toBe('e'.repeat(40));
     }
   });
 
@@ -1541,6 +1584,42 @@ describe('runPrWatchObservationTick', () => {
     expect(offsets.get('/ws')).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
     expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+  });
+
+  it('prunes unbound watch files for observation-only ticks on complete scans and preserves them on partial scans (R2-16)', async () => {
+    const view = vi.fn(async (url: string) => okResult(url));
+    const offsets = new Map<string, number>();
+    const tickDeps = {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      drainEnabled: false,
+      viewPullRequest: view,
+      now: () => Date.parse(T1),
+    };
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    // Tick 1: bound -> writes watch file
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+
+    // Tick 2a: partial scan with empty bindings -> must NOT delete watch file
+    scanMock.mockImplementationOnce(async () => true);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+
+    // Tick 2b: complete scan with no bindings -> prunes unbound watch file
+    scanMock.mockImplementationOnce(async () => false);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect(readPrWatchStateSync(dir, id).kind).toBe('absent');
   });
 
   it('prunes view-failure streaks whose PR left the watch set', async () => {

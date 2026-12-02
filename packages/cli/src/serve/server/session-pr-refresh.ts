@@ -704,59 +704,81 @@ export async function refreshWorkspaceSessionPrStates(
       // 'closed' after a reopen.
       if (fetched !== undefined) states.set(number, fetched);
     }
+    const extraForeignStates: Array<{
+      number: number;
+      entry: {
+        state?: SessionPrState;
+        url: string;
+        issues?: SessionPrIssue[];
+        activity?: SessionPrActivity;
+      };
+    }> = [];
     for (const entry of target.issueEntries) {
       const fetched = numberToFetch.get(entry.number);
       if (fetched !== undefined && samePullRequest(fetched.url, entry.url)) {
         // Written under the entry's own url: the sidecar's canonical gate
         // would drop a `/files`-spelled binding's state or snapshot
         // otherwise — the state too, so a lookup outage never leaves such
-        // a binding's badge stale.
-        const watchProjection =
-          !aoneRepo && fetched.state === 'open'
-            ? await watchProjectionForBinding(entry.url, options.prWatch)
+        // a binding's badge stale. When `fetched` came only from closing-issues
+        // for a beyond-window PR (`fetched.state === undefined`), fall back to
+        // the watch snapshot's lifecycle state and activity as well.
+        const watchProjection = !aoneRepo
+          ? await watchProjectionForBinding(entry.url, options.prWatch)
+          : undefined;
+        const resolvedState = fetched.state ?? watchProjection?.state;
+        const resolvedActivity =
+          resolvedState === undefined || resolvedState === 'open'
+            ? watchProjection?.activity
             : undefined;
         states.set(entry.number, {
           ...fetched,
           url: entry.url,
-          ...(watchProjection?.activity
-            ? { activity: watchProjection.activity }
-            : {}),
+          ...(resolvedState !== undefined ? { state: resolvedState } : {}),
+          ...(resolvedActivity ? { activity: resolvedActivity } : {}),
         });
       } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. Open ones
         // stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
-      } else if (fetched === undefined && !entry.merged && !aoneRepo) {
-        // Foreign-repo or beyond-limit GitHub PRs can still be observed by
-        // `gh pr view` in the watch tick even when absent from `gh pr list`.
-        // Guarded by `fetched === undefined` so a same-numbered PR from this
-        // workspace's repo is never overwritten or inherited onto a foreign
-        // binding.
+      } else if (!entry.merged && !aoneRepo) {
+        // Foreign-repo or beyond-limit GitHub PR (including when this
+        // workspace's repo also has a different PR sharing the same number).
+        // Propagate whatever lifecycle state the watch observed — including
+        // `open` after a reopen — and attach activity only when open.
         const watchProjection = await watchProjectionForBinding(
           entry.url,
           options.prWatch,
         );
-        if (watchProjection) {
-          if (watchProjection.state && watchProjection.state !== 'open') {
-            // Propagate merged/closed from the watch snapshot so foreign or
-            // beyond-limit PRs retire instead of projecting frozen activity.
-            states.set(entry.number, {
-              url: entry.url,
-              state: watchProjection.state,
-            });
-          } else if (watchProjection.activity) {
-            states.set(entry.number, {
-              url: entry.url,
-              activity: watchProjection.activity,
-            });
+        if (
+          watchProjection &&
+          (watchProjection.state !== undefined ||
+            watchProjection.activity !== undefined)
+        ) {
+          const isOpen =
+            watchProjection.state === undefined ||
+            watchProjection.state === 'open';
+          const update = {
+            url: entry.url,
+            ...(watchProjection.state !== undefined
+              ? { state: watchProjection.state }
+              : {}),
+            ...(isOpen && watchProjection.activity
+              ? { activity: watchProjection.activity }
+              : {}),
+          };
+          const occupied = states.get(entry.number);
+          if (occupied && !samePullRequest(occupied.url, entry.url)) {
+            extraForeignStates.push({ number: entry.number, entry: update });
+          } else {
+            states.set(entry.number, update);
           }
         }
       }
     }
-    if (states.size === 0) continue;
-    const commit = (): Promise<number> =>
-      updateSessionPrStates(target.prPath, states, {
+    if (states.size === 0 && extraForeignStates.length === 0) continue;
+    const commit = async (): Promise<number> => {
+      const commitOpts = {
         assertCanCommit: () => {
           assertGenerationOpen();
           // Belt and braces under the archive lane: a sidecar that vanished
@@ -768,7 +790,20 @@ export async function refreshWorkspaceSessionPrStates(
             );
           }
         },
-      });
+      };
+      let count = 0;
+      if (states.size > 0) {
+        count += await updateSessionPrStates(target.prPath, states, commitOpts);
+      }
+      for (const extra of extraForeignStates) {
+        count += await updateSessionPrStates(
+          target.prPath,
+          new Map([[extra.number, extra.entry]]),
+          commitOpts,
+        );
+      }
+      return count;
+    };
     try {
       // The archive lane is what makes the existence check above sufficient:
       // archive/delete hold the session's exclusive lane across their
@@ -834,23 +869,25 @@ export function startSessionPrRefreshTimer(deps: {
    */
   now?: () => number;
   /**
-   * Resolved per tick for the daemon PR-state watch observation. The daemon
-   * parks the watch dir, lock registry, allowed hosts and the operator's
-   * subscription on the serve app, and returns nothing when no event is
-   * subscribed — so deps presence IS the enablement gate (master §6).
+   * Resolved per tick for the daemon PR-state watch observation. Once the watch
+   * modules load, `resolvePrWatchDeps` always provides observation deps (using
+   * an isolated `pr-watch-ui/` directory with an empty event set when no prompt
+   * events are subscribed, and the shared `pr-watch/` directory when prompt
+   * delivery is active). `drainEnabled` and `getPrDrainDeps` gate prompt
+   * delivery independently.
    */
   getPrWatchDeps?: () => PrWatchObservationTickDeps | undefined;
   /**
    * Resolved per tick for the daemon PR-state watch delivery drain (master
    * §4/§5). The daemon parks the admission, restore, bindings-scan and
-   * self-push access on the serve app. Unpopulated, the drain is inert.
+   * self-push access on the serve app; returns undefined when `drainEnabled` is
+   * false so unsubscribed daemons never drain or wake sessions.
    */
   getPrDrainDeps?: () => PrWatchDrainDeps | undefined;
   /**
-   * Test seam forcing the watch off (`false`). Absent or `true` leaves
-   * enablement to deps presence, which the daemon derives from the operator's
-   * subscription: an empty subscription builds no deps, so the watch stays
-   * inert without a second gate that could drift from the first.
+   * Test seam forcing the watch off (`false`). Absent or `true` runs UI
+   * observation whenever `getPrWatchDeps` provides deps, while prompt delivery
+   * remains independently gated by `drainEnabled` / `getPrDrainDeps`.
    */
   observationEnabled?: boolean;
 }):

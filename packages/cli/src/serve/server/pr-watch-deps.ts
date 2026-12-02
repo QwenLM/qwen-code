@@ -8,7 +8,7 @@ import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
-import { defaultPrWatchDir } from './pr-watch-store.js';
+import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
   normalizeWatchHost,
@@ -175,7 +175,14 @@ export function resolveGithubChannelWatchHost(
  */
 export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   const log = sources.log ?? (() => {});
-  const watchDir = defaultPrWatchDir();
+  const allWorkspaces = sources.workspaceRegistry.listAll();
+  const primaryWorkspaceKey =
+    allWorkspaces.find((runtime) => runtime.primary)?.workspaceCwd ??
+    allWorkspaces[0]?.workspaceCwd ??
+    'default';
+  const watchDir = sources.subscription.anyEvents
+    ? defaultPrWatchDir()
+    : defaultPrWatchUiDir(primaryWorkspaceKey);
   const locks = sources.locks ?? new PathMutexRegistry();
   const allowedHosts = new Set<string>(['github.com']);
   for (const host of readGhConfiguredHosts(process.env, log)) {

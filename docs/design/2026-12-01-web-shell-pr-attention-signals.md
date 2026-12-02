@@ -35,7 +35,7 @@ Two existing data paths partially overlap this need. The session PR refresh pers
 
 Observation runs whenever the session PR refresh timer runs and bound GitHub PRs exist. The existing host allowlist, per-workspace view cap, rotating window, cross-workspace deduplication, deadline, and failure isolation still apply. `QWEN_SESSION_PR_REFRESH_MINUTES=0` disables both observation and lifecycle refresh as before.
 
-Prompt delivery remains independently gated by `serve.sessionPrWatch.events` or the deprecated channel alias. Building observation dependencies with no subscribed events must not enable drain, deliver legacy pending entries, wake sessions, or synthesize transitions. To prevent an unconfigured daemon sharing `HOME` from blocking a configured daemon, the user-global `owner.pid` record carries `drainEnabled?: boolean` (default `true` for legacy records): a live `drainEnabled: false` observation-only owner can be preempted by a `drainEnabled: true` daemon, while `drainEnabled: true` owners remain mutually exclusive. The former `events.size === 0` shortcuts in view selection and listing records are removed for observation; the empty event set is still passed to transition detection so it records no prompt transitions.
+Prompt delivery remains independently gated by `serve.sessionPrWatch.events` or the deprecated channel alias. Building observation dependencies with no subscribed events must not enable drain, deliver legacy pending entries, wake sessions, or synthesize transitions. To avoid contention between observation-only daemons and configured daemons sharing `HOME`, an unsubscribed daemon writes UI observations to a workspace-scoped directory (`serve/pr-watch-ui/<hash>`) and prunes unbound watch files on complete (non-partial) scans, while subscribed daemons continue to share `serve/pr-watch`. As defense in depth within a shared directory, `owner.pid` carries `drainEnabled?: boolean` (default `true` for legacy records) so a `drainEnabled: true` daemon can preempt a live `drainEnabled: false` holder while `drainEnabled: true` owners remain mutually exclusive. The former `events.size === 0` shortcuts in view selection and listing records are removed for observation; the empty event set is still passed to transition detection so it records no prompt transitions.
 
 ### 2. Extend the per-PR observation snapshot
 
@@ -58,15 +58,15 @@ Invalid or rehydrated session PR sidecars continue to accept legacy entries unch
 
 - `observedAt`
 - optional `commentsObservedAt`
-- `headSha`
-- `mergeable` (`mergeable`, `conflicting`, or `unknown`)
-- `checks` (`none`, `passing`, `failing`, or `pending`)
-- bounded `failingChecks` (at most 5 sanitized names)
+- optional `headSha`
+- optional `mergeable` (`mergeable`, `conflicting`, or `unknown`)
+- optional `checks` (`none`, `passing`, `failing`, or `pending`)
+- optional bounded `failingChecks` (at most 5 sanitized names)
 - optional `failingChecksTotal` (distinct total when exceeding the 5-name list)
 - optional `reviewDecision` (`approved`, `changes_requested`, or `review_required`)
 - optional `latestComment { id, createdAt, author? }`
 
-The existing session refresh copies a successfully stored full-detail watch snapshot into matching open session bindings (and propagates `merged`/`closed` observed by the watch for foreign or beyond-limit PRs while omitting `activity`). Binding URL validation remains mandatory; a watch entry never changes a binding URL or targets a different repository, and a foreign PR never inherits a same-numbered workspace PR's lifecycle state. Slim-only refreshes preserve prior activity and never advance `activity.observedAt`. Merged and closed badges do not display attention signals from historical activity.
+The existing session refresh copies a successfully stored full-detail watch snapshot into matching open session bindings, and propagates watch-observed lifecycle states bidirectionally (`open` after a reopen, or `merged`/`closed` without attaching `activity`) for foreign, beyond-limit, or issues-only PRs. Binding URL validation remains mandatory; a watch entry never changes a binding URL or targets a different repository, and a foreign PR never inherits a same-numbered workspace PR's lifecycle state (same-numbered bindings from different repositories are committed independently). Slim-only refreshes preserve prior activity and never advance `activity.observedAt`. Merged and closed badges do not display attention signals from historical activity.
 
 `updateSessionPrStates` preserves activity when no new snapshot is supplied and updates it only for the same canonical PR. A failed provider read therefore retains the last known observation and its original timestamp instead of turning it green. Existing cache invalidation and `markSessionCatalogChanged()` cover activity changes too.
 

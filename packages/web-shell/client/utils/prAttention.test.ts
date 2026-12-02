@@ -295,6 +295,179 @@ describe('prAttention', () => {
     }
   });
 
+  it('treats a stale commentsObservedAt snapshot as unbaselined so pre-view backlog is absorbed silently on recovery (R2-15)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    try {
+      // First sight at 12:00 with stale commentsObservedAt (10:00 < 12:00) and old comment A@09:00.
+      const staleFirst = pr({
+        activity: {
+          observedAt: '2026-12-01T12:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_A',
+            createdAt: '2026-12-01T09:00:00Z',
+            author: 'alice',
+          },
+        },
+      });
+      ensurePrAttentionBaseline('s1', staleFirst);
+
+      // Recovery brings comment B created at 11:30 (BEFORE the page opened at 12:00).
+      const recoveredPreView = pr({
+        activity: {
+          observedAt: '2026-12-01T12:05:00Z',
+          commentsObservedAt: '2026-12-01T12:05:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_B',
+            createdAt: '2026-12-01T11:30:00Z',
+            author: 'bob',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', recoveredPreView).hasNewComment).toBe(
+        false,
+      );
+      ensurePrAttentionBaseline('s1', recoveredPreView);
+      expect(derivePrAttention('s1', recoveredPreView).hasNewComment).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces multiple baseline writes into one microtask localStorage flush and keeps firstSightAt immutable', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      resetPrAttentionAckForTests();
+      fakeStorage.setItem.mockClear();
+      for (let i = 1; i <= 20; i++) {
+        ensurePrAttentionBaseline(
+          `s-${i}`,
+          pr({
+            number: i,
+            url: `https://github.com/QwenLM/qwen-code/pull/${i}`,
+            activity: {
+              observedAt: '2026-12-01T10:00:00Z',
+              commentsObservedAt: '2026-12-01T10:00:00Z',
+              headSha: 'a'.repeat(40),
+              checks: 'passing',
+            },
+          }),
+        );
+      }
+      expect(fakeStorage.setItem).toHaveBeenCalledTimes(0);
+      await Promise.resolve();
+      expect(fakeStorage.setItem).toHaveBeenCalledTimes(1);
+
+      // Separate firstSightAt from updatedAt: back-filling headSha at 10:05 must not absorb a 10:03 comment.
+      const noHeadNoComments = pr({
+        number: 999,
+        url: 'https://github.com/QwenLM/qwen-code/pull/999',
+        activity: { observedAt: '2026-12-01T10:00:00Z', checks: 'passing' },
+      });
+      ensurePrAttentionBaseline('s-cutoff', noHeadNoComments);
+
+      vi.setSystemTime(new Date('2026-12-01T10:05:00Z'));
+      ensurePrAttentionBaseline(
+        's-cutoff',
+        pr({
+          number: 999,
+          url: 'https://github.com/QwenLM/qwen-code/pull/999',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'passing',
+          },
+        }),
+      );
+
+      vi.setSystemTime(new Date('2026-12-01T10:06:00Z'));
+      const postFirstSightComment = pr({
+        number: 999,
+        url: 'https://github.com/QwenLM/qwen-code/pull/999',
+        activity: {
+          observedAt: '2026-12-01T10:06:00Z',
+          commentsObservedAt: '2026-12-01T10:06:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_after_first_sight',
+            createdAt: '2026-12-01T10:03:00Z',
+            author: 'carol',
+          },
+        },
+      });
+      expect(
+        derivePrAttention('s-cutoff', postFirstSightComment).hasNewComment,
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the oldest entries once the 500-entry cap is exceeded', () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = Date.parse('2026-12-01T00:00:00Z');
+      for (let i = 1; i <= 501; i++) {
+        vi.setSystemTime(baseTime + i * 1000);
+        acknowledgePrAttention(
+          `s-${i}`,
+          pr({
+            number: i,
+            url: `https://github.com/QwenLM/qwen-code/pull/${i}`,
+            activity: {
+              observedAt: '2026-12-01T00:00:00Z',
+              commentsObservedAt: '2026-12-01T00:00:00Z',
+              headSha: 'a'.repeat(40),
+              checks: 'passing',
+            },
+          }),
+        );
+      }
+      // Oldest entry (s-1) was evicted so a changed head does not compare against an old ack (no ack -> false),
+      // while s-2 and s-501 retained their baselines and detect a remote head change.
+      const checkChanged = (i: number) =>
+        derivePrAttention(
+          `s-${i}`,
+          pr({
+            number: i,
+            url: `https://github.com/QwenLM/qwen-code/pull/${i}`,
+            activity: {
+              observedAt: '2026-12-01T01:00:00Z',
+              commentsObservedAt: '2026-12-01T01:00:00Z',
+              headSha: 'b'.repeat(40),
+              checks: 'passing',
+            },
+          }),
+        ).hasRemoteUpdate;
+      expect(checkChanged(1)).toBe(false);
+      expect(checkChanged(2)).toBe(true);
+      expect(checkChanged(501)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('normalizes PR subpaths and prefers failingChecksTotal over capped names', () => {
     expect(
       canonicalPrAckKey('s1', 'https://www.github.com/O/R/pull/42/files?w=1'),

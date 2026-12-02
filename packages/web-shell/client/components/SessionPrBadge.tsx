@@ -51,9 +51,19 @@ interface SessionPrBadgeProps {
 type Translate = ReturnType<typeof useI18n>['t'];
 
 export interface DescribedPrAttention {
-  hasVisibleSignal: boolean;
   ariaLabels: string[];
   detailLines: string[];
+}
+
+export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
+  return (
+    attention.hasConflict ||
+    attention.hasFailingCi ||
+    attention.reviewDecision === 'changes_requested' ||
+    attention.reviewDecision === 'approved' ||
+    attention.hasNewComment ||
+    attention.hasRemoteUpdate
+  );
 }
 
 export function describePrAttention(
@@ -148,7 +158,6 @@ export function describePrAttention(
     }
   }
   return {
-    hasVisibleSignal: ariaLabels.length > 0,
     ariaLabels,
     detailLines,
   };
@@ -159,14 +168,7 @@ export function PrAttentionSignals({
 }: {
   attention: PrAttentionState;
 }) {
-  const hasVisible =
-    attention.hasConflict ||
-    attention.hasFailingCi ||
-    attention.reviewDecision === 'changes_requested' ||
-    attention.reviewDecision === 'approved' ||
-    attention.hasNewComment ||
-    attention.hasRemoteUpdate;
-  if (!hasVisible) return null;
+  if (!hasVisiblePrAttention(attention)) return null;
   return (
     <span
       className={styles.attentionGroup}

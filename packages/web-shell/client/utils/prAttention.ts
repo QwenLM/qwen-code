@@ -18,8 +18,10 @@ interface PrAttentionAck {
   headSha?: string;
   commentId?: string;
   commentCreatedAt?: string;
-  /** False when the initial baseline saw an activity whose comment query failed. */
+  /** False when the initial baseline saw no fresh comment observation. */
   commentBaselined?: boolean;
+  /** Immutable timestamp of first sight, decoupled from LRU `updatedAt`. */
+  firstSightAt?: number;
   updatedAt: number;
 }
 
@@ -45,6 +47,8 @@ let memoryFallbackStore: Record<string, PrAttentionAck> = {};
 let storageBroken = false;
 let cachedStore: Record<string, PrAttentionAck> | null = null;
 let cachedVersion = -1;
+let pendingFlushStore: Record<string, PrAttentionAck> | null = null;
+let flushGeneration = 0;
 
 function notify(): void {
   ackVersion += 1;
@@ -61,6 +65,8 @@ if (typeof globalThis.addEventListener === 'function') {
   globalThis.addEventListener('storage', (event: Event) => {
     const key = (event as { key?: string | null }).key;
     if (key === null || key === undefined || key === STORAGE_KEY) {
+      pendingFlushStore = null;
+      flushGeneration += 1;
       invalidateCache();
       notify();
     }
@@ -70,6 +76,8 @@ if (typeof globalThis.addEventListener === 'function') {
 export function resetPrAttentionAckForTests(): void {
   memoryFallbackStore = {};
   storageBroken = false;
+  pendingFlushStore = null;
+  flushGeneration += 1;
   invalidateCache();
   try {
     const storage = globalThis.localStorage;
@@ -162,6 +170,10 @@ function readStore(): Record<string, PrAttentionAck> {
         ...(typeof v['commentBaselined'] === 'boolean'
           ? { commentBaselined: v['commentBaselined'] }
           : {}),
+        ...(typeof v['firstSightAt'] === 'number' &&
+        Number.isFinite(v['firstSightAt'])
+          ? { firstSightAt: v['firstSightAt'] }
+          : {}),
         updatedAt: typeof v['updatedAt'] === 'number' ? v['updatedAt'] : 0,
       };
     }
@@ -175,16 +187,22 @@ function readStore(): Record<string, PrAttentionAck> {
   }
 }
 
-function writeStore(store: Record<string, PrAttentionAck>): void {
+function evictOverflow(
+  store: Record<string, PrAttentionAck>,
+): Record<string, PrAttentionAck> {
   const entries = Object.entries(store);
-  const bounded =
-    entries.length > MAX_ENTRIES
-      ? Object.fromEntries(
-          entries
-            .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
-            .slice(0, MAX_ENTRIES),
-        )
-      : store;
+  if (entries.length <= MAX_ENTRIES) return store;
+  return Object.fromEntries(
+    entries
+      .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
+      .slice(0, MAX_ENTRIES),
+  );
+}
+
+function flushStoreSync(store: Record<string, PrAttentionAck>): void {
+  pendingFlushStore = null;
+  flushGeneration += 1;
+  const bounded = evictOverflow(store);
   memoryFallbackStore = { ...bounded };
   cachedStore = { ...bounded };
   cachedVersion = ackVersion;
@@ -202,6 +220,28 @@ function writeStore(store: Record<string, PrAttentionAck>): void {
   }
 }
 
+/**
+ * Coalesce per-badge baseline writes across one render commit into a single
+ * microtask `JSON.stringify` + `localStorage.setItem` while updating the
+ * in-memory cache immediately so synchronous reads stay consistent.
+ */
+function writeStoreCoalesced(store: Record<string, PrAttentionAck>): void {
+  const bounded = evictOverflow(store);
+  memoryFallbackStore = { ...bounded };
+  cachedStore = { ...bounded };
+  cachedVersion = ackVersion;
+  if (storageBroken) return;
+  const shouldSchedule = pendingFlushStore === null;
+  pendingFlushStore = bounded;
+  if (shouldSchedule) {
+    const gen = flushGeneration;
+    queueMicrotask(() => {
+      if (gen !== flushGeneration || pendingFlushStore === null) return;
+      flushStoreSync(pendingFlushStore);
+    });
+  }
+}
+
 function commentOrder(
   createdAt: string,
   id: string,
@@ -214,17 +254,23 @@ function commentOrder(
   );
 }
 
-function hasCommentObservation(activity: DaemonSessionPrActivity): boolean {
-  return (
-    activity.commentsObservedAt !== undefined ||
-    activity.latestComment !== undefined
-  );
+function isCommentActivityFresh(activity: DaemonSessionPrActivity): boolean {
+  if (activity.commentsObservedAt !== undefined) {
+    return (
+      Date.parse(activity.commentsObservedAt) >= Date.parse(activity.observedAt)
+    );
+  }
+  return activity.latestComment !== undefined;
+}
+
+function firstSightCutoff(ack: PrAttentionAck): number {
+  return ack.firstSightAt ?? ack.updatedAt;
 }
 
 /**
  * First sight of a session/PR activity establishes the acknowledgement baseline
  * silently so historical heads and comment backlogs do not alert on load.
- * If the first observation lacked `headSha` or a successful comment query,
+ * If the first observation lacked `headSha` or a fresh comment observation,
  * later snapshots back-fill the missing half silently for pre-existing items.
  */
 export function ensurePrAttentionBaseline(
@@ -243,36 +289,38 @@ export function ensurePrAttentionBaseline(
       next = {
         ...next,
         headSha: pr.activity.headSha,
+        firstSightAt: firstSightCutoff(existing),
         updatedAt: Date.now(),
       };
       changed = true;
     }
     if (
       existing.commentBaselined === false &&
-      hasCommentObservation(pr.activity)
+      isCommentActivityFresh(pr.activity)
     ) {
       const latest = pr.activity.latestComment;
       const isBacklog =
         latest !== undefined &&
-        Date.parse(latest.createdAt) <= existing.updatedAt;
+        Date.parse(latest.createdAt) <= firstSightCutoff(existing);
       next = {
         ...next,
         ...(isBacklog && latest
           ? { commentId: latest.id, commentCreatedAt: latest.createdAt }
           : {}),
         commentBaselined: true,
+        firstSightAt: firstSightCutoff(existing),
       };
       changed = true;
     }
     if (changed) {
       store[key] = next;
-      writeStore(store);
+      writeStoreCoalesced(store);
       notify();
     }
     return;
   }
   store[key] = buildAck(pr.activity, undefined);
-  writeStore(store);
+  writeStoreCoalesced(store);
 }
 
 function buildAck(
@@ -297,7 +345,8 @@ function buildAck(
     }
   }
   const commentBaselined =
-    previous?.commentBaselined === true || hasCommentObservation(activity);
+    previous?.commentBaselined === true || isCommentActivityFresh(activity);
+  const now = Date.now();
   return {
     ...(activity.headSha
       ? { headSha: activity.headSha }
@@ -307,7 +356,8 @@ function buildAck(
     ...(commentId ? { commentId } : {}),
     ...(commentCreatedAt ? { commentCreatedAt } : {}),
     commentBaselined,
-    updatedAt: Date.now(),
+    firstSightAt: previous ? firstSightCutoff(previous) : now,
+    updatedAt: now,
   };
 }
 
@@ -319,7 +369,9 @@ export function acknowledgePrAttention(
   const key = canonicalPrAckKey(sessionId, pr.url);
   const store = { ...readStore() };
   store[key] = buildAck(pr.activity, store[key]);
-  writeStore(store);
+  // Explicit user clicks flush synchronously so navigating or closing the tab
+  // immediately after clicking never drops the acknowledgement.
+  flushStoreSync(store);
   notify();
 }
 
@@ -350,15 +402,15 @@ export function derivePrAttention(
       ack.headSha !== activity.headSha,
   );
   const latestComment = activity.latestComment;
-  // When the first observation's comment query failed (`commentBaselined === false`),
-  // only comments created strictly after the user's first view alert; older
+  // When the first observation had no fresh comment read (`commentBaselined === false`),
+  // only comments created strictly after immutable `firstSightAt` alert; older
   // comments are backlog and are absorbed when ensurePrAttentionBaseline runs.
   const commentIsNew = Boolean(
     sessionId &&
       ack &&
       latestComment &&
       (ack.commentBaselined === false
-        ? Date.parse(latestComment.createdAt) > ack.updatedAt
+        ? Date.parse(latestComment.createdAt) > firstSightCutoff(ack)
         : !ack.commentCreatedAt ||
           !ack.commentId ||
           commentOrder(
@@ -373,9 +425,7 @@ export function derivePrAttention(
     activity.failingChecksTotal ?? 0,
     failingChecks.length,
   );
-  const commentsStale =
-    activity.commentsObservedAt === undefined ||
-    Date.parse(activity.commentsObservedAt) < Date.parse(activity.observedAt);
+  const commentsStale = !isCommentActivityFresh(activity);
   return {
     hasConflict: activity.mergeable === 'conflicting',
     hasFailingCi: activity.checks === 'failing',

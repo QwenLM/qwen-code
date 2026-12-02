@@ -909,6 +909,21 @@ describe('updateSessionPrStates', () => {
     expect((await read())?.[0]?.activity).toEqual(activity);
   });
 
+  it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {
+    await seed({ ...entry(100), state: 'open' });
+    const badActivity = {
+      observedAt: `2026-12-01T10:00:00Z${' '.repeat(50)}`,
+      checks: 'failing' as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: badActivity },
+      ]),
+    ).toBe(0);
+    expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
+  });
+
   it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
     const activity = {
       observedAt: '2026-12-01T10:00:00Z',

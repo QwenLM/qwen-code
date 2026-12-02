@@ -205,9 +205,17 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   const badge = page.locator('a[href="' + prUrl + '"]').first();
   await expect(badge).toBeVisible();
   await expect(badge).toContainText('#17417');
+  const lifecycleIcon = badge.locator('svg[class*="sessionPrStateOpen"]');
+  await expect(lifecycleIcon).toBeVisible();
+  const iconBox = await lifecycleIcon.boundingBox();
+  expect(iconBox).not.toBeNull();
+  expect(iconBox!.width).toBeGreaterThanOrEqual(10);
   await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveText('1');
   await expect(
     badge.locator('[data-pr-signal="changes_requested"]'),
   ).toBeVisible();
+  const badgeBox = await badge.boundingBox();
+  expect(badgeBox).not.toBeNull();
+  expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(390);
 });

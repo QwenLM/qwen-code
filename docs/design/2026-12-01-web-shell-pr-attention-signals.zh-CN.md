@@ -35,7 +35,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
 
-提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为防止共享同一 `HOME` 的未配置 daemon 抢占并阻塞已配置订阅的 daemon，用户级 `owner.pid` 记录携带 `drainEnabled?: boolean`（旧记录缺省视同 `true`）：存活的 `drainEnabled: false` 纯观察持有者可被 `drainEnabled: true` 的 daemon 抢占，而 `drainEnabled: true` 之间仍严格互斥。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
+提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为避免共享同一 `HOME` 的多个未配置 daemon 之间或与已配置订阅的 daemon 发生锁竞争，无订阅 daemon 将 UI 观察写入按主工作区隔离的目录（`serve/pr-watch-ui/<hash>`），并在完整（非 `partial`）扫描后清理已解绑的过期 watch 文件；已配置订阅的 daemon 继续共享 `serve/pr-watch`。作为同目录纵深防御，`owner.pid` 携带 `drainEnabled?: boolean`（旧记录缺省视同 `true`），使 `drainEnabled: true` 可抢占存活的 `drainEnabled: false` 持有者而 `drainEnabled: true` 之间仍严格互斥。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
 
 ### 2. 扩展按 PR 观察快照
 
@@ -58,15 +58,15 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 - `observedAt`
 - 可选 `commentsObservedAt`
-- `headSha`
-- `mergeable`（`mergeable`、`conflicting` 或 `unknown`）
-- `checks`（`none`、`passing`、`failing` 或 `pending`）
-- 有界 `failingChecks`（最多 5 条经清洗检查名）
+- 可选 `headSha`
+- 可选 `mergeable`（`mergeable`、`conflicting` 或 `unknown`）
+- 可选 `checks`（`none`、`passing`、`failing` 或 `pending`）
+- 可选有界 `failingChecks`（最多 5 条经清洗检查名）
 - 可选 `failingChecksTotal`（超过 5 条上限时的去重总失败数）
 - 可选 `reviewDecision`（`approved`、`changes_requested` 或 `review_required`）
 - 可选 `latestComment { id, createdAt, author? }`
 
-现有会话刷新把成功落盘的完整 watch 快照复制到匹配的开放会话绑定（对外部仓库或超列表窗口 PR，若 watch 已观测到 `merged`/`closed`，推进其生命周期并省略 `activity`）。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库，外部仓库 PR 也不得继承同编号本仓 PR 的生命周期状态。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed 徽章不显示历史 activity 的关注信号。
+现有会话刷新把成功落盘的完整 watch 快照复制到匹配的开放会话绑定，并对外部仓库、超列表窗口或仅含 issues 的 PR 双向传播 watch 观测到的生命周期状态（reopen 后恢复 `open` 并附带 `activity`，`merged`/`closed` 不附带 `activity`）。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库，外部仓库 PR 也不得继承同编号本仓 PR 的生命周期状态（同编号跨仓绑定分别独立提交）。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed 徽章不显示历史 activity 的关注信号。
 
 `updateSessionPrStates` 在未提供新快照时保留 activity，仅在同一个规范化 PR 上更新。Provider 读取失败因此保留最后已知观察和原时间戳，而不是变绿。现有缓存失效与 `markSessionCatalogChanged()` 同时覆盖 activity 变化。
 

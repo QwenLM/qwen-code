@@ -2184,8 +2184,12 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
-    it('propagates merged watch state and drops activity for unlisted PRs (R1-3)', async () => {
+    it('propagates merged watch state without attaching watch activity for unlisted PRs (R1-3 / R2-10)', async () => {
       await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
       await withWatchDir(async (watchDir) => {
         writePrWatchStateSync(watchDir, identity42, {
           pr: identity42,
@@ -2201,10 +2205,6 @@ describe('refreshWorkspaceSessionPrStates', () => {
           kind: 'ok',
           pullRequests: [],
         });
-        const prPath = sessionService.getPrSessionPathForArchiveState(
-          SESSION_A,
-          'active',
-        );
         const result = await refreshWorkspaceSessionPrStates(
           runtime,
           undefined,
@@ -2220,7 +2220,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
-    it('never inherits a same-numbered workspace PR state onto a foreign binding (R1-1)', async () => {
+    it('propagates reopened open state and activity back into a closed unlisted binding (R1-3)', async () => {
       const foreignUrl = 'https://github.com/other/fork/pull/42';
       const foreignIdentity = {
         host: 'github.com',
@@ -2234,6 +2234,102 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await upsertSessionPr(prPath, {
         number: 42,
         url: foreignUrl,
+        state: 'closed',
+      });
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, foreignIdentity, {
+          pr: foreignIdentity,
+          state: 'open',
+          observedAt: '2026-11-10T00:00:00.000Z',
+          detailObservedAt: '2026-11-10T00:00:00.000Z',
+          headSha: 'e'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / reopened'],
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:05:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.state).toBe('open');
+        expect(saved?.activity?.checks).toBe('failing');
+        expect(saved?.activity?.failingChecks).toEqual(['CI / reopened']);
+      });
+    });
+
+    it('does not attach frozen watch activity when a lagging listing still reports open (activityFromWatchState gate)', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'merged',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / stale'],
+        });
+        // Another host/owner holds the watch dir so recordListingState skips
+        // overwriting the merged watch snapshot while watchProjectionForBinding
+        // still reads it against the lagging `open` listing.
+        await fsp.writeFile(
+          path.join(watchDir, 'owner.pid'),
+          JSON.stringify({
+            pid: process.pid,
+            procStart: 'other-boot:0',
+            startedAt: '2026-11-09T00:00:00.000Z',
+          }),
+        );
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.activity).toBeUndefined();
+      });
+    });
+
+    it('keeps same-numbered workspace and foreign PRs isolated while projecting foreign watch activity (R1-1 / R2-17)', async () => {
+      const foreignUrl = 'https://github.com/other/fork/pull/42';
+      const foreignIdentity = {
+        host: 'github.com',
+        repo: 'other/fork',
+        number: 42,
+      };
+      const prPathA = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      const prPathB = sessionService.getPrSessionPathForArchiveState(
+        SESSION_B,
+        'active',
+      );
+      const localUrl = pr(42, 'open').url;
+      await upsertSessionPr(prPathA, {
+        number: 42,
+        url: localUrl,
+        state: 'open',
+      });
+      await upsertSessionPr(prPathB, {
+        number: 42,
+        url: foreignUrl,
         state: 'open',
       });
       await withWatchDir(async (watchDir) => {
@@ -2244,9 +2340,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
           detailObservedAt: '2026-11-09T00:00:00.000Z',
           headSha: 'd'.repeat(40),
           checks: 'failing',
-          failingChecks: ['CI / unit'],
+          failingChecks: ['CI / foreign'],
         });
-        // Workspace repo's own PR #42 is merged, while the session bound other/fork#42 (open).
+        // Workspace repo's own PR #42 is merged (SESSION_A), while SESSION_B bound other/fork#42 (open).
         fetchGitHubPullRequestsMock.mockResolvedValue({
           kind: 'ok',
           pullRequests: [pr(42, 'merged')],
@@ -2255,9 +2351,37 @@ describe('refreshWorkspaceSessionPrStates', () => {
           prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const saved = (await readSessionPrs(prPath))?.[0];
-        expect(saved?.url).toBe(foreignUrl);
-        expect(saved?.state).toBe('open');
+        const localSaved = (await readSessionPrs(prPathA))?.[0];
+        const foreignSaved = (await readSessionPrs(prPathB))?.[0];
+        expect(localSaved?.url).toBe(localUrl);
+        expect(localSaved?.state).toBe('merged');
+        expect(foreignSaved?.url).toBe(foreignUrl);
+        expect(foreignSaved?.state).toBe('open');
+        expect(foreignSaved?.activity?.checks).toBe('failing');
+        expect(foreignSaved?.activity?.failingChecks).toEqual(['CI / foreign']);
+      });
+    });
+
+    it('threads drainEnabled into the listing ownership claim (R2-5)', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            drainEnabled: false,
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const owner = JSON.parse(
+          await fsp.readFile(path.join(watchDir, 'owner.pid'), 'utf8'),
+        );
+        expect(owner.drainEnabled).toBe(false);
       });
     });
 
