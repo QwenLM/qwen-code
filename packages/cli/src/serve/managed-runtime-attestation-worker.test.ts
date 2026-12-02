@@ -5,10 +5,9 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Server } from 'node:http';
-import * as tar from 'tar';
-import { compileManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
+import { prepareManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -713,23 +712,29 @@ describe('Managed Runtime attestation worker', () => {
         path.join(source, 'agents', 'reviewer.md'),
         '---\nname: reviewer\ndescription: Reviews changes.\n---\nReview the change.\n',
       );
-      const compiled = await compileManagedExtensionPackage(source, {
-        target:
-          process.platform === 'darwin'
-            ? { platform: 'darwin', arch: process.arch as 'arm64' | 'x64' }
-            : { platform: 'linux', arch: process.arch as 'arm64' | 'x64' },
-        resolveRecipes: false,
-      });
-      const archive = path.join(directory, 'upload.tgz');
-      await tar.c({ cwd: source, file: archive, gzip: true }, [
-        'qwen-extension.json',
-        'agents',
-      ]);
-      const bytes = readFileSync(archive);
+      const target =
+        process.platform === 'darwin'
+          ? {
+              platform: 'darwin' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            }
+          : {
+              platform: 'linux' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            };
+      // The artifact is the producer's, not a hand-rolled tarball: the real
+      // prepare route rewrites `qwen-extension.json` with `managedTarget` /
+      // `managedSource` and packs its own file list, so a test that tars two
+      // hardcoded entries pins a shape no client uploads.
+      const artifact = await prepareManagedExtensionPackage(
+        { type: 'local', source },
+        { target, destination: path.join(directory, 'prepared') },
+      );
+      const bytes = readFileSync(artifact.archivePath);
       const pin = {
         extensionId: 'one',
         packageRevision: 1,
-        packageDigest: createHash('sha256').update(bytes).digest('hex'),
+        packageDigest: artifact.packageDigest,
       };
       const contextBoot: ManagedContextBoot = {
         ...contextFixtures.boot,
@@ -791,8 +796,7 @@ describe('Managed Runtime attestation worker', () => {
         },
       );
       expect(uploaded.status).toBe(200);
-      const operationId = randomUUID();
-      const prepared = await post('/internal/managed-runtime/v3/extensions', {
+      const prepareRequest = (operationId: string, storageId: string) => ({
         protocolVersion: 1,
         sessionKey: {
           tenantId: contextBoot.tenantId,
@@ -803,7 +807,7 @@ describe('Managed Runtime attestation worker', () => {
           tenantId: contextBoot.tenantId,
           workspaceId: contextBoot.workspaceId,
           workspaceGeneration: contextBoot.workspaceGeneration,
-          storageId: contextBoot.workspaceId,
+          storageId,
           cwdRelative: 'services/api',
           contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
           contextRevision: '1',
@@ -822,9 +826,13 @@ describe('Managed Runtime attestation worker', () => {
           baseMcpServers: [],
           baseHookCatalog: null,
           toolProfile: 'hosted-workspace-shell/1',
-          packageManifests: { one: compiled.manifest },
+          packageManifests: { one: artifact.manifest },
         },
       });
+      const prepared = await post(
+        '/internal/managed-runtime/v3/extensions',
+        prepareRequest(randomUUID(), contextBoot.workspaceId),
+      );
       expect(prepared.status).toBe(200);
       const body = (await prepared.json()) as {
         result: {
@@ -844,6 +852,52 @@ describe('Managed Runtime attestation worker', () => {
       );
       child.kill('SIGTERM');
       expect(await exited).toBe(0);
+
+      // Control for the other disjunct of `agentsEnabled`: the same package on
+      // a local worker keeps its agents, so dropping `transport !== 'external'`
+      // — or narrowing the expression to the mode test — goes red here. The
+      // mode is forced on every platform: the existing local worker test picks
+      // it by platform, which on Linux satisfies the second disjunct instead.
+      const local = spawnWorker();
+      local.stdin?.end(JSON.stringify(contextBoot));
+      const localReady = await waitForReady(local);
+      const localUpload = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(localUpload.status).toBe(200);
+      const localPrepared = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            prepareRequest(randomUUID(), contextBoot.storageId),
+          ),
+        },
+      );
+      expect(localPrepared.status).toBe(200);
+      const localBody = (await localPrepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      expect(localBody.result.packages[0]!.degradedComponents).toBeUndefined();
+      expect(localBody.result.packages[0]!.contributions.agents).toHaveLength(
+        1,
+      );
+      const localExited = new Promise<number | null>((resolve) =>
+        local.once('exit', resolve),
+      );
+      local.kill('SIGTERM');
+      expect(await localExited).toBe(0);
     },
     30_000,
   );

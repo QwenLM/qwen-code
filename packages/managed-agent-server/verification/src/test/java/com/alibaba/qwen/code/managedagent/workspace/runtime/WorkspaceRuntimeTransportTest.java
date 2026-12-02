@@ -452,6 +452,11 @@ class WorkspaceRuntimeTransportTest {
                 "toolName", "run_shell_command", "input", Map.of("command", "echo fixture"),
                 "inputDigest", "sha256:" + "a".repeat(64));
 
+        when(fixture.http().statusV3(fixture.lease(), fixture.session(), reference, 0L))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "running")));
+        when(fixture.http().cancelV3(fixture.lease(), fixture.session(), reference))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "cancelled")));
+
         unavailable(() -> fixture.transport().installPublication(fixture.lease(), fixture.session(), grant));
         unavailable(() -> fixture.transport().executeV4(fixture.lease(), fixture.session(), reference, Map.of(), null));
         unavailable(() -> fixture.transport().status(fixture.lease(), fixture.session(), reference, 0L));
@@ -461,7 +466,19 @@ class WorkspaceRuntimeTransportTest {
                 .containsEntry("executionStatus", "not_started")
                 .containsEntry("error", Map.of("type", "workspace_unavailable",
                         "message", "Workspace execution was refused before dispatch."));
-        verifyNoInteractions(fixture.http());
+        // The read-only v3 pair must keep delegating for this lane:
+        // RuntimeExecutionDispatcher polls statusV3 because, for a Shell that
+        // outlived its execute timeout, that poll is the only way its result
+        // arrives, and the cancellation path calls cancelV3 the same way.
+        // Routing either through the worker-capture fence would leave every
+        // refusal above green while the foreground result poll started failing.
+        assertThat(fixture.transport().statusV3(fixture.lease(), fixture.session(), reference, 0L)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "running"));
+        assertThat(fixture.transport().cancelV3(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "cancelled"));
+        verify(fixture.http()).statusV3(fixture.lease(), fixture.session(), reference, 0L);
+        verify(fixture.http()).cancelV3(fixture.lease(), fixture.session(), reference);
+        verifyNoMoreInteractions(fixture.http());
     }
 
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,
