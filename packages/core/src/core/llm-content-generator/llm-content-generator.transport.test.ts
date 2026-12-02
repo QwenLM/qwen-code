@@ -32,6 +32,7 @@ import {
   GeminiRequestTimeoutError,
   LlmContentGenerator,
 } from './llm-content-generator.js';
+import type { ContentListUnion } from '@google/genai';
 import { DISABLED_REQUEST_TIMEOUT_MS } from '../openaiContentGenerator/constants.js';
 
 function okResponse(): Response {
@@ -134,19 +135,12 @@ it('does not send a Google SDK request whose signal was already aborted', async 
 });
 
 const HELLO_REQ = { model: 'gemini-test', contents: 'hello' };
-const SINGLE_ATTEMPT = {
-  attempt: 1,
-  retryTotalDelayMs: 0,
-  requestSetupMs: 0,
-  singleAttempt: true,
-};
 
 function makeGen(
   cg: Record<string, unknown> = {},
   opts: {
     vertexai?: boolean;
     baseUrl?: string;
-    retryOptions?: { attempts?: number };
   } = {},
   cliConfig?: Config,
 ) {
@@ -156,7 +150,6 @@ function makeGen(
       vertexai: opts.vertexai ?? false,
       httpOptions: {
         baseUrl: opts.baseUrl ?? 'https://generativelanguage.googleapis.com',
-        ...(opts.retryOptions ? { retryOptions: opts.retryOptions } : {}),
       },
     },
     { model: 'gemini-test', ...cg },
@@ -203,103 +196,107 @@ it.each([
   },
 );
 
-it('preserves opt-in SDK httpOptions.retryOptions semantics (omitted=1, {}=5, explicit, singleAttempt)', async () => {
-  vi.useFakeTimers();
-  const busy503 = () =>
+it('leaves failed HTTP attempts to the outer retry policy', async () => {
+  runtimeFetch.mockResolvedValueOnce(
     new Response(JSON.stringify({ error: { message: 'busy' } }), {
       status: 503,
       headers: { 'Content-Type': 'application/json' },
-    });
-
-  // Omitting retryOptions performs a single fetch (matching @google/genai).
-  runtimeFetch.mockResolvedValueOnce(busy503());
+    }),
+  );
+  // Run inside a singleAttempt retry context: that is the condition that
+  // selects `redirect: 'error'` in the rewritten transport, and it is what
+  // distinguishes "outer policy owns retries" from the deleted SDK ladder.
   await expect(
-    makeGen({ timeout: 0 }).generateContent(HELLO_REQ, 'prompt-id'),
+    retryContext.run(
+      {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      },
+      () => makeGen({ timeout: 0 }).generateContent(HELLO_REQ, 'prompt-id'),
+    ),
   ).rejects.toThrow();
   expect(runtimeFetch).toHaveBeenCalledTimes(1);
-
-  // Explicit empty retryOptions defaults attempts to 5 (matching @google/genai).
-  runtimeFetch.mockReset().mockImplementation(async () => busy503());
-  await Promise.all([
-    expect(
-      makeGen({ timeout: 0 }, { retryOptions: {} }).generateContent(
-        HELLO_REQ,
-        'prompt-id',
-      ),
-    ).rejects.toThrow(),
-    vi.advanceTimersByTimeAsync(30_000),
-  ]);
-  expect(runtimeFetch).toHaveBeenCalledTimes(5);
-
-  // Explicit attempts retries with jitter outside singleAttempt and skips inside singleAttempt.
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // -30% jitter -> 700ms
-  try {
-    const generator = makeGen(
-      { timeout: 0 },
-      { retryOptions: { attempts: 3 } },
-    );
-    runtimeFetch
-      .mockReset()
-      .mockResolvedValueOnce(
-        new Response('service unavailable', { status: 503 }),
-      )
-      .mockResolvedValueOnce(okResponse());
-    const pending = generator.generateContent(HELLO_REQ, 'prompt-id');
-    await vi.advanceTimersByTimeAsync(650);
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(100);
-    expect((await pending).text).toBe('answer');
-    expect(runtimeFetch).toHaveBeenCalledTimes(2);
-
-    runtimeFetch.mockReset().mockResolvedValueOnce(busy503());
-    await expect(
-      retryContext.run(SINGLE_ATTEMPT, () =>
-        generator.generateContent(HELLO_REQ, 'prompt-id'),
-      ),
-    ).rejects.toThrow();
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  } finally {
-    randomSpy.mockRestore();
-  }
+  expect(runtimeFetch).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ redirect: 'error' }),
+  );
 });
 
-it('honors Retry-After delta-seconds and clamped HTTP-date headers on 429/503 retries', async () => {
-  vi.useFakeTimers();
-  const generator = makeGen({ timeout: 0 }, { retryOptions: { attempts: 2 } });
+it('sends a bare functionResponse Part array as Content turns the real SDK accepts', async () => {
+  // `@google/genai` rejects a top-level functionResponse Part ("wrap them ...
+  // in Content objects") and mixed Part/Content arrays ("Mixing Content and
+  // Parts is not supported") before dispatch, so assert on the wire payload
+  // the real SDK produced rather than on its input.
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [{ functionResponse: { id: 'call-1', name: 'Read' } }],
+    },
+    'prompt-id',
+  );
 
-  // Delta-seconds Retry-After on 429.
-  runtimeFetch
-    .mockResolvedValueOnce(
-      new Response('rate limited', {
-        status: 429,
-        headers: { 'Retry-After': '5' },
-      }),
-    )
-    .mockResolvedValueOnce(okResponse());
-  const deltaPending = generator.generateContent(HELLO_REQ, 'prompt-id');
-  await vi.advanceTimersByTimeAsync(4_900);
   expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(200);
-  expect((await deltaPending).text).toBe('answer');
-  expect(runtimeFetch).toHaveBeenCalledTimes(2);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([
+    {
+      role: 'user',
+      parts: [{ functionResponse: { id: 'call-1', name: 'Read' } }],
+    },
+  ]);
+});
 
-  // HTTP-date Retry-After on 503 clamped to DEFAULT_SDK_RETRY_MAX_DELAY_MS (60s).
-  const farFuture = new Date(Date.now() + 300_000).toUTCString();
-  runtimeFetch
-    .mockReset()
-    .mockResolvedValueOnce(
-      new Response('unavailable', {
-        status: 503,
-        headers: { 'Retry-After': farFuture },
-      }),
-    )
-    .mockResolvedValueOnce(okResponse());
-  const datePending = generator.generateContent(HELLO_REQ, 'prompt-id');
-  await vi.advanceTimersByTimeAsync(59_000);
+it('sends a function-free bare Part array as the single turn the real SDK sends', async () => {
+  // `tContents` folds a function-free Part[] into one turn; per-element
+  // wrapping would reach the wire as two user turns and detach an instruction
+  // from the media it refers to.
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [
+        { text: 'describe this clip' },
+        { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+      ],
+    },
+    'prompt-id',
+  );
+
   expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1_500);
-  expect((await datePending).text).toBe('answer');
-  expect(runtimeFetch).toHaveBeenCalledTimes(2);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([
+    {
+      role: 'user',
+      parts: [
+        { text: 'describe this clip' },
+        { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+      ],
+    },
+  ]);
+});
+
+it('sends a role-less Content entry as the turn the real SDK sends', async () => {
+  // `isContentEntry` mirrors the SDK's private `_isContent`, which keys on
+  // `parts` being an array and does NOT require `role`. Assert on the wire
+  // payload rather than on its input: an SDK bump that changed that classifier
+  // would otherwise ship a Content whose part is empty while the mocked case
+  // stays green (R4-2).
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [{ parts: [{ text: 'a' }] }] as unknown as ContentListUnion,
+    },
+    'prompt-id',
+  );
+
+  expect(runtimeFetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([{ parts: [{ text: 'a' }] }]);
+  // A turn, not a part of one: no nested `parts` anywhere in the payload.
+  expect(JSON.stringify(body.contents)).not.toContain('{"parts":[{"parts"');
 });
 
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {
