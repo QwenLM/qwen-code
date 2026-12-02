@@ -1353,7 +1353,9 @@ export interface ConfigParameters {
    * same way boot did. See `assembleMcpServers`.
    */
   topTierMcpServers?: Record<string, MCPServerConfig>;
-  bundledGeneratedUi?: BundledGeneratedUiConfig;
+  bundledGeneratedUi?:
+    | BundledGeneratedUiConfig
+    | ((workspaceTrusted: boolean) => BundledGeneratedUiConfig);
   lsp?: {
     enabled?: boolean;
   };
@@ -3055,7 +3057,10 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
-  private readonly bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private prepareBundledGeneratedUi?: (
+    workspaceTrusted: boolean,
+  ) => BundledGeneratedUiConfig;
   private bundledGeneratedUiActive = false;
   // The live `experimental.generatedUi` value; a settings reload can change it.
   private bundledGeneratedUiSetting: boolean;
@@ -3674,10 +3679,16 @@ export class Config {
     this.mcpServerCommand = params.mcpServerCommand;
     this.mcpServers = params.mcpServers;
     this.topTierMcpServers = params.topTierMcpServers;
-    this.bundledGeneratedUi = Object.freeze({
-      ...params.bundledGeneratedUi,
-      enabled: params.bundledGeneratedUi?.enabled === true,
-    });
+    const bundledGeneratedUi = params.bundledGeneratedUi;
+    if (typeof bundledGeneratedUi === 'function') {
+      this.prepareBundledGeneratedUi = bundledGeneratedUi;
+      this.bundledGeneratedUi = Object.freeze({ enabled: false });
+    } else {
+      this.bundledGeneratedUi = Object.freeze({
+        ...bundledGeneratedUi,
+        enabled: bundledGeneratedUi?.enabled === true,
+      });
+    }
     this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
     this.lspEnabled = params.lsp?.enabled ?? false;
     this.lspClient = params.lspClient;
@@ -9572,6 +9583,13 @@ export class Config {
   private initializeBundledGeneratedUi(
     options?: ConfigInitializeOptions,
   ): void {
+    if (this.prepareBundledGeneratedUi) {
+      this.bundledGeneratedUi = Object.freeze(
+        this.prepareBundledGeneratedUi(this.isTrustedFolder()),
+      );
+      this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
+      this.prepareBundledGeneratedUi = undefined;
+    }
     const reason =
       this.bundledGeneratedUi.enabled &&
       this.rendersMcpApps() &&

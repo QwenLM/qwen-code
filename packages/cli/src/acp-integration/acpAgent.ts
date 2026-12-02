@@ -8000,11 +8000,23 @@ class QwenAgent implements Agent {
   }
 
   private readGeneratedUiSetting(config: Config): boolean {
-    const { merged } = readSettingsSnapshot(this.sessionWorkspaceRoot(config), {
+    return isGeneratedUiSettingEnabled(
+      this.readGeneratedUiSettingValue(
+        this.sessionWorkspaceRoot(config),
+        config.isTrustedFolder(),
+      ),
+    );
+  }
+
+  private readGeneratedUiSettingValue(
+    workspaceRoot: string,
+    workspaceTrusted: boolean,
+  ): unknown {
+    const { merged } = readSettingsSnapshot(workspaceRoot, {
       environment: process.env,
-      workspaceTrusted: config.isTrustedFolder(),
+      workspaceTrusted,
     });
-    return isGeneratedUiSettingEnabled(merged.experimental?.generatedUi);
+    return merged.experimental?.generatedUi;
   }
 
   /**
@@ -17814,6 +17826,22 @@ class QwenAgent implements Agent {
           : {}),
       },
     };
+    const mcpAppHostSupported =
+      this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true;
+    const readGeneratedUiStartupSetting =
+      mcpAppHostSupported &&
+      this.isTrustedManagedParent() &&
+      chatRecording !== false &&
+      sessionSource?.sourceType !== 'channel'
+        ? (workspaceTrusted: boolean) => {
+            // Settings can change while the session waits for its extensions.
+            try {
+              return this.readGeneratedUiSettingValue(cwd, workspaceTrusted);
+            } catch {
+              return mergedSettings.experimental.generatedUi;
+            }
+          }
+        : undefined;
 
     const sessionArg =
       resume === true
@@ -17909,8 +17937,12 @@ class QwenAgent implements Agent {
         agentHostReadOnly ||
         executionEngine ||
         workflowAncestorTrustProvider ||
-        useModelPreferences
+        useModelPreferences ||
+        readGeneratedUiStartupSetting
         ? {
+            ...(readGeneratedUiStartupSetting
+              ? { readGeneratedUiStartupSetting }
+              : {}),
             ...(useModelPreferences
               ? {
                   workspaceModelPreferences: true,
@@ -17995,7 +18027,7 @@ class QwenAgent implements Agent {
     }
     // Only the daemon bridge, whose Web Shell renders MCP Apps, declares this;
     // TUI, headless, editor and channel clients never receive Generated UI.
-    if (this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true) {
+    if (mcpAppHostSupported) {
       config.setMcpAppHostSupported(true);
     }
     if (chatRecording !== false) {

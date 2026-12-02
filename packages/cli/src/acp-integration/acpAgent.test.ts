@@ -6646,6 +6646,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   async function bootInitializedAcpAgent(
     settings: LoadedSettings,
     privateParentCapability?: string,
+    mcpAppHost = false,
   ) {
     const agentPromise = privateParentCapability
       ? runAcpAgent(mockConfig, settings, mockArgv, {
@@ -6659,7 +6660,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     await agent.initialize({
-      clientCapabilities: {},
+      clientCapabilities: mcpAppHost
+        ? { _meta: { 'qwen.mcpAppHost': true } }
+        : {},
       ...(privateParentCapability
         ? {
             _meta: {
@@ -9215,6 +9218,58 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       finishRegistration();
       finishDiscovery();
       await publishing;
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('enables Generated UI when Settings changes before startup determines availability', async () => {
+    const settings = makeSessionSettings({
+      mcpServers: {},
+      experimental: { generatedUi: false },
+    });
+    const config = await setupSessionMocks('generated-ui-before-availability');
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    let finishExtensions!: () => void;
+    const extensionsReady = new Promise<void>((resolve) => {
+      finishExtensions = resolve;
+    });
+    let enabled = false;
+    Object.assign(config, {
+      getBundledGeneratedUiStatus: () => ({ version: 1 as const, enabled }),
+      needsGeneratedUiRestart: () => false,
+    });
+    vi.mocked(config.initialize).mockImplementation(async () => {
+      const loadArgs = vi.mocked(loadCliConfig).mock.lastCall!;
+      const startupValue = loadArgs[0].experimental?.generatedUi;
+      const hostPolicy = loadArgs[9];
+      await extensionsReady;
+      enabled =
+        (hostPolicy?.readGeneratedUiStartupSetting?.(true) ?? startupValue) ===
+        true;
+    });
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'expected-capability',
+      true,
+    );
+    const creation = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    try {
+      await vi.waitFor(() => expect(config.initialize).toHaveBeenCalled());
+      settings.merged.experimental = { generatedUi: true };
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          generatedUiOnly: true,
+        }),
+      ).resolves.toEqual({ restartRequired: false });
+      finishExtensions();
+      await expect(creation).resolves.toMatchObject({
+        _meta: { generatedUi: { enabled: true } },
+      });
+    } finally {
+      finishExtensions();
+      await creation.catch(() => {});
       mockConnectionState.resolve();
       await agentPromise;
     }

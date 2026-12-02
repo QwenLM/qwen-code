@@ -4167,6 +4167,37 @@ describe('Server Config (config.ts)', () => {
       ).toBe(true);
     });
 
+    it('reads the latest bundled Generated UI setting when startup determines availability', async () => {
+      let enabled = false;
+      const prepare = vi.fn(() => (enabled ? candidate : { enabled: false }));
+      const config = create({ bundledGeneratedUi: prepare });
+      let finishExtensions!: () => void;
+      const extensionsReady = new Promise<void>((resolve) => {
+        finishExtensions = resolve;
+      });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockReturnValueOnce(extensionsReady);
+      const initialization = config.initialize();
+      try {
+        await vi.waitFor(() =>
+          expect(refreshExtensions).toHaveBeenCalledOnce(),
+        );
+        expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
+        expect(prepare).not.toHaveBeenCalled();
+        enabled = true;
+      } finally {
+        finishExtensions();
+        await initialization;
+      }
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+    });
+
     it('stays inactive for clients that do not render MCP Apps', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
