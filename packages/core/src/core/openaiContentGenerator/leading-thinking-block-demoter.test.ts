@@ -230,4 +230,42 @@ describe('LeadingThinkingBlockDemoter', () => {
 
     expect(demoter.flush()).toEqual({ parts: [], unclosed: false });
   });
+
+  it('keeps a long whitespace run before the first block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const whitespace = ' '.repeat(1024);
+
+    expect(demoter.parse(whitespace, false)).toEqual([]);
+    expect(demoter.parse('<thinking>hidden</thinking>Answer', false)).toEqual([
+      textPart(whitespace),
+      thoughtPart('hidden'),
+      textPart('Answer'),
+    ]);
+  });
+
+  it('keeps a long separator between blocks', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const separator = ' '.repeat(1024);
+
+    expect(demoter.parse('<thinking>a</thinking>', false)).toEqual([]);
+    expect(
+      demoter.parse(`${separator}<thinking>b</thinking>Answer`, false),
+    ).toEqual([
+      thoughtPart(`a${separator}`),
+      thoughtPart('b'),
+      textPart('Answer'),
+    ]);
+  });
+
+  it('keeps a long separator before the answer', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const separator = ' '.repeat(1024);
+
+    expect(demoter.parse('<thinking>a</thinking>', false)).toEqual([]);
+    expect(demoter.parse(separator, false)).toEqual([]);
+    expect(demoter.parse('Answer', false)).toEqual([
+      thoughtPart('a'),
+      textPart(`${separator}Answer`),
+    ]);
+  });
 });

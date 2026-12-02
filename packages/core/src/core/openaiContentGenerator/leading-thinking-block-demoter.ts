@@ -54,6 +54,7 @@ export class LeadingThinkingBlockDemoter {
   private demote = false;
   private hasAnswer = false;
   private leadingWhitespace: string[] = [];
+  private whitespaceRun: string[] = [];
   private thoughts: string[][] = [];
   private currentThought: string[] = [];
   private phase: Phase = 'leading';
@@ -112,6 +113,7 @@ export class LeadingThinkingBlockDemoter {
     this.rawSegments = [];
     this.rawLength = 0;
     this.pending = '';
+    this.whitespaceRun = [];
     this.decided = true;
     debugLogger.debug(
       `leading thinking block: released ${released.length} chars before a verdict`,
@@ -128,6 +130,7 @@ export class LeadingThinkingBlockDemoter {
     this.rawSegments = [];
     this.rawLength = 0;
     this.pending = '';
+    this.whitespaceRun = [];
     this.decided = true;
     debugLogger.debug(
       `leading thinking block: discarded ${discarded} chars on a truncated or aborted stream`,
@@ -155,8 +158,12 @@ export class LeadingThinkingBlockDemoter {
         return true;
       }
 
-      const pos = skipWhitespace(this.pending, 0);
-      if (pos >= this.pending.length) {
+      const wsEnd = skipWhitespace(this.pending, 0);
+      if (wsEnd > 0) {
+        this.whitespaceRun.push(this.pending.slice(0, wsEnd));
+        this.pending = this.pending.slice(wsEnd);
+      }
+      if (!this.pending) {
         if (!final) return false;
         if (blockOnlyIsReasoning && this.thoughts.length > 0) {
           this.demote = true;
@@ -168,23 +175,22 @@ export class LeadingThinkingBlockDemoter {
         return true;
       }
 
-      const opening = OPENING_THINKING_TAG_PATTERN.exec(
-        this.pending.slice(pos),
-      );
+      const opening = OPENING_THINKING_TAG_PATTERN.exec(this.pending);
       if (opening) {
         if (this.phase === 'leading') {
-          this.leadingWhitespace.push(this.pending.slice(0, pos));
+          this.leadingWhitespace.push(...this.whitespaceRun);
         } else {
-          this.appendSeparator(this.pending.slice(0, pos));
+          this.appendSeparator(this.whitespaceRun.join(''));
         }
-        this.pending = this.pending.slice(pos + opening[0].length);
+        this.whitespaceRun = [];
+        this.pending = this.pending.slice(opening[0].length);
         this.phase = 'inBlock';
         this.depth = 1;
         this.currentThought = [];
         continue;
       }
 
-      const rest = this.pending.slice(pos);
+      const rest = this.pending;
       if (canBeOpeningThinkingTagPrefix(rest)) {
         if (
           !final &&
@@ -259,6 +265,9 @@ export class LeadingThinkingBlockDemoter {
       this.rawSegments = [];
       this.rawLength = 0;
       this.pending = '';
+      this.whitespaceRun = [];
+      this.leadingWhitespace = [];
+      this.thoughts = [];
       debugLogger.debug(
         `leading thinking block: released ${length} chars verbatim` +
           (this.unclosed ? ' (unclosed)' : ''),
@@ -281,14 +290,18 @@ export class LeadingThinkingBlockDemoter {
     const blockCount = this.thoughts.length;
 
     let answerChars = 0;
-    if (this.hasAnswer && this.pending) {
-      answerChars = this.pending.length;
-      parts.push({ text: this.pending });
+    if (this.hasAnswer) {
+      const answer = this.whitespaceRun.join('') + this.pending;
+      if (answer) {
+        answerChars = answer.length;
+        parts.push({ text: answer });
+      }
     }
 
     this.rawSegments = [];
     this.rawLength = 0;
     this.pending = '';
+    this.whitespaceRun = [];
     this.leadingWhitespace = [];
     this.thoughts = [];
     debugLogger.debug(
