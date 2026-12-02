@@ -19,12 +19,14 @@
 
 规则刻意保持狭窄：
 
-- 只有块、没有答案的响应保持可见；
+- 只有块、没有答案的响应保持可见，但 tool-call finish 的已完成块按推理处理；
 - 可见正文之后的标签不解析；
 - fenced code 里的标签不解析；
 - 序列开头的块未闭合视为 `PROTOCOL_TAG_LEAK`；
-  成对块之后被截断的后续块会原样释放；
-- streaming 与非 streaming 使用同一判定。
+- 第一个块之前的未决 opening 前缀在 clean end 和非 streaming 下会报泄漏，finish
+  分片则沿用转换器已有的释放行为；
+- 成对块之后被截断的后续块或未决前缀会原样释放；
+- streaming 与非 streaming 使用同一降级规则。
 
 ## 状态机
 
@@ -37,43 +39,46 @@
   是可见答案。
 
 解析器保留原始分片用于逐字释放，并单独记录每个块的正文。只扫描未消费的尾部，
-因此每个分片只读取一次；已消费的正文会离开扫描缓冲区。结尾的未完成标签会继续
-持有；只对第一个块之前的未决 opening 前缀设置上限（128 字节，与转换器的
-quarantine 上限一致）。
-已确认的 opening tag 会一直持有到闭合或流结束，与转换器对生产泄漏候选的处理
-保持一致。
+因此块正文不会被重扫；已消费的正文会离开扫描缓冲区。结尾的未完成标签会继续持有；
+只对第一个块之前的未决 opening 前缀设置上限（128 字节，与转换器的 quarantine
+上限一致）。已确认的 opening tag 会一直持有到闭合或流结束，与转换器对生产泄漏
+候选的处理保持一致。
 
 ## 释放结果
 
-检测器有五种结束方式：
+解析器会得到以下五种判定；截断或中止的流会丢弃缓冲区：
 
 1. **降级**：成对块加答案；先输出开头空白，然后每个块一个 thought 部分（下一个
    块前的分隔空白并入前一个 thought），最后输出答案文本。
 2. **仅块**：有块但没有答案；原始字节逐字释放并保持可见。
-3. **未闭合**：开头的块或未决 opening 前缀始终没有配对；原始字节被释放，调用方
-   抛出 `PROTOCOL_TAG_LEAK`。
+3. **未闭合**：序列开头的块始终没有配对；原始字节被释放，调用方抛出
+   `PROTOCOL_TAG_LEAK`。短的未决 opening 前缀在 clean end 和非 streaming 下会报
+   泄漏，但 finish 分片可能释放它；成对块之后被截断的后续块或前缀会原样释放，不报
+   泄漏。
 4. **判定前释放**：本轮不再是 content-only（例如收到了 `reasoning_content`）；
    缓冲区逐字交回。
 5. **capped prefix**：第一个块之前的未决 opening 前缀超过 128 字节；缓冲区原样
    释放，不报泄漏，并放弃本回合的降级。
 
-streaming 传输错误或已完成但被中止的结束时，缓冲区会被扣留而不是释放。释放会把原始块展示给用户，并把该
-次尝试标记为已交付内容，从而关闭 transport replay。丢弃时会记录字节数。正常结束
-时会 flush；非 streaming 响应会检查同一个未闭合判定。
+streaming 传输错误或已完成但被中止的结束时，缓冲区会被丢弃而不交付。释放会把原始
+块展示给用户，并把该次尝试标记为已交付内容，从而关闭 transport replay。丢弃时会
+记录字节数。正常结束时会 flush；非 streaming 响应会检查同一个未闭合判定。
 
 ## 工具调用结束
 
-带 tool calls 的 finish 分片没有可见答案，但已闭合的开头块仍然是推理。检测器把
-这种 finish 视为已解析答案来做降级：块变成 thought 部分，函数调用随后输出。没有
-tool call 的仅块 finish 仍然保持可见。
+解析到 tool calls 的 finish（无论 tool call 在本分片还是更早的分片完成）没有
+可见答案，但已闭合的开头块仍然是推理。检测器把这种 finish 视为已解析答案来做
+降级：块变成 thought 部分，函数调用随后输出。没有 tool call 的仅块 finish 仍然
+保持可见。
 
 ## 验证
 
-- 单元测试覆盖持有、降级、仅块、未闭合、增量分片、超过 64 KiB 的块、标签内空白、
-  分隔空白和 tool-call finish。
-- 转换器测试覆盖非 streaming 泄漏判定和空白字符类。
+- 单元测试覆盖持有、降级、仅块、未闭合、capped prefix、增量分片、超过 64 KiB 的
+  块、标签内空白、分隔空白、whitespace-only 尾部和 tool-call finish。
+- 转换器测试覆盖非 streaming 泄漏判定、空白字符类、tool-call finish，以及 demoter
+  停用时转换器自身的 confirmed-opening hold。
 - pipeline 测试覆盖 clean end 前缀泄漏、成对块加未闭合块、中止的 clean end、
-  tool-call finish，以及传输错误时的扣留。
+  tool-call finish，以及传输错误时的丢弃。
 - 完整 `openaiContentGenerator` 测试、`tsc --noEmit`、eslint 和 prettier 必须通过。
 
 ## 被否决的方案

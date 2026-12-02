@@ -22,12 +22,17 @@ visible.
 
 The rule is deliberately narrow:
 
-- block-only responses stay visible;
+- block-only responses stay visible, except a tool-call finish, where
+  completed blocks are reasoning;
 - tags after visible prose are not parsed;
 - tags inside fenced code are not parsed;
 - an unclosed block at the start of the sequence is a `PROTOCOL_TAG_LEAK`;
-  a later block truncated after a balanced one is released verbatim;
-- streaming and non-streaming use the same decision.
+- an unresolved opening prefix before the first block is a leak at a clean end
+  and in non-streaming, while a finish chunk keeps the converter's existing
+  release behavior;
+- a later block or unresolved prefix truncated after a balanced one is released
+  verbatim;
+- streaming and non-streaming use the same demotion rule.
 
 ## State machine
 
@@ -41,23 +46,28 @@ rescanning the whole buffer on every delta:
   either another opening tag or the visible answer.
 
 The parser keeps the raw deltas for a verbatim release and records each block
-body separately. Only the unconsumed tail is scanned, so each delta is read
-once; consumed body bytes leave the scan buffer. A partial tag at the end is
-held until more bytes arrive; only an unresolved opening prefix before the
-first block is capped (128 bytes, mirroring the converter's quarantine cap). A confirmed opening tag is held until it closes or the stream
-ends, matching the converter's own candidate handling for production leaks.
+body separately. Only the unconsumed tail is scanned, so a block body is not
+rescanned; consumed body bytes leave the scan buffer. A partial tag at the end
+is held until more bytes arrive; only an unresolved opening prefix before the
+first block is capped (128 bytes, mirroring the converter's quarantine cap). A
+confirmed opening tag is held until it closes or the stream ends, matching the
+converter's own candidate handling for production leaks.
 
 ## Release outcomes
 
-The demoter can end in five ways:
+The parser reaches one of five verdicts; a truncated or aborted stream discards
+the buffer instead:
 
 1. **demoted** — balanced blocks plus an answer: leading whitespace, one thought
    part per block (with the separator before the next block carried onto the
    previous thought), then the answer text.
 2. **block-only** — balanced blocks with no answer: the original bytes are
    released verbatim and stay visible.
-3. **unclosed** — a leading block or unresolved opening prefix never balances:
-   the original bytes are released and the caller raises `PROTOCOL_TAG_LEAK`.
+3. **unclosed** — a block at the start of the sequence never balances: the
+   original bytes are released and the caller raises `PROTOCOL_TAG_LEAK`. A
+   short unresolved prefix before the first block is a leak at a clean end and
+   in non-streaming, but a finish chunk may release it; a later block or prefix
+   truncated after a balanced one is released verbatim without a leak.
 4. **released before a verdict** — the turn stopped being content-only (for
    example, `reasoning_content` arrived): the buffer is handed back verbatim.
 5. **capped prefix** — an unresolved opening prefix before the first block grows
@@ -65,26 +75,29 @@ The demoter can end in five ways:
    demotion is abandoned for the turn.
 
 On a streaming transport error or a completed-but-aborted end the buffer is
-withheld rather than released.
-Delivering it would show the raw block and mark the attempt as delivered
-content, which closes transport replay. The discard is logged with its byte
-count. A clean end flushes it; a non-streaming response checks the same unclosed
-verdict.
+discarded without delivery. Delivering it would show the raw block and mark the
+attempt as delivered content, which closes transport replay. The discard is
+logged with its byte count. A clean end flushes it; a non-streaming response
+checks the same unclosed verdict.
 
 ## Tool-call finish
 
-A finish chunk that carries tool calls has no visible answer, but its completed
+A finish that resolves tool calls, whether they arrived in the finish chunk or
+were completed in an earlier one, has no visible answer, but its completed
 leading blocks are still reasoning. The demoter treats that finish as a resolved
 answer for demotion purposes: the blocks become thought parts and the function
 call follows. A block-only finish with no tool call remains visible.
 
 ## Validation
 
-- Unit tests cover hold, demote, block-only, unclosed, incremental deltas,
-  > 64 KiB blocks, whitespace inside tags, separators, and tool-call finishes.
-- Converter tests cover the non-streaming leak verdict and the whitespace class.
+- Unit tests cover hold, demote, block-only, unclosed, capped prefix,
+  incremental deltas, > 64 KiB blocks, whitespace inside tags, separators,
+  whitespace-only tails, and tool-call finishes.
+- Converter tests cover the non-streaming leak verdict, the whitespace class,
+  tool-call finishes, and the converter's confirmed-opening hold while the
+  demoter is inactive.
 - Pipeline tests cover clean-end prefix leaks, the balanced-plus-unclosed shape,
-  aborted clean ends, tool-call finishes, and the transport-error withhold.
+  aborted clean ends, tool-call finishes, and the transport-error discard.
 - The full `openaiContentGenerator` suite, `tsc --noEmit`, eslint and prettier
   must pass.
 
