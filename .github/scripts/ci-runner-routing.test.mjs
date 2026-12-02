@@ -1852,10 +1852,7 @@ describe('credential-free jobs on the disposable pool', () => {
             );
             assert.equal(
               readFileSync(join(base, execFixture), 'utf8'),
-              readFileSync(
-                join(workflowsDir, '..', '..', execFixture),
-                'utf8',
-              ),
+              readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
               `${label}: the new exec scenario must be injected with its exact head contents`,
             );
           }
