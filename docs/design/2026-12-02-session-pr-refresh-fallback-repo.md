@@ -57,12 +57,18 @@ fails, once per workspace per tick.
 
 ## Non-goals
 
-- Bindings of another repository in a workspace that **does** resolve one stay
-  out of scope, under the existing `isForeign` rule. This design fixes the
-  workspace that resolves nothing, not the checkout bound elsewhere.
-- The Aone path, the PR watch's observation and delivery, and every HTTP route
-  keep their behaviour. No new result kind is added to the fetch unions, so no
-  route's exhaustive switch moves.
+- Bindings of another repository in a workspace that **does** resolve a GitHub
+  repository stay out of scope, under the existing `isForeign` rule. The
+  trigger is "resolves no _GitHub_ repository", so a checkout whose only remote
+  is a GitLab or Gitea remote does take the fallback path and does refresh its
+  bindings — that case is in scope, not excluded by this bullet.
+- No new result kind is added to the fetch unions, so no route's exhaustive
+  switch moves. The Aone path is untouched.
+- Two surfaces do change, and are stated here rather than claimed unchanged:
+  the PR-files route (below), and the PR watch's listing feed — a derived
+  listing reaches `recordListedPrStates` and `listedKeys` for workspaces that
+  previously had neither, so a listed closed PR there leaves the reopen
+  rotation exactly as it does in a checkout.
 - The closing-issue snapshot of a port-bearing Enterprise host (below).
 
 ## Design
@@ -139,23 +145,56 @@ prefix would starve every repository but the first.
   placeholder spawn every tick.
 
 `gh api --hostname` rejects a port. A port-bearing selector therefore serves
-the listing leg only; the issues leg is left unaddressed rather than converged
-to a false empty snapshot. Such a window is not reported as unresolvable,
-because the listing still serves it.
+the listing leg only. On the closing-issue leg such a slot is **skipped** and
+counted as consumed, so the rotation moves past it instead of picking it every
+sweep; and because no issue lookup addressed that repository, its merged
+bindings are **not** converged — an empty snapshot is final, so it may only be
+written for a repository whose issues this sweep actually looked up. Such a
+window is not reported as unresolvable, because the listing still serves it.
+
+### Convergence is scoped to the repository addressed
+
+An empty issue snapshot retires a merged binding from the sweep and from the
+window for good. Under the rotation it is therefore written only for the
+repository the **closing-issue leg** addressed this sweep — never for another
+repository whose turn has not come, and never for a port-bearing repository
+whose issues cannot be looked up at all. Those bindings keep `issues`
+undefined, so a later sweep still reaches them. A workspace that resolves its
+own GitHub repository keeps the pre-existing convergence rule unchanged.
+
+### The PR-files route
+
+`fetchGitHubPullRequestFiles` accepts an explicit repository without a
+checkout, like its two siblings. That removes the old hard `not_a_repo`
+refusal a non-checkout workspace gave before any spawn, so the route now
+applies the host trust gate itself: a host-qualified `repo` query slug passes
+`isAllowedPrSelectorHost` (with the workspace remote allowed — this is a live
+request) before the helper is called, and is refused with the same
+`invalid_pr_reference` 400 as the resolve route. A hostless `owner/repo` needs
+no gate, since gh resolves it against github.com or `GH_HOST`; a malformed
+slug is left to the argv gate so it keeps its own `invalid_repo` answer.
 
 ### Diagnostics
 
-Two conditions are reported once per workspace and re-armed by a sweep that
-resolves them:
+Three conditions are reported, each with its own latch:
 
 - `repoUnresolved` — the workspace resolves no repository and no binding URL
-  names one gh may serve:
+  names one gh may serve. Once per workspace, re-armed by a sweep that resolves
+  one:
   `[serve] PR state refresh: <cwd> resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.`
-- `fallbackRepoFailed` — a query addressed to a derived repository did not
-  succeed (renamed, deleted, unreachable, access revoked):
-  `[serve] PR state refresh: the repository derived from <cwd>'s bindings could not be queried; bound PR states stay at their last snapshot.`
+- `fallbackRepoFailed` — the selector whose fallback query did not succeed
+  (renamed, deleted, unreachable, access revoked). Once per **selector**, and
+  only that selector's own success re-arms it: a rotation that succeeds against
+  a different repository says nothing about this one, so a dead repository
+  does not re-log every time the window returns to it.
+  `[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+- `ignoredHosts` — hosts the trust gate refused while deriving the window.
+  Reported even when another binding yielded a selector, because those
+  bindings otherwise freeze with no query and no log line. Once per host set,
+  re-armed when the set changes:
+  `[serve] PR state refresh: <cwd> binds PRs on <hosts>, which gh is not configured to serve; those bindings get no query and stay at their last snapshot.`
 
-Without the second, a doomed selector is indistinguishable from a rate limit:
+Without these, a doomed selector is indistinguishable from a rate limit:
 nothing written, nothing logged, rotation slot spent.
 
 ## Design decisions and rationale
@@ -179,11 +218,16 @@ nothing written, nothing logged, rotation slot spent.
 
 - `isSafeGhRepoArg` stays host-agnostic: it is the argv-shape gate (no leading
   `-`, no URL, no whitespace, a dotted or port-bearing host prefix), not the
-  trust gate. Both gates apply.
+  trust gate. Both gates apply wherever a selector can name a host: the sweep
+  (remote dropped), the resolve route and the PR-files route (remote allowed).
 - The fallback must not change the call shape of a healthy workspace: the
   issues wrapper is called with three arguments when no repository is named.
 - `updateSessionPrStates`' canonical-URL guard is untouched, so another
-  repository's same-numbered PR can never supply a state.
+  repository's same-numbered PR can never supply a state. Note that
+  `canonicalSessionPrUrl` keeps `URL.origin`, **including a non-default port**:
+  it is `pullRequestKey`, `samePullRequest` and the watch file key that drop
+  the port. A port-bearing binding therefore only accepts an answer spelled
+  with the same port.
 
 ## Risks and stated boundaries
 

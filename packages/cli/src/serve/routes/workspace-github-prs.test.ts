@@ -745,6 +745,45 @@ describe('workspace GitHub PR routes', () => {
     );
   });
 
+  it('refuses a host-qualified repo slug gh is not configured to serve', async () => {
+    // gh presents the credential it holds for whatever host a selector names,
+    // and this slug comes straight from the query string. The argv-shape gate
+    // accepts it, so the trust gate must refuse before any spawn — including
+    // in a workspace with no checkout, which used to answer not_a_repo.
+    const app = mount();
+    const response = await request(app).get(
+      '/workspaces/primary/github/prs/42/files?repo=gitea.internal%2Fo%2Fr',
+    );
+    expect(response.status).toBe(400);
+    expect(response.body.errorKind).toBe('parse_error');
+    expect(response.body.code).toBe('invalid_pr_reference');
+    expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
+  });
+
+  it('still serves a github.com-qualified repo slug', async () => {
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: '',
+      },
+    });
+    const app = mount();
+    const response = await request(app).get(
+      '/workspaces/primary/github/prs/42/files?repo=github.com%2Fo%2Fr',
+    );
+    expect(response.status).toBe(200);
+    expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
+      '/work/main',
+      42,
+      undefined,
+      'github.com/o/r',
+    );
+  });
+
   it('forwards the workspace effectiveEnv to the PR files helper', async () => {
     // A workspace whose GH_TOKEN comes from its overlay must run gh under that
     // identity, not the daemon host's; pin the env argument is the overlay.

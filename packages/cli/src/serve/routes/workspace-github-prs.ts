@@ -14,6 +14,7 @@ import {
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
   getDefaultBranch,
+  ghRepoArgHost,
   pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
@@ -407,6 +408,36 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           return;
         }
         repo = rawRepo;
+      }
+
+      // A host-qualified slug names the endpoint gh presents its credential to,
+      // so it passes the same trust gate as the resolve route BEFORE any spawn.
+      // A hostless owner/repo resolves against github.com or GH_HOST and needs
+      // none; a malformed slug is left to the core helper's argv gate so it
+      // keeps its own invalid_repo answer.
+      const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
+      if (repoHost !== undefined) {
+        const hostAllowed = await isAllowedPrSelectorHost(
+          normalizeWatchHost(repoHost),
+          cwd,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        if (!hostAllowed) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
       }
 
       applyReadHeaders(res);

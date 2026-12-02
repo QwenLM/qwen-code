@@ -48,11 +48,16 @@ daemon 的 PR 状态 sweep（`packages/cli/src/serve/server/session-pr-refresh.t
 
 ## 非目标
 
-- **能**解析出仓库的 workspace 里，属于别的仓库的绑定仍在范围外，沿用既有
-  `isForeign` 规则。本设计修的是「什么都解析不出」的 workspace，不是「检出绑
-  了别处」。
-- Aone 路径、PR watch 的观测与投递、所有 HTTP 路由都保持行为。fetch 联合类型
-  不新增 result kind，因此任何路由的穷举 switch 都不动。
+- **能**解析出 GitHub 仓库的 workspace 里，属于别的仓库的绑定仍在范围外，沿用
+  既有 `isForeign` 规则。触发条件是「解析不出 _GitHub_ 仓库」，所以一个只有
+  GitLab／Gitea remote 的检出**会**走回退路径、**会**刷新它的绑定——那种情形在
+  范围内，不被本条排除。
+- fetch 联合类型不新增 result kind，因此任何路由的穷举 switch 都不动；Aone 路径
+  不受影响。
+- 有两处面确实变了，在此明说而不是声称不变：PR 文件路由（见下），以及 PR watch
+  的 listing 喂入——推导出的 listing 会进入 `recordListedPrStates` 与
+  `listedKeys`，而这类 workspace 此前两者都没有，于是那里被 listing 覆盖到的已
+  关闭 PR 会像检出里一样离开 reopen 轮转。
 - 带端口企业主机的 closing issue 快照（见下）。
 
 ## 设计
@@ -115,23 +120,49 @@ sweep 每轮只查一个 selector，由 `repoSweepStart % window.length` 选出�
   **第一次** issues 调用，于是解析不出仓库的 workspace 不必每 tick 多付一次注
   定失败的占位符 spawn。
 
-`gh api --hostname` 拒绝端口。因此带端口的 selector 只服务 listing 腿；issues
-腿保持不指向它，而不是收敛成一个假的空快照。这样的窗口不会被上报为「无法解
-析」，因为 listing 仍能服务它。
+`gh api --hostname` 拒绝端口。因此带端口的 selector 只服务 listing 腿。在
+closing issue 腿上，这样的槽位会被**跳过**并计入已消耗，于是轮转继续前进而不是
+每轮都挑中它；并且因为没有任何 issue 查询指向过那个仓库，它的已合并绑定**不会**
+被收敛——空快照是终局的，只能写给「本轮真的查过 issue」的仓库。这样的窗口不会
+被上报为「无法解析」，因为 listing 仍能服务它。
+
+### 收敛锚定在本轮查过的仓库上
+
+空 issue 快照会让一条已合并绑定永久离开 sweep 与窗口。因此在轮转下，它只写给
+**closing issue 腿**本轮实际指向的那个仓库——绝不写给轮转尚未轮到的另一个仓
+库，也绝不写给「listing 服务过但 issue 查询根本够不到」的带端口仓库。那些绑定
+保持 `issues` 未定义，后续 sweep 仍能触达。能解析出自己 GitHub 仓库的
+workspace 沿用既有收敛规则，不变。
+
+### PR 文件路由
+
+`fetchGitHubPullRequestFiles` 与两个兄弟一样，接受显式仓库且无需检出。这就去掉
+了非检出 workspace 原先「任何 spawn 之前先硬拒 `not_a_repo`」的保证，所以路由
+现在自己上主机信任闸：带主机的 `repo` query slug 先过
+`isAllowedPrSelectorHost`（这里允许 workspace 的 remote——这是在飞请求），再调
+用封装；拒绝时给与 resolve 路由相同的 `invalid_pr_reference` 400。不带主机的
+`owner/repo` 不需要闸，因为 gh 会按 github.com 或 `GH_HOST` 解析；畸形 slug 交
+给 argv 闸，保留它自己的 `invalid_repo` 答复。
 
 ### 诊断
 
-两个条件按 workspace 各上报一次，并由解决了该条件的那轮 sweep 重新武装：
+三个条件各自上报，各有自己的 latch：
 
 - `repoUnresolved`——workspace 解析不出仓库，且没有绑定 URL 命名一个 gh 可服务
-  的仓库：
+  的仓库。按 workspace 一次，由解析成功的那轮 sweep 重新武装：
   `[serve] PR state refresh: <cwd> resolves no GitHub repository and no bound PR URL names one gh may serve; bound PR states stay at their last snapshot.`
-- `fallbackRepoFailed`——指向推导仓库的查询没有成功（改名、删除、不可达、权限
-  被撤）：
-  `[serve] PR state refresh: the repository derived from <cwd>'s bindings could not be queried; bound PR states stay at their last snapshot.`
+- `fallbackRepoFailed`——回退查询没有成功的那个 selector（改名、删除、不可达、
+  权限被撤）。按 **selector** 一次，且只有该 selector 自己成功才重新武装：轮转
+  在另一个仓库上成功说明不了这个仓库的任何事，所以一个死仓库不会每次轮回到它就
+  再记一遍。
+  `[serve] PR state refresh: <selector>, derived from <cwd>'s bindings, could not be queried; its bound PR states stay at their last snapshot.`
+- `ignoredHosts`——推导窗口时被信任闸拒绝的主机。即使另一个绑定产出了 selector
+  也要上报，否则那些绑定会在无查询、无日志的情况下冻结。按主机集合一次，集合变
+  化时重新武装：
+  `[serve] PR state refresh: <cwd> binds PRs on <hosts>, which gh is not configured to serve; those bindings get no query and stay at their last snapshot.`
 
-没有第二条，一个注定失败的 selector 与限流无法区分：不写、不记日志、轮转槽位
-照样花掉。
+没有这些，一个注定失败的 selector 与限流无法区分：不写、不记日志、轮转槽位照样
+花掉。
 
 ## 设计决策与理由
 
@@ -149,11 +180,15 @@ sweep 每轮只查一个 selector，由 `repoSweepStart % window.length` 选出�
 ## 约束
 
 - `isSafeGhRepoArg` 保持与主机无关：它是 argv 形状闸（不许前导 `-`、不许 URL、
-  不许空白、主机前缀必须带点或带端口），不是信任闸。两道闸都生效。
+  不许空白、主机前缀必须带点或带端口），不是信任闸。凡是 selector 能命名主机的
+  地方两道闸都生效：sweep（丢弃 remote）、resolve 路由与 PR 文件路由（允许
+  remote）。
 - 回退不得改变健康 workspace 的调用形状：没有命名仓库时 issues 封装以三个参数
   被调用。
 - `updateSessionPrStates` 的 canonical URL 守卫不动，因此另一仓库的同号 PR 永
-  远供不上 state。
+  远供不上 state。注意 `canonicalSessionPrUrl` 保留 `URL.origin`，**含非默认端
+  口**；丢端口的是 `pullRequestKey`、`samePullRequest` 与 watch 文件键。因此带
+  端口的绑定只接受同样带端口拼写的答复。
 
 ## 风险与已声明的边界
 

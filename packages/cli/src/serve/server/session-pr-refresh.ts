@@ -202,12 +202,21 @@ export interface SessionPrRefreshResult {
    */
   aoneConsumed?: number;
   /**
-   * GitHub only: 1 when this sweep queried a repository derived from the
-   * bindings because the workspace resolves none of its own. The timer
-   * advances its rotating fallback window by this. Absent when the
+   * GitHub only: how many rotation slots this sweep consumed addressing a
+   * repository derived from the bindings, because the workspace resolves none
+   * of its own. Includes slots skipped because the leg cannot address them
+   * (a port-bearing host on the closing-issue leg), so the rotation moves past
+   * an unusable entry instead of picking it forever. Absent when the
    * workspace's own repository served the sweep, or nothing needed one.
    */
   fallbackRepoConsumed?: number;
+  /**
+   * GitHub only: the selector this sweep addressed on the fallback path,
+   * whether or not the query succeeded. The timer uses it to re-arm the
+   * per-selector failure latch, and to clear a workspace's latches once its
+   * own repository serves the sweep again.
+   */
+  fallbackRepo?: string;
   /**
    * GitHub only: the workspace resolves no repository and no binding URL
    * names one gh may serve, so nothing can refresh its bindings. The timer
@@ -216,14 +225,26 @@ export interface SessionPrRefreshResult {
    */
   repoUnresolved?: boolean;
   /**
-   * GitHub only: a query addressed to a binding-derived repository was made
-   * and did not succeed — the repository is renamed, deleted, unreachable, or
-   * the credential lost access. Distinct from `repoUnresolved` (nothing to
-   * address) and from a transient failure of the workspace's own repository:
-   * the timer logs it once per workspace so a doomed selector is not
-   * indistinguishable from a rate limit.
+   * GitHub only: the selector whose fallback query did not succeed — the
+   * repository is renamed, deleted, unreachable, or the credential lost
+   * access. Distinct from `repoUnresolved` (nothing to address) and from a
+   * transient failure of the workspace's own repository. The timer logs it
+   * once per selector, so a dead repository in a rotation does not re-log
+   * every time the window comes back to it.
    */
-  fallbackRepoFailed?: boolean;
+  fallbackRepoFailed?: string;
+  /**
+   * GitHub only: the selector whose fallback query succeeded. The timer clears
+   * that selector's failure latch — and only that one, since a sweep addressing
+   * a different repository of the rotation says nothing about this one.
+   */
+  fallbackRepoOk?: string;
+  /**
+   * GitHub only: hosts the trust gate refused while deriving the window. Their
+   * bindings stay at their last snapshot with no query, so the timer names them
+   * once; without this a refused host beside an allowed one freezes silently.
+   */
+  ignoredHosts?: readonly string[];
   /**
    * PR keys the slim listing returned this sweep. The timer carries them into
    * the next tick's observation so a closed PR the listing covered leaves the
@@ -421,7 +442,7 @@ async function bindingRepoWindow(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   assertGenerationOpen: () => void,
-): Promise<string[]> {
+): Promise<{ allowed: string[]; ignoredHosts: string[] }> {
   const selectors = new Set<string>();
   for (const target of targets) {
     for (const urls of target.urls.values()) {
@@ -436,6 +457,7 @@ async function bindingRepoWindow(
     }
   }
   const allowed: string[] = [];
+  const ignored = new Set<string>();
   const verdicts = new Map<string, boolean>();
   for (const selector of [...selectors].sort()) {
     const host = selector.slice(0, selector.indexOf('/'));
@@ -450,21 +472,52 @@ async function bindingRepoWindow(
       verdicts.set(host, verdict);
     }
     if (verdict) allowed.push(selector);
+    else ignored.add(host);
   }
   assertGenerationOpen();
-  return allowed;
+  // A dropped host is reported even when another binding yielded a selector:
+  // otherwise that binding stays frozen for the daemon's lifetime with no
+  // query and no log line — the silent freeze this fallback exists to remove.
+  return { allowed, ignoredHosts: [...ignored].sort() };
+}
+
+/**
+ * The portless `host/owner/repo` identity of a selector, matching what
+ * `pullRequestKey(url).repo` yields for the same repository. Used to decide
+ * whether a binding belongs to the repository this sweep actually addressed.
+ */
+function selectorRepoKey(selector: string): string {
+  const slash = selector.indexOf('/');
+  const host = selector.slice(0, slash).replace(/:\d+$/, '');
+  return `${host}/${selector.slice(slash + 1)}`;
 }
 
 /**
  * `gh api` takes no `--repo` and its `--hostname` rejects a port, so the
  * closing-issue leg can only address a portless host. A port-bearing Enterprise
- * selector still serves the listing leg (which refreshes `state`); its issue
- * snapshot is left as it was rather than converged to a false empty one.
+ * selector still serves the listing leg (which refreshes `state`).
  */
 function portlessSelector(selector: string | undefined): string | undefined {
   if (selector === undefined) return undefined;
   const host = selector.slice(0, selector.indexOf('/'));
   return host.includes(':') ? undefined : selector;
+}
+
+/**
+ * The window entry a leg addresses, skipping entries that leg cannot use.
+ * `consumed` counts the skipped slots too, so the rotation moves past an
+ * unusable entry instead of picking it every sweep and starving the rest.
+ */
+function pickWindowEntry(
+  window: readonly string[],
+  start: number,
+  usable: (selector: string) => boolean,
+): { selector: string; consumed: number } | undefined {
+  for (let offset = 0; offset < window.length; offset++) {
+    const selector = window[(start + offset) % window.length]!;
+    if (usable(selector)) return { selector, consumed: offset + 1 };
+  }
+  return undefined;
 }
 
 /**
@@ -596,8 +649,15 @@ export async function refreshWorkspaceSessionPrStates(
   let aoneConsumed: number | undefined;
   let listedKeys: Set<string> | undefined;
   let fallbackRepo: string | undefined;
+  let fallbackConsumed: number | undefined;
+  let fallbackRepoOk: string | undefined;
+  let fallbackRepoFailed: string | undefined;
+  // The repository the CLOSING-ISSUE leg actually addressed. Convergence is
+  // scoped to it, not to the listing's: a port-bearing repository can be listed
+  // but never looked up, and an empty snapshot is final.
+  let issuesRepoKey: string | undefined;
+  let ignoredHosts: string[] | undefined;
   let repoUnresolved = false;
-  let fallbackRepoFailed = false;
   if (aoneRepo) {
     // A number whose every stored URL misses the detailUrl shape of THIS
     // repo — a foreign manual binding, a legacy fabricated entry awaiting
@@ -666,18 +726,23 @@ export async function refreshWorkspaceSessionPrStates(
     //
     // Built on first need only: a workspace that resolves its own repository
     // never consults the host gate, so the healthy path pays nothing for this.
-    let repoWindow: string[] | undefined;
-    const pickFallbackRepo = async (): Promise<string | undefined> => {
+    let repoWindow: { allowed: string[]; ignoredHosts: string[] } | undefined;
+    const ensureWindow = async (): Promise<{
+      allowed: string[];
+      ignoredHosts: string[];
+    }> => {
       repoWindow ??= await bindingRepoWindow(
         pendingNumbers,
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
         assertGenerationOpen,
       );
-      return repoWindow.length === 0
-        ? undefined
-        : repoWindow[(options.repoSweepStart ?? 0) % repoWindow.length];
+      if (repoWindow.ignoredHosts.length > 0) {
+        ignoredHosts = repoWindow.ignoredHosts;
+      }
+      return repoWindow;
     };
+    const repoSweepStart = options.repoSweepStart ?? 0;
     if (pendingNumbers.some((target) => target.numbers.length > 0)) {
       let result = await fetchPullRequests(
         runtime.workspaceCwd,
@@ -685,20 +750,31 @@ export async function refreshWorkspaceSessionPrStates(
         { state: 'all', limit: 500, slim: true },
       );
       if (isStructuralRepoFailure(result)) {
-        const repo = await pickFallbackRepo();
-        if (repo === undefined) repoUnresolved = true;
+        const window = await ensureWindow();
+        const pick = pickWindowEntry(
+          window.allowed,
+          repoSweepStart,
+          () => true,
+        );
+        if (pick === undefined) repoUnresolved = true;
         else {
-          fallbackRepo = repo;
+          fallbackRepo = pick.selector;
+          fallbackConsumed = pick.consumed;
+          // Name the addressed repository even when its listing comes back
+          // empty, so `isForeign` and the convergence guard below both know
+          // which repository this sweep actually spoke to.
+          repoKey ??= selectorRepoKey(pick.selector);
           assertGenerationOpen();
           result = await fetchPullRequests(
             runtime.workspaceCwd,
             runtime.env.effectiveEnv,
-            { state: 'all', limit: 500, slim: true, repo },
+            { state: 'all', limit: 500, slim: true, repo: pick.selector },
           );
           // A named repository that itself cannot be resolved (renamed,
           // deleted, access revoked) is otherwise indistinguishable from a
           // rate limit: nothing written, nothing logged, slot spent.
-          if (result.kind !== 'ok') fallbackRepoFailed = true;
+          if (result.kind !== 'ok') fallbackRepoFailed = pick.selector;
+          else fallbackRepoOk = pick.selector;
         }
       }
       if (result.kind === 'ok') {
@@ -780,24 +856,56 @@ export async function refreshWorkspaceSessionPrStates(
               knownRepo,
             );
       if (knownRepo !== undefined) {
-        if (issuesResult.kind !== 'ok') fallbackRepoFailed = true;
-      } else if (isStructuralRepoFailure(issuesResult)) {
-        // The merged-only case (nothing pending) never ran the list leg.
-        const repo = portlessSelector(await pickFallbackRepo());
-        if (repo === undefined) {
+        issuesRepoKey = selectorRepoKey(knownRepo);
+        if (issuesResult.kind !== 'ok') fallbackRepoFailed = knownRepo;
+        else fallbackRepoOk = knownRepo;
+      } else if (
+        fallbackRepo === undefined &&
+        isStructuralRepoFailure(issuesResult)
+      ) {
+        // The merged-only case (nothing pending) never ran the list leg. Skip
+        // window entries this leg cannot address (a port-bearing host) and
+        // count the skipped slots, so the rotation still moves on.
+        const window = await ensureWindow();
+        const pick = pickWindowEntry(
+          window.allowed,
+          repoSweepStart,
+          (selector) => portlessSelector(selector) !== undefined,
+        );
+        if (pick === undefined) {
           // A window of port-bearing selectors is not "unresolvable": the
           // listing leg still serves it. Only an empty window is.
-          if (repoWindow?.length === 0) repoUnresolved = true;
+          if (window.allowed.length === 0) repoUnresolved = true;
         } else {
-          fallbackRepo = repo;
-          assertGenerationOpen();
-          issuesResult = await fetchGitHubPullRequestIssues(
-            runtime.workspaceCwd,
-            runtime.env.effectiveEnv,
-            issueNumbers,
-            repo,
-          );
-          if (issuesResult.kind !== 'ok') fallbackRepoFailed = true;
+          fallbackRepo = pick.selector;
+          fallbackConsumed = pick.consumed;
+          repoKey ??= selectorRepoKey(pick.selector);
+          // Only numbers of the addressed repository can resolve here; a
+          // same-numbered PR of another repository would come back NOT_FOUND
+          // and spend a lookup that cannot answer.
+          const addressed = selectorRepoKey(pick.selector);
+          const inRepo = new Set<number>();
+          for (const target of pendingNumbers) {
+            for (const entry of target.issueEntries) {
+              const selector = pullRequestRepoSelector(entry.url);
+              if (selector && selectorRepoKey(selector) === addressed) {
+                inRepo.add(entry.number);
+              }
+            }
+          }
+          const scoped = issueNumbers.filter((number) => inRepo.has(number));
+          if (scoped.length > 0) {
+            assertGenerationOpen();
+            issuesResult = await fetchGitHubPullRequestIssues(
+              runtime.workspaceCwd,
+              runtime.env.effectiveEnv,
+              scoped,
+              pick.selector,
+            );
+            issuesRepoKey = addressed;
+            if (issuesResult.kind !== 'ok') fallbackRepoFailed = pick.selector;
+            else fallbackRepoOk = pick.selector;
+          }
         }
       }
       if (issuesResult.kind === 'ok') {
@@ -843,10 +951,23 @@ export async function refreshWorkspaceSessionPrStates(
         // otherwise — the state too, so a lookup outage never leaves such
         // a binding's badge stale.
         states.set(entry.number, { ...fetched, url: entry.url });
-      } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
+      } else if (
+        entry.merged &&
+        (convergeMerged || isForeign(entry.url)) &&
+        (fallbackRepo === undefined ||
+          (issuesRepoKey !== undefined &&
+            pullRequestKey(entry.url)?.repo === issuesRepoKey))
+      ) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. Open ones
         // stay pending for their state anyway.
+        //
+        // Under the rotating fallback an empty snapshot is FINAL: the entry
+        // leaves `issueEntries` and the window for good. So it may only be
+        // written for the repository the closing-issue leg actually addressed
+        // — never for another repository of the rotation whose turn has not
+        // come, and never for a port-bearing repository the listing served but
+        // no issue lookup could reach.
         states.set(entry.number, { url: entry.url, issues: [] });
       }
     }
@@ -899,9 +1020,18 @@ export async function refreshWorkspaceSessionPrStates(
     scanned,
     updated,
     aoneConsumed,
-    ...(fallbackRepo !== undefined ? { fallbackRepoConsumed: 1 } : {}),
+    ...(fallbackConsumed !== undefined
+      ? { fallbackRepoConsumed: fallbackConsumed }
+      : {}),
+    ...(fallbackRepo !== undefined ? { fallbackRepo } : {}),
     ...(repoUnresolved ? { repoUnresolved: true } : {}),
-    ...(fallbackRepoFailed ? { fallbackRepoFailed: true } : {}),
+    ...(fallbackRepoFailed !== undefined ? { fallbackRepoFailed } : {}),
+    // A failure wins over a success on the SAME selector: one leg answering
+    // does not make the other leg's failed query re-loggable next rotation.
+    ...(fallbackRepoOk !== undefined && fallbackRepoOk !== fallbackRepoFailed
+      ? { fallbackRepoOk }
+      : {}),
+    ...(ignoredHosts !== undefined ? { ignoredHosts } : {}),
     ...(listedKeys !== undefined ? { listedKeys } : {}),
   };
 }
@@ -977,9 +1107,14 @@ export function startSessionPrRefreshTimer(deps: {
   // sweep that resolves one, so a workspace that regains a remote warns again
   // if it later loses it — and a permanent condition logs once, not every tick.
   const repoUnresolvedWarned = new Set<string>();
-  // Same once-per-workspace discipline for a derived repository that was
-  // addressed and could not be queried, re-armed by a sweep that succeeds.
+  // A derived repository that was addressed and could not be queried, keyed
+  // `<cwd>\0<selector>`: a rotation that succeeds against a DIFFERENT
+  // repository says nothing about this one, so only that selector's own
+  // success re-arms it. Otherwise a dead repository re-logs every rotation.
   const fallbackRepoFailedWarned = new Set<string>();
+  // Hosts the trust gate refused, keyed `<cwd>\0<hosts>` so a changed set
+  // warns again while an unchanged one stays quiet.
+  const ignoredHostsWarned = new Set<string>();
   // Rotating GitHub view-window offset per workspace for the PR-state watch
   // observation, and a tick counter that rotates the workspace order so a
   // persistent deadline overrun starves no workspace (master design §1).
@@ -1167,15 +1302,53 @@ export function startSessionPrRefreshTimer(deps: {
           } else {
             repoUnresolvedWarned.delete(runtime.workspaceCwd);
           }
-          if (result.fallbackRepoFailed) {
-            if (!fallbackRepoFailedWarned.has(runtime.workspaceCwd)) {
-              fallbackRepoFailedWarned.add(runtime.workspaceCwd);
+          if (result.fallbackRepoFailed !== undefined) {
+            const key = `${runtime.workspaceCwd}\0${result.fallbackRepoFailed}`;
+            if (!fallbackRepoFailedWarned.has(key)) {
+              fallbackRepoFailedWarned.add(key);
               process.stderr.write(
-                `[serve] PR state refresh: the repository derived from ${runtime.workspaceCwd}'s bindings could not be queried; bound PR states stay at their last snapshot.\n`,
+                `[serve] PR state refresh: ${result.fallbackRepoFailed}, derived from ${runtime.workspaceCwd}'s bindings, could not be queried; its bound PR states stay at their last snapshot.\n`,
               );
             }
+          }
+          if (result.fallbackRepoOk !== undefined) {
+            // Only this selector's own success re-arms its latch.
+            fallbackRepoFailedWarned.delete(
+              `${runtime.workspaceCwd}\0${result.fallbackRepoOk}`,
+            );
+          }
+          if (result.fallbackRepo === undefined) {
+            // The workspace's own repository served the sweep (or nothing
+            // needed a derived one): every derived-repository latch is stale.
+            for (const key of [...fallbackRepoFailedWarned]) {
+              if (key.startsWith(`${runtime.workspaceCwd}\0`)) {
+                fallbackRepoFailedWarned.delete(key);
+              }
+            }
+          }
+          const ignored = result.ignoredHosts;
+          if (ignored !== undefined && ignored.length > 0) {
+            const key = `${runtime.workspaceCwd}\0${ignored.join(',')}`;
+            if (!ignoredHostsWarned.has(key)) {
+              ignoredHostsWarned.add(key);
+              process.stderr.write(
+                `[serve] PR state refresh: ${runtime.workspaceCwd} binds PRs on ${ignored.join(', ')}, which gh is not configured to serve; those bindings get no query and stay at their last snapshot.\n`,
+              );
+            }
+            for (const other of [...ignoredHostsWarned]) {
+              if (
+                other.startsWith(`${runtime.workspaceCwd}\0`) &&
+                other !== key
+              ) {
+                ignoredHostsWarned.delete(other);
+              }
+            }
           } else {
-            fallbackRepoFailedWarned.delete(runtime.workspaceCwd);
+            for (const other of [...ignoredHostsWarned]) {
+              if (other.startsWith(`${runtime.workspaceCwd}\0`)) {
+                ignoredHostsWarned.delete(other);
+              }
+            }
           }
         } catch (error) {
           // A draining daemon rejects every workspace the same way.
@@ -1197,8 +1370,17 @@ export function startSessionPrRefreshTimer(deps: {
       for (const cwd of [...repoUnresolvedWarned]) {
         if (!liveCwds.has(cwd)) repoUnresolvedWarned.delete(cwd);
       }
-      for (const cwd of [...fallbackRepoFailedWarned]) {
-        if (!liveCwds.has(cwd)) fallbackRepoFailedWarned.delete(cwd);
+      // Composite keys are `<cwd>\0<detail>`: match the cwd prefix, or the
+      // entry would be deleted every tick and the latch never hold.
+      for (const key of [...fallbackRepoFailedWarned]) {
+        if (!liveCwds.has(key.slice(0, key.indexOf('\0')))) {
+          fallbackRepoFailedWarned.delete(key);
+        }
+      }
+      for (const key of [...ignoredHostsWarned]) {
+        if (!liveCwds.has(key.slice(0, key.indexOf('\0')))) {
+          ignoredHostsWarned.delete(key);
+        }
       }
     } finally {
       running = false;

@@ -376,6 +376,19 @@ export function isSafeGhRepoArg(repo: string): boolean {
 }
 
 /**
+ * The host a validated `[HOST/]OWNER/REPO` slug names, or `undefined` when the
+ * slug is hostless (gh resolves it against github.com or GH_HOST) or malformed.
+ * A route applies the host trust gate only to a slug that actually names an
+ * endpoint, so a malformed slug still gets the argv gate's own error rather
+ * than a host refusal.
+ */
+export function ghRepoArgHost(repo: string): string | undefined {
+  if (!isSafeGhRepoArg(repo)) return undefined;
+  const parts = repo.split('/');
+  return parts.length === 3 ? parts[0] : undefined;
+}
+
+/**
  * Run gh in `cwd` with the wrappers' shared conventions (the resolved
  * binary, the scrubbed env, the buffer cap) and resolve its stdout. A
  * failure rejects with execFile's error carrying gh's stderr: the callback
