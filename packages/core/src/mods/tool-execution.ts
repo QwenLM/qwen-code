@@ -17,6 +17,7 @@ import {
   resolveRegisteredToolName,
 } from '../tools/tool-names.js';
 import { ToolErrorType } from '../tools/tool-error.js';
+import type { ToolRegistry } from '../tools/tool-registry.js';
 import { MOD_MAX_BYTES, MOD_MAX_DEPTH } from './types.js';
 import { jsonDepth, record, validateInput } from './dispatch.js';
 import {
@@ -26,6 +27,36 @@ import {
   type ModToolCheck,
   type ModToolResult,
 } from './tool-events.js';
+
+/** The target a Mod can name from the model's deferred tool envelope. */
+export function modDeferredTarget(
+  envelope: Record<string, unknown>,
+  registry: Pick<ToolRegistry, 'getAllToolNames'>,
+): { name: string; args: Record<string, unknown> } | undefined {
+  const targetName = envelope['name'];
+  let args = envelope['arguments'];
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof targetName !== 'string' || !record(args)) return undefined;
+  const name = resolveRegisteredToolName(
+    canonicalToolName(targetName),
+    registry.getAllToolNames(),
+  );
+  if (
+    typeof name !== 'string' ||
+    name === ToolNames.TOOL_CALL ||
+    name === ToolNames.TOOL_SEARCH ||
+    name === ToolNames.SEARCH_MEMORY ||
+    name === ToolNames.STRUCTURED_OUTPUT
+  )
+    return undefined;
+  return { name, args };
+}
 
 export async function modToolRequest(
   config: Config,
@@ -45,31 +76,12 @@ export async function modToolRequest(
       config.getToolRegistry().getAllToolNames().includes(name)
       ? { ...request, name }
       : undefined;
-  const targetName = request.args['name'];
-  let args = request.args['arguments'];
-  if (typeof args === 'string') {
-    try {
-      args = JSON.parse(args);
-    } catch {
-      return undefined;
-    }
-  }
-  if (typeof targetName !== 'string' || !record(args)) return undefined;
   const registry = config.getToolRegistry();
-  const resolved = resolveRegisteredToolName(
-    canonicalToolName(targetName),
-    registry.getAllToolNames(),
-  );
-  if (
-    typeof resolved !== 'string' ||
-    resolved === ToolNames.TOOL_CALL ||
-    resolved === ToolNames.TOOL_SEARCH ||
-    resolved === ToolNames.SEARCH_MEMORY
-  )
-    return undefined;
+  const resolved = modDeferredTarget(request.args, registry);
+  if (!resolved) return undefined;
   let target;
   try {
-    target = await registry.ensureTool(resolved);
+    target = await registry.ensureTool(resolved.name);
   } catch {
     return undefined;
   }
@@ -79,7 +91,7 @@ export async function modToolRequest(
     target.name === ToolNames.STRUCTURED_OUTPUT
   )
     return undefined;
-  return { ...request, name: target.name, args };
+  return { ...request, name: target.name, args: resolved.args };
 }
 
 export async function executeModTool(

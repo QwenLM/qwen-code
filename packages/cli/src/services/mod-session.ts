@@ -1523,15 +1523,14 @@ export class ModSession implements ICommandLoader {
   private async messages(
     range: ModMessagesRange,
   ): Promise<ModSessionMessage[] | { deny: string }> {
-    const recorder = runOutsideAgentContext(() =>
-      this.config.getSessionId() === this.sessionId
-        ? this.config.getChatRecordingService()
-        : undefined,
-    );
-    // A session that has written no record yet has no transcript to load.
-    if (!recorder || recorder.getTranscriptCursor().recordId === null)
-      return [];
-    return transcriptRows(await recorder.readActiveTranscriptChain(), range);
+    // The recorder captured with the dispatch's facts still belongs to the
+    // ending session after Config switches to its successor.
+    const recorder = this.recorder;
+    const records =
+      recorder && recorder.getTranscriptCursor().recordId !== null
+        ? await recorder.readActiveTranscriptChain()
+        : [];
+    return transcriptRows(records, range, () => this.config.getToolRegistry());
   }
 
   private active(): boolean {

@@ -4554,6 +4554,18 @@ export class LlmClient {
         options.submittedPrompt.trim().length > 0
           ? options.submittedPrompt
           : undefined;
+      if (
+        submittedPrompt !== undefined &&
+        (submittedPrompt !== preHookUserPromptText ||
+          isUserPromptSubmitContextPartText(submittedPrompt) ||
+          (Array.isArray(request) && request.length > 1))
+      ) {
+        userPromptRecordPayload = {
+          displayText: submittedPrompt,
+          displayTextIsSubmitted: true,
+          hookContext: '',
+        };
+      }
       let verdict: (UserPromptSubmitDecision & { prompt: string }) | undefined;
       const promptContext =
         messageType === SendMessageType.UserQuery
@@ -4699,6 +4711,7 @@ export class LlmClient {
             // hookContext, but the user-authored projection still belongs in
             // the transcript.
             userPromptRecordPayload = {
+              ...userPromptRecordPayload,
               displayText:
                 submittedPrompt ??
                 verdict?.prompt ??

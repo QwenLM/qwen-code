@@ -749,7 +749,8 @@ export function validateResult(
       (!('deny' in value) ||
         (typeof value['deny'] === 'string' && !('value' in value)));
     const check = API_VALUES[event];
-    if (valid && check && !('deny' in value)) valid = check(value['value']);
+    if (valid && check && !('deny' in value))
+      valid = check(value['value'], input);
   }
   if (!valid) throw new Error('Unsupported ' + event + ' result fields.');
 }
@@ -817,8 +818,38 @@ function validTurnUsage(value: unknown): boolean {
   );
 }
 
+function validSessionMessage(row: unknown): boolean {
+  return (
+    record(row) &&
+    (row['role'] === 'user' || row['role'] === 'assistant') &&
+    text(row['text']) &&
+    (row['uuid'] === undefined || text(row['uuid'])) &&
+    Array.isArray(row['toolUses']) &&
+    row['toolUses'].every(
+      (use) =>
+        record(use) &&
+        text(use['tool_use_id']) &&
+        text(use['tool']) &&
+        record(use['input']) &&
+        (use['text'] === undefined || text(use['text'])) &&
+        (use['isError'] === undefined || use['isError'] === true),
+    ) &&
+    (row['toolResults'] === undefined ||
+      (Array.isArray(row['toolResults']) &&
+        row['toolResults'].every(
+          (result) =>
+            record(result) &&
+            text(result['tool_use_id']) &&
+            text(result['text']) &&
+            typeof result['isError'] === 'boolean',
+        )))
+  );
+}
+
 // The answers an API event may carry as `{value}`, in Claude Code's shapes.
-const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
+const API_VALUES: Partial<
+  Record<ModEvent, (value: unknown, input?: ModInput) => boolean>
+> = {
   'clock.now': amount,
   'clock.sleep': (value) => value === undefined,
   'command.register': (value) =>
@@ -835,8 +866,10 @@ const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
       IDENTITY_FIELDS.every(
         (field) => value[field] === undefined || text(value[field]),
       )),
-  'session.messages': (value) =>
-    deniedRead(value) || (Array.isArray(value) && value.every(record)),
+  'session.messages': (value, input) =>
+    deniedRead(value) ||
+    (Array.isArray(value) &&
+      value.every(input?.['as'] === 'api' ? record : validSessionMessage)),
   'session.model': text,
   'session.root': text,
   'session.surface': (value) => value === null || SURFACES.includes(value),

@@ -7532,6 +7532,9 @@ export class Session implements SessionContext {
                 .map((block) => structuredClone(block));
               const storedReferences =
                 storedTextAttachmentReferences(modelPromptBlocks);
+              const literalHookContext = isUserPromptSubmitContextPartText(
+                promptDisplayText ?? promptText,
+              );
               recordUserTurn(this.config, {
                 kind: 'user',
                 message: storedReferences.length
@@ -7539,6 +7542,7 @@ export class Session implements SessionContext {
                   : promptText,
                 goalPermit: goalTurn?.permit,
                 payload:
+                  literalHookContext ||
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
                   attachmentReferences ||
@@ -7546,6 +7550,9 @@ export class Session implements SessionContext {
                   resourceLinks.length > 0
                     ? {
                         displayText: promptDisplayText ?? promptText,
+                        ...(literalHookContext && {
+                          displayTextIsSubmitted: true,
+                        }),
                         hookContext: '',
                         ...(inputAnnotations ? { inputAnnotations } : {}),
                         ...(attachmentReferences

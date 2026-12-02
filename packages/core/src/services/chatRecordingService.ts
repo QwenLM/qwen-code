@@ -717,6 +717,8 @@ export interface UserPromptRecordPayload {
    * this payload when no projection, references, or input annotations exist.
    */
   displayText: string;
+  /** The host supplied the displayed string before processing this input. */
+  displayTextIsSubmitted?: true;
   /** Sanitized hook context duplicated from the tagged model-bound part. */
   hookContext: string;
   /** The Mod that submitted the prompt; the record's provenance says so too. */

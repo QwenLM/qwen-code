@@ -14048,6 +14048,7 @@ Other open files:
         expect(goalContext).toBeUndefined();
         expect(payload).toEqual({
           displayText: 'raw @file prompt',
+          displayTextIsSubmitted: true,
           hookContext: '&lt;hook-only context&gt;',
         });
         expect(promptId).toBe('prompt-hook-display-text');
@@ -14061,6 +14062,25 @@ Other open files:
           interactionSpan,
           'expanded model prompt',
         );
+      });
+
+      it('records a submitted literal hook-context tag even when no hook runs', async () => {
+        const recordUserMessage = vi.fn();
+        vi.mocked(mockConfig.getChatRecordingService).mockReturnValue({
+          recordUserMessage,
+          recordAttributionSnapshot: vi.fn(),
+        } as unknown as ReturnType<Config['getChatRecordingService']>);
+        const prompt =
+          createUserPromptSubmitContextPart('typed by the user').text;
+        await run([{ text: prompt }], 'prompt-literal-hook-tag', {
+          type: SendMessageType.UserQuery,
+          submittedPrompt: prompt,
+        });
+        expect(recordUserMessage.mock.calls[0]![2]).toEqual({
+          displayText: prompt,
+          displayTextIsSubmitted: true,
+          hookContext: '',
+        });
       });
 
       it('passes a non-empty submitted prompt for UserQuery hooks', async () => {
@@ -14142,7 +14162,11 @@ Other open files:
               createUserPromptSubmitContextPart('extra hook context'),
             ],
             undefined,
-            { displayText: '/deploy prod', hookContext: 'extra hook context' },
+            {
+              displayText: '/deploy prod',
+              displayTextIsSubmitted: true,
+              hookContext: 'extra hook context',
+            },
             'prompt-admitted',
           );
           expect(getLastTurnRequestText().split(taggedContext)).toHaveLength(2);
@@ -14387,6 +14411,7 @@ Other open files:
         });
         expect(recordUserMessage.mock.calls[0]![2]).toEqual({
           displayText: 'Run the linter',
+          displayTextIsSubmitted: true,
           hookContext: expect.any(String),
           mod: 'lint',
         });

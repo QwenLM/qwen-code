@@ -7,10 +7,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { assertModDepth } from '@qwen-code/qwen-code-core/mods/dispatch.js';
 import {
   MOD_MAX_BYTES,
+  MOD_MAX_DEPTH,
   type ModSessionMessage,
 } from '@qwen-code/qwen-code-core/mods/types.js';
+import { wrapUserPromptSubmitContext } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import { transcriptRows } from './mod-session-messages.js';
 
 const record = (
@@ -29,7 +32,7 @@ const record = (
   }) as unknown as ChatRecord;
 
 const transcript = [
-  record('u1', 'user', [{ text: 'Read ' }, { text: 'the file' }]),
+  record('u1', 'user', [{ text: 'Read the file' }]),
   record('s1', 'system', undefined, 'ui_telemetry'),
   record('a1', 'assistant', [
     { text: 'thinking it over', thought: true },
@@ -60,6 +63,48 @@ const transcript = [
 ];
 
 describe('transcriptRows', () => {
+  it('uses live names for aliases and recognized deferred envelopes', () => {
+    const direct = { name: 'replace', args: { file_path: 'a' } };
+    const wrapper = (name: string, args: string) => ({
+      name: 'tool_call',
+      args: { name, arguments: args },
+    });
+    const wrapped = wrapper('FIXTURE', '{"key":1}');
+    const unknown = wrapper('missing', '{}');
+    const visible = wrapper('edit', '{}');
+    const invalid = wrapper('fixture', 'bad json');
+    const calls = [direct, wrapped, unknown, visible, invalid];
+    const rows = transcriptRows(
+      [
+        record(
+          'a',
+          'assistant',
+          calls.map((call, index) => ({
+            functionCall: { ...call, id: String(index) },
+          })),
+        ),
+      ],
+      {},
+      () => ({
+        getAllToolNames: () => ['edit', 'fixture'],
+        isDeferredAndHidden: (name) => name === 'fixture',
+      }),
+    ) as ModSessionMessage[];
+    expect(rows[0]!.toolUses).toEqual(
+      [
+        { ...direct, name: 'edit' },
+        { name: 'fixture', args: { key: 1 } },
+        unknown,
+        visible,
+        invalid,
+      ].map((call, index) => ({
+        tool_use_id: String(index),
+        tool: call.name,
+        input: call.args,
+      })),
+    );
+  });
+
   it('reads each message the history is built from, tool results paired', () => {
     expect(transcriptRows(transcript, {})).toEqual([
       { role: 'user', text: 'Read the file', toolUses: [] },
@@ -113,6 +158,127 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('reads the submitted user text, including empty and multipart prompts', () => {
+    const input = 'Read @notes.txt';
+    const expanded = [
+      { text: input },
+      { text: 'file contents' },
+      { text: wrapUserPromptSubmitContext('hook context') },
+    ];
+    const user = record('u', 'user', expanded);
+    const rows = transcriptRows(
+      [
+        {
+          ...user,
+          systemPayload: { displayText: input, hookContext: 'hook context' },
+        },
+        { ...user, systemPayload: { displayText: '', hookContext: '' } },
+        {
+          ...record('m', 'user', [{ text: 'Read ' }, { text: 'the file' }]),
+          systemPayload: {
+            displayText: 'Read the file',
+            displayTextIsSubmitted: true,
+            hookContext: '',
+          },
+        },
+        // ACP records a plain user's prompt before it expands the request.
+        record('acp', 'user', [{ text: input }]),
+      ],
+      {},
+    );
+    expect(rows).toEqual(
+      [input, '', 'Read the file', input].map((text) => ({
+        role: 'user',
+        text,
+        toolUses: [],
+      })),
+    );
+  });
+
+  it('keeps legacy row cursors without passing model-only content to Mods', () => {
+    const tagged = { text: wrapUserPromptSubmitContext('hook context') };
+    const parts = [
+      { text: 'Read @notes.txt' },
+      { text: 'file contents' },
+      { text: wrapUserPromptSubmitContext('literal file contents') },
+    ];
+    const oldPrompt = record('expanded', 'user', parts);
+    const rows = transcriptRows(
+      [
+        record('tagged', 'user', [{ text: 'hello' }, tagged]),
+        record('only-hook', 'user', [tagged]),
+        oldPrompt,
+        record('bare', 'user', [
+          { text: 'hello' },
+          { text: 'old unmarked context' },
+        ]),
+        {
+          ...record('pre-hook', 'user', [...parts, tagged]),
+          systemPayload: {
+            displayText: parts.map((part) => part.text).join(''),
+            hookContext: 'hook context',
+          },
+        },
+      ],
+      { last: 5 },
+    );
+    expect(rows).toEqual(
+      [
+        ['tagged', 'hello'],
+        ['only-hook', ''],
+        ['expanded', ''],
+        ['bare', ''],
+        ['pre-hook', ''],
+      ].map(([uuid, text]) => ({ role: 'user', text, uuid, toolUses: [] })),
+    );
+  });
+
+  it('keeps a literal hook-context tag when it was submitted by the user', () => {
+    const text = wrapUserPromptSubmitContext('typed by the user');
+    const user = {
+      ...record('u', 'user', [{ text }]),
+      systemPayload: {
+        displayText: text,
+        displayTextIsSubmitted: true as const,
+        hookContext: '',
+      },
+    };
+    const midTurn = {
+      ...record('m', 'user', [{ text }], 'mid_turn_user_message'),
+      systemPayload: { displayText: text },
+    };
+    expect(transcriptRows([user, midTurn], {})).toEqual([
+      { role: 'user', text, toolUses: [] },
+      { role: 'user', text, toolUses: [] },
+    ]);
+  });
+
+  it('omits the inner tool result when Code Mode only returns its summary', () => {
+    const result = (uuid: string, output: string, subtype?: string) =>
+      record(
+        uuid,
+        'tool_result',
+        [{ functionResponse: { id: uuid, response: { output } } }],
+        subtype,
+      );
+    const rows = transcriptRows(
+      [
+        result('inner', 'unpublished contents', 'code_mode_tool_result'),
+        result('exec', 'summary'),
+      ],
+      { last: 2 },
+    );
+    expect(rows).toEqual([
+      {
+        uuid: 'exec',
+        role: 'user',
+        text: '',
+        toolUses: [],
+        toolResults: [{ tool_use_id: 'exec', text: 'summary', isError: false }],
+      },
+    ]);
+  });
+
   it('gives uuids on ranged reads and reads on from a row', () => {
     const last = transcriptRows(transcript, { last: 2 });
     expect(last).toEqual([
@@ -153,6 +319,29 @@ describe('transcriptRows', () => {
       Array.from({ length: after.length }, (_, i) => `u${i + 1}`),
     );
     expect(after.length).toBeGreaterThan(20);
+  });
+
+  it('fits deeply nested tool input and keeps its cursor usable', () => {
+    let nested: unknown = 'leaf';
+    for (let level = 0; level < MOD_MAX_DEPTH; level++) nested = [nested];
+    const records = [
+      record('start', 'user', [{ text: 'go' }]),
+      record('call', 'assistant', [
+        { functionCall: { id: 'c', name: 'edit', args: { nested } } },
+      ]),
+      record('end', 'assistant', [{ text: 'done' }]),
+    ];
+    const rows = transcriptRows(records, {
+      after: 'start',
+    }) as ModSessionMessage[];
+    expect(rows.map((row) => row.uuid)).toEqual(['call', 'end']);
+    expect(rows[0]?.toolUses[0]?.tool_use_id).toBe('c');
+    const reply = JSON.stringify({ value: { value: rows } });
+    expect(reply).toContain('nested value omitted');
+    expect(() => assertModDepth(reply, 'Mod reply')).not.toThrow();
+    expect(transcriptRows(records, { after: rows[0]!.uuid })).toEqual(
+      rows.slice(1),
+    );
   });
 
   it('answers a row too large on its own, cut harder', () => {

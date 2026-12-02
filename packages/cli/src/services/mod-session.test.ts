@@ -76,6 +76,7 @@ describe('Mod session ownership', () => {
   const setup = (
     overrides: Record<string, unknown> = {},
     terminal?: ModTerminalHost | ModAcpHost,
+    reads?: Omit<ModHostReads, 'messages'>,
   ) => {
     const extension = {
       id: 'id',
@@ -150,6 +151,9 @@ describe('Mod session ownership', () => {
     const session = new ModSession(
       config as unknown as Config,
       terminal ?? adapter,
+      undefined,
+      undefined,
+      reads,
     );
     sessions.push(session);
     return { config, adapter, runtime, session, extension };
@@ -1981,31 +1985,63 @@ describe('Mod session ownership', () => {
     // Mods read the session's environment and settings.
     const reads = mocks.create.mock.calls[0][15] as ModHostReads;
     expect(reads.env('PATH')).toBe(process.env['PATH']);
-    // ...and its transcript, once it holds a record.
-    const cursor = vi.fn(() => ({ recordId: null as string | null }));
-    const readActiveTranscriptChain = vi.fn(async () => [
-      {
-        uuid: 'u1',
-        type: 'user',
-        message: { role: 'user', parts: [{ text: 'hi' }] },
-      },
-    ]);
-    Object.assign(config, {
-      getChatRecordingService: () => ({
-        getTranscriptCursor: cursor,
-        readActiveTranscriptChain,
-      }),
-    });
-    expect(await reads.messages({})).toEqual([]);
-    expect(readActiveTranscriptChain).not.toHaveBeenCalled();
-    cursor.mockReturnValue({ recordId: 'u1' });
-    expect(await reads.messages({ last: 1 })).toEqual([
-      { role: 'user', text: 'hi', toolUses: [], uuid: 'u1' },
-    ]);
-    // After the config moves on, the old session reads no transcript.
-    config.getSessionId.mockReturnValue('session-2');
-    expect(await reads.messages({})).toEqual([]);
   });
+
+  it.each(['clear', 'resume'] as const)(
+    'reads the departing transcript during session.end on %s',
+    async (reason) => {
+      const recorder = (uuid: string) => ({
+        getUserTurnCount: () => 1,
+        getTranscriptCursor: vi.fn((): { recordId: string | null } => ({
+          recordId: uuid,
+        })),
+        readActiveTranscriptChain: vi.fn(async () => [
+          { uuid, type: 'user', message: { parts: [{ text: uuid }] } },
+        ]),
+      });
+      const old = recorder('old');
+      const current = recorder('current');
+      const getRecorder =
+        vi.fn<() => ReturnType<typeof recorder> | undefined>();
+      const { session, config, runtime } = setup(
+        {
+          getChatRecordingService: getRecorder,
+          getModel: () => 'model',
+          getProjectRoot: () => '/workspace',
+        },
+        undefined,
+        { env: vi.fn(), settings: vi.fn() },
+      );
+      await session.initialize(new AbortController().signal);
+      const facts = mocks.create.mock.calls[0][7] as () => ModSessionFacts;
+      const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+      const missing = { deny: 'No row missing to read on from.' };
+      facts();
+      expect(await reads.messages({ after: 'missing' })).toEqual(missing);
+      getRecorder.mockReturnValue(old);
+      facts();
+      old.getTranscriptCursor.mockReturnValue({ recordId: null });
+      expect(await reads.messages({})).toEqual([]);
+      expect(await reads.messages({ after: 'missing' })).toEqual(missing);
+      expect(old.readActiveTranscriptChain).not.toHaveBeenCalled();
+      old.getTranscriptCursor.mockReturnValue({ recordId: 'old' });
+
+      config.getSessionId.mockReturnValue('session-2');
+      getRecorder.mockReturnValue(current);
+      const ending = vi.fn();
+      runtime.end.mockImplementationOnce(async () => {
+        ending(facts().id, await reads.messages({ last: 1 }));
+      });
+      await session.syncSession(reason);
+      expect(ending).toHaveBeenCalledWith('session-1', [
+        { role: 'user', text: 'old', toolUses: [], uuid: 'old' },
+      ]);
+      expect(current.readActiveTranscriptChain).not.toHaveBeenCalled();
+      expect(await reads.messages({ last: 1 })).toEqual([
+        { role: 'user', text: 'current', toolUses: [], uuid: 'current' },
+      ]);
+    },
+  );
 
   it.each([
     [undefined, undefined, 'native'],

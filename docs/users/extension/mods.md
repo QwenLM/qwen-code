@@ -662,12 +662,18 @@ export function register(on) {
 }
 ```
 
-- A row is `{role, text, toolUses}`. `text` joins the message's text, without
-  thinking. `toolUses` lists an assistant message's tool calls as
+- A row is `{role, text, toolUses}`. User text is the submitted prompt;
+  file expansions and prompt-hook context stay out of the row. Assistant text
+  includes visible text blocks. Old records that mix prompt and injected text
+  without a reliable way to separate them return an empty text field and keep
+  their place in the conversation. `toolUses` lists an assistant message's tool calls as
   `{tool_use_id, tool, input}`, adding `text` (what the model read) and
   `isError: true` once the transcript holds the result. A tool result reads as a
   `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool ids
-  and names are the ones `tool.call` carries.
+  and names follow the Mod's `tool.call` view. A deferred call retains its
+  recorded wrapper if the target is unavailable, ambiguous, or now directly
+  visible to the model. Only the outer
+  Code Mode call contributes a result to the main conversation.
 - `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
   row with that `uuid`, oldest first. A read naming either adds `uuid` to each
   row. With neither, the newest 4096 rows.
@@ -675,11 +681,14 @@ export function register(on) {
   characters, ending in a note of what was left out, and only the newest rows
   that fit are kept, or with `after` the oldest after that row. A row too large
   on its own is cut harder, at the last to its role and the start of its text,
-  so a read that has rows always answers one. Page with `after` to read
-  everything.
+  so a read that has rows always answers one. Deep tool inputs carry a marker
+  at the nesting limit. To follow a session, save the last UUID from a ranged
+  read and pass it as `after` on the next read. A first read late in a long
+  session can omit older rows whose UUIDs the Mod has never seen.
 - The rows cover the whole transcript, including what came before a
   compaction. With chat recording off, or before the session's first record,
-  they are `[]`.
+  the default and `last` reads return `[]`. During `/clear` and `/resume`,
+  a `session.end` hook can still read the conversation that is ending.
 - A tool's result joins its call once the transcript records it, which is
   after `tool.call` hooks return: a `tool.call` hook reads its own call
   unanswered.
@@ -687,7 +696,8 @@ export function register(on) {
   value: `Array.isArray` tells it from rows. `as: "api"` is refused.
 
 Hooks hear `session.messages` with the arguments and may change them, for
-example adding a `last`.
+example adding a `last`. Hooks work with native tool names. The caller's tool
+dialect applies to the rows returned by the API.
 
 ## The store
 

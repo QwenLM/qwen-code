@@ -12,6 +12,7 @@ import { DiscoveredTool, ToolRegistry } from '../tools/tool-registry.js';
 import type { AnyDeclarativeTool } from '../tools/tools.js';
 import { WriteFileTool } from '../tools/write-file.js';
 import { ModRuntime } from './runtime.js';
+import type { ModHostReads } from './types.js';
 import type { ModToolCallInput, ModToolNext } from './tool-events.js';
 
 const signal = () => new AbortController().signal;
@@ -32,6 +33,7 @@ describe('Claude tool input views through the real Mod worker', () => {
       name: string,
     ) => Promise<AnyDeclarativeTool | undefined> = async (name) =>
       builtins.find((tool) => tool.name === name),
+    reads?: ModHostReads,
   ) {
     const runtime = await ModRuntime.createGroup(
       plugins.map((plugin, index) => ({
@@ -49,6 +51,17 @@ describe('Claude tool input views through the real Mod worker', () => {
       (entry) => logs.push(entry.text),
       signal(),
       resolveTool,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      reads,
     );
     runtimes.push(runtime);
     return runtime;
@@ -56,6 +69,74 @@ describe('Claude tool input views through the real Mod worker', () => {
   afterEach(async () => {
     await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
     logs.length = 0;
+  });
+
+  it('gives each transcript reader its own tool dialect after native hooks', async () => {
+    const command = (name: string) =>
+      source(`
+      on('session.start', async ($, e, next) => {
+        await $.command.register({name: '${name}', description: 'Read'});
+        return next(e);
+      });
+      on('command.run', {command: '${name}'}, async $ => ({text: JSON.stringify([
+        await $.session.messages(), await $.session.messages({as:'api'}), await $.session.messages({agentId:'other'}),
+        await $.session.messages({last:1}).then(() => 'accepted', error => String(error))
+      ])}));
+    `);
+    const resolve = vi.fn(async (name: string) =>
+      builtins.find((tool) => tool.name === name && name !== 'edit'),
+    );
+    const input = { command: 'echo hi', directory: '/fixture' };
+    const uses = [
+      { tool_use_id: 's', tool: 'run_shell_command', input },
+      { tool_use_id: 'e', tool: 'edit', input: { custom: true } },
+    ];
+    const runtime = await create(
+      [
+        { source: command('native') },
+        { source: command('claude'), toolDialect: 'claude' },
+        {
+          source: source(
+            `on('session.messages', {last:1}, ($, e, next) => next({as:'api'}));`,
+          ),
+        },
+        {
+          source: source(`
+        on('session.messages', async ($, e, next) => {
+          if (e.as) return {value: [{role:'user',content:'from a hook'}]};
+          const result = await next(e);
+          if (!Array.isArray(result.value)) return result;
+          return {value: result.value.map(row => ({...row, text:row.toolUses[0].tool}))};
+        });
+      `),
+          toolDialect: 'claude',
+        },
+      ],
+      resolve,
+      {
+        env: () => undefined,
+        settings: () => ({ layers: [], merged: {} }),
+        messages: async () => [{ role: 'assistant', text: '', toolUses: uses }],
+      },
+    );
+    const api = [{ role: 'user', content: 'from a hook' }];
+    const denied = { deny: 'Qwen Code reads no conversation of agent other.' };
+    for (const [name, toolUses] of [
+      ['native', uses],
+      [
+        'claude',
+        [{ ...uses[0], tool: 'Bash', input: { command: 'echo hi' } }, uses[1]],
+      ],
+    ] as const) {
+      const result = await runtime.runCommand(name, '', signal());
+      expect(JSON.parse(result)).toEqual([
+        [{ role: 'assistant', text: 'run_shell_command', toolUses }],
+        api,
+        denied,
+        expect.stringContaining('Unsupported session.messages result fields'),
+      ]);
+    }
+    expect(resolve.mock.calls).toEqual([['run_shell_command'], ['edit']]);
   });
 
   it.each([

@@ -13,7 +13,7 @@ import {
 import { CLAUDE_CODE_EVENTS_VERSION } from './claude-events.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
 import { compileModModules } from './module-loader.js';
-import { modToolInputView } from './tool-dialect.js';
+import { claudeMessageRows, modToolInputView } from './tool-dialect.js';
 import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
 import {
   MOD_MAX_BYTES,
@@ -27,6 +27,7 @@ import {
   type ModModelCompleteResult,
   type ModReply,
   type ModSessionFacts,
+  type ModSessionMessage,
   type ModStoreOperation,
   type ModWorkerRequest,
 } from './types.js';
@@ -1039,6 +1040,25 @@ async function hostCall(
     if (!record(result)) throw new Error('Invalid Mod API result.');
     if (submits) return queueArrived(result, arrived, plugin.name);
     if ('deny' in result) throw new Error(String(result['deny']));
+    // A hook may change the requested mode. Its fallback still has to
+    // answer the caller's mode, including when replaying a downstream result.
+    if (method === 'session.messages')
+      validateResult(method, result, input as ModInput);
+    if (
+      method === 'session.messages' &&
+      plugin.toolDialect === 'claude' &&
+      (input as ModInput)['as'] === undefined &&
+      Array.isArray(result['value'])
+    ) {
+      return claudeMessageRows(
+        result['value'] as ModSessionMessage[],
+        async (names) =>
+          (await hostRead(
+            { method: 'message-tool-builtins', names },
+            call,
+          )) as string[],
+      );
+    }
     return result['value'];
   };
   // Void log notifications do not suspend their caller's execution, and a

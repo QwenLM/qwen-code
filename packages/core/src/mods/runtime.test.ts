@@ -3141,6 +3141,27 @@ describe('ModRuntime with the real QuickJS worker', () => {
       });
     });
 
+    it('recovers the host row when a transcript hook returns a malformed row', async () => {
+      const runtime = await create(
+        [
+          command('return (await $.session.messages())[0].toolUses.length;'),
+          `export function register(on) {
+            on('session.messages', () => ({ value: [{}] }));
+          }`,
+        ],
+        {
+          ...reads,
+          messages: async () => [{ role: 'user', text: 'hi', toolUses: [] }],
+        },
+      );
+      expect(await go(runtime)).toBe(0);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          text: expect.stringContaining('session.messages hook skipped'),
+        }),
+      );
+    });
+
     it('skips a hook that asks for another variable or other layers', async () => {
       const runtime = await create(
         [

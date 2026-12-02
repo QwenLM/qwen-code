@@ -723,6 +723,16 @@ describe('Mod API event shapes', () => {
     ['clock.sleep', undefined, true],
     ['clock.sleep', 0, false],
     ['session.id', 'abc', true],
+    ['session.messages', { deny: 'missing cursor' }, true],
+    ['session.messages', [{ role: 'user', text: '', toolUses: [] }], true],
+    ['session.messages', [{}], false],
+    ['session.messages', [{ role: 'assistant', text: '' }], false],
+    ['session.messages', [{ role: 'user', text: '', toolUses: [{}] }], false],
+    [
+      'session.messages',
+      [{ role: 'user', text: '', toolUses: [], toolResults: [{ text: '' }] }],
+      false,
+    ],
     ['session.model', 1, false],
     ['session.turns', 3, true],
     ['session.turns', 1.5, false],
@@ -766,6 +776,14 @@ describe('Mod API event shapes', () => {
     const check = () => validateResult(event, { value });
     if (valid) expect(check).not.toThrow();
     else expect(check).toThrow('Unsupported ' + event + ' result fields.');
+  });
+
+  it('accepts a hook-provided Messages API response only in API mode', () => {
+    const response = { value: [{ role: 'user', content: 'hello' }] };
+    expect(() =>
+      validateResult('session.messages', response, { as: 'api' }),
+    ).not.toThrow();
+    expect(() => validateResult('session.messages', response, {})).toThrow();
   });
 
   it.each([

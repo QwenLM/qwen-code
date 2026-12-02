@@ -7,7 +7,7 @@
 import { ToolNames } from '../tools/tool-names.js';
 import { record, type ModEvent, type ModInput } from './dispatch.js';
 import { MOD_TOOL_RESERVED } from './tool-events.js';
-import type { ModToolDialect } from './types.js';
+import type { ModSessionMessage, ModToolDialect } from './types.js';
 
 const contracts: Record<string, { tool: string; fields: string[] }> = {
   [ToolNames.SHELL]: { tool: 'Bash', fields: ['command'] },
@@ -24,6 +24,33 @@ const pick = (value: ModInput, keys: readonly string[]): ModInput =>
       .filter((key) => Object.hasOwn(value, key))
       .map((key) => [key, value[key]]),
   );
+
+/** Hooks exchange native rows. Only the Mod that asked sees its dialect. */
+export async function claudeMessageRows(
+  rows: ModSessionMessage[],
+  findBuiltins: (names: string[]) => Promise<string[]>,
+): Promise<ModSessionMessage[]> {
+  const candidates = new Set<string>();
+  for (const row of rows) {
+    for (const { tool } of row.toolUses) {
+      if (Object.hasOwn(contracts, tool)) candidates.add(tool);
+    }
+  }
+  if (!candidates.size) return rows;
+  const builtins = new Set(await findBuiltins([...candidates]));
+  return rows.map((row) => ({
+    ...row,
+    toolUses: row.toolUses.map((use) => {
+      if (!builtins.has(use.tool)) return use;
+      const contract = contracts[use.tool];
+      return {
+        ...use,
+        tool: contract.tool,
+        input: pick(use.input, contract.fields),
+      };
+    }),
+  }));
+}
 
 export function modToolInputView(
   event: ModEvent,

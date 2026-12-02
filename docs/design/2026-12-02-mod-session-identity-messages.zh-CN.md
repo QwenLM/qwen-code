@@ -30,7 +30,7 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 1. **`$.session.messages(args?)`** 接收 `{ agentId?, as?, last?, after? }`。它的事件 `session.messages` 携带同一个对象。hook 能看到全部四个字段，也可以修改，没有固定字段。
    - 不带 `as` 时返回行，从旧到新。一行是 `{ role, text, toolUses }`：
      - `role` 为 `user` 或 `assistant`；
-     - `text` 是这条消息的文本块拼接，没有文本时为 `''`；
+     - `text` 包含可见的用户提示词或 assistant 文本，无可见文本时为 `''`；
      - `toolUses` 列出 assistant 消息里的工具调用，形如 `{ tool_use_id, tool, input }`；记录里有了结果之后，再加上 `text`（模型读到的内容），工具失败时加上 `isError: true`；
      - 带工具结果的 user 消息加上 `toolResults`，每项为 `{ tool_use_id, text, isError }`；
      - 指定了 `last` 或 `after` 的读取，每行加上 `uuid`。
@@ -43,12 +43,12 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 
 - **行来自会话记录。** Qwen Code 已经为每条用户 prompt、assistant 消息和工具结果记下 id（`uuid`）和父记录，恢复会话和分支时也会读回当前链。一行对应这条链上模型历史所依据的每条记录：带 message 的 `user`、`assistant` 或 `tool_result` 记录。工具结果记录读作带 `toolResults` 的 `user` 行，因为 API 把工具结果放在 user 消息里。思考内容不算文本。系统记录（压缩、标题、快照）和界面上的提示行都不是消息。
 - **整份记录，包括压缩前的内容。** Qwen Code 压缩时会添加一条摘要记录，文件里之前的记录都保留。行覆盖到目前为止的整份记录，也就是用户看到的内容，而不是模型现在读的摘要；`after` 可以锚定其中任意一行。
-- **工具调用和结果按 `tool.call` 的命名。** `tool_use_id` 是 `tool.call` 携带的调用 id，`tool` 是 Qwen Code 的工具名（`read_file`、`run_shell_command`、MCP 工具名），`input` 是模型给出的参数。结果的 `text` 是模型读到的输出或错误。
-- **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。
+- **工具调用和结果。** 宿主按当前注册的工具解析延迟调用。目标不可用、有歧义或已对模型直接可见时，保留记录中的包装调用。钩子使用原生工具名处理消息行，选择 Claude 工具方言的调用方收到对应的内置工具名和字段。`tool_use_id` 用来在不同视图中识别同一次调用。结果文本是该调用的输出或错误。
+- **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。 输入的嵌套层级过深时保留外层结构，在截断处添加标记。
 - **`as: "api"` 被拒绝，`agentId` 回答 `{ deny }`。** 带 `as` 的调用在没有 hook 回答时抛出 `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.`，所以 hook 仍然可以回答它。`agentId` 回答 `{ deny: "Qwen Code reads no conversation of agent <id>." }`。
 - **身份只说明方式，不说明是谁。** `kind` 跟随会话的认证方式：OpenAI 兼容、Anthropic 或 Gemini 的 key 为 `api-key`，Vertex AI 为 `vertex`，Qwen 自己的登录为 `qwen-oauth` 和 `qwen-subscription`，没有选择认证方式时为 `none`。`isVerified` 为 `false`，没有其他字段。`kind` 透露的不比 `security.auth.selectedType` 多，而后者 `$.settings.read` 已经返回。账号字段会把用户本人的信息交给沙箱里的插件，而 Qwen Code 目前没有任何地方向 Mod 提供这些信息，检查过的 Mod 也不需要。
-- **消息没有带来新的泄露类型。** Mod 已经能在 `prompt.submit` 实时听到每条 prompt，在 `tool.call` 实时听到每个工具的输入和结果；行给出的是同样的文本，只是还包括 Mod 加载之前的内容。行不做过滤：工具输出可能引用凭据，在 `tool.call` 里也一样。
-- **没有记录就没有行。** 不保存记录的宿主（关闭了记录）回答 `[]`；还没写下第一条记录的会话也一样。
+- **可见的会话内容。** 用户行返回提交的提示词。提示词钩子注入的上下文、文件展开内容和 Code Mode 的内部工具结果均排除在行数据之外。主会话工具的结果仍可能包含工具产生的敏感文本。 老记录中无法区分用户文本与注入内容时，保留消息行和 UUID，文本返回空字符串。
+- **会话归属。** 执行 `/clear` 或 `/resume` 时，`session.end` 钩子读取即将结束的会话记录。会话为空时，默认读取和 `last` 返回 `[]`，使用未知 `after` 游标则返回 `{ deny }`。
 
 ## 宿主接口
 
@@ -80,5 +80,5 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 ## 风险与待定问题
 
 - 每次调用都要读一遍记录文件。在长会话里每个 `turn.complete` 都读的 Mod，每次都要付出解析的代价；`last` 只减少回答的大小，不减少这部分代价。
-- 大小截取改变了长会话中不带范围读取的含义：可能少于 4096 行，长字符串也会被截断。需要完整内容的 Mod 要用 `after` 分页读取。
+- 首次读取只能取得最新且能放入回复的行。跟随会话的 Mod 可以保存范围读取返回的最后一个 UUID，之后用 `after` 向后分页。最早已知 UUID 之前的行无法通过向后分页取得。
 - `as: "api"`、`agentId`、`result` 和 `meta` 留待有 Mod 需要时再做。

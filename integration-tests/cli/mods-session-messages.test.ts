@@ -68,6 +68,7 @@ describe('a Mod reading the session in headless runs', () => {
     ])
       mkdirSync(directory, { recursive: true });
     writeFileSync(join(workspace, 'notes.txt'), 'alpha notes\n');
+    writeFileSync(join(workspace, 'context.txt'), 'model-only file contents\n');
     json(join(qwenHome, 'settings.json'), {
       experimental: { mods: true },
       general: { enableAutoUpdate: false },
@@ -120,12 +121,13 @@ describe('a Mod reading the session in headless runs', () => {
   });
 
   it('reads the turn as rows, cut and paged, and the sign-in kind', async () => {
+    const prompt = 'Use @context.txt to answer what the notes say.';
     const { stdout } = await run(
       process.execPath,
       [
         bundle,
         '-p',
-        'What do the notes say?',
+        prompt,
         '--auth-type',
         'openai',
         '--model',
@@ -149,10 +151,13 @@ describe('a Mod reading the session in headless runs', () => {
       .map((message) => (message['data'] as { text: string }).text);
     expect(logged).toHaveLength(1);
     const read = JSON.parse(logged[0]!);
+    expect(JSON.stringify(server.requests[0]?.body['messages'])).toContain(
+      'model-only file contents',
+    );
 
     const notes = expect.stringContaining('alpha notes');
     expect(read.rows).toEqual([
-      { role: 'user', text: 'What do the notes say?', toolUses: [] },
+      { role: 'user', text: prompt, toolUses: [] },
       {
         role: 'assistant',
         text: 'Reading the notes.',

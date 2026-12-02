@@ -280,6 +280,7 @@ export interface ModHostReads {
 export type ModHostRead =
   | { method: 'env.get'; name: string }
   | { method: 'settings.read'; source?: ModSettingsSource }
+  | { method: 'message-tool-builtins'; names: string[] }
   | ({ method: 'session.messages' } & ModMessagesRange);
 
 /** A `$.store` call the host answers for the plugin that made it. */

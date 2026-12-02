@@ -856,6 +856,13 @@ export class ModRuntime {
         );
       if (reply.read.method === 'env.get') {
         value = this.reads.env(reply.read.name);
+      } else if (reply.read.method === 'message-tool-builtins') {
+        const names = await Promise.all(
+          reply.read.names.map((name) =>
+            this.builtinTool(name).catch(() => undefined),
+          ),
+        );
+        value = names.filter((name) => name !== undefined);
       } else if (reply.read.method === 'session.messages') {
         const { last, after } = reply.read;
         value = await this.reads.messages({

@@ -6,8 +6,19 @@
 
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { modDeferredTarget } from '@qwen-code/qwen-code-core/mods/tool-execution.js';
+import {
+  ToolNames,
+  canonicalToolName,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import type { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
+import {
+  isInternalCodeModeToolResult,
+  isUserPromptSubmitContextPartText,
+} from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import {
   MOD_MAX_BYTES,
+  MOD_MAX_DEPTH,
   type ModMessagesRange,
   type ModSessionMessage,
   type ModToolUse,
@@ -23,17 +34,16 @@ const cut = (value: string, limit: number) =>
     ? value
     : `${value.slice(0, limit)}… (${value.length - limit} more characters)`;
 
-function cutStrings(value: unknown, limit: number): unknown {
+function fitValue(value: unknown, limit: number, depth = 0): unknown {
   if (typeof value === 'string') return cut(value, limit);
-  if (Array.isArray(value)) return value.map((item) => cutStrings(item, limit));
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        key,
-        cutStrings(item, limit),
-      ]),
-    );
-  return value;
+  if (value === null || typeof value !== 'object') return value;
+  // As with live tool results, leave room for the envelopes used by hooks.
+  if (depth >= MOD_MAX_DEPTH / 2) return '… (nested value omitted)';
+  const fitChild = (item: unknown) => fitValue(item, limit, depth + 1);
+  if (Array.isArray(value)) return value.map(fitChild);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, fitChild(item)]),
+  );
 }
 
 const size = (row: ModSessionMessage) =>
@@ -43,7 +53,7 @@ const size = (row: ModSessionMessage) =>
 // its role and the start of its text, so every read answers a row.
 function shrink(row: ModSessionMessage): ModSessionMessage {
   for (const limit of [1024, 128]) {
-    const kept = cutStrings(row, limit) as ModSessionMessage;
+    const kept = fitValue(row, limit) as ModSessionMessage;
     if (2 + size(kept) <= MAX_REPLY_BYTES) return kept;
   }
   return {
@@ -59,6 +69,39 @@ const textOf = (parts: Part[]) =>
     .filter((part) => typeof part.text === 'string' && !part.thought)
     .map((part) => part.text)
     .join('');
+
+function userText(record: ChatRecord, parts: Part[]): string {
+  const payload =
+    typeof record.systemPayload === 'object' ? record.systemPayload : undefined;
+  const display =
+    payload && 'displayText' in payload ? payload.displayText : undefined;
+  if (
+    typeof display === 'string' &&
+    (record.subtype === 'mid_turn_user_message' ||
+      (payload &&
+        'displayTextIsSubmitted' in payload &&
+        payload.displayTextIsSubmitted))
+  )
+    return display;
+  const textParts = parts.flatMap((part) =>
+    typeof part.text === 'string' && !part.thought ? [part.text] : [],
+  );
+  const last = textParts.at(-1);
+  if (last !== undefined && isUserPromptSubmitContextPartText(last)) {
+    if (typeof display === 'string' && display === textParts.join(''))
+      return '';
+    textParts.pop();
+  }
+  if (typeof display === 'string') {
+    // Older hook records could use the expanded request as their display text.
+    // A display string assembled from those same parts proves no authorship.
+    if (textParts.length > 1 && display === textParts.join('')) return '';
+    return display;
+  }
+  // An old multipart prompt can mix user text with unmarked hook or file
+  // contents. Its row still anchors pagination when its text is ambiguous.
+  return textParts.length === 1 ? textParts[0] : '';
+}
 
 // What the model read of a tool's answer: its output, or its error.
 function answer(response: Record<string, unknown> | undefined) {
@@ -79,6 +122,10 @@ function answer(response: Record<string, unknown> | undefined) {
 export function transcriptRows(
   records: readonly ChatRecord[],
   range: ModMessagesRange,
+  getRegistry?: () => Pick<
+    ToolRegistry,
+    'getAllToolNames' | 'isDeferredAndHidden'
+  >,
 ): ModSessionMessage[] | { deny: string } {
   const rows: ModSessionMessage[] = [];
   const uses = new Map<string, ModToolUse>();
@@ -86,23 +133,33 @@ export function transcriptRows(
     if (
       !['user', 'assistant', 'tool_result'].includes(record.type) ||
       !record.message ||
-      record.subtype === 'realtime_message'
+      record.subtype === 'realtime_message' ||
+      isInternalCodeModeToolResult(record)
     )
       continue;
     const parts = record.message.parts ?? [];
     const row: ModSessionMessage = {
       role: record.type === 'assistant' ? 'assistant' : 'user',
-      text: textOf(parts),
+      text: record.type === 'user' ? userText(record, parts) : textOf(parts),
       toolUses: [],
       uuid: record.uuid,
     };
     for (const part of parts) {
       const call = part.functionCall;
       if (call && row.role === 'assistant') {
+        const name = canonicalToolName(call.name ?? '');
+        const args = call.args ?? {};
+        const registry =
+          name === ToolNames.TOOL_CALL ? getRegistry?.() : undefined;
+        const target = registry && modDeferredTarget(args, registry);
+        const resolved =
+          target && registry.isDeferredAndHidden(target.name)
+            ? target
+            : { name, args };
         const use: ModToolUse = {
           tool_use_id: call.id ?? '',
-          tool: call.name ?? '',
-          input: call.args ?? {},
+          tool: resolved.name,
+          input: resolved.args,
         };
         row.toolUses.push(use);
         if (call.id) uses.set(call.id, use);
@@ -133,7 +190,7 @@ export function transcriptRows(
   let bytes = 2;
   for (const row of range.after !== undefined ? picked : picked.reverse()) {
     if (!ranged) delete row.uuid;
-    let kept = cutStrings(row, MAX_STRING) as ModSessionMessage;
+    let kept = fitValue(row, MAX_STRING) as ModSessionMessage;
     if (!fitted.length && bytes + size(kept) > MAX_REPLY_BYTES)
       kept = shrink(row);
     bytes += size(kept);
