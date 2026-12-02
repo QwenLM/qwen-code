@@ -11,6 +11,8 @@ import {
   SettingsService,
   mutateSettingsFile,
   type InitializeSettingsOptions,
+  type LoadedSettings,
+  type ResolveSettingsOptions,
   type SettingsFileSource,
   type SettingsSchema,
   type SettingsSchemaDefaults,
@@ -26,6 +28,7 @@ import {
   applyLegacySettingsMigration,
   type LegacyMigrationScope,
 } from './legacy-settings-migration.js';
+import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
 
 // Shared per defaults object so every service reuses one compiled validator.
 const schemas = new WeakMap<SettingsSchemaDefaults, SettingsSchema>();
@@ -33,6 +36,8 @@ const schemas = new WeakMap<SettingsSchemaDefaults, SettingsSchema>();
 export interface QwenSettingsOptions {
   /** A headless `-m` id to declare on the current user provider in memory. */
   readonly cliModel?: string;
+  /** Declare an `openai` user provider from OPENAI_* variables in memory. */
+  readonly envAuth?: boolean;
 }
 
 /**
@@ -42,8 +47,12 @@ export interface QwenSettingsOptions {
  *   (preserving comments and legacy keys, degrading to memory-only on read-only FS).
  * - All user and project settings source accessors adapt 0.28 keys in memory on
  *   read without dirtying tracked repository files.
+ * - With `envAuth`, user settings without providers declare an `openai`
+ *   provider from OPENAI_* variables in memory, as 0.28 authenticated.
  * - With `cliModel`, user settings declare that `-m` id on the current
  *   provider in memory, so an id the provider never listed is sent as is.
+ * - Session settings that name a 0.28 tool are a startup error: the rule
+ *   would silently match nothing and loosen deny lists and hooks.
  */
 export class QwenSettingsService extends SettingsService {
   // Cache proxies per underlying source without mutating the source instance.
@@ -52,6 +61,8 @@ export class QwenSettingsService extends SettingsService {
     SettingsFileSource,
     SettingsFileSource
   >();
+
+  private createFatalError?: (message: string) => Error;
 
   constructor(private readonly options: QwenSettingsOptions = {}) {
     super();
@@ -102,6 +113,39 @@ export class QwenSettingsService extends SettingsService {
     super.initialize(options);
   }
 
+  override configureDefaults(
+    ...args: Parameters<SettingsService['configureDefaults']>
+  ): void {
+    // Like the base context, the first value wins.
+    this.createFatalError ??= args[1].createFatalError;
+    super.configureDefaults(...args);
+  }
+
+  override resolve(options: ResolveSettingsOptions): LoadedSettings {
+    const settings = super.resolve(options);
+    this.rejectLegacyToolNames(settings);
+    return settings;
+  }
+
+  // Only session services get a fatal error factory; command readers such as
+  // `qwen mcp list` keep working so the file can still be inspected.
+  private rejectLegacyToolNames(settings: LoadedSettings): void {
+    if (!this.createFatalError) return;
+    const layers = settings.isTrusted
+      ? [settings.user, settings.project, settings.local, settings.flag]
+      : [settings.user, settings.flag];
+    const problems = layers.flatMap((file) =>
+      findLegacyToolNamesInSettings(file.originalSettings).map(
+        (problem) => `  ${file.path || '--settings'}: ${problem}`,
+      ),
+    );
+    if (problems.length > 0) {
+      throw this.createFatalError(
+        ['Settings name 0.28 tools:', ...problems].join('\n'),
+      );
+    }
+  }
+
   override getUserSettingsSource(filePath: string): UserSettingsSource {
     return this.wrapSource(super.getUserSettingsSource(filePath), 'user');
   }
@@ -139,9 +183,12 @@ export class QwenSettingsService extends SettingsService {
     if (existing) {
       return existing as T;
     }
-    const { cliModel } = this.options;
+    const { cliModel, envAuth } = this.options;
     const read = (target: T): string | undefined => {
-      const text = adaptLegacySettingsText(target.read(), { scope });
+      const text = adaptLegacySettingsText(target.read(), {
+        scope,
+        envAuth: scope === 'user' && envAuth,
+      });
       return scope === 'user' && cliModel
         ? addCliModelToSettingsText(text, cliModel)
         : text;
@@ -172,11 +219,10 @@ export async function prepareQwenSettings(
 ): Promise<() => void> {
   const { AppFramework } = await loadCliRuntimeHelpers();
   // Only headless: interactive provider editing reads the same user source and
-  // would show the in-memory model as a saved one.
-  const cliModel = isHeadlessRun(options.explicitHeadless ?? false)
-    ? options.cliModel
-    : undefined;
+  // would show the in-memory provider and model as saved ones.
+  const headless = isHeadlessRun(options.explicitHeadless ?? false);
+  const cliModel = headless ? options.cliModel : undefined;
   return AppFramework.setSettingsServiceFactory(
-    () => new QwenSettingsService({ cliModel }),
+    () => new QwenSettingsService({ cliModel, envAuth: headless }),
   );
 }
