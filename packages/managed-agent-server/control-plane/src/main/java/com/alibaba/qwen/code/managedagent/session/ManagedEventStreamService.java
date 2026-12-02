@@ -107,7 +107,7 @@ public class ManagedEventStreamService {
     }
 
     SseEmitter emitter() {
-        return new SseEmitter(streamTimeout.toMillis());
+        return new ManagedSseEmitter(streamTimeout.toMillis());
     }
 
     private void stream(SseEmitter emitter, SessionPrincipal principal,

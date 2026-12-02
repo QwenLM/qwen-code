@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -111,6 +112,8 @@ public class ManagedAgentService implements UserMessagePolicy {
     private static final String CANCEL = "CANCEL_TURN";
     private static final String RENAME = "RENAME_SESSION";
     private static final String UNARCHIVE = "UNARCHIVE_SESSION";
+    private static final int UNBOUND_CREATE_ATTEMPTS = 3;
+    private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
@@ -386,17 +389,39 @@ public class ManagedAgentService implements UserMessagePolicy {
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
         Admission admission;
-        try {
-            admission = store.insertSessionCommand(tenantId, principal, CREATE,
-                    idempotencyKey, requestDigest, agentId, agentRevision,
-                    effectiveTitle, input, payloadDigest, modelConfig,
-                    memoryStoreId);
-        } catch (DuplicateKeyException error) {
-            var winner = store.findCommand(tenantId, CREATE, idempotencyKey)
-                    .orElseThrow(() -> new ManagedAgentException(409, "idempotency_conflict",
-                            "The idempotency key is already in use."));
-            requireCreationReplayVisibility(winner, actorId, principal);
-            admission = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                admission = store.insertSessionCommand(tenantId, principal, CREATE,
+                        idempotencyKey, requestDigest, agentId, agentRevision,
+                        effectiveTitle, input, payloadDigest, modelConfig, memoryStoreId);
+                break;
+            } catch (DuplicateKeyException error) {
+                admission = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
+                if (admission == null) {
+                    throw new ManagedAgentException(409, "idempotency_conflict",
+                            "The idempotency key is already in use.");
+                }
+                break;
+            } catch (CreationDeadlockException error) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                    throw error;
+                }
+                // A committed winner can be replayed without repeating the insert.
+                Admission replay = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+                if (attempt == UNBOUND_CREATE_ATTEMPTS) {
+                    throw error;
+                }
+                pauseBeforeCreateRetry(attempt, error);
+                replay = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
+            }
         }
         dispatch(tenantId, admission);
         return response(admission);
@@ -406,6 +431,25 @@ public class ManagedAgentService implements UserMessagePolicy {
             String actorId, SessionPrincipal principal) {
         requireReceiptVisibility(command, actorId);
         store.requireSessionAuthority(command.tenantId(), command.sessionId(), principal);
+    }
+
+    private Admission replayCommittedCreation(String tenantId, String actorId,
+            SessionPrincipal principal, String idempotencyKey, String requestDigest) {
+        var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (committed == null) {
+            return null;
+        }
+        requireCreationReplayVisibility(committed, actorId, principal);
+        return store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+    }
+
+    private static void pauseBeforeCreateRetry(int attempt, CreationDeadlockException error) {
+        try {
+            Thread.sleep(UNBOUND_CREATE_RETRY_BACKOFF_MS << (attempt - 1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId,

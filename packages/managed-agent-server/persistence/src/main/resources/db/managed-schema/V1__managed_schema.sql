@@ -1093,7 +1093,7 @@ CREATE TABLE ma_runtime_session (
 
 CREATE TABLE ma_tool_execution (
     execution_call_id VARCHAR(256) NOT NULL COMMENT 'Raw stable identity of the tool execution.',
-    idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same request.',
+    idempotency_key VARCHAR(257) NOT NULL COMMENT 'Original key identifying retries of the same tool execution.',
     binding_id VARCHAR(128) NOT NULL COMMENT 'Runtime binding identity.',
     runtime_generation BIGINT UNSIGNED NOT NULL COMMENT 'Generation of the referenced Runtime binding.',
     harness_session_id VARCHAR(64) NOT NULL COMMENT 'Originating Harness Session identity.',

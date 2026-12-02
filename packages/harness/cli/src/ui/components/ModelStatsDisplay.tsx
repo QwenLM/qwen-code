@@ -16,7 +16,7 @@ import {
 } from '../utils/computeStats.js';
 import {
   useSessionStats,
-  type ModelStats,
+  type ModelMetrics,
 } from '../contexts/SessionContext.js';
 import { Table, type Column } from './Table.js';
 import { useSettings } from '../contexts/SettingsContext.js';
@@ -29,14 +29,14 @@ import {
 import { BaseTabDialog } from './shared/BaseTabDialog.js';
 
 interface StatRowData {
-  label: string;
+  metric: string;
   isSection?: boolean;
   isSubtle?: boolean;
   // Dynamic keys for model values
   [key: string]: string | React.ReactNode | boolean | undefined | number;
 }
 
-type RoleStats = NonNullable<NonNullable<ModelStats['roles']>[LlmRole]>;
+type RoleMetrics = NonNullable<NonNullable<ModelMetrics['roles']>[LlmRole]>;
 
 interface ModelStatsDisplayProps {
   selectedAuthType?: string;
@@ -53,11 +53,11 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
   const config = useConfig();
   const listed = useModel(config, currentModel);
 
-  const { models } = stats.stats;
+  const { models } = stats.metrics;
   const settings = useSettings();
   const showUserIdentity = settings.merged.ui.showUserIdentity;
   const activeModels = Object.entries(models).filter(
-    ([, stats]) => stats.api.totalRequests > 0,
+    ([, metrics]) => metrics.api.totalRequests > 0,
   );
 
   if (activeModels.length === 0) {
@@ -78,16 +78,16 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
   const modelNames = activeModels.map(([name]) => name);
 
   const hasThoughts = activeModels.some(
-    ([, stats]) => stats.tokens.thoughts > 0,
+    ([, metrics]) => metrics.tokens.thoughts > 0,
   );
-  const hasTool = activeModels.some(([, stats]) => stats.tokens.tool > 0);
+  const hasTool = activeModels.some(([, metrics]) => metrics.tokens.tool > 0);
   const hasCached = activeModels.some(
-    ([, stats]) => stats.tokens.cached > 0,
+    ([, metrics]) => metrics.tokens.cached > 0,
   );
 
   const allRoles = [
     ...new Set(
-      activeModels.flatMap(([, stats]) => Object.keys(stats.roles ?? {})),
+      activeModels.flatMap(([, metrics]) => Object.keys(metrics.roles ?? {})),
     ),
   ]
     .filter((role): role is LlmRole => {
@@ -103,19 +103,19 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
 
   // Helper to create a row with values for each model
   const createRow = (
-    label: string,
+    metric: string,
     getValue: (
-      stats: (typeof activeModels)[0][1],
+      metrics: (typeof activeModels)[0][1],
     ) => string | React.ReactNode,
     options: { isSection?: boolean; isSubtle?: boolean } = {},
   ): StatRowData => {
     const row: StatRowData = {
-      label,
+      metric,
       isSection: options.isSection,
       isSubtle: options.isSubtle,
     };
-    activeModels.forEach(([name, stats]) => {
-      row[name] = getValue(stats);
+    activeModels.forEach(([name, metrics]) => {
+      row[name] = getValue(metrics);
     });
     return row;
   };
@@ -123,7 +123,7 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
   const rows: StatRowData[] = [];
 
   // API Section
-  rows.push({ label: 'API', isSection: true });
+  rows.push({ metric: 'API', isSection: true });
   rows.push(createRow('Requests', (m) => m.api.totalRequests.toLocaleString()));
   rows.push(
     createRow('Errors', (m) => {
@@ -144,10 +144,10 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
   );
 
   // Spacer
-  rows.push({ label: '' });
+  rows.push({ metric: '' });
 
   // Tokens Section
-  rows.push({ label: 'Tokens', isSection: true });
+  rows.push({ metric: 'Tokens', isSection: true });
   rows.push(
     createRow('Total', (m) => (
       <Text color={theme.text.secondary}>
@@ -227,31 +227,31 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
   // Roles Section
   if (allRoles.length > 0) {
     // Spacer
-    rows.push({ label: '' });
-    rows.push({ label: 'Roles', isSection: true });
+    rows.push({ metric: '' });
+    rows.push({ metric: 'Roles', isSection: true });
 
     allRoles.forEach((role) => {
       // Role Header Row
       const roleHeaderRow: StatRowData = {
-        label: role,
+        metric: role,
         isSection: true,
         color: theme.text.primary,
       };
       // We don't populate model values for the role header row
       rows.push(roleHeaderRow);
 
-      const addRoleStat = (
-        label: string,
-        getValue: (r: RoleStats) => string | React.ReactNode,
+      const addRoleMetric = (
+        metric: string,
+        getValue: (r: RoleMetrics) => string | React.ReactNode,
       ) => {
         const row: StatRowData = {
-          label,
+          metric,
           isSubtle: true,
         };
-        activeModels.forEach(([name, stats]) => {
-          const roleStats = stats.roles?.[role];
-          if (roleStats) {
-            row[name] = getValue(roleStats);
+        activeModels.forEach(([name, metrics]) => {
+          const roleMetrics = metrics.roles?.[role];
+          if (roleMetrics) {
+            row[name] = getValue(roleMetrics);
           } else {
             row[name] = <Text color={theme.text.secondary}>-</Text>;
           }
@@ -259,18 +259,18 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
         rows.push(row);
       };
 
-      addRoleStat('Requests', (r) => r.totalRequests.toLocaleString());
-      addRoleStat('Input', (r) => (
+      addRoleMetric('Requests', (r) => r.totalRequests.toLocaleString());
+      addRoleMetric('Input', (r) => (
         <Text color={theme.text.primary}>
           {r.tokens.input.toLocaleString()}
         </Text>
       ));
-      addRoleStat('Output', (r) => (
+      addRoleMetric('Output', (r) => (
         <Text color={theme.text.primary}>
           {r.tokens.candidates.toLocaleString()}
         </Text>
       ));
-      addRoleStat('Cache Reads', (r) => (
+      addRoleMetric('Cache Reads', (r) => (
         <Text color={theme.text.secondary}>
           {r.tokens.cached.toLocaleString()}
         </Text>
@@ -280,15 +280,15 @@ export const ModelStatsDisplay: React.FC<ModelStatsDisplayProps> = ({
 
   const columns: Array<Column<StatRowData>> = [
     {
-      key: 'label',
-      header: 'Stat',
+      key: 'metric',
+      header: 'Metric',
       width: 28,
       renderCell: (row) => (
         <Text
           bold={row.isSection}
           color={row.isSection ? theme.text.primary : theme.text.link}
         >
-          {row.isSubtle ? `  ↳ ${row.label}` : row.label}
+          {row.isSubtle ? `  ↳ ${row.metric}` : row.metric}
         </Text>
       ),
     },
