@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +42,7 @@ class SessionWorktreeServiceTest {
     private final JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
     private final ManagedAgentStore sessions = mock(ManagedAgentStore.class);
     private final SessionWorktreeService service = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new SessionWorktreeService(store, execution, new ManagedAgentProperties(),
-            sessions, mock(HarnessCoordinator.class)));
+            sessions));
 
     @AfterEach
     void stop() {

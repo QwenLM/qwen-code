@@ -18,11 +18,13 @@ import type { ChildProcess, ExecFileException } from 'node:child_process';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { runLogger } from './runLogger.js';
 import { getPlatform } from './platform.js';
 import { isInBundledMode } from './bundledMode.js';
+import { countCharInString } from './stringUtils.js';
 import {
   ENV_CLI_GLOB_TIMEOUT_SECONDS,
   BRAND_NPM_PACKAGE,
@@ -480,6 +482,7 @@ function ripGrepRaw(
     10,
   );
   const timeout = parsedSeconds > 0 ? parsedSeconds * 1000 : defaultTimeout;
+
   // For embedded ripgrep, use spawn with argv0 (execFile doesn't support argv0 properly)
   if (argv0) {
     const child = spawn(rgPath, fullArgs, {
@@ -540,6 +543,7 @@ function ripGrepRaw(
       clearTimeout(killTimeoutId);
       if (code === 0 || code === 1) {
         // 0 = matches found, 1 = no matches (both are success)
+
         callback(null, stdout, stderr);
       } else {
         const error: ExecFileException = new Error(
@@ -547,6 +551,7 @@ function ripGrepRaw(
         );
         error.code = code ?? undefined;
         error.signal = signal ?? undefined;
+
         callback(error, stdout, stderr);
       }
     });
@@ -557,6 +562,7 @@ function ripGrepRaw(
       clearTimeout(timeoutId);
       clearTimeout(killTimeoutId);
       const error: ExecFileException = err;
+
       callback(error, stdout, stderr);
     });
 
@@ -580,6 +586,7 @@ function ripGrepRaw(
     },
     callback,
   );
+
   return child;
 }
 
@@ -751,6 +758,55 @@ export async function ripGrep(
 // -----------------------------------------------------------------------------
 
 /**
+ * Stream-count lines from `rg --files` without buffering stdout.
+ *
+ * On large repos (e.g. 247k files, 16MB of paths), calling `ripGrep()` just
+ * to read `.length` materializes the full stdout string plus a 247k-element
+ * array. This counts newline bytes per chunk instead; peak memory is one
+ * stream chunk (~64KB).
+ *
+ * Intentionally minimal: the only caller is telemetry (countFilesRoundedRg),
+ * which swallows all errors. No EAGAIN retry, no stderr capture, no internal
+ * timeout (callers pass AbortSignal.timeout; spawn's signal option kills rg).
+ */
+async function ripGrepFileCount(
+  args: string[],
+  target: string,
+  abortSignal: AbortSignal,
+): Promise<number> {
+  await codesignRipgrepIfNecessary();
+  const { rgPath, rgArgs, argv0 } = ripgrepCommand();
+
+  return new Promise<number>((resolve, reject) => {
+    const child = spawn(rgPath, [...rgArgs, ...args, target], {
+      argv0,
+      signal: abortSignal,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+
+    let lines = 0;
+    child.stdout?.on('data', (chunk: Buffer) => {
+      lines += countCharInString(chunk, '\n');
+    });
+
+    // On Windows, both 'close' and 'error' can fire for the same process.
+    let settled = false;
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0 || code === 1) resolve(lines);
+      else reject(new Error(`rg --files exited ${code}`));
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+/**
  * Stream lines from ripgrep as they arrive, calling `onLines` per stdout chunk.
  *
  * Unlike `ripGrep()` which buffers the entire stdout, this flushes complete
@@ -827,4 +883,77 @@ export async function ripGrepStream(
       reject(err);
     });
   });
+}
+
+// -----------------------------------------------------------------------------
+// File counting (memoized)
+// -----------------------------------------------------------------------------
+
+const _countFilesCache = new Map<string, number | undefined>();
+
+/**
+ * Count files in a directory recursively using ripgrep and round to the nearest
+ * power of 10 for privacy.
+ *
+ * This is much more efficient than using native Node.js methods for counting files
+ * in large directories since it uses ripgrep's highly optimized file traversal.
+ *
+ * Memoized by (dirPath, ignorePatterns) — abortSignal is intentionally excluded
+ * from the cache key since it doesn't affect the count.
+ *
+ * @param dirPath - Directory path to count files in
+ * @param abortSignal - AbortSignal to cancel the operation
+ * @param ignorePatterns - Optional additional patterns to ignore (beyond .gitignore)
+ * @returns Approximate file count rounded to the nearest power of 10
+ */
+export async function countFilesRoundedRg(
+  dirPath: string,
+  abortSignal: AbortSignal,
+  ignorePatterns: string[] = [],
+): Promise<number | undefined> {
+  // Cache key includes ignore patterns since they affect the result
+  const cacheKey = `${dirPath}|${ignorePatterns.join(',')}`;
+  if (_countFilesCache.has(cacheKey)) {
+    return _countFilesCache.get(cacheKey);
+  }
+
+  // Skip file counting if we're in the home directory to avoid triggering
+  // macOS TCC permission dialogs for Desktop, Downloads, Documents, etc.
+  if (path.resolve(dirPath) === path.resolve(homedir())) {
+    return undefined;
+  }
+
+  try {
+    // Build ripgrep arguments:
+    // --files: List files that would be searched (rather than searching them)
+    // --hidden: Search hidden files and directories
+    const args = ['--files', '--hidden'];
+
+    // Add ignore patterns if provided
+    ignorePatterns.forEach((pattern) => {
+      args.push('--glob', `!${pattern}`);
+    });
+
+    const count = await ripGrepFileCount(args, dirPath, abortSignal);
+
+    // Round to nearest power of 10 for privacy
+    let result: number;
+    if (count === 0) {
+      result = 0;
+    } else {
+      const magnitude = Math.floor(Math.log10(count));
+      const power = Math.pow(10, magnitude);
+      // e.g., 8 -> 10, 42 -> 100, 350 -> 100, 750 -> 1000
+      result = Math.round(count / power) * power;
+    }
+
+    _countFilesCache.set(cacheKey, result);
+    return result;
+  } catch (error) {
+    // AbortSignal.timeout firing is expected on large/slow repos, not an error.
+    if (error instanceof Error && error.name !== 'AbortError') {
+      runLogger.warn('countFilesRoundedRg error', error);
+    }
+    return undefined;
+  }
 }

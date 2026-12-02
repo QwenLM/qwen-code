@@ -998,6 +998,8 @@ In Web Shell, type `/send [--workspace <name>] [--session-id <id>] <message>` in
 
 The read-only panel shows saved MCP card output or a summary. If the destination workspace uses the `consensus` permission policy, open the destination session and send the message there.
 
+With Agent Collaboration enabled, the same chip also counts queued and active runs on a managed Host. Select a run to focus its card in the current conversation. The card shows progress and lets you answer its pending approval. The run leaves the chip when it finishes.
+
 Use separate daemon processes when you need a smaller fault or security boundary, independent bearer tokens, quotas, audit boundaries, operating-system isolation, or independent resource supervision. Multi-workspace mode is intended for one operator hosting several repos; it is not a multi-tenant isolation boundary. A single daemon token authorizes every bearer-gated API route the daemon exposes, including the allowed read-only catalog for all registered workspaces.
 
 > **Subscribe BEFORE posting `modelServiceId` on attach.** When a client `POST /session` with a `modelServiceId` and the workspace already has a session running a different model, the daemon issues an internal `setSessionModel` call — failures are NOT propagated as an HTTP error (the session stays operational on its current model). The visible failure signal is a `model_switch_failed` event on the session's SSE stream. If you call `POST /session` and only THEN open `GET /session/:id/events`, you'll miss the failure event and silently keep talking to the wrong model. Open the SSE stream first, or pass `Last-Event-ID: 0` on subscribe to replay the ring's oldest available event.

@@ -6562,9 +6562,26 @@ async function runQwenServeImpl(
     ) =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
+        const imageModelConfiguration =
+          key === 'imageModel'
+            ? await import('./model-configuration.js')
+            : undefined;
+        assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        fresh.setValue(scope, key, value, assertGenerationOpen);
+        if (imageModelConfiguration) {
+          fresh.setValues(
+            imageModelConfiguration.buildImageModelSettingsWrites(
+              fresh,
+              scope,
+              value,
+            ),
+            undefined,
+            assertGenerationOpen,
+          );
+        } else {
+          fresh.setValue(scope, key, value, assertGenerationOpen);
+        }
         return fresh;
       });
     const persistSettingsFn = (
