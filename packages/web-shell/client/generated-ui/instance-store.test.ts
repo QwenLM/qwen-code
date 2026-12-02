@@ -77,6 +77,7 @@ function source(overrides: Partial<McpAppGeneratedUiOwnerSource> = {}) {
     clientId: 'client-a',
     workspaceCwd: '/workspace/a',
     eventEpoch: 'epoch-a',
+    readGeneratedUiEnabled: async () => true,
     captureOwner: () => {
       const captured = owner;
       return { isCurrent: () => captured === owner };
@@ -232,6 +233,50 @@ describe('Generated UI instance identity', () => {
 });
 
 describe('Generated UI active leases', () => {
+  it('checks parked owners independently and disposes cards on denial or failure', async () => {
+    const { store } = setup();
+    const allowed = vi.fn(async () => true);
+    const denied = vi.fn(async () => false);
+    const failed = vi.fn(async () => {
+      throw new Error('detached owner unavailable');
+    });
+    const parked = [allowed, denied, failed].map(
+      (readGeneratedUiEnabled, i) => {
+        const item = slot(
+          'call-' + i,
+          source({ sessionId: 'session-' + i, readGeneratedUiEnabled }).value,
+        ).value;
+        const entry = store.attach(item)!;
+        entry.container.dataset.draft = '9';
+        store.release(item.key, item.token);
+        return entry;
+      },
+    );
+    await store.refreshParkedSetting();
+    expect(store.getEntries()).toEqual([parked[0]]);
+    expect(parked[0]!.container.dataset.draft).toBe('9');
+    expect(parked[1]!.container.isConnected).toBe(false);
+    expect(parked[2]!.container.isConnected).toBe(false);
+  });
+
+  it('ignores a parked denial after a newer attachment owns the same card', async () => {
+    const { store } = setup();
+    const pending = deferred<boolean>();
+    const first = slot(
+      'call',
+      source({ readGeneratedUiEnabled: () => pending.promise }).value,
+    ).value;
+    const entry = store.attach(first)!;
+    store.release(first.key, first.token);
+    const check = store.refreshParkedSetting();
+    const next = slot('call').value;
+    expect(store.attach(next)).toBe(entry);
+    store.release(next.key, next.token);
+    pending.resolve(false);
+    await check;
+    expect(store.getEntries()).toEqual([entry]);
+  });
+
   it('preserves an in-flight request across same-slot rerenders', async () => {
     const { store } = setup();
     const first = slot();

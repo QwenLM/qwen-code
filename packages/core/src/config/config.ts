@@ -9490,9 +9490,6 @@ export class Config {
     if (this.bundledGeneratedUi.unavailableReason) {
       return this.bundledGeneratedUi.unavailableReason;
     }
-    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
-      return 'assets-missing';
-    }
     if (
       this.topTierMcpServers?.[BUNDLED_GENERATED_UI_SERVER] ||
       this.getMergedMcpServers(false)[BUNDLED_GENERATED_UI_SERVER]
@@ -9516,6 +9513,9 @@ export class Config {
       )
     ) {
       return 'policy-disabled';
+    }
+    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
+      return 'assets-missing';
     }
     return undefined;
   }
@@ -9588,11 +9588,14 @@ export class Config {
       // The status already follows the setting; a server that fails to
       // come back leaves its tool missing, as at startup.
       try {
+        // Background startup discovery may still be registering its tools.
+        await this.waitForMcpReady();
         await this.refreshMcpServers();
       } catch (error) {
         this.debugLogger.warn(
           `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
         );
+        return { changed, restartRequired: true };
       }
     }
     return { changed, restartRequired: false };
@@ -9966,7 +9969,7 @@ export class Config {
         );
         await registry
           .getMcpClientManager()
-          .discoverAllMcpToolsIncremental(this);
+          .discoverAllMcpToolsIncremental(this, { configChanged: true });
         // The pool path returns an in-flight promise, so re-run after any
         // coalesced change to ensure the latest effective config is applied.
         let pass = 1;
@@ -9978,7 +9981,7 @@ export class Config {
           );
           await registry
             .getMcpClientManager()
-            .discoverAllMcpToolsIncremental(this);
+            .discoverAllMcpToolsIncremental(this, { configChanged: true });
         }
         this.debugLogger.debug(
           `[mcp-hot-reload] reconcile complete after ${pass} pass(es); live servers=[${Object.keys(

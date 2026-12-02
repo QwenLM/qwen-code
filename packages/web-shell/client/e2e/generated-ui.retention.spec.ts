@@ -271,6 +271,19 @@ async function openCards(
   const firstId = earlier.length + 1;
   const scenario = createWebShellDaemonScenario({
     sessionId: 'generated-ui-retention',
+    settings: {
+      settings: [
+        {
+          key: 'experimental.generatedUi',
+          label: 'Generated UI',
+          type: 'boolean',
+          category: 'Experimental',
+          default: true,
+          requiresRestart: true,
+          values: { effective: true },
+        },
+      ],
+    },
     state: { _meta: { generatedUi: { version: 1, enabled: true } } },
     events: [
       ...earlier,
@@ -891,6 +904,69 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
   await expect(view.locator('#rate')).toHaveValue('9');
   await expect(view.locator('#answer')).toHaveText('1:7');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+for (const writer of ['same tab', 'sibling tab'] as const) {
+  test(`turning Generated UI off from the ${writer} releases the New task parked Worker`, async ({
+    page,
+  }, testInfo) => {
+    const { cards, probe, scenario } = await openCards(page, testInfo);
+    await page
+      .getByRole('button', { name: 'New session', exact: true })
+      .first()
+      .click();
+    await expect(cards).toBeHidden();
+    await expect(cards).toHaveCount(1);
+    const settingsPage =
+      writer === 'same tab' ? page : await page.context().newPage();
+    if (settingsPage !== page) {
+      await installMockDaemon(settingsPage, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      await settingsPage.goto('/?language=en');
+    }
+    await openNavigationPage(settingsPage, 'Settings');
+    await settingsPage.getByRole('button', { name: /^Experimental/ }).click();
+    await settingsPage.route('**/workspace/settings', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const body = route.request().postDataJSON();
+      expect(body).toMatchObject({
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+      scenario.state._meta = { generatedUi: { version: 1, enabled: false } };
+      return route.fulfill({ json: { ...body, requiresRestart: false } });
+    });
+    await settingsPage.getByRole('switch', { name: 'Generated UI' }).click();
+    await expect(cards).toHaveCount(0);
+    await expect
+      .poll(() => probe.workers.filter(({ closed }) => closed).length)
+      .toBe(1);
+  });
+}
+
+test('an enabled workspace override preserves the card and its unsubmitted draft', async ({
+  page,
+}, testInfo) => {
+  const { app, daemon } = await openCards(page, testInfo);
+  await app().frameLocator('#view').locator('#rate').fill('29');
+  const refreshed = page.waitForResponse(
+    (response) => response.url().endsWith('/context') && response.ok(),
+  );
+  await daemon.sendEvent({
+    v: 1,
+    type: 'settings_changed',
+    data: { key: 'experimental.generatedUi', scope: 'user', value: false },
+  });
+  await refreshed;
+  await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');
+  await app()
+    .frameLocator('#view')
+    .getByRole('button', { name: 'Apply', exact: true })
+    .click();
+  await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
+    '1:29',
+  );
 });
 
 test('a missing session leaves the previous App parked without host authority @smoke', async ({

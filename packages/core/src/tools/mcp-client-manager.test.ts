@@ -829,6 +829,33 @@ describe('McpClientManager', () => {
     expect(acquireSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('releases a disabled server after overlapping per-server pool discovery', async () => {
+    let servers = stdio('generated-ui', 'other');
+    const gate = deferred();
+    const generatedUi = mkConn('generated-ui');
+    const other = mkConn('other', {
+      transportId: connectionIdOf('other', { command: 'node' }),
+      updateConfig: vi.fn(),
+    });
+    const acquire = vi.fn(async (name: string) => {
+      if (name === 'generated-ui') return generatedUi;
+      await gate.promise;
+      return other;
+    });
+    const { config, manager } = poolManager(() => servers, acquire);
+    const discovery = manager.discoverMcpToolsForServer('other', config);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    servers = stdio('other');
+    const reload = manager.discoverAllMcpToolsIncremental(config, {
+      configChanged: true,
+    });
+    gate.resolve();
+    await Promise.all([discovery, reload]);
+    expect(generatedUi.release).toHaveBeenCalledOnce();
+    expect(other.release).not.toHaveBeenCalled();
+    expect(acquire).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to per-session McpClient spawn when no pool injected (backward compat)', async () => {
     // Most tests here assert this implicitly; this pins it explicitly so a
     // refactor that flips the default breaks here.

@@ -14775,6 +14775,10 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
+      // Generated UI only runs on Legacy and cannot change approval mode.
+      const reloadsGeneratedUiOnly =
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        params?.['generatedUiOnly'] === true;
       const invoke = async (info: ChannelInfo) => {
         const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
         const pending = raceLongLived(
@@ -14782,7 +14786,8 @@ export function createSessionControlPlane(
           getChannelClosedReject(info),
         );
         const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            !reloadsGeneratedUiOnly
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,
@@ -14813,7 +14818,7 @@ export function createSessionControlPlane(
       // A stopping runtime refuses workspace control as before, so nothing is
       // propagated and no engine is treated as unacknowledged.
       const change =
-        executionEngines && !runtimeStop
+        executionEngines && !runtimeStop && !reloadsGeneratedUiOnly
           ? sessionAffectingChange(method, params)
           : undefined;
       if (!change || (!info && change.persistedByControl)) {

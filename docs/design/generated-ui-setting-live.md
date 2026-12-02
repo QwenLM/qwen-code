@@ -54,8 +54,9 @@ directory; the setting becomes a live flag. Applying a new value:
 - in a session that started with the feature active, makes the status
   `setting-disabled` (off) or `enabled` (on), then reconciles MCP servers, so
   the bundled server leaves or rejoins the session's servers and its tool
-  leaves or rejoins the tool registry. The server process can keep running;
-  a late call fails because the tool is gone;
+  leaves or rejoins the tool registry. Calls are refused immediately on disable.
+  Reconciliation waits for any startup discovery to finish before applying the
+  current server list.
 - in a session that started with the status `setting-disabled`, changes
   nothing. It reports that turning the feature on needs a new session only
   when a new session would have it: the session renders cards and runs where
@@ -73,6 +74,10 @@ makes afterwards fails as a tool error. When a session's status changes, the
 agent refreshes the model's tool declarations, sends the updated skills and
 commands, and notifies `mcp-changed`, as the MCP reload does.
 
+If a reload overlaps session creation or restore, the agent checks the
+session's setting again before publishing it. If the new value requires
+assets that were never prepared, opening the session returns a retry message.
+
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
 the `modelPreferencesOnly` precedent, and answers whether a session must be
 recreated. A full reload also applies the setting, so an edited settings file
@@ -87,21 +92,23 @@ it, then sends the `generatedUiOnly` reload before broadcasting
 a user-scope write to each sibling workspace runtime as well. The
 workspace-qualified route accepts workspace scope only, so it sends it to the
 runtime it resolved. SSH workspaces never run Generated UI, so neither route
-sends it there.
+sends it there. With paired engines, only Legacy receives this reload.
+Managed turns continue running.
 
 Once pushed, the runtimes' answer replaces the schema's restart flag: the
 route answers `requiresRestart: true` when a live session reported that it
-needs to be recreated, or when a runtime could not apply the value. A failed
-push is logged and does not fail the write; a runtime with no live sessions has
-nothing to apply.
+needs to be recreated, or when a runtime or one of its sessions could not
+apply the value. The daemon logs failed pushes. A runtime with no live
+sessions has nothing to apply.
 
 ### Web Shell
 
-`experimental.generatedUi` joins the keys whose `settings_changed` makes Web
-Shell read the session context again. After that read, the existing path
-releases live and parked cards, history shows the summary fallback, and saved
-view state is kept. The settings page shows its restart notice only when the
-route asks for it.
+Web Shell checks the card's owning session after a Generated UI setting
+change. A workspace override can keep a card enabled after a user-level
+opt-out. In that case its frame and unsaved input survive. When the owning
+session reports a disable, Web Shell releases its cards, including cards
+parked on New task. History shows the summary and saved view state is kept.
+The settings page shows its restart notice when the route requests it.
 
 ## Non-goals
 
@@ -117,13 +124,12 @@ route asks for it.
 - A busy session keeps the tool declarations of its current turn until the
   turn ends. Its calls are refused, so no card appears, but the model may try
   once.
-- Re-adding the bundled server when turning the feature back on can fail like
-  any MCP server start. The status then follows the server state, as it does
-  at startup.
-- Web Shell observes the change through the open session. When the setting is
-  turned off while no session is open, such as from New task, a card parked
-  from an earlier session is not released by this change. Parked cards cannot
-  call tools or send messages.
+- Re-adding the bundled server can fail like any MCP server start. Its tool
+  becomes available after successful discovery.
+- A New task page learns about Web Shell writes in its own tab and through
+  same-origin browser storage events for the same daemon. A parked card on a
+  different device without an active session stream can run until its parking
+  timeout. Parked cards have no authority to call tools or send messages.
 
 ## Acceptance criteria
 

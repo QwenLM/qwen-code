@@ -4109,6 +4109,70 @@ describe('Server Config (config.ts)', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     });
 
+    it('removes the provider when disabled during startup pool discovery', async () => {
+      const config = create();
+      const registry = new ToolRegistry(config);
+      vi.spyOn(config, 'createToolRegistry').mockResolvedValue(registry);
+      let finishStartup!: () => void;
+      const startup = new Promise<void>((resolve) => {
+        finishStartup = resolve;
+      });
+      let registeredServers: string[] = [];
+      const discover = vi.mocked(
+        registry.getMcpClientManager().discoverAllMcpToolsIncremental,
+      );
+      discover.mockImplementationOnce(() => {
+        const snapshot = Object.keys(config.getMcpServers() ?? {});
+        const inFlight = startup.then(() => {
+          registeredServers = snapshot;
+          discover.mockImplementation(async () => {
+            registeredServers = Object.keys(config.getMcpServers() ?? {});
+          });
+        });
+        discover.mockReturnValue(inFlight);
+        return inFlight;
+      });
+      await config.initialize();
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(config.getMcpServers()).toHaveProperty('generated-ui');
+      const disable = config.applyGeneratedUiSetting(false);
+      expectUnavailable(config, 'setting-disabled');
+      finishStartup();
+      await disable;
+      expect(registeredServers).not.toContain('generated-ui');
+    });
+
+    it('reports a failed MCP refresh while still revoking the capability', async () => {
+      const config = await ready();
+      mcpManagerOf(config).discoverAllMcpToolsIncremental.mockRejectedValueOnce(
+        new Error('discovery failed'),
+      );
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: true,
+        restartRequired: true,
+      });
+      expectUnavailable(config, 'setting-disabled');
+    });
+
+    it.each([
+      { mcpServers: { 'generated-ui': { command: 'manual' } } },
+      { excludedMcpServers: ['generated-ui'] },
+    ])(
+      'does not request a restart while a workspace blocks the bundled provider: %j',
+      async (overrides) => {
+        const off = await ready({
+          ...overrides,
+          bundledGeneratedUi: { enabled: false },
+        });
+        await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
+          changed: false,
+          restartRequired: false,
+        });
+        const restarted = await ready(overrides);
+        expect(restarted.getBundledGeneratedUiStatus().enabled).toBe(false);
+      },
+    );
+
     it('needs a new session to turn on a feature it started without', async () => {
       const off = await ready({ bundledGeneratedUi: { enabled: false } });
       await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
@@ -4456,7 +4520,7 @@ describe('Server Config (config.ts)', () => {
 
       expect(config.getSettingsMcpServers()).toEqual({ b: srvB });
       expect(passes).toHaveBeenCalledTimes(1);
-      expect(passes).toHaveBeenCalledWith(config);
+      expect(passes).toHaveBeenCalledWith(config, { configChanged: true });
     });
 
     it('coalesces a reconcile request that arrives mid-flight into one extra pass', async () => {
@@ -10571,7 +10635,7 @@ describe('Server Config (config.ts)', () => {
     await expect(config.relocateWorkingDirectory(NEW_DIR)).resolves.toEqual({});
 
     expect(passes).toHaveBeenCalledOnce();
-    expect(passes).toHaveBeenCalledWith(config);
+    expect(passes).toHaveBeenCalledWith(config, { configChanged: true });
   });
 
   it('relocateWorkingDirectory should report MCP reconcile failures after moving', async () => {

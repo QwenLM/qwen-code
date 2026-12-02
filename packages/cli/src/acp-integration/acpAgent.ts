@@ -4116,6 +4116,7 @@ class QwenAgent implements Agent {
   private readonly registeredSessions = new Set<string>();
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
+  private generatedUiReloadRevision = 0;
   private readonly historyMutationTails = new Map<string, Promise<void>>();
   private readonly startingSessionIds = new Set<string>();
   /**
@@ -6286,6 +6287,7 @@ class QwenAgent implements Agent {
           // creation from picking up whichever workspace loaded last — Session
           // persists model changes through this instance, so a mix-up writes to
           // another workspace's settings.json.
+          const generatedUiRevision = this.generatedUiReloadRevision;
           const settings = profiler.timeSync('settings_load', () =>
             loadSettingsCached(cwd),
           );
@@ -6362,6 +6364,7 @@ class QwenAgent implements Agent {
                   ? { signal: initializationDeadline.signal }
                   : {}),
                 configProviderRevision,
+                generatedUiRevision,
               }),
             );
           } catch (error) {
@@ -6681,6 +6684,7 @@ class QwenAgent implements Agent {
     try {
       // Load per-request settings only after reserving a non-live id. The check
       // must resolve `advanced.runtimeOutputDir` from this request's cwd.
+      const generatedUiRevision = this.generatedUiReloadRevision;
       const settings = profiler.timeSync('settings_load', () =>
         loadSettingsCached(params.cwd),
       );
@@ -6798,6 +6802,7 @@ class QwenAgent implements Agent {
             deferWorkspaceActivation: provisionalStandalone,
             deferAutomaticWorkUntilCwdRestore,
             configProviderRevision,
+            generatedUiRevision,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
               ? { beforeDeferredWorkspaceActivation: restoreModel }
@@ -7144,6 +7149,7 @@ class QwenAgent implements Agent {
     const releaseStartingSessionId = this.reserveStartingSessionId(sessionId);
     try {
       // Same per-request settings discipline as `loadSession`.
+      const generatedUiRevision = this.generatedUiReloadRevision;
       const settings = profiler.timeSync('settings_load', () =>
         loadSettingsCached(params.cwd),
       );
@@ -7221,6 +7227,7 @@ class QwenAgent implements Agent {
             deferWorkspaceActivation: provisionalStandalone,
             deferAutomaticWorkUntilCwdRestore,
             configProviderRevision,
+            generatedUiRevision,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
               ? { beforeDeferredWorkspaceActivation: restoreModel }
@@ -7986,6 +7993,33 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
+  private async applySessionGeneratedUiSetting(
+    session: Session,
+    notifySessionId?: string,
+  ): Promise<boolean> {
+    const config = session.getConfig();
+    const enabled = isGeneratedUiSettingEnabled(
+      this.loadRequestSettings(this.sessionWorkspaceRoot(config)).merged
+        .experimental?.generatedUi,
+    );
+    const { changed, restartRequired } =
+      await config.applyGeneratedUiSetting(enabled);
+    if (changed) {
+      try {
+        await config.getLlmClient?.()?.setTools?.();
+        await session.refreshSkillsFromSettings({ reloadSettings: false });
+      } finally {
+        if (notifySessionId) {
+          await this.connection.extNotification(
+            'qwen/notify/session/mcp-changed',
+            { sessionId: notifySessionId },
+          );
+        }
+      }
+    }
+    return restartRequired;
+  }
+
   /**
    * Applies each live session's `experimental.generatedUi` from the settings
    * of its own workspace, busy sessions included: the bundled tool refuses
@@ -7996,31 +8030,12 @@ class QwenAgent implements Agent {
   private async reloadGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
   }> {
-    let restartRequired = false;
+    this.generatedUiReloadRevision++;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
-      sessions.map(async ([id, session]) => {
-        const config = session.getConfig();
-        // Read and apply in one step, so overlapping reloads leave each
-        // session with the value the last one read.
-        const enabled = isGeneratedUiSettingEnabled(
-          this.loadRequestSettings(this.sessionWorkspaceRoot(config)).merged
-            .experimental?.generatedUi,
-        );
-        const result = await config.applyGeneratedUiSetting(enabled);
-        restartRequired ||= result.restartRequired;
-        if (!result.changed) return;
-        try {
-          await config.getLlmClient?.()?.setTools?.();
-          await session.refreshSkillsFromSettings({ reloadSettings: false });
-        } finally {
-          // The status changed even if a refresh failed.
-          await this.connection.extNotification(
-            'qwen/notify/session/mcp-changed',
-            { sessionId: id },
-          );
-        }
-      }),
+      sessions.map(([id, session]) =>
+        this.applySessionGeneratedUiSetting(session, id),
+      ),
     );
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
@@ -8029,7 +8044,11 @@ class QwenAgent implements Agent {
         );
       }
     });
-    return { restartRequired };
+    return {
+      restartRequired: results.some(
+        (result) => result.status === 'rejected' || result.value,
+      ),
+    };
   }
 
   /**
@@ -18740,13 +18759,14 @@ class QwenAgent implements Agent {
   private async createAndStoreSession(
     config: Config,
     settings: LoadedSettings,
-    sessionData?: ResumedSessionData,
+    sessionData: ResumedSessionData | undefined,
     options: {
       replayHistory?: boolean;
       enableLiveScreenContext?: boolean;
       deferWorkspaceActivation?: boolean;
       deferAutomaticWorkUntilCwdRestore?: boolean;
       configProviderRevision?: number;
+      generatedUiRevision: number;
       fileDerivedApprovalMode?: ApprovalMode;
       beforeDeferredWorkspaceActivation?: () => Promise<void>;
       prepareBeforeSessionCreate?: () => Promise<void>;
@@ -18754,7 +18774,7 @@ class QwenAgent implements Agent {
       primeSession?: (session: Session) => void;
       beforeStartPostReplayServices?: (session: Session) => Promise<void>;
       signal?: AbortSignal;
-    } = {},
+    },
   ): Promise<Session> {
     options.signal?.throwIfAborted();
     this.assertManagedSessionAdmission(this.hostExecutionEngine);
@@ -18887,6 +18907,7 @@ class QwenAgent implements Agent {
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
         options.configProviderRevision !== this.modelProviderReloadRevision;
+      let generatedUiRevision = options.generatedUiRevision;
       while (true) {
         const providerReloadRevision = this.modelProviderReloadRevision;
         const previousModelProviders = settings.merged.modelProviders;
@@ -18932,6 +18953,21 @@ class QwenAgent implements Agent {
             envReload.removedKeys.length > 0
           ) {
             await this.ensureAuthenticated(config, settings);
+          }
+        }
+        // A session being admitted is invisible to the live reload. Recheck
+        // after async refreshes and publish only at the current revision.
+        while (generatedUiRevision !== this.generatedUiReloadRevision) {
+          generatedUiRevision = this.generatedUiReloadRevision;
+          const restartRequired =
+            await this.applySessionGeneratedUiSetting(session);
+          if (
+            restartRequired &&
+            generatedUiRevision === this.generatedUiReloadRevision
+          ) {
+            throw new Error(
+              'Generated UI changed during session startup. Retry opening the session to apply the setting.',
+            );
           }
         }
         if (providerReloadRevision === this.modelProviderReloadRevision) break;

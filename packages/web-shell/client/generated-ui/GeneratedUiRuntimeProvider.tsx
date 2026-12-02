@@ -32,6 +32,7 @@ import {
   resourceKey,
   type InstanceSlot,
 } from './instance-store';
+import { subscribeGeneratedUiSettingChange } from './setting-change';
 
 const InstanceStoreContext = createContext<
   GeneratedUiInstanceStore | undefined
@@ -64,6 +65,7 @@ export function GeneratedUiRuntimeProvider({
     [store],
   );
   const owner = useContext(McpAppGeneratedUiOwnerContext);
+  const daemonBaseUrl = useContext(McpAppHostContext);
   const subscribeInvalidation = owner?.subscribeInvalidation;
   const entries = useSyncExternalStore(
     store.subscribe,
@@ -75,6 +77,14 @@ export function GeneratedUiRuntimeProvider({
     [store, subscribeInvalidation],
   );
   useLayoutEffect(() => () => store.clear(), [store]);
+  useLayoutEffect(
+    () =>
+      subscribeGeneratedUiSettingChange(
+        daemonBaseUrl,
+        store.refreshParkedSetting,
+      ),
+    [daemonBaseUrl, store],
+  );
   return (
     <InstanceStoreContext.Provider value={store}>
       {children}

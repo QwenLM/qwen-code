@@ -6100,6 +6100,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       setSessionSourceServiceFactory: vi.fn(),
       setGeneratedUiStateServiceFactory: vi.fn(),
       registerSessionSourceTool: vi.fn().mockResolvedValue(undefined),
+      applyGeneratedUiSetting: vi.fn().mockResolvedValue({
+        changed: false,
+        restartRequired: false,
+      }),
       getSessionSourceService: vi.fn(),
       getCronScheduler: vi.fn(),
       getSessionSourceType: vi.fn().mockReturnValue(undefined),
@@ -8026,11 +8030,86 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       extNotification.mockClear();
       await expect(reload()).resolves.toEqual({ restartRequired: true });
       expect(extNotification).not.toHaveBeenCalled();
+
+      vi.mocked(loadSettings).mockImplementationOnce(() => {
+        throw new Error('Cannot read workspace settings');
+      });
+      await expect(reload()).resolves.toEqual({ restartRequired: true });
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(2);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
     }
   });
+
+  it.each([true, false])(
+    'reconciles a Generated UI change during admission (started enabled: %s)',
+    async (startedEnabled) => {
+      let enabled = startedEnabled;
+      const applyGeneratedUiSetting = vi.fn(async (next: boolean) => {
+        if (!startedEnabled && next) {
+          return { changed: false, restartRequired: true };
+        }
+        const changed = next !== enabled;
+        enabled = next;
+        return { changed, restartRequired: false };
+      });
+      const config = Object.assign(await setupSessionMocks('admitting'), {
+        applyGeneratedUiSetting,
+        getBundledGeneratedUiStatus: () => ({ version: 1, enabled }),
+      });
+      const workspaceSettings = (generatedUi: boolean) =>
+        makeSessionSettings({ mcpServers: {}, experimental: { generatedUi } });
+      vi.mocked(loadSettings).mockReturnValue(
+        workspaceSettings(startedEnabled),
+      );
+      let releaseRegistration!: () => void;
+      vi.mocked(registerCreateSubSessionTool).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          releaseRegistration = resolve;
+        }),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      const admission = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      try {
+        await vi.waitFor(() =>
+          expect(registerCreateSubSessionTool).toHaveBeenCalledWith(config),
+        );
+        expect(
+          vi.mocked(loadCliConfig).mock.calls.at(-1)?.[0].experimental
+            ?.generatedUi,
+        ).toBe(startedEnabled);
+        config.getLlmClient().setTools.mockClear();
+        const refreshSkillsFromSettings = vi.fn().mockResolvedValue(undefined);
+        Object.assign(lastSessionMock!, { refreshSkillsFromSettings });
+        vi.mocked(loadSettings).mockReturnValue(
+          workspaceSettings(!startedEnabled),
+        );
+        await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          generatedUiOnly: true,
+        });
+        releaseRegistration();
+        if (startedEnabled) {
+          await expect(admission).resolves.toMatchObject({
+            _meta: { generatedUi: { enabled: false } },
+          });
+          expect(config.getLlmClient().setTools).toHaveBeenCalledOnce();
+          expect(refreshSkillsFromSettings).toHaveBeenCalledOnce();
+        } else {
+          await expect(admission).rejects.toThrow(/retry/i);
+          expect(lastSessionMock?.dispose).toHaveBeenCalled();
+        }
+        expect(applyGeneratedUiSetting).toHaveBeenCalledExactlyOnceWith(
+          !startedEnabled,
+        );
+      } finally {
+        releaseRegistration();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('publishes with current provider settings when the final atomic reload fails without a concurrent provider reload', async () => {
     const innerConfig = await setupSessionMocks(

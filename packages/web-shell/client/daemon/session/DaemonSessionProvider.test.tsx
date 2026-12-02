@@ -20250,6 +20250,33 @@ describe('DaemonSessionProvider', () => {
         expect(retained.attach(returned, true)?.runtime.reopened).toBe(true);
       });
 
+      it('keeps another session’s parked card when this session reports its setting disabled', async () => {
+        await renderWithProvider(<Probe name="main" />, providerProps);
+        const entry = park('main');
+        await useSdkContextReader(
+          vi.fn(async () => ({
+            v: 1 as const,
+            sessionId: 'session-b',
+            workspaceCwd: providerProps.workspaceCwd,
+            state: {
+              _meta: {
+                generatedUi: {
+                  version: 1,
+                  enabled: false,
+                  reason: 'setting-disabled',
+                },
+              },
+            },
+          })),
+        );
+        await switchSession('main', 'session-b');
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        expect(retained.getEntries()).toEqual([entry]);
+        expect(entry.container.isConnected).toBe(true);
+      });
+
       it('cannot regrant authority while clearing waits for persisted reasoning', async () => {
         await renderWithProvider(<Probe name="main" />, providerProps);
         const session: MockSession =
@@ -21968,10 +21995,6 @@ describe('DaemonSessionProvider', () => {
           value: ['generated_ui_show'],
         },
       },
-      {
-        ...policyEvent,
-        data: { key: 'experimental.generatedUi', scope: 'user', value: false },
-      },
       { v: 1, type: 'settings_reloaded', data: {} },
       {
         v: 1,
@@ -22004,6 +22027,36 @@ describe('DaemonSessionProvider', () => {
           await flushPromises();
         });
         expect(fixture.capability()?.status.enabled).toBe(false);
+      },
+    );
+
+    it.each(['enabled', 'disabled', 'failed'] as const)(
+      'uses the owner receipt after a user Generated UI write: %s',
+      async (outcome) => {
+        const fixture = await setupPolicySession();
+        await act(async () => {
+          fixture.changes[0]!.resolve({
+            ...policyEvent,
+            data: {
+              key: 'experimental.generatedUi',
+              scope: 'user',
+              value: false,
+            },
+          });
+          await flushPromises();
+        });
+        expect(fixture.context).toHaveBeenCalledTimes(3);
+        // A workspace override can keep this card enabled.
+        expect(fixture.capability()?.status.enabled).toBe(true);
+        await act(async () => {
+          if (outcome === 'failed')
+            fixture.responses[0]!.reject(new Error('context failed'));
+          else fixture.responses[0]!.resolve(reply(outcome === 'enabled'));
+          await flushPromises();
+        });
+        expect(fixture.capability()?.status.enabled).toBe(
+          outcome === 'failed' ? undefined : outcome === 'enabled',
+        );
       },
     );
 

@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useMemo } from 'react';
+import { notifyGeneratedUiSettingChange } from '../../../generated-ui/setting-change.js';
 import { useDaemonWorkspaceEventSignals } from '../../session/DaemonSessionProvider.js';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import type { DaemonResourceOptions } from '../types.js';
@@ -16,7 +17,7 @@ interface DaemonSettingsOptions extends DaemonResourceOptions {
 }
 
 export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
-  const { actions: workspaceActions, client } = useDaemonWorkspace();
+  const { actions: workspaceActions, baseUrl, client } = useDaemonWorkspace();
   const { workspaceCwd: requestedWorkspaceCwd, ...resourceOptions } = options;
   const workspaceClient = useMemo(
     () =>
@@ -34,13 +35,16 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
   );
   const result = useDaemonResource(load, resourceOptions);
   const setValue = useCallback<typeof workspaceActions.setWorkspaceSetting>(
-    (scope, key, value) => {
-      if (scope === 'workspace' && workspaceClient) {
-        return workspaceClient.setWorkspaceSetting('workspace', key, value);
-      }
-      return workspaceActions.setWorkspaceSetting(scope, key, value);
+    async (scope, key, value) => {
+      const result =
+        scope === 'workspace' && workspaceClient
+          ? await workspaceClient.setWorkspaceSetting('workspace', key, value)
+          : await workspaceActions.setWorkspaceSetting(scope, key, value);
+      if (key === 'experimental.generatedUi')
+        notifyGeneratedUiSettingChange(baseUrl, true);
+      return result;
     },
-    [workspaceActions, workspaceClient],
+    [baseUrl, workspaceActions, workspaceClient],
   );
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(

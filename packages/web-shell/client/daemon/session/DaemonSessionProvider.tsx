@@ -174,6 +174,7 @@ import {
   publishSidechannelMidTurnInjected,
 } from '../midTurnInjectedSidechannel.js';
 import { publishSidechannelRemotePrompt } from '../remotePromptSidechannel.js';
+import { notifyGeneratedUiSettingChange } from '../../generated-ui/setting-change.js';
 import {
   isPendingPromptEvent,
   publishPendingPromptEvent,
@@ -1690,6 +1691,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     },
     [generatedUiLifecycle],
   );
+  const invalidateGeneratedUiDenial = useCallback(
+    (owner: DaemonSessionClient) => {
+      // Settings are merged per session, even inside one runtime.
+      const ownSetting =
+        owner.session.generatedUi?.reason === 'setting-disabled';
+      invalidateGeneratedUi(
+        owner,
+        'policy',
+        ownSetting ? owner.sessionId : null,
+      );
+      if (ownSetting) notifyGeneratedUiSettingChange(resolvedBaseUrl);
+    },
+    [invalidateGeneratedUi, resolvedBaseUrl],
+  );
   const initialClientIdDependencyRef = useRef(clientId);
   const knownCapabilities =
     workspace?.capabilities ??
@@ -3064,7 +3079,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 )
                   return;
                 generatedUiRevocations.current.set(activeSession, revision);
-                invalidateGeneratedUi(activeSession, 'policy', null);
+                invalidateGeneratedUiDenial(activeSession);
               });
           }
           if (runnerSession !== activeSession) {
@@ -4424,6 +4439,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     : current,
                 );
               }
+              const generatedUiSettingChanged = uiEvents.some(
+                (item) =>
+                  item.type === 'workspace.settings.changed' &&
+                  item.key === 'experimental.generatedUi',
+              );
+              if (generatedUiSettingChanged)
+                notifyGeneratedUiSettingChange(resolvedBaseUrl);
               const generatedUiPolicyChanged = uiEvents.some(
                 (item) =>
                   item.type === 'workspace.tool.toggled' ||
@@ -4437,11 +4459,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       item.key === 'mcpServers' ||
                       item.key.startsWith('mcpServers.') ||
                       item.key === 'tools' ||
-                      item.key.startsWith('tools.') ||
-                      item.key === 'experimental.generatedUi')),
+                      item.key.startsWith('tools.'))),
               );
               if (
                 generatedUiPolicyChanged ||
+                generatedUiSettingChanged ||
                 (recoveryEventCurrent &&
                   (event.type === 'turn_complete' ||
                     event.type === 'turn_error' ||
@@ -4453,12 +4475,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionRecoveryGenerationRef.current,
                   activeSession,
                 );
-                const policyConfigCurrent = generatedUiPolicyChanged
-                  ? beginSessionConfigRead(
-                      sessionConfigGenerationRef.current,
-                      activeSession,
-                    )
-                  : undefined;
+                const policyConfigCurrent =
+                  generatedUiPolicyChanged || generatedUiSettingChanged
+                    ? beginSessionConfigRead(
+                        sessionConfigGenerationRef.current,
+                        activeSession,
+                      )
+                    : undefined;
                 const publishContext = (
                   updated?: DaemonSessionContextStatus,
                   configReadSettled = false,
@@ -4471,6 +4494,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     eventStreamController.signal.aborted
                   )
                     return;
+                  if (
+                    generatedUiSettingChanged &&
+                    configReadSettled &&
+                    policyConfigCurrent?.() &&
+                    sessionRef.current === activeSession &&
+                    (updated?.sessionId !== activeSession.sessionId ||
+                      !activeSession.session.generatedUi)
+                  ) {
+                    activeSession.session.generatedUi = undefined;
+                    invalidateGeneratedUi(activeSession, 'policy');
+                  }
                   setConnection((current) => {
                     if (
                       current.sessionId !== activeSession.sessionId ||
@@ -5533,6 +5567,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     autoReconnect,
     generatedUiLifecycle,
     invalidateGeneratedUi,
+    invalidateGeneratedUiDenial,
     prefetchGitBranch,
     prefetchSkills,
     turnNotifications,
@@ -6482,6 +6517,22 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       clientId: generatedUiClientId,
       workspaceCwd: appSession.workspaceCwd,
       eventEpoch: generatedUiEventEpoch,
+      async readGeneratedUiEnabled() {
+        // Parked sessions have detached. Read their owner without reattaching
+        // or changing the active session client's capability receipt.
+        const status = await withActionTimeout(
+          appSession.client.sessionContext(appSession.sessionId),
+          'Refresh Generated UI setting timed out',
+        );
+        const receipt = status.state._meta?.['generatedUi'];
+        return (
+          status.v === 1 &&
+          status.sessionId === appSession.sessionId &&
+          isRecord(receipt) &&
+          receipt['version'] === 1 &&
+          receipt['enabled'] === true
+        );
+      },
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
         return {
@@ -6537,9 +6588,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       generatedUi?.version === 1 &&
       generatedUi.enabled === false
     ) {
-      invalidateGeneratedUi(appSession, 'policy', null);
+      invalidateGeneratedUiDenial(appSession);
     }
-  }, [appSession, generatedUi, generatedUiOwnerSource, invalidateGeneratedUi]);
+  }, [
+    appSession,
+    generatedUi,
+    generatedUiOwnerSource,
+    invalidateGeneratedUiDenial,
+  ]);
   const generatedUiScopeContext = useMemo(
     () => ({ scope: generatedUiScope, lifecycle: generatedUiLifecycle }),
     [generatedUiLifecycle, generatedUiScope],

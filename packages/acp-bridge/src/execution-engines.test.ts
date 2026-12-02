@@ -4826,6 +4826,36 @@ describe('workspace change propagation', () => {
     ).resolves.toMatchObject({ sessionId: 'managed-2' });
   });
 
+  it('reloads Generated UI only on the Legacy engine and preserves approval mode', async () => {
+    const p = paired(
+      {},
+      engineChannel('legacy', {
+        extMethodImpl: (method) =>
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+            ? { restartRequired: true }
+            : {},
+      }),
+      engineChannel('managed', { extMethodImpl: acknowledge }),
+    );
+    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    p.choose('legacy');
+    const { sessionId } = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const guard = p.bridge.captureSessionApprovalModeGuard(sessionId);
+    const params = { cwd: WS_A, generatedUiOnly: true };
+    await expect(
+      p.bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        params,
+      ),
+    ).resolves.toEqual({ restartRequired: true });
+    expect(p.legacy.agent.extMethodCalls).toContainEqual({
+      method: SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      params,
+    });
+    expect(changes(p.managed)).toEqual([]);
+    expect(guard).not.toThrow();
+  });
+
   it.each(['sessionsFailed', 'configsFailed'] as const)(
     'keeps a channel usable after a partial User skill refresh (%s)',
     async (failure) => {

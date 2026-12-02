@@ -99,6 +99,7 @@ export interface McpAppGeneratedUiOwnerSource {
   clientId: string;
   workspaceCwd: string;
   eventEpoch?: string;
+  readGeneratedUiEnabled(): Promise<boolean>;
   captureOwner(): { isCurrent(): boolean };
 }
 

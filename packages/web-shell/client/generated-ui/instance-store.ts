@@ -51,6 +51,7 @@ export interface GeneratedUiInstance {
   container: HTMLDivElement;
   canCallTool: boolean;
   canMessage: boolean;
+  readGeneratedUiEnabled: McpAppGeneratedUiOwnerSource['readGeneratedUiEnabled'];
   token?: object;
   lease?: Lease;
   reloadOnGrant?: boolean;
@@ -150,6 +151,7 @@ export class GeneratedUiInstanceStore {
   private generation = 0;
   private snapshot: GeneratedUiInstance[] = [];
   private revoked = AbortSignal.abort();
+  private settingCheck = 0;
   private parkingHosts = new Set<HTMLElement>();
   parking?: HTMLElement;
 
@@ -288,6 +290,7 @@ export class GeneratedUiInstanceStore {
         container,
         canCallTool: slot.tools?.sessionId === slot.source.sessionId,
         canMessage: slot.messages?.sessionId === slot.source.sessionId,
+        readGeneratedUiEnabled: slot.source.readGeneratedUiEnabled,
         tools: undefined!,
         messages: undefined!,
         runtime: undefined!,
@@ -405,6 +408,7 @@ export class GeneratedUiInstanceStore {
     entry.timer = undefined;
     entry.parkedAt = undefined;
     entry.token = slot.token;
+    entry.readGeneratedUiEnabled = slot.source.readGeneratedUiEnabled;
     this.grant(entry, slot);
     if (wasParked || !this.snapshot.includes(entry)) this.changed();
     return entry;
@@ -471,6 +475,31 @@ export class GeneratedUiInstanceStore {
     }
     this.changed();
   }
+
+  refreshParkedSetting = async () => {
+    const check = ++this.settingCheck;
+    const reads = new Map<() => Promise<boolean>, Promise<boolean>>();
+    await Promise.all(
+      this.snapshot.map(async (entry) => {
+        if (entry.parkedAt === undefined) return;
+        const parkedGeneration = entry.leaseGeneration;
+        let enabled = reads.get(entry.readGeneratedUiEnabled);
+        if (!enabled) {
+          enabled = entry.readGeneratedUiEnabled().catch(() => false);
+          reads.set(entry.readGeneratedUiEnabled, enabled);
+        }
+        if (
+          !(await enabled) &&
+          this.settingCheck === check &&
+          entry.parkedAt !== undefined &&
+          entry.leaseGeneration === parkedGeneration &&
+          this.records.get(entry.key)?.entry === entry
+        ) {
+          this.dispose(entry.key, 'policy');
+        }
+      }),
+    );
+  };
 
   invalidate = (event: McpAppGeneratedUiInvalidation) => {
     for (const [key, record] of this.records) {

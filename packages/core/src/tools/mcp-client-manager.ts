@@ -2156,7 +2156,15 @@ export class McpClientManager {
    * Discovers tools incrementally for all configured servers.
    * Only updates servers that have changed or are new.
    */
-  async discoverAllMcpToolsIncremental(cliConfig: Config): Promise<void> {
+  async discoverAllMcpToolsIncremental(
+    cliConfig: Config,
+    { configChanged = false }: { configChanged?: boolean } = {},
+  ): Promise<void> {
+    if (configChanged && this.discoveryInFlight) {
+      // The pooled pass already took its server snapshot. Its caller observes
+      // any failure; this change needs a pass with the current configuration.
+      await this.discoveryInFlight.catch(() => undefined);
+    }
     if (!cliConfig.isTrustedFolder()) {
       return;
     }

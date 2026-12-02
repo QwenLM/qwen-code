@@ -151,6 +151,7 @@ function setup(strict = false) {
     clientId: 'client-a',
     workspaceCwd: '/workspace/a',
     eventEpoch: 'epoch-a',
+    readGeneratedUiEnabled: async () => true,
     captureOwner: () => {
       const captured = ownerIdentity;
       return { isCurrent: () => ownerIdentity === captured };
@@ -382,6 +383,7 @@ describe('GeneratedUiRuntimeProvider lifecycle', () => {
       clientId: 'client-a',
       workspaceCwd: '/workspace/a',
       eventEpoch: 'epoch-a',
+      readGeneratedUiEnabled: async () => true,
       captureOwner: () => ({ isCurrent: () => current }),
     };
     // During a live turn the owner snapshot can be stale when the card first
