@@ -398,6 +398,7 @@ export function AddMenu({
     ? getWorkflowModeControlState(workflow, language)
     : null;
   const [open, setOpen] = useState(false);
+  const [skillsSubmenuOpen, setSkillsSubmenuOpen] = useState(false);
   const [page, setPage] = useState<MobilePage>('root');
   const [commandQuery, setCommandQuery] = useState('');
   const [referenceSearchAutoFocus, setReferenceSearchAutoFocus] =
@@ -504,8 +505,16 @@ export function AddMenu({
     };
   }, [getWorkspaceActions, getCache, t]);
 
+  const handleSkillsSubmenuOpenChange = (nextOpen: boolean) => {
+    setSkillsSubmenuOpen(nextOpen);
+    onSkillsOpenChange?.(nextOpen);
+  };
+
   useEffect(() => {
-    if (!open) onSkillsOpenChange?.(false);
+    if (!open) {
+      setSkillsSubmenuOpen(false);
+      onSkillsOpenChange?.(false);
+    }
     return () => onSkillsOpenChange?.(false);
   }, [open, onSkillsOpenChange]);
 
@@ -907,7 +916,8 @@ export function AddMenu({
                       </span>
                       <span className="min-w-0 flex-1 truncate text-start">
                         <span className={menuStyles.actionLabel}>
-                          Workflow{workflowControl.mode?.requested ? ' ✓' : ''}
+                          {t('workflow.title')}
+                          {workflowControl.mode?.requested ? ' ✓' : ''}
                         </span>
                         <span id={workflowDescriptionId} className="sr-only">
                           {workflowControl.description}
@@ -1050,6 +1060,12 @@ export function AddMenu({
             sideOffset={6}
             className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px]"
             onClick={(event) => event.stopPropagation()}
+            onFocusOutside={(event) => {
+              // Preparing the Skills session moves focus to the composer.
+              // Keep the menu the user is waiting on open until the catalog
+              // arrives; Escape and pointer interaction still close it.
+              if (skillsSubmenuOpen && skillsLoading) event.preventDefault();
+            }}
             onCloseAutoFocus={(event) => {
               const pendingCloseAction = pendingCloseActionRef.current;
               pendingCloseActionRef.current = null;
@@ -1210,7 +1226,10 @@ export function AddMenu({
                     />
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
-                <DropdownMenuSub onOpenChange={onSkillsOpenChange}>
+                <DropdownMenuSub
+                  open={skillsSubmenuOpen}
+                  onOpenChange={handleSkillsSubmenuOpenChange}
+                >
                   <DropdownMenuSubTrigger
                     className={ACTION_ROW_CLASS}
                     aria-label={pageLabels.skills}
@@ -1348,7 +1367,7 @@ export function AddMenu({
                     <GitBranchIcon />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">Workflow</span>
+                    <span className="truncate">{t('workflow.title')}</span>
                     <span
                       className="hidden truncate text-xs text-muted-foreground sm:block"
                       aria-hidden="true"

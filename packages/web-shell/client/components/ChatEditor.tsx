@@ -396,6 +396,11 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
@@ -504,6 +509,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -549,7 +555,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -2191,6 +2199,7 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
       workspaceFeaturesEnabled = true,
@@ -3999,7 +4008,11 @@ export const ChatEditor = memo(
           onOpenChange={(open) => {
             if (open) core.closeSlashMenu();
           }}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={
@@ -4278,7 +4291,9 @@ export const ChatEditor = memo(
                       </span>
                     </span>
                     {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -4302,7 +4317,9 @@ export const ChatEditor = memo(
                     data-disabled={workflowControl.disabled ? '' : undefined}
                   >
                     {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     ) : (
                       <span className={styles.toolBtnModeIcon}>
                         <GitBranchIcon />
@@ -5133,7 +5150,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5242,7 +5259,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5740,7 +5757,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5763,7 +5782,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}

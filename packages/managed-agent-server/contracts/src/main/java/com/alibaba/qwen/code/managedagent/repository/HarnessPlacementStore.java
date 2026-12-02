@@ -48,6 +48,10 @@ public interface HarnessPlacementStore {
     public record DemandMark(long count, long latest) {
     }
 
+    /** Claimable active Sessions with unreserved demand and the age of the oldest in database time, 0 when none. */
+    public record DemandBacklog(long count, long oldestAgeMillis) {
+    }
+
     public Placement get(String tenant, String session);
 
     /** The placement with its pull-held state; a null placement when the Session has none. */
@@ -83,6 +87,13 @@ public interface HarnessPlacementStore {
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld);
 
+    /**
+     * Lapses a claim its poller refused before acquiring a writer, while this instance and boot still hold that
+     * epoch's live reservation, and expires the epoch's holder requests. The demand stays for another poller. False
+     * when the claim was already consumed, lapsed or superseded.
+     */
+    public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
+
     /** Whether this instance and boot hold a pull-held placement that has not been released. */
     public boolean holdsPullHeld(String instance, String boot);
 
@@ -108,6 +119,8 @@ public interface HarnessPlacementStore {
     public Set<SessionKey> findLivePullHeld(Collection<SessionKey> sessions);
 
     public DemandMark unreservedDemand();
+
+    public DemandBacklog demandBacklog();
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;
