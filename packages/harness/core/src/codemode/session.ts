@@ -21,22 +21,39 @@ interface StoreSlot {
 interface AgentState {
   cell?: CodeModeCell;
   store?: StoreSlot;
+  /** Receipts of cells whose results never reached the model; process-local. */
+  receipts: string[];
 }
+
+/** An agent that is never resumed must not accumulate receipts without bound. */
+const MAX_PENDING_RECEIPTS = 8;
 
 interface SessionState {
   sessionId: string;
   agents: Map<string, AgentState>;
 }
 
-/** Keyed by the owning Config; a different session ID replaces all state. */
+/**
+ * A root query can run tools through an object that inherits from the session
+ * Config, so the Config a caller holds does not identify the session.
+ */
+interface SessionOwner {
+  getBuiltinSessionContext?(): object;
+}
+
+/** Keyed by the session's owner identity; a different session ID replaces all state. */
 const sessions = new WeakMap<object, SessionState>();
 
-function sessionOf(owner: object, sessionId: string): SessionState {
-  let state = sessions.get(owner);
+const keyOf = (owner: SessionOwner): object =>
+  owner.getBuiltinSessionContext?.() ?? owner;
+
+function sessionOf(owner: SessionOwner, sessionId: string): SessionState {
+  const key = keyOf(owner);
+  let state = sessions.get(key);
   if (state?.sessionId !== sessionId) {
     if (state) void retireCells(state);
     state = { sessionId, agents: new Map() };
-    sessions.set(owner, state);
+    sessions.set(key, state);
   }
   return state;
 }
@@ -44,31 +61,31 @@ function sessionOf(owner: object, sessionId: string): SessionState {
 function agentOf(state: SessionState, agentId?: string): AgentState {
   const key = agentId ?? '';
   let agent = state.agents.get(key);
-  if (!agent) state.agents.set(key, (agent = {}));
+  if (!agent) state.agents.set(key, (agent = { receipts: [] }));
   return agent;
 }
 
 function retireCells(state: SessionState): Promise<void[]> {
   return Promise.all(
     [...state.agents.values()].flatMap((agent) =>
-      agent.cell ? [agent.cell.retire()] : [],
+      agent.cell ? [agent.cell.retire('session_reset')] : [],
     ),
   );
 }
 
 export function getCodeModeCell(
-  owner: object,
+  owner: SessionOwner,
   sessionId: string,
   agentId?: string,
 ): CodeModeCell | undefined {
-  const state = sessions.get(owner);
+  const state = sessions.get(keyOf(owner));
   return state?.sessionId === sessionId
     ? state.agents.get(agentId ?? '')?.cell
     : undefined;
 }
 
 export function createCodeModeCell(
-  owner: object,
+  owner: SessionOwner,
   sessionId: string,
   agentId: string | undefined,
   lifecycle: QueryLifecycle,
@@ -78,11 +95,29 @@ export function createCodeModeCell(
     throw new Error(
       'A CodeMode cell already exists for this agent. Wait for or cancel it before starting another script.',
     );
-  const cell: CodeModeCell = new CodeModeCell(lifecycle, () => {
-    if (agent.cell === cell) agent.cell = undefined;
-  });
+  const cell: CodeModeCell = new CodeModeCell(
+    lifecycle,
+    () => {
+      if (agent.cell === cell) agent.cell = undefined;
+    },
+    (receipt) => {
+      agent.receipts.push(receipt);
+      if (agent.receipts.length > MAX_PENDING_RECEIPTS) agent.receipts.shift();
+    },
+  );
   agent.cell = cell;
   return cell;
+}
+
+/** Takes the receipts waiting for this agent's next turn. */
+export function drainCodeModeReceipts(
+  owner: SessionOwner,
+  agentId?: string,
+): string[] {
+  return (
+    sessions.get(keyOf(owner))?.agents.get(agentId ?? '')?.receipts.splice(0) ??
+    []
+  );
 }
 
 /**
@@ -92,7 +127,7 @@ export function createCodeModeCell(
  * process-local.
  */
 export async function loadStore(
-  owner: object,
+  owner: SessionOwner,
   sessionId: string,
   agentId?: string,
   conversation?: ActiveConversation,
@@ -125,8 +160,11 @@ export async function loadStore(
 }
 
 /** Session disposal/reset cancels live cells and drops every store. */
-export async function resetCodeModeSession(owner: object): Promise<void> {
-  const state = sessions.get(owner);
-  sessions.delete(owner);
+export async function resetCodeModeSession(
+  owner: SessionOwner,
+): Promise<void> {
+  const key = keyOf(owner);
+  const state = sessions.get(key);
+  sessions.delete(key);
   if (state) await retireCells(state);
 }

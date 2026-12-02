@@ -1901,16 +1901,16 @@ jobs:
           # bot had "no review of its own" whenever it had not VOTED — but a
           # deferring run leaves a visible COMMENTED review, so a reader who
           # could see it on the page was told it did not exist. State the
-          # review that is there, and say what the missing vote costs (`main`
-          # takes two approvals, so a maintainer's is only the first).
+          # review that is there, and clarify that another account's approval
+          # does not count as the bot's own verdict.
           case "$STANDING" in
             own)
               NOTE_EN="The bot already has a review of its own on \`$HEAD_SHA\`, which still stands."
               NOTE_ZH="机器人在 \`$HEAD_SHA\` 上已有自己的评审，且仍然有效。"
               ;;
             deferred)
-              NOTE_EN="⚠️ The bot's only review on \`$HEAD_SHA\` is a \`COMMENTED\` one, which **carries no vote** — so it has no verdict of its own on this commit, and \`main\` needs two approving reviews: an approval left by another account is a separate vote and does not count as the bot's own. Two different things look like this, and the stage-3 comment above says which: the triage skill **deferring on purpose** at 3/5 — a fork \`refactor\` hitting the approval guardrail, or a core change escalated for maintainer awareness, both normal outcomes — or an earlier approval that a push **dismissed**, leaving only the comment behind, which needs a fresh review."
-              NOTE_ZH="⚠️ 机器人在 \`$HEAD_SHA\` 上唯一的评审是 \`COMMENTED\`，**不带票** —— 因此它在该 commit 上没有自己的裁决，而 \`main\` 需要两个批准（其他账号的批准是另一张票）。有两种情况长这样，上方的 stage-3 评论会说明是哪一种：triage skill 在 3/5 时**有意 defer**（fork \`refactor\` 命中审批护栏，或核心改动被升级交由维护者把关，两者都是正常结果）；或者更早的批准被一次推送**作废**、只剩下这条评论，此时需要重新评审。"
+              NOTE_EN="⚠️ The bot's only review on \`$HEAD_SHA\` is a \`COMMENTED\` one, which **carries no vote** — so it has no verdict of its own on this commit (an approval left by another account is a separate review and does not count as the bot's own). Two different things look like this, and the stage-3 comment above says which: the triage skill **deferring on purpose** at 3/5 — a fork \`refactor\` hitting the approval guardrail, or a core change escalated for maintainer awareness, both normal outcomes — or an earlier approval that a push **dismissed**, leaving only the comment behind, which needs a fresh review."
+              NOTE_ZH="⚠️ 机器人在 \`$HEAD_SHA\` 上唯一的评审是 \`COMMENTED\`，**不带票** —— 因此它在该 commit 上没有自己的裁决（其他账号的批准是独立评审，不能算作机器人自己的裁决）。有两种情况长这样，上方的 stage-3 评论会说明是哪一种：triage skill 在 3/5 时**有意 defer**（fork \`refactor\` 命中审批护栏，或核心改动被升级交由维护者把关，两者都是正常结果）；或者更早的批准被一次推送**作废**、只剩下这条评论，此时需要重新评审。"
               echo "::warning title=Triage re-run left no bot review::The bot has only a COMMENTED review on $HEAD_SHA (no vote) and this re-run added none."
               ;;
             none)
@@ -2082,7 +2082,7 @@ jobs:
           # reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install. Same fix as the verify lane.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
           tmux -V
 
@@ -3033,16 +3033,18 @@ jobs:
           format('{0}-verify-run-{1}', github.workflow, github.run_id)
         }}
       cancel-in-progress: false
-    # The agent's own 120m timeout is the GRACEFUL budget — it ships a
+    # The agent's own 260m timeout is the GRACEFUL budget — it ships a
     # partial report on expiry. This job limit only guards infra hangs, so it
     # must stay comfortably ABOVE `agent budget + everything before it`, or
     # the JOB timeout kills the container mid-run and bypasses the
     # ship-what-ran path entirely.
     #
-    #   agent budget                 120m
-    #   install + build              ~6m measured (run 30284341325: npm ci
-    #                                3m00 + build 2m40), budget 15m for a
-    #                                cold cache or a heavier dependency tree
+    #   agent budget                 260m
+    #   install + build              ~14.5m median / ~14.8m p90 measured across 23
+    #                                verify jobs on 2026-11-30. The prepare cap is
+    #                                30m so the install retry can complete before
+    #                                the build; an 18m cap would kill that retry
+    #                                before it can emit a verdict.
     #   flakiness gate               ~40m worst case: the 15m round budget
     #                                is checked BEFORE each reset, so the
     #                                last invocation drags its reset (≤~345s:
@@ -3052,24 +3054,41 @@ jobs:
     #                                and the unconditional post-gate reset
     #                                (≤~345s)
     #   resolver/tools, checkout,
-    #   pin, upload, cleanup         ~5m
+    #   pin, upload, cleanup         ~26m: the PR resolver install step is
+    #                                capped at 10m; apt + global npm install are
+    #                                each `timeout -k 30 300` = 330s, plus ~5m
+    #                                for checkout, upload and cleanup
     #   deepen history               ≤ 3m: `timeout -k 10 140` on the
     #                                history fetch, `timeout -k 5 25` on
     #                                the previous head; 7-10s measured
     #   java toolchain + Maven repo
-    #   + sibling modules            ≤ ~20m, and only when the diff touches
-    #                                a Java module. curl --max-time caps
-    #                                each download; `timeout 300` caps each
-    #                                mvn install
-    #   webkit deps + binary         ≤ ~10m, and only when the diff touches
-    #                                packages/web-shell/. `timeout 300` caps
-    #                                both apt deps and binary download
+    #   + sibling modules            ≤ ~16m, and only when the diff touches
+    #                                a Java module. Each download is
+    #                                `timeout -k 5 300 curl --retry 2
+    #                                --retry-delay 2 --max-time 120`: the outer
+    #                                timeout binds the whole retry loop to 305s
+    #                                (two attempts fit inside the envelope, so a
+    #                                stalled first attempt can actually be
+    #                                retried); the run_mvn sibling install is
+    #                                `timeout -k 30 300` = 330s
+    #   webkit deps + binary         ≤ ~11m, and only when the diff touches
+    #                                packages/web-shell/. Each leg is
+    #                                `timeout -k 30 300` = 330s (TERM at 300s,
+    #                                KILL 30s later), deps + binary = 660s
+    #   chromium deps + binary       ≤ ~11m every round: each leg is
+    #                                `timeout -k 30 300` = 330s, deps + binary
+    #                                = 660s (best-effort; failure degrades to a
+    #                                text-only report)
     #   ------------------------------------
-    #   worst case                   ~213m  ⇒ 223 leaves 10m of headroom.
+    #   worst case                   ~397m  ⇒ 405 leaves 8m of headroom (each
+    #                                -k leg is counted at its TERM+KILL ceiling,
+    #                                not its TERM deadline; prepare's 30m cap
+    #                                covers the install retry, and both registry
+    #                                installs are bounded at 330s).
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~3.7h instead of 1h.
-    timeout-minutes: 223
+    # verify run now occupies one ECS slot for up to ~6.8h instead of 3.7h.
+    timeout-minutes: 405
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3127,6 +3146,7 @@ jobs:
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
     steps:
       - name: 'Install PR resolver tools'
+        timeout-minutes: 10
         run: |-
           set -euo pipefail
           apt-get update
@@ -3683,14 +3703,14 @@ jobs:
           # suite runs instead of throwing at collection: its CI-host guard
           # hard-fails when CI=true and either binary is missing, and
           # node:22-bookworm ships unzip but not zip.
-          apt-get install -y --no-install-recommends util-linux zip
+          timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip
 
           # Run the global install from RUNNER_TEMP: the persistent workspace
           # still holds the PREVIOUS run's checked-out tree at this point, and
           # npm reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
 
           # Chromium system dependencies (apt packages) for evidence
@@ -3705,7 +3725,7 @@ jobs:
           # no shared success signal, so a binary download alone must not
           # promise chromium to the agent. Rewritten or removed every run so
           # a stale success on the persistent pool cannot leak through.
-          if (cd "${RUNNER_TEMP:?}" && npx --yes playwright install-deps chromium); then
+          if (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npx --yes playwright install-deps chromium); then
             printf 'ok' > "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
           else
             rm -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
@@ -3758,9 +3778,9 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url" \
+          if timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/jdk.tar.gz" "$temurin_url" \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
-            && curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
+            && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
             && tar -xzf "$work/jdk.tar.gz" -C "$work" \
             && tar -xzf "$work/maven.tar.gz" -C "$work" \
@@ -4366,6 +4386,7 @@ jobs:
       - name: 'Install and build PR app'
         id: 'prepare'
         if: "steps.pr.outputs.decision == 'run'"
+        timeout-minutes: 30
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
@@ -4388,7 +4409,12 @@ jobs:
           # a browser it never installed.
           rm -rf "$RUNNER_TEMP/verify-results"
           rm -f "$RUNNER_TEMP/verify-chromium-path"
-          rm -f /opt/verify-webkit/browser-path
+          # Best-effort: /opt/verify-webkit is root-only 0700, and the flakiness
+          # gate replays this step as the non-root test harness, where a bare
+          # `rm -f` under `set -e` dies on EACCES before prepare.log is written.
+          # The deps step recreates the directory fresh each run, so a marker
+          # this cannot clear is already gone in production (root).
+          rm -f /opt/verify-webkit/browser-path 2>/dev/null || true
           mkdir -p "$RUNNER_TEMP/verify-results"
           chown -R node:node "$GITHUB_WORKSPACE"
           # Make the pnpm store readable+writable by the build user so
@@ -5286,7 +5312,7 @@ jobs:
           # download below. A binary-only success would tell the agent
           # chromium is ready when every launch still dies on a missing .so.
           if [ -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok" ] &&
-            runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
               -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
               PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
               node "$PW_CLI" install chromium; then
@@ -5825,7 +5851,7 @@ jobs:
 
           # The agent's graceful kill budget in minutes. The watchdog
           # threshold below derives from it, so the two cannot drift apart.
-          AGENT_BUDGET_M=120
+          AGENT_BUDGET_M=260
           # Elapsed time of the WATCHDOG CHILD only: $SECONDS includes proxy
           # and network setup, so an OOM kill late in the step could cross a
           # global threshold and be mislabeled a configured timeout.

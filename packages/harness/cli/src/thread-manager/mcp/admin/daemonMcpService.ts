@@ -61,9 +61,12 @@ import {
   listMcpServers,
   readMcpServerResource,
   reconnectMcpServer,
+  subscribeMcpServerResource,
+  unsubscribeMcpServerResource,
   type McpServerInfo,
   type McpServerList,
   type McpServerResourceResult,
+  type McpServerResourceSubscriptionResult,
   type McpServerSummary,
   type McpServerToolCall,
 } from './queries.js';
@@ -90,6 +93,7 @@ export type DaemonMcpEvent = {
 } & (
   | { readonly kind: 'tools'; readonly toolsCount: number }
   | { readonly kind: 'status' }
+  | { readonly kind: 'resource_updated'; readonly uri: string }
 );
 
 export interface DaemonMcpServiceDeps {
@@ -102,7 +106,6 @@ export interface DaemonMcpServiceDeps {
   getPluginManagerFactory?(): PluginManagerFactory | undefined;
   /** Re-reads MCP in every open session, reporting each session's outcome. */
   refreshSessions(options: {
-    readonly plugins: boolean;
     readonly serverNames?: readonly string[];
     readonly enterprise?: {
       targets?: readonly ManagedMcpRefreshTarget[];
@@ -313,7 +316,13 @@ export class DaemonMcpService {
     const manager = this.deps.getMcpManager();
     if (!manager) return;
     this.managerUnsubscribe = manager.addListener((key, event) => {
-      if (event.type !== 'tools' && event.type !== 'status') return;
+      if (
+        event.type !== 'tools' &&
+        event.type !== 'status' &&
+        event.type !== 'resource_updated'
+      ) {
+        return;
+      }
       const serverId = this.enterprise.serverId(key) ?? serverIdForKey(key);
       // The pool also holds session-owned servers; they have no daemon id.
       if (
@@ -326,7 +335,9 @@ export class DaemonMcpService {
       const eventValue: DaemonMcpEvent =
         event.type === 'tools'
           ? { kind: 'tools', serverId, toolsCount: event.tools.length }
-          : { kind: 'status', serverId };
+          : event.type === 'resource_updated'
+            ? { kind: 'resource_updated', serverId, uri: event.uri }
+            : { kind: 'status', serverId };
       for (const listener of this.eventListeners) {
         try {
           listener(eventValue);
@@ -412,22 +423,44 @@ export class DaemonMcpService {
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly _meta?: Record<string, unknown>;
+    },
   ): Promise<McpServerToolCall> {
-    return callMcpServerTool(this.context, serverId, toolName, args);
+    return callMcpServerTool(this.context, serverId, toolName, args, options);
   }
 
   listResources(
     serverId: string,
     cursor?: string,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<McpServerResourceResult> {
-    return listMcpServerResources(this.context, serverId, cursor);
+    return listMcpServerResources(this.context, serverId, cursor, options);
   }
 
   readResource(
     serverId: string,
     uri: string,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<McpServerResourceResult> {
-    return readMcpServerResource(this.context, serverId, uri);
+    return readMcpServerResource(this.context, serverId, uri, options);
+  }
+
+  subscribeResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<McpServerResourceSubscriptionResult> {
+    return subscribeMcpServerResource(this.context, serverId, uri, options);
+  }
+
+  unsubscribeResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<McpServerResourceSubscriptionResult> {
+    return unsubscribeMcpServerResource(this.context, serverId, uri, options);
   }
 
   async reconnect(serverId: string): Promise<McpServerSummary> {
@@ -701,7 +734,7 @@ export class DaemonMcpService {
             ),
           );
         }
-        sync = this.sessionSync(false, [...changedOrdinary], {
+        sync = this.sessionSync([...changedOrdinary], {
           // These names were verified by the edit, including newly created ordinary servers.
           targets: selection?.targets ?? [],
           assertCurrent: identity.assertCurrent,
@@ -792,16 +825,10 @@ export class DaemonMcpService {
         changed: [...scoped.changed, ...selection.diff.changed],
         unchanged: [...scoped.unchanged, ...selection.diff.unchanged],
       };
-      const plugins = [
-        ...scoped.added,
-        ...scoped.removed,
-        ...scoped.changed,
-      ].some((id) => parseServerId(id)?.kind === 'plugin');
       const names = ordinaryIds
         ?.map(serverNameOf)
         .filter((name): name is string => name !== undefined);
       const sync = this.sessionSync(
-        plugins,
         names,
         identity.generation || selection.targets.length
           ? {
@@ -885,7 +912,7 @@ export class DaemonMcpService {
 
   // ── internals ────────────────────────────────────────────────────────────
 
-  private readonly onEnterpriseChanged = () => {
+  private readonly onEnterpriseChanged = async () => {
     if (this.disposed) return;
     const previous = this.enterprise.registrations();
     this.enterprise.invalidate(this.context);
@@ -893,12 +920,19 @@ export class DaemonMcpService {
     void this.pool
       .submitEnterprise(this.enterprise.registrations(), new Set())
       .catch(() => {});
-    void this.reloadInternal(undefined, false).catch((error) =>
-      runLogger.warn(
-        '[daemon-mcp] enterprise refresh failed',
-        enterpriseMcpError(error),
-      ),
-    );
+    try {
+      const sync = await this.reloadInternal(undefined, false);
+      if (!sync.sessionsSettled) {
+        throw new Error('Enterprise MCP session sync timed out');
+      }
+      if (sync.sessions.some((session) => !session.ok)) {
+        throw new Error(
+          'Enterprise MCP session sync did not apply to every session',
+        );
+      }
+    } catch (error) {
+      throw safeEnterpriseOperationError(error);
+    }
   };
 
   private cancelRemovedAuthorizations(
@@ -987,7 +1021,6 @@ export class DaemonMcpService {
 
   /** Refreshes every open session, waiting at most the bound. */
   private async sessionSync(
-    plugins: boolean,
     serverNames?: readonly string[],
     enterprise?: {
       targets?: readonly ManagedMcpRefreshTarget[];
@@ -996,11 +1029,10 @@ export class DaemonMcpService {
   ): Promise<DaemonMcpSessionSync> {
     const startedAt = Date.now();
     runLogger.log(
-      `[daemon-mcp] session sync started plugins=${plugins} servers=${serverNames?.length ?? 'all'} enterprise=${enterprise ? 'yes' : 'no'}`,
+      `[daemon-mcp] session sync started servers=${serverNames?.length ?? 'all'} enterprise=${enterprise ? 'yes' : 'no'}`,
     );
     const refresh = this.deps
       .refreshSessions({
-        plugins,
         ...(enterprise ? { enterprise } : {}),
         ...(serverNames !== undefined ? { serverNames } : {}),
       })
