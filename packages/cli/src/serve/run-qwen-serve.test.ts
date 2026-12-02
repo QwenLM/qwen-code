@@ -1649,7 +1649,14 @@ describe('workspace skill settings persistence', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ changed: true });
+    expect(await response.json()).toMatchObject({
+      skillName: 'review',
+      changed: true,
+      activation: 'deferred',
+      sessionsRefreshed: 0,
+      sessionsFailed: 0,
+    });
+    expect(bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills.enabled).toEqual([
       'review',
     ]);
