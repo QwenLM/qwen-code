@@ -1239,6 +1239,39 @@ print(json.dumps({
         ]);
         expect(res.env2MavenHome).toBeNull();
         expect(res.env2MavenOpts).toBe(`-Duser.home=${agentHome2}`);
+
+        // R1-3: read_workspace_shallow_boundaries & build_agent_prompts disclose shallow truncation only when .git/shallow exists
+        const shallowWs = join(root, 'ws-shallow');
+        const fullWs = join(root, 'ws-full');
+        mkdirSync(join(shallowWs, '.git'), { recursive: true });
+        mkdirSync(join(fullWs, '.git'), { recursive: true });
+        const boundOid = 'a'.repeat(40);
+        writeFileSync(join(shallowWs, '.git', 'shallow'), `${boundOid}\n`);
+        const promptCheck = JSON.parse(
+          execFileSync(
+            'python3',
+            [
+              '-c',
+              `import importlib.util, json
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+b_shallow = mod.read_workspace_shallow_boundaries(${JSON.stringify(shallowWs)})
+b_full = mod.read_workspace_shallow_boundaries(${JSON.stringify(fullWs)})
+manifest = {"prNumber": 1, "repo": "QwenLM/qwen-code", "baseRefOid": "b"*40, "headRefOid": "c"*40}
+_, sys_shallow = mod.build_agent_prompts(manifest=manifest, workspace_dir=${JSON.stringify(shallowWs)}, scratch_dir="/tmp", output_dir="/tmp/o", prev_report_path=None, shallow_boundaries=b_shallow)
+_, sys_full = mod.build_agent_prompts(manifest=manifest, workspace_dir=${JSON.stringify(fullWs)}, scratch_dir="/tmp", output_dir="/tmp/o", prev_report_path=None, shallow_boundaries=b_full)
+print(json.dumps({"bShallow": b_shallow, "bFull": b_full, "sysShallow": sys_shallow, "sysFull": sys_full}))`,
+            ],
+            { encoding: 'utf8' },
+          ),
+        );
+        expect(promptCheck.bShallow).toEqual([boundOid]);
+        expect(promptCheck.bFull).toEqual([]);
+        expect(promptCheck.sysShallow).toContain(
+          'shallow (truncated at aaaaaaaaaaaa)',
+        );
+        expect(promptCheck.sysFull).not.toContain('shallow (truncated at');
       } finally {
         chmodSync(prebakedPw, 0o755);
         chmodSync(prebakedLinks, 0o755);

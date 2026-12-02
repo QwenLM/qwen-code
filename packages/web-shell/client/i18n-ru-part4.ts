@@ -57,6 +57,12 @@ export const RU_PART4: Record<
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
+  'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
+  'sidebar.moveToWorkspaceHint':
+    'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
+  'sidebar.moveRunningDisabled':
+    'Дождитесь завершения сессии, чтобы переместить её',
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',
@@ -177,6 +183,18 @@ export const RU_PART4: Record<
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.rounds.shell': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
+  'background.rounds.monitor': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл монитора', 'цикла монитора', 'циклов монитора')}`,
+  'background.rounds.agent': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового агента', 'цикла фоновых агентов', 'циклов фоновых агентов')}`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового рабочего процесса', 'цикла фоновых рабочих процессов', 'циклов фоновых рабочих процессов')}`,
+  'background.rounds.generic': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'фоновый цикл', 'фоновых цикла', 'фоновых циклов')}`,
+  'background.rounds.expand': 'Развернуть фоновые циклы',
+  'background.rounds.collapse': 'Свернуть фоновые циклы',
   'system.taskCompleted': 'Фоновая задача завершена',
   'system.taskFailed': 'Фоновая задача завершилась ошибкой',
   'system.taskCancelled': 'Фоновая задача отменена',

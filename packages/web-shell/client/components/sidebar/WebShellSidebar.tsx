@@ -81,6 +81,7 @@ import {
   DownloadIcon,
   FolderClosedIcon,
   FolderInputIcon,
+  FolderSymlinkIcon,
   GitBranchIcon,
   PencilIcon,
   PinIcon,
@@ -100,6 +101,7 @@ import {
 import { WebShellThemeId, type WebShellTheme } from '../../themeContext';
 import { useBrand, useBrandName } from '../../brandContext';
 import { useI18n } from '../../i18n';
+import { useWebShellNavigation } from '../../navigation';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
@@ -133,6 +135,7 @@ import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
 } from '../dialogs/BindSessionPrDialog';
+import { MoveSessionDialog } from '../dialogs/MoveSessionDialog';
 import { DialogShell } from '../dialogs/DialogShell';
 import { useWorkspaceRemoval } from '../workspaces/useWorkspaceRemoval';
 import { useWorkspaceTrustGrant } from '../workspaces/use-workspace-trust-grant';
@@ -591,7 +594,8 @@ export type WebShellSidebarSessionActionItem =
   | 'delete'
   | 'pin'
   | 'split'
-  | 'archive';
+  | 'archive'
+  | 'move';
 
 /** Subset of action items that have working inline (hover-button) handlers. */
 export type WebShellSidebarSessionInlineActionItem =
@@ -630,6 +634,7 @@ export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionAction
     'pin',
     'archive',
     'split',
+    'move',
   ];
 
 export const DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
@@ -748,6 +753,7 @@ interface WebShellSidebarProps {
     sessionId: string,
     workspaceCwd?: string,
     artifactCount?: number,
+    historyMode?: 'replace',
   ) => Promise<void> | void;
   /**
    * Opens a session listed by a fan-out host group (#13727): the caller
@@ -1770,6 +1776,9 @@ export function WebShellSidebar({
   const sessionArchiveEnabled = Boolean(
     connection.capabilities?.features?.includes('session_archive'),
   );
+  const sessionMoveEnabled = Boolean(
+    connection.capabilities?.features?.includes('session_move_v1'),
+  );
   const workspaceQualifiedRestCoreEnabled = Boolean(
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -2192,6 +2201,10 @@ export function WebShellSidebar({
     useState<DaemonSessionSummary | null>(null);
   const [bindPrSubmitting, setBindPrSubmitting] = useState(false);
   const [bindPrError, setBindPrError] = useState<string | undefined>();
+  const [moveCandidate, setMoveCandidate] =
+    useState<DaemonSessionSummary | null>(null);
+  const [moveSubmitting, setMoveSubmitting] = useState(false);
+  const [moveError, setMoveError] = useState<string | undefined>();
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedSessions, setSelectedSessions] = useState(
     () => new Map<string, DaemonSessionSummary>(),
@@ -3432,6 +3445,41 @@ export function WebShellSidebar({
       workspaceQualifiedRestCoreEnabled,
     ],
   );
+  // Archived, worktree-bound and Live sessions stay where they are; the daemon refuses
+  // the rest of its unsupported cases with a reason the dialog shows.
+  const getMoveTargets = useCallback(
+    (session: DaemonSessionSummary) => {
+      if (
+        lockedWorkspaceCwd ||
+        !sessionMoveEnabled ||
+        !sessionActionItems.has('move') ||
+        session.isArchived === true ||
+        session.worktree ||
+        session.sourceType === 'qwen-live'
+      ) {
+        return [];
+      }
+      const scope = resolveSessionWorkspaceScope(session);
+      if (scope.kind === 'unknown' || scope.kind === 'untrusted') return [];
+      if (workspaces.some((entry) => entry.cwd === scope.cwd && entry.ssh)) {
+        return [];
+      }
+      return workspaces.filter(
+        (entry) =>
+          entry.trusted &&
+          !entry.ssh &&
+          entry.kind !== 'live' &&
+          entry.cwd !== scope.cwd,
+      );
+    },
+    [
+      lockedWorkspaceCwd,
+      resolveSessionWorkspaceScope,
+      sessionActionItems,
+      sessionMoveEnabled,
+      workspaces,
+    ],
+  );
   const getActiveExportScope = useCallback(
     (session: DaemonSessionSummary) => {
       const scope = resolveSessionWorkspaceScope(session);
@@ -4350,7 +4398,12 @@ export function WebShellSidebar({
   );
 
   const handleLoadSession = useCallback(
-    (sessionId: string, workspaceCwd?: string, artifactCount?: number) => {
+    (
+      sessionId: string,
+      workspaceCwd?: string,
+      artifactCount?: number,
+      historyMode?: 'replace',
+    ) => {
       const sessionIdentity = getSessionIdentity(
         sessionId,
         workspaceCwd || primaryWorkspaceCwd,
@@ -4372,7 +4425,14 @@ export function WebShellSidebar({
           // Preserve the two-argument call shape when no count is known:
           // embedders (and their tests) pin the exact argument list, and an
           // explicit undefined third argument is a different call.
-          if (artifactCount !== undefined) {
+          if (historyMode) {
+            await onLoadSession(
+              sessionId,
+              workspaceCwd,
+              artifactCount,
+              historyMode,
+            );
+          } else if (artifactCount !== undefined) {
             await onLoadSession(sessionId, workspaceCwd, artifactCount);
           } else {
             await onLoadSession(sessionId, workspaceCwd);
@@ -4394,6 +4454,98 @@ export function WebShellSidebar({
       primaryWorkspaceCwd,
       setSessionBusy,
       t,
+    ],
+  );
+
+  const moveFollowState = {
+    navigation: useWebShellNavigation(),
+    currentSessionIdentity,
+    handleLoadSession,
+    lockedWorkspaceCwd,
+    client: workspace.client,
+  };
+  const moveFollowStateRef = useRef(moveFollowState);
+  moveFollowStateRef.current = moveFollowState;
+
+  const submitMove = useCallback(
+    async (session: DaemonSessionSummary, targetCwd: string) => {
+      const sessionId = session.sessionId;
+      const sourceCwd = getSessionWorkspaceCwd(session);
+      const {
+        client,
+        navigation,
+        currentSessionIdentity: startingIdentity,
+      } = moveFollowStateRef.current;
+      const sourceIdentity = getIdentityForSession(session);
+      const wasCurrent = startingIdentity === sourceIdentity;
+      const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+      const recordMove = source
+        ? navigation?.trackSessionMove(
+            sessionId,
+            source.primary ? undefined : source.id,
+          )
+        : undefined;
+      const releaseSource = wasCurrent
+        ? navigation?.holdSessionForMove(sessionId)
+        : undefined;
+      setMoveSubmitting(true);
+      setMoveError(undefined);
+      try {
+        const result = await client.moveSession(sessionId, {
+          targetCwd,
+          ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
+        });
+        setMoveCandidate(null);
+        const current = moveFollowStateRef.current;
+        if (recordMove && current.client === client) {
+          const target = workspaces.find(
+            (entry) => entry.cwd === result.workspaceCwd,
+          );
+          if (target) recordMove(target.primary ? undefined : target.id);
+        }
+        // The daemon can clear the source attachment before the move response.
+        if (
+          wasCurrent &&
+          sidebarMountedRef.current &&
+          !current.lockedWorkspaceCwd &&
+          current.client === client &&
+          current.navigation?.historyRevision === navigation?.historyRevision &&
+          (current.currentSessionIdentity === sourceIdentity ||
+            current.currentSessionIdentity === null) &&
+          (releaseSource === undefined || releaseSource(true))
+        ) {
+          current.handleLoadSession(
+            sessionId,
+            result.workspaceCwd,
+            undefined,
+            releaseSource ? 'replace' : undefined,
+          );
+        }
+      } catch (err) {
+        const body = (err as { body?: { code?: unknown } } | null)?.body;
+        setMoveError(
+          body?.code === 'session_busy'
+            ? t('sidebar.moveRunningDisabled')
+            : err instanceof Error && err.message
+              ? err.message
+              : t('sidebar.moveToWorkspaceFailed'),
+        );
+      } finally {
+        releaseSource?.(false);
+        setMoveSubmitting(false);
+        bumpWorkspaceReload();
+        for (const cwd of [sourceCwd, targetCwd]) {
+          if (cwd) sessionCatalogController.refreshWorkspace(cwd);
+        }
+      }
+    },
+    [
+      bumpWorkspaceReload,
+      getIdentityForSession,
+      getSessionWorkspaceCwd,
+      sessionCatalogController,
+      t,
+      workspaces,
     ],
   );
 
@@ -6686,6 +6838,11 @@ export function WebShellSidebar({
             ? t('sidebar.deleteRunningDisabled')
             : undefined;
       const showGroup = !standalone && canOrganizeSession(session, 'group');
+      const showMove =
+        !standalone &&
+        !recent?.isStandalone &&
+        !isArchived &&
+        getMoveTargets(session).length > 0;
       // Archived sessions cannot load into a split pane (they leave an empty
       // pane), so the sidebar withholds the split action for them.
       const showSplit =
@@ -6724,6 +6881,7 @@ export function WebShellSidebar({
         showBindPr ||
         showAutofixPr ||
         showGroup ||
+        showMove ||
         (showExport && !inlineActionItems.has('export')) ||
         (showDelete && !inlineActionItems.has('delete'));
       const showDefaultActions =
@@ -6736,7 +6894,8 @@ export function WebShellSidebar({
           showAutofixPr ||
           showExport ||
           showDelete ||
-          showGroup);
+          showGroup ||
+          showMove);
       const sessionActionCount = recent
         ? isTouchActions
           ? 1
@@ -7274,6 +7433,23 @@ export function WebShellSidebar({
                                 {t('sidebar.sessionGroup')}
                               </DropdownMenuItem>
                             )}
+                            {showMove && (
+                              <DropdownMenuItem
+                                disabled={busy || running}
+                                title={
+                                  running
+                                    ? t('sidebar.moveRunningDisabled')
+                                    : undefined
+                                }
+                                onSelect={() => {
+                                  setMoveError(undefined);
+                                  setMoveCandidate(session);
+                                }}
+                              >
+                                <FolderSymlinkIcon />
+                                {t('sidebar.moveToWorkspace')}
+                              </DropdownMenuItem>
+                            )}
                             {showExport && !inlineActionItems.has('export') && (
                               <DropdownMenuItem
                                 disabled={exporting}
@@ -7313,6 +7489,7 @@ export function WebShellSidebar({
       );
     },
     [
+      getMoveTargets,
       selectionMode,
       refreshSelectedSession,
       selectedSessions,
@@ -8945,6 +9122,19 @@ export function WebShellSidebar({
           onSelect: () => undefined,
         });
       }
+      if (!standalone && getMoveTargets(session).length > 0) {
+        items.push({
+          id: 'move',
+          label: t('sidebar.moveToWorkspace'),
+          disabled: busy || running,
+          disabledTitle: running ? t('sidebar.moveRunningDisabled') : undefined,
+          opensDialog: true,
+          onSelect: () => {
+            setMoveError(undefined);
+            setMoveCandidate(session);
+          },
+        });
+      }
       if (showArchive) {
         items.push({
           id: 'archive',
@@ -9309,6 +9499,17 @@ export function WebShellSidebar({
               setBindPrCandidate(null);
               setBindPrSubmitting(false);
               setBindPrError(undefined);
+            }}
+          />
+        )}
+        {moveCandidate && (
+          <MoveSessionDialog
+            targets={getMoveTargets(moveCandidate)}
+            busy={moveSubmitting}
+            error={moveError}
+            onSubmit={(targetCwd) => void submitMove(moveCandidate, targetCwd)}
+            onClose={() => {
+              if (!moveSubmitting) setMoveCandidate(null);
             }}
           />
         )}
