@@ -55,7 +55,7 @@ export function getGptReasoningCapabilities(model: string | undefined):
     (model ?? '').trim().replace(/:batch(?=:|$)/gi, ''),
   )
     .replace(/-\d{4}-\d{2}-\d{2}$/, '')
-    .replace(/^(gpt-5\.\d+)(?:\.\d+)+(?=-|$)/, '$1');
+    .replace(/^(gpt-\d+\.\d+)(?:\.\d+)+(?=-|$)/, '$1');
   switch (normalized) {
     case 'gpt-5':
     case 'gpt-5-mini':

@@ -3,14 +3,14 @@
 GPT-5 models currently lack model-specific reasoning controls in ACP and Web
 Shell previews. The OpenAI pipeline also sends the internal `reasoning.effort`
 object to Chat Completions, which expects `reasoning_effort`. Configuring
-`samplingParams` bypasses the internal effort entirely. GPT-6 Astra has the
-same gaps when it falls through to the generic provider behavior.
+`samplingParams` bypasses the internal effort entirely. GPT-6 / 6.1 / 6.2 models
+have the same gaps when they fall through to the generic provider behavior.
 
 ## Design
 
 Share GPT model capabilities in core's existing reasoning-effort module.
-Recognize an explicit list of documented GPT-5 models and GPT-6 Astra; unknown
-minor versions and family suffixes keep the generic provider behavior. Reuse
+Recognize an explicit list of documented GPT-5 and GPT-6 / 6.1 / 6.2 models;
+unknown minor versions and family suffixes keep the generic provider behavior. Reuse
 the shared model normalizer for provider prefixes, whitespace and routing tags.
 Strip `:batch` locally before normalization; other capability lookups retain
 their existing token-limit and modality behavior.
@@ -34,10 +34,15 @@ introduced with [GPT-5.1](https://developers.openai.com/api/docs/guides/latest-m
 The shared SDK union is not a per-model support list. Keep these three models
 mandatory and do not translate an off request into unsupported `none`.
 
-GPT-6 Astra supports all five tiers and requires thinking. Recognize its
-exact identifier, dated snapshots, and provider prefixes; do not infer
-capabilities for other GPT-6 variants. Its controls start enabled at medium
-and reject off. The shared helper covers both GPT generations.
+Recognize the explicit GPT-6 / 6.1 / 6.2 variants (using dotted `6.1` / `6.2`
+minor naming), along with their dated snapshots, numeric patch versions, and
+provider prefixes, while leaving bare `gpt-6` and unknown suffixes unrecognized.
+GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`) and
+requires thinking. The other recognized GPT-6 / 6.1 / 6.2 variants cap at
+`xhigh` (`low`, `medium`, `high`, `xhigh`) and start enabled at `medium`:
+`gpt-6-luna`, `gpt-6-sol`, and `gpt-6.1-terra` allow disabling (`none`), while
+`gpt-6.1-sol`, `gpt-6.2-astra`, and `gpt-6.2-sol` require thinking and reject
+off. The shared helper covers both GPT generations.
 The pipeline's mandatory-thinking check must consume the same capabilities
 for the wire model, including flat disable values and automatic OpenRouter
 off requests.
@@ -131,7 +136,11 @@ runtime directories. GPT-5.5 and GPT-5.6 Sol pass; GPT-5.4 is unavailable on
 the configured gateway. GPT-6 Astra's pre-extension bundle returns real
 responses but sends nested high, clamps max to xhigh, and loses effort with
 sampling parameters. Its live verification plan is
-`.qwen/e2e-tests/gpt-6-reasoning-effort-live.md`.
+`.qwen/e2e-tests/gpt-6-reasoning-effort-live.md`. The additional GPT-6 / 6.1 /
+6.2 rows (`gpt-6-luna`, `gpt-6-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`,
+`gpt-6.2-astra`, and `gpt-6.2-sol`) are validated via core capability,
+provider mapping (including `max` → `xhigh` clamping), and pipeline disable /
+mandatory-thinking unit tests.
 
 ## Sources
 
