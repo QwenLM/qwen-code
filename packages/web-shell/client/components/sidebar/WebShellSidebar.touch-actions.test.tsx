@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionGroupCatalog,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -176,6 +179,126 @@ const sessionAlpha: DaemonSessionSummary = makeSession('alpha', {
   branch: { name: 'feat/mobile-sheet' },
   updatedAt: '2026-11-28T10:00:00Z',
 });
+const sessionBeta: DaemonSessionSummary = makeSession('beta', {
+  displayName: 'Beta touch session',
+  workspaceCwd: '/tmp/project',
+  updatedAt: '2026-11-28T10:01:00Z',
+});
+
+type DeferredGroupCatalog = {
+  resolve: (catalog: DaemonSessionGroupCatalog) => void;
+  reject: (reason: Error) => void;
+};
+
+async function settleInitialGroupCatalog(
+  requests: DeferredGroupCatalog[],
+): Promise<void> {
+  for (const request of requests.splice(0)) {
+    await act(async () => {
+      request.resolve({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+  }
+}
+
+function prepareDeferredGroupCatalogRequests(): DeferredGroupCatalog[] {
+  active.sessions = [sessionAlpha, sessionBeta];
+  active.data = active.sessions;
+  const requests: DeferredGroupCatalog[] = [];
+  workspaceActions.listSessionGroups.mockReset();
+  workspaceActions.listSessionGroups.mockImplementation(
+    () =>
+      new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
+        requests.push({ resolve, reject });
+      }),
+  );
+  return requests;
+}
+
+function sessionRow(label: string): HTMLElement {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+  ).find((row) => row.textContent?.includes(label))!;
+}
+
+function actionSheet(): HTMLElement {
+  return portalRoot.querySelector<HTMLElement>(
+    '[data-web-shell-session-action-sheet]',
+  )!;
+}
+
+function groupAction(sheet: HTMLElement): HTMLButtonElement {
+  return Array.from(sheet.querySelectorAll<HTMLButtonElement>('button')).find(
+    (button) => button.textContent?.includes('Group'),
+  )!;
+}
+
+async function openDesktopGroupCatalog(
+  label: string,
+): Promise<HTMLButtonElement> {
+  const more = sessionRow(label).querySelector<HTMLButtonElement>(
+    'button[aria-label="More actions"]',
+  )!;
+  await act(async () => {
+    more.dispatchEvent(
+      makePointerEvent('pointerdown', { pointerType: 'mouse' }),
+    );
+    more.dispatchEvent(makePointerEvent('pointerup', { pointerType: 'mouse' }));
+    click(more);
+    await Promise.resolve();
+  });
+  const menuItems = Array.from(
+    document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  );
+  const item = menuItems.find((candidate) =>
+    candidate.textContent?.includes('Group'),
+  );
+  expect(
+    item,
+    `Group action missing for ${label}; menu items: ${menuItems.map((entry) => entry.textContent).join(' | ')}`,
+  ).toBeDefined();
+  await act(async () => {
+    click(item);
+    await Promise.resolve();
+  });
+  return more;
+}
+
+async function openTouchGroupCatalog(label: string): Promise<void> {
+  const more = sessionRow(label).querySelector<HTMLButtonElement>(
+    'button[aria-label="More actions"]',
+  )!;
+  await act(async () => {
+    click(more);
+    await Promise.resolve();
+  });
+  await act(async () => {
+    click(groupAction(actionSheet()));
+    await Promise.resolve();
+  });
+}
+
+async function reopenTouchGroupCatalog(label: string): Promise<void> {
+  const close = actionSheet().querySelector<HTMLButtonElement>(
+    'button[aria-label="close"]',
+  )!;
+  await act(async () => {
+    click(close);
+    await Promise.resolve();
+  });
+  await openTouchGroupCatalog(label);
+}
+
+async function assignActionSheetGroup(name: string): Promise<void> {
+  const group = Array.from(
+    actionSheet().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+  ).find((button) => button.textContent?.includes(name))!;
+  expect(group).toBeDefined();
+  await act(async () => {
+    click(group);
+    await Promise.resolve();
+  });
+}
 
 beforeEach(() => {
   mockLivePresence = null;
@@ -376,6 +499,173 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     );
   });
 
+  it('ignores an older touch catalog after a newer session wins', async () => {
+    setTouchMedia(true);
+    const requests = prepareDeferredGroupCatalogRequests();
+    renderSidebar();
+    await flushSidebar();
+    await settleInitialGroupCatalog(requests);
+
+    await openTouchGroupCatalog('Alpha touch session');
+    expect(requests).toHaveLength(1);
+    await reopenTouchGroupCatalog('Beta touch session');
+    expect(requests).toHaveLength(2);
+
+    await act(async () => {
+      requests[1]!.resolve({
+        groups: [{ id: 'b-touch', name: 'B touch', color: 'blue' }],
+        colorOptions: ['blue'],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actionSheet().textContent).toContain('B touch');
+
+    await act(async () => {
+      requests[0]!.resolve({
+        groups: [{ id: 'a-touch', name: 'A touch', color: 'red' }],
+        colorOptions: ['red'],
+      });
+      await Promise.resolve();
+    });
+    expect(actionSheet().textContent).toContain('B touch');
+    expect(actionSheet().textContent).not.toContain('A touch');
+
+    await assignActionSheetGroup('B touch');
+    expect(workspaceActions.updateSessionOrganization).toHaveBeenCalledWith(
+      'beta',
+      { groupId: 'b-touch', color: null },
+    );
+  });
+
+  it('suppresses an older touch rejection after a newer picker starts', async () => {
+    setTouchMedia(true);
+    const requests = prepareDeferredGroupCatalogRequests();
+    const onError = vi.fn();
+    renderSidebar({ onError });
+    await flushSidebar();
+    await settleInitialGroupCatalog(requests);
+
+    await openTouchGroupCatalog('Alpha touch session');
+    await reopenTouchGroupCatalog('Beta touch session');
+    expect(requests).toHaveLength(2);
+
+    await act(async () => {
+      requests[0]!.reject(new Error('late touch failure'));
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      requests[1]!.resolve({
+        groups: [{ id: 'b-touch', name: 'B touch', color: 'blue' }],
+        colorOptions: ['blue'],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(actionSheet().textContent).toContain('B touch');
+    expect(actionSheet().textContent).not.toContain('A touch');
+  });
+
+  it('invalidates a pending catalog when the mobile drawer closes', async () => {
+    setTouchMedia(true);
+    const requests = prepareDeferredGroupCatalogRequests();
+    const onError = vi.fn();
+    renderSidebar({ mobileOpen: true, onError });
+    await flushSidebar();
+    await settleInitialGroupCatalog(requests);
+
+    await openTouchGroupCatalog('Alpha touch session');
+    expect(requests).toHaveLength(1);
+    renderSidebar({ mobileOpen: false, onError });
+    await flushSidebar();
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    );
+    expect(sheet === null || sheet.dataset.state === 'closed').toBe(true);
+
+    await act(async () => {
+      requests[0]!.reject(new Error('catalog arrived after drawer close'));
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a delayed desktop picker after hybrid long-press opens a sheet', async () => {
+    setTouchMedia(false);
+    const requests = prepareDeferredGroupCatalogRequests();
+    renderSidebar();
+    await flushSidebar();
+    await settleInitialGroupCatalog(requests);
+
+    const desktopTrigger = await openDesktopGroupCatalog('Alpha touch session');
+    expect(requests).toHaveLength(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    vi.useFakeTimers();
+    const betaTitle = sessionRow('Beta touch session').querySelector(
+      '[data-web-shell-session-title]',
+    )!;
+    act(() => {
+      betaTitle.dispatchEvent(makePointerEvent('pointerdown'));
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+    });
+    expect(actionSheet().textContent).toContain('Beta touch session');
+    act(() => {
+      betaTitle.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    // The stable desktop More trigger remains mounted, reproducing the new
+    // hybrid path that a detached temporary dropdown item alone cannot block.
+    expect(desktopTrigger.isConnected).toBe(true);
+
+    await act(async () => {
+      requests[0]!.resolve({
+        groups: [{ id: 'a-desktop', name: 'A desktop', color: 'red' }],
+        colorOptions: ['red'],
+      });
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+    expect(actionSheet().textContent).not.toContain('A desktop');
+
+    await act(async () => {
+      click(groupAction(actionSheet()));
+      await Promise.resolve();
+    });
+    expect(
+      requests,
+      `ActionSheet buttons: ${Array.from(
+        actionSheet().querySelectorAll<HTMLButtonElement>('button'),
+      )
+        .map(
+          (button) =>
+            `${button.textContent} [aria=${button.getAttribute('aria-label')}; disabled=${button.disabled}]`,
+        )
+        .join(' | ')}`,
+    ).toHaveLength(2);
+    await act(async () => {
+      requests[1]!.resolve({
+        groups: [{ id: 'b-touch', name: 'B touch', color: 'blue' }],
+        colorOptions: ['blue'],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await assignActionSheetGroup('B touch');
+    expect(workspaceActions.updateSessionOrganization).toHaveBeenCalledWith(
+      'beta',
+      { groupId: 'b-touch', color: null },
+    );
+  });
+
   it('opens the Action Sheet on touch long-press without switching sessions', async () => {
     vi.useFakeTimers();
     setTouchMedia(true);
@@ -555,7 +845,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet.textContent).not.toContain('Preparing voice chat');
   });
 
-  it('uses the translated No workspace label (never raw i18n key) for standalone sessions in Action Sheet', async () => {
+  it('keeps selection-mode standalone Action Sheet open with a translated workspace label', async () => {
     setTouchMedia(true);
     const standaloneCap = {
       ...fullCapabilities,
@@ -591,19 +881,42 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       ).find((el) => el.textContent?.includes('Quick no-workspace note'));
       expect(standaloneRow).toBeDefined();
     });
-    const moreButton = standaloneRow!.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions"]',
-    )!;
+    const selectSessions = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectSessions).not.toBeNull();
     act(() => {
-      click(moreButton);
+      click(selectSessions!);
+    });
+    expect(selectSessions?.getAttribute('aria-pressed')).toBe('true');
+    await flushSidebar();
+    let moreButton: HTMLButtonElement | null | undefined;
+    await vi.waitFor(() => {
+      standaloneRow = Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((el) => el.textContent?.includes('Quick no-workspace note'));
+      expect(standaloneRow).toBeDefined();
+      moreButton = standaloneRow?.querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      );
+      expect(moreButton).not.toBeNull();
+    });
+    act(() => {
+      click(moreButton!);
     });
 
     const sheet = portalRoot.querySelector(
       '[data-web-shell-session-action-sheet]',
-    )!;
-    expect(sheet.textContent).toContain('No workspace');
-    expect(sheet.textContent).not.toContain('sidebar.standaloneWorkspaceLabel');
-    expect(sheet.textContent).not.toContain('/private/standalone/standalone-1');
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet?.getAttribute('data-state')).toBe('open');
+    expect(sheet?.textContent).toContain('No workspace');
+    expect(sheet?.textContent).not.toContain(
+      'sidebar.standaloneWorkspaceLabel',
+    );
+    expect(sheet?.textContent).not.toContain(
+      '/private/standalone/standalone-1',
+    );
   });
 
   it('swallows the long-press release click on a portaled sheet button and restores focus on Escape', async () => {
