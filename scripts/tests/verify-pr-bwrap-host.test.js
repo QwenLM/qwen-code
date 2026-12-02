@@ -1706,6 +1706,59 @@ describe('verify-pr-bwrap-host unit tests', () => {
         /--model-key-file .*prCloneDir/,
       );
 
+      // R6-1: .git gitfile pointing to another repo must be refused (not a directory).
+      const gitfileClone = join(root, 'gitfile-clone');
+      mkdirSync(gitfileClone, { recursive: true });
+      const otherRepo = join(root, 'other-repo');
+      const otherHead = initGitPrClone(otherRepo, 'other');
+      writeFileSync(
+        join(gitfileClone, '.git'),
+        `gitdir: ${join(otherRepo, '.git')}\n`,
+      );
+      const gitfileCtxDir = join(root, 'gitfile-ctx');
+      mkdirSync(gitfileCtxDir, { recursive: true });
+      const gitfileCtx = writeHostContext(gitfileCtxDir, {
+        headRefOid: otherHead,
+      });
+      const gitfileOut = await runBwrapRound({
+        contextPath: gitfileCtx.path,
+        contextSha256: gitfileCtx.sha256,
+        launcherDir: join(root, 'l-gitfile'),
+        artifactDir: safeArt,
+        prCloneDir: gitfileClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(gitfileOut.ok).toBe(false);
+      expect(gitfileOut.errors.join('\n')).toMatch(/\.git must be a directory/);
+
+      // R6-1: inherited GIT_DIR must not redirect git to a decoy repo.
+      const decoyRepo = join(root, 'decoy-repo');
+      const decoyHead = initGitPrClone(decoyRepo, 'decoy');
+      const decoyCtxDir = join(root, 'decoy-ctx');
+      mkdirSync(decoyCtxDir, { recursive: true });
+      const decoyCtx = writeHostContext(decoyCtxDir, {
+        headRefOid: decoyHead,
+      });
+      const prevGitDir = process.env.GIT_DIR;
+      process.env.GIT_DIR = join(decoyRepo, '.git');
+      try {
+        const decoyOut = await runBwrapRound({
+          contextPath: decoyCtx.path,
+          contextSha256: decoyCtx.sha256,
+          launcherDir: join(root, 'l-decoy-gitdir'),
+          artifactDir: safeArt,
+          prCloneDir: prClone,
+          command: ['/usr/bin/true'],
+        });
+        // prClone has headOid != decoyHead, so HEAD mismatch must fire
+        // (GIT_DIR cleared → git reads prClone's own HEAD, not decoy's).
+        expect(decoyOut.ok).toBe(false);
+        expect(decoyOut.errors.join('\n')).toMatch(/HEAD mismatch/);
+      } finally {
+        if (prevGitDir === undefined) delete process.env.GIT_DIR;
+        else process.env.GIT_DIR = prevGitDir;
+      }
+
       // R3-4 (fix-induced): poisoned promisor clone with missing HEAD object must NOT execute remote uploadpack on host.
       const promisorClone = join(root, 'promisor-rce');
       const promisorHead = initGitPrClone(promisorClone, 'promisor-init');
@@ -2435,6 +2488,33 @@ describe.skipIf(!liveProbe.ok)(
       expect(driftOut.ok).toBe(false);
       expect(driftOut.boundaryPath).toBeNull();
       expect(existsSync(join(driftArt, 'boundary.json'))).toBe(false);
+
+      // R6-2: artifact-dir symlink pointing OUTSIDE approved roots must NOT
+      // cause cleanup to delete a host file through the symlink.
+      const hostVictimDir = join(root, 'host-victim-r6');
+      mkdirSync(hostVictimDir, { recursive: true });
+      writeFileSync(
+        join(hostVictimDir, 'boundary.json'),
+        '{"mode":"container"}\n',
+      );
+      const escapeArt = join(prClone, 'escape-round');
+      mkdirSync(escapeArt, { recursive: true });
+      const escapeOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-escape-r6'),
+        artifactDir: escapeArt,
+        prCloneDir: prClone,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          `rm -rf /work/escape-round && ln -s ${JSON.stringify(hostVictimDir)} /work/escape-round`,
+        ],
+      });
+      expect(escapeOut.ok).toBe(false);
+      // The host victim's boundary.json must survive (cleanup refused to
+      // follow the symlink into an unapproved directory).
+      expect(existsSync(join(hostVictimDir, 'boundary.json'))).toBe(true);
 
       // 3. requireSeccomp=false is refused fail-closed in runBwrapRound.
       const noSec = await runBwrapRound({

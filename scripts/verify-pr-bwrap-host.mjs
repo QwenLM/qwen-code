@@ -1391,10 +1391,14 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   ) {
     return `invalid expected headRefOid in host context: ${expectedHeadOid}`;
   }
+  let gitDirSt;
   try {
-    lstatSync(join(realPrClone, '.git'));
+    gitDirSt = lstatSync(join(realPrClone, '.git'));
   } catch {
     return `prCloneDir is not a git checkout root (missing .git): ${realPrClone}`;
+  }
+  if (!gitDirSt.isDirectory()) {
+    return `prCloneDir .git must be a directory (gitfile/worktree redirects refused): ${realPrClone}`;
   }
   const promisorErr = promisorLazyFetchHardeningError(realPrClone);
   if (promisorErr) {
@@ -1411,6 +1415,10 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
     'protocol.ext.allow=never',
   ];
   const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
+  delete gitSafeEnv.GIT_DIR;
+  delete gitSafeEnv.GIT_WORK_TREE;
+  delete gitSafeEnv.GIT_COMMON_DIR;
+  delete gitSafeEnv.GIT_INDEX_FILE;
   const topRes = spawnSync(
     'git',
     [...gitBaseArgs, 'rev-parse', '--show-toplevel'],
@@ -1427,6 +1435,23 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   }
   if (realTop !== realPrClone) {
     return `prCloneDir must be the git checkout root (resolved toplevel ${realTop} !== ${realPrClone})`;
+  }
+  const gitDirRes = spawnSync(
+    'git',
+    [...gitBaseArgs, 'rev-parse', '--absolute-git-dir'],
+    { encoding: 'utf8', env: gitSafeEnv, timeout: 5000 },
+  );
+  if (gitDirRes.status !== 0) {
+    return `prCloneDir git dir could not be resolved (${gitDirRes.error?.code ?? gitDirRes.status}): ${realPrClone}`;
+  }
+  let realGitDir;
+  try {
+    realGitDir = realpathSync(gitDirRes.stdout.trim());
+  } catch (error) {
+    return `prCloneDir git dir unreadable (${error.code ?? 'ERR'}): ${realPrClone}`;
+  }
+  if (realGitDir !== join(realPrClone, '.git')) {
+    return `prCloneDir git dir must be inside the clone (resolved ${realGitDir} !== ${join(realPrClone, '.git')})`;
   }
   const headRes = spawnSync(
     'git',
@@ -2185,14 +2210,41 @@ export async function runBwrapRound({
   if (!artifactPathIntact) {
     // Remove any sandbox-authored boundary.json so a failed/drifted round
     // never leaves a guest-forged boundary declaration behind.
-    const guestBoundary = join(canonicalArtifact, 'boundary.json');
+    // R6-2: never follow a swapped artifact-dir symlink into an unapproved
+    // host directory; only unlink if the resolved target is within approved roots.
+    let safeGuestBoundary = null;
     try {
-      const gbSt = lstatSync(guestBoundary);
-      if (gbSt.isFile() || gbSt.isSymbolicLink()) {
-        unlinkSync(guestBoundary);
+      const artSt = lstatSync(canonicalArtifact);
+      if (artSt.isDirectory()) {
+        safeGuestBoundary = join(canonicalArtifact, 'boundary.json');
+      } else if (artSt.isSymbolicLink()) {
+        const target = readlinkSync(canonicalArtifact);
+        const resolved = resolve(dirname(canonicalArtifact), target);
+        const realResolved = realpathSync(resolved);
+        if (
+          isPathWithinApprovedRoots(realResolved, [
+            realLauncher,
+            realPrClone,
+            ...approvedRoots.filter(
+              (r) => typeof r === 'string' && r.trim() !== '',
+            ),
+          ])
+        ) {
+          safeGuestBoundary = join(realResolved, 'boundary.json');
+        }
       }
     } catch {
-      // Absent or unreadable guest boundary is fine.
+      // Unreadable artifact path — skip cleanup (fail-closed: don't touch host).
+    }
+    if (safeGuestBoundary) {
+      try {
+        const gbSt = lstatSync(safeGuestBoundary);
+        if (gbSt.isFile() || gbSt.isSymbolicLink()) {
+          unlinkSync(safeGuestBoundary);
+        }
+      } catch {
+        // Absent or unreadable guest boundary is fine.
+      }
     }
     const recordText = `${JSON.stringify(record, null, 2)}\n`;
     const recordPath = join(realLauncher, 'execution-record.json');
