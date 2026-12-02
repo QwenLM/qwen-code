@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
-import { bracketOf } from './workflow-helpers.js';
+import { bracketOf, isAlive, processState } from './workflow-helpers.js';
 
 const workflow = readFileSync(
   '.github/workflows/qwen-code-pr-review.yml',
@@ -118,37 +118,15 @@ function neutralizedRealPins() {
 const realPkillPath = realUtilityPath('pkill');
 const realPgrepPath = realUtilityPath('pgrep');
 
-// `kill(pid, 0)` answers "does this pid still exist", not "is it still
-// running": a task the reap KILLed keeps answering yes for as long as its
-// parent has not reaped it (`Z`), and the watcher KILLs the inner group before
-// the attempt group that holds that parent, so an assert can win that race and
-// read a correct reap as a survivor. One implementation, shared by both
-// harnesses below (the CEDE replay and the timeout escalation).
-function processState(pid) {
-  // Linux answers from /proc — the same read ps(1) does.
+function checkAndReapPidFile(pidFile) {
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  if (!isAlive(pid)) return false;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const rparen = stat.lastIndexOf(')');
-    return rparen > -1 ? stat.slice(rparen + 2, rparen + 3) : '';
+    process.kill(pid, 'SIGKILL');
   } catch {
-    // No procfs here (the macOS lane); ask ps for the same state letter.
+    // Best-effort cleanup of survivor in mutant arm.
   }
-  const out = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
-    encoding: 'utf8',
-  });
-  return out.error ? '' : (out.stdout || '').trim().slice(0, 1);
-}
-function isAlive(pid) {
-  if (!pid || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  // Z: terminated, awaiting its parent's reap. X: being torn down. Neither is
-  // a survivor; anything else (including "could not tell") stays alive.
-  const state = processState(pid);
-  return state !== 'Z' && state !== 'X';
+  return true;
 }
 
 describe('qwen pr review runner routing', () => {
@@ -9722,22 +9700,6 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         encoding: 'utf8',
       });
 
-      const checkAndReapPidFile = (pidFile) => {
-        const text = readFileSync(pidFile, 'utf8').trim();
-        if (!text) return false;
-        const pid = Number(text);
-        // The same probe the CEDE replay uses: the escalation KILLs the group
-        // and the member's parent can outlive it by a moment, so an unreaped
-        // task must not read as a survivor here either.
-        if (!isAlive(pid)) return false;
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Best-effort cleanup of survivor in mutant arm.
-        }
-        return true;
-      };
-
       const qwenStillAlive = checkAndReapPidFile(qwenPidFile);
       const grandchildStillAlive = checkAndReapPidFile(grandchildPidFile);
 
@@ -9869,6 +9831,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     // later, so the assert can run while the member is still in the process
     // table — `kill(pid, 0)` says yes, `ps stat` says Z. That is a terminated
     // task; reading it as the TERM-immune survivor reds a correct reap.
+    const dir = mkdtempSync(join(tmpdir(), 'review-reap-'));
     const parent = spawn(
       process.execPath,
       [
@@ -9891,6 +9854,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
           resolve(Number(String(data).trim()));
         });
       });
+      expect(processState(process.pid, dir)).toMatch(/^[RS]$/);
       expect(memberPid).toBeGreaterThan(0);
       // Let the member install its TERM trap, then KILL its group exactly like
       // the watcher's escalation does.
@@ -9912,6 +9876,10 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
       }
       expect(['Z', 'X'], `state=${state} pid=${memberPid}`).toContain(state);
       expect(isAlive(memberPid), `state=${state} pid=${memberPid}`).toBe(false);
+      expect(processState(memberPid, dir)).toBe('Z');
+      const pidFile = join(dir, 'member.pid');
+      writeFileSync(pidFile, String(memberPid));
+      expect(checkAndReapPidFile(pidFile)).toBe(false);
     } finally {
       for (const pid of [parent.pid, memberPid]) {
         if (pid > 0) {
@@ -9922,6 +9890,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
           }
         }
       }
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

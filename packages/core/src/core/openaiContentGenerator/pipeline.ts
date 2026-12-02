@@ -1992,7 +1992,8 @@ export class ContentGenerationPipeline {
   private requiresThinking(model: string): boolean {
     const normalizedModel = model.toLowerCase();
     return (
-      this.requiredThinkingModels.has(normalizedModel) ||
+      (retryContext.getStore()?.requiredThinking !== 'preserve-disable' &&
+        this.requiredThinkingModels.has(normalizedModel)) ||
       (this.contentGeneratorConfig.thinkingMandatory === true &&
         normalizedModel ===
           (this.contentGeneratorConfig.model ?? '').toLowerCase())
@@ -2213,15 +2214,14 @@ export class ContentGenerationPipeline {
       // matching; never throws, so awaiting cannot mask the original error,
       // and it must complete before a fast retry can race the file write.
       await this.invalidateOmniOssCacheOnError(openaiRequest, error);
-      if (retryContext.getStore()?.singleAttempt) {
-        return await this.handleError(error, context, request);
-      }
+      const retry = retryContext.getStore();
       const model = context.model.toLowerCase();
       const wireRequest = openaiRequest as Record<string, unknown> | undefined;
       const chatTemplateKwargs = wireRequest?.['chat_template_kwargs'] as
         | Record<string, unknown>
         | undefined;
       if (
+        (!retry?.singleAttempt || retry.requiredThinking === 'retry') &&
         (wireRequest?.['enable_thinking'] === false ||
           chatTemplateKwargs?.['enable_thinking'] === false ||
           // The tier-native family's disable shape (reasoning_effort:
@@ -2241,6 +2241,9 @@ export class ContentGenerationPipeline {
         } catch (retryError) {
           return await this.handleError(retryError, context, request);
         }
+      }
+      if (retry?.singleAttempt) {
+        return await this.handleError(error, context, request);
       }
       // A 400 on a request that actually carries inline media can be the
       // route rejecting the media shape (inline data-URL image, the

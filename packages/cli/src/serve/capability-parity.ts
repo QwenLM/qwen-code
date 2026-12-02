@@ -460,6 +460,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
   ),
+  workspace_generation_options: NO_MANAGED_EQUIVALENT(
+    'no Managed stateless generation route',
+  ),
   session_btw: {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
@@ -637,7 +640,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_move_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session into another Workspace',
   ),
-  workspace_qualified_acp: LEGACY_ONLY('no ACP in Managed'),
+  workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',
   ),
@@ -709,11 +712,13 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
-  // Internal work poll and request replies the Hosted Harness calls with its
-  // bearer token to claim released Sessions and answer requests for the ones
-  // it holds, never a client capability.
+  // Internal work poll, request replies and claim refusals the Hosted Harness
+  // calls with its bearer token to claim released Sessions, answer requests
+  // for the ones it holds and give back a claim it refused, never a client
+  // capability.
   'HARNESS_WORK_POLL',
   'HARNESS_WORK_REPLY',
+  'HARNESS_WORK_ABANDON',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
@@ -798,6 +803,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'EXTENSION_PUBLISH',
   'EXTENSION_SETTINGS_GET',
   'EXTENSION_SETTINGS_SET',
+  'MANAGED_ACP',
   'MEMORY_STORE_CREATE',
   'MEMORY_STORE_LIST',
   'RUNTIME_SKILL_IMPORT',

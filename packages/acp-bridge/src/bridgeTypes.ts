@@ -1684,6 +1684,7 @@ export const DAEMON_ATTACHMENT_REFERENCES_META_KEY =
   'qwen.daemon.attachmentReferences';
 export const DAEMON_ATTACHMENT_CONTEXT_META_KEY =
   'qwen.daemon.attachmentContext';
+export const DAEMON_ATTACHMENT_PATH_META_KEY = 'qwen.daemon.attachmentPath';
 export const MAX_TRUSTED_MODEL_PROMPT_CHARS = 64 * 1024;
 
 export function isValidTrustedModelPrompt(value: unknown): value is string {
@@ -2137,6 +2138,11 @@ export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
   BridgeWorkspaceGenerationStreamEvent,
   { type: 'done' }
 >;
+
+export interface BridgeWorkspaceGenerationOptions {
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
+}
 
 /** A daemon-owned worker completion injected into its parent session. */
 /**
@@ -3524,6 +3530,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     prompt: string,
     signal: AbortSignal,
     originatorClientId: string | undefined,
+    options?: BridgeWorkspaceGenerationOptions,
   ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent>;
 
   /**

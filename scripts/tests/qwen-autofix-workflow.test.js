@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync,
   copyFileSync,
@@ -26,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
-import { getWorkflowJob } from './workflow-helpers.js';
+import { getWorkflowJob, isAlive, processState } from './workflow-helpers.js';
 import {
   count as countTestSurface,
   measure as measureTestSurface,
@@ -19174,7 +19175,7 @@ exit 1
     );
   });
 
-  it('keeps the round status comment live with a heartbeat and a job deep link', () => {
+  it('keeps the round status comment live with a heartbeat and a job deep link', async () => {
     // A round can run for hours while the announcement freezes at
     // "working" — on the PR page a long round and a dead one look
     // identical (#9739). The heartbeat re-PATCHes the same comment every
@@ -19974,22 +19975,6 @@ exit 1
       // first arm — the exact defect the confirmation closes. The pid
       // and start time travel to the body through the step env, the
       // R16-1 shape pinned above.
-      // The victim's stdio must not hold spawnSync's pipe open, or the
-      // launch would block until the victim exits and the pid would be
-      // dead before the probe reads its stat.
-      const lifecycleVictim = spawnSync(
-        'bash',
-        ['-c', 'sleep 30 </dev/null >/dev/null 2>&1 & echo $!'],
-        { encoding: 'utf8' },
-      );
-      const victimPid = lifecycleVictim.stdout.trim();
-      expect(victimPid).toMatch(/^\d+$/);
-      const victimTicks = spawnSync(
-        'bash',
-        ['-c', `awk '{print $22}' /proc/${victimPid}/stat`],
-        { encoding: 'utf8' },
-      ).stdout.trim();
-      expect(victimTicks).toMatch(/^\d+$/);
       const lifecycleProbeDir = mkdtempSync(
         join(tmpdir(), 'autofix-finalize-lifecycle-'),
       );
@@ -20020,15 +20005,15 @@ exit 1
         REPO: 'octo/repo',
         PR: '77',
       };
-      const processIsAlive = (pid) => {
-        try {
-          process.kill(Number(pid), 0);
-          return true;
-        } catch {
-          return false;
-        }
-      };
+      // Keep the child in this worker. The synchronous probes below prevent
+      // libuv from reaping it until we yield in finally.
+      const victim = spawn('sleep', ['300'], { stdio: 'ignore' });
       try {
+        const victimPid = victim.pid;
+        expect(victimPid).toBeGreaterThan(0);
+        const stat = readFileSync(`/proc/${victimPid}/stat`, 'utf8');
+        const victimTicks = stat.split(' ')[21];
+        expect(victimTicks).toMatch(/^\d+$/);
         // Mismatch arm: the recorded start time is NOT the victim's (the
         // pid was reused) — every kill must be suppressed.
         const mismatch = spawnSync(
@@ -20038,13 +20023,13 @@ exit 1
             encoding: 'utf8',
             env: {
               ...lifecycleProbeEnv,
-              HB_PID: victimPid,
+              HB_PID: String(victimPid),
               HB_START_TICKS: '1',
             },
           },
         );
         expect(mismatch.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(true);
+        expect(isAlive(victimPid)).toBe(true);
         expect(readFileSync(lifecycleProbeOut, 'utf8')).toContain(
           'STUB_GH_RAN',
         );
@@ -20058,20 +20043,25 @@ exit 1
             encoding: 'utf8',
             env: {
               ...lifecycleProbeEnv,
-              HB_PID: victimPid,
+              HB_PID: String(victimPid),
               HB_START_TICKS: victimTicks,
             },
           },
         );
         expect(match.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(false);
-      } finally {
-        try {
-          process.kill(Number(victimPid), 'SIGKILL');
-        } catch {
-          // already gone — the match arm killed it
+        // TERM can be delivered after the shell returns. Observe the zombie
+        // before testing isAlive so a missing PID cannot satisfy this arm.
+        const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + 5_000;
+        while (processState(victimPid) !== 'Z' && Date.now() < deadline) {
+          Atomics.wait(waitBuffer, 0, 0, 10);
         }
+        expect(processState(victimPid)).toBe('Z');
+        expect(isAlive(victimPid)).toBe(false);
+      } finally {
+        victim.kill('SIGKILL');
         rmSync(lifecycleProbeDir, { recursive: true, force: true });
+        await once(victim, 'close');
       }
       // Drain witness: the terminal PATCH waits the in-flight stamp out.
       // A near-fresh stamp (63–64s old) makes finalize wait its remaining
