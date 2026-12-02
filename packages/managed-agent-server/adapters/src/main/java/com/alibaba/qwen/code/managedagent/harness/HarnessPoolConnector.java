@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.HostedHarnessGenerationException;
 import com.alibaba.qwen.code.daemon.HostedHarnessPlacement;
 import com.alibaba.qwen.code.daemon.MutationOutcomeUnknownException;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
@@ -63,6 +64,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile Contract contract;
     private volatile boolean closed;
     private volatile Runnable demandListener = () -> {};
+    private volatile LinkedPackagePreparation linkedPreparation;
 
     private record Owner(String instanceId, String bootId) {
     }
@@ -203,6 +205,15 @@ public class HarnessPoolConnector implements HarnessConnector {
         var descriptor = new HostedHarnessPlacement(placement.instanceId(), placement.bootId(), placement.epoch());
         String token = credentials.issue(tenant, workspace, session, placement.instanceId(), placement.bootId(), placement.epoch());
         return new QwenHostedHarnessConnector.PoolCall(tenant, session, descriptor, token);
+    }
+
+    /**
+     * Prepares packages through any capable poller, with their bytes in object storage. An item that no poller
+     * receives within {@code unclaimedMillis} fails as unavailable.
+     */
+    public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
+        linkedPreparation = new LinkedPackagePreparation(requests, objects, waits, () -> demandListener.run(),
+                unclaimedMillis);
     }
 
     /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
@@ -562,22 +573,30 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsPackagePreparation() {
-        return false;
+        return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
+    }
+
+    private LinkedPackagePreparation linkedPreparation() {
+        LinkedPackagePreparation linked = linkedPreparation;
+        if (closed || linked == null || !supportsPackagePreparation()) {
+            throw packagePreparationUnavailable();
+        }
+        return linked;
     }
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
-        throw packagePreparationUnavailable();
+        return linkedPreparation().prepare(metadata, source);
     }
 
     @Override
     public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
-        throw packagePreparationUnavailable();
+        return linkedPreparation().inspect(metadata, source);
     }
 
     @Override
     public Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
-        throw packagePreparationUnavailable();
+        return linkedPreparation().preview(metadata, source);
     }
 
     @Override

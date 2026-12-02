@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
@@ -28,6 +30,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.time.Duration;
 
 @Configuration
 public class HarnessConfiguration {
@@ -49,7 +53,7 @@ public class HarnessConfiguration {
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords) {
+            JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects) {
         BrokerSecurity.checkHarnessTransport(properties);
         var pooled = new HarnessPoolConnector(properties, placements, requests,
                 () -> {
@@ -58,6 +62,15 @@ public class HarnessConfiguration {
                     connector.configureExtensionResources(extensionRecords, json);
                     return connector;
                 }, skills);
+        ToolPublicationObjectStore store = objects.getIfAvailable();
+        if (store != null) {
+            Duration claimDeadline = properties.getHarness().getClaimDeadline();
+            Duration deadline = claimDeadline == null ? Duration.ofSeconds(120) : claimDeadline;
+            if (deadline.isNegative() || deadline.isZero()) {
+                throw new IllegalStateException("Hosted Harness claim deadline must be positive");
+            }
+            pooled.usePackagePreparationLinks(store, deadline.toMillis());
+        }
         return new SdkHarnessBoundary(pooled);
     }
 

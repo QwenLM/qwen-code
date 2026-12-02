@@ -28,7 +28,7 @@ Keeping these three paths duplicates routing, configuration, preflight, security
 
 ### Non-goals
 
-- **Package preparation over the work protocol.** Remains a separate milestone (100 MiB archives exceed the holder channel's 16 MiB body cap). Under unified Pull, `preparePackage`, `inspectPackage`, and `previewPackage` consistently answer `503 package_preparation_unavailable`, as in P5 §9.
+- **Changing linked package preparation semantics.** Linked package preparation over object storage (`LinkedPackagePreparation` and `managed-package-preparation-link/1`, added in #18930) is preserved as the sole package preparation path under unified Pull, using `qwen.managed-agent.harness.claim-deadline` as its unclaimed deadline; Push member fallback (`packagePreparationMember`) is removed. Without configured object storage or the `managed-package-preparation-link/1` capability, `supportsPackagePreparation()` answers `false` and `preparePackage` / `inspectPackage` / `previewPackage` fail closed with `503 package_preparation_unavailable`.
 - **Independently scheduled Harness Pods and per-instance poller identity (mTLS).** Remains a separate milestone; all pollers stay within the shared Harness token trust boundary.
 - **Removing `HostedHarnessClient` from `sdk-java` or the `QwenHostedHarnessConnector` leaf translator.** `HarnessPoolConnector` still constructs one `HostedHarnessClient` per holder over `HarnessRequestChannel` and wraps it in a `QwenHostedHarnessConnector` leaf to reuse the full protocol serialization and recovery logic.
 - **Removing `SourceStream` / `consumeStream` from `HarnessCoordinator` unit-test hooks.** `HarnessPoolConnector` never streams (`stream()` and `observeStream()` throw `UnsupportedOperationException`), and `HarnessCoordinator` always requests event ingest when `harness.supportsEventIngest()` is true and always hands off to the pull holder (`pullHolderBoot`) without reading any `event-ingest.enabled` flag. Retaining the mockable `SourceStream` hook on `HarnessConnector` preserves 50+ existing `HarnessCoordinatorTest` state-machine tests without unrelated churn; full removal of `SourceStream` can follow when those unit tests are migrated to ingest fixtures.
@@ -96,7 +96,7 @@ Keeping these three paths duplicates routing, configuration, preflight, security
   - `closeSession(OperationRecord)` contacts only a live holder (`select(..., false)`), returning `null` when none exists.
   - `prepareSideQuery` always uses `holderSideQuery`; `supportsSideQueries` checks `feature(SIDE_QUERY)`.
   - `supportsClientFiles(SessionRecord)` checks `feature(CLIENT_FILES) && sessionProfiles.clientFilesProfile(session)`; `clientFilesOperation` acquires only on `"register"`.
-  - `preparePackage`, `inspectPackage`, `previewPackage` throw `503 package_preparation_unavailable`.
+  - `supportsPackagePreparation()` checks `linkedPreparation != null && feature(PACKAGE_PREPARATION_LINK)`; `preparePackage`, `inspectPackage`, and `previewPackage` delegate to `LinkedPackagePreparation` (wired by `HarnessConfiguration` when `ToolPublicationObjectStore` is present, bounded by `qwen.managed-agent.harness.claim-deadline`) and otherwise fail closed with `503 package_preparation_unavailable`.
   - `attachedSessions()` collects attachments across `channels` whose placement matches the current placement and epoch.
   - `stream()` and `observeStream()` throw `UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode")`.
   - Background cleanup timer prunes expired `holderPollers` and idle `channels` without unreleased ownership.
@@ -150,7 +150,7 @@ After P6.1–P6.3 land and CI passes:
 - **Unready startup window:** Until a compatible Harness polls and negotiates the contract, `harnessContract` health stays `DOWN` and `awaitsContract()` is true; feature checks answer false until negotiation completes.
 - **Contract homogeneity:** The first valid poller sets the server instance's contract; any later poller with a differing contract receives no claims and logs a warning.
 - **Stale/non-holder pollers:** Any poller omitting `holder-channel/1`, `event-ingest/1`, `first-placement/1`, or its capabilities JSON document is rejected with `403 harness_work_poller_refused`.
-- **Package preparation:** Always fails closed with `503 package_preparation_unavailable` until package preparation moves onto the work protocol.
+- **Package preparation:** Runs exclusively through `LinkedPackagePreparation` (signed object-storage links delivered via unaddressed work-poll items to pollers advertising `managed-package-preparation-link/1`, bounded by `qwen.managed-agent.harness.claim-deadline`), failing closed with `503 package_preparation_unavailable` when object storage is disabled, the capability is absent, or no poller claims the job in time.
 - **Lapsed holder mid-drive:** If a holder's lease lapses between `attach` and Turn hand-off, `HarnessCoordinator` fails the attempt with `409 harness_placement_released` (pool wait) and retries via claim wait rather than opening a private stream.
 
 ## 8. Validation plan and acceptance criteria
@@ -175,7 +175,7 @@ After P6.1–P6.3 land and CI passes:
 
 ## 9. Risks and open questions
 
-1. **Extension package preparation unavailability.** Until package preparation moves onto the work protocol, `preparePackage` / `inspectPackage` / `previewPackage` return `503 package_preparation_unavailable` in every deployment, including systemd hosts with `extensions.enabled=true`.
+1. **Extension package preparation requires object storage.** Without Push members, `preparePackage` / `inspectPackage` / `previewPackage` run only via `LinkedPackagePreparation`, so deployments (including systemd hosts with `extensions.enabled=true`) must enable `qwen.managed-agent.object-storage.enabled` with direct Harness egress to the bucket endpoint, or package preparation reports unsupported and returns `503 package_preparation_unavailable`.
 2. **Existing systemd/dev hosts upgrading across P6.** Hosts still setting `QWEN_MANAGED_AGENT_HARNESS_BASE_URL` without `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` or `QWEN_MANAGED_HARNESS_WORK_URL` must run updated bootstrap/config before startup succeeds; preflight reports the missing binding key explicitly.
 3. **Full `Hosted*IT` CI runtime.** Migrating ~30 integration test classes onto Pull adds initial poller contract negotiation per Spring boot; CI `hosted-harness-mysql` measurements will confirm whether the shared fork budget needs adjustment.
 4. **P6.4 listener removal.** Until P6.4 lands, pull-mode Harness processes still bind a local loopback port for internal self-dispatch and liveness probes, though Java never dials it.

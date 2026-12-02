@@ -769,8 +769,22 @@ claim. A Turn that has not been submitted fails with
 from the later of its acceptance and the Session's demand. Lifecycle
 operations, side queries, client-files registration, MCP management,
 extensions, automations, and channels all route over claims and the holder
-channel; package preparation stays unavailable until a separate milestone moves
-it onto the work protocol.
+channel.
+
+Package preparation, inspection and preview need object storage
+(`qwen.managed-agent.object-storage.enabled`); without it they are reported
+unsupported. Java stages the input in the tool publication bucket under
+`extension-preparation/`, and any Harness that advertises
+`managed-package-preparation-link/1` with a free preparation slot takes the
+job through its poll, reading the input and writing the archive through
+signed links, so a custom `ToolPublicationObjectStore` must implement
+`presign`. Each Harness needs direct egress to that bucket's endpoint, without
+an HTTP proxy. Java deletes both objects when the call ends; add an expiry
+lifecycle rule on `extension-preparation/`, for example one day, for what a
+crash leaves. A job that no such poller receives within the claim deadline
+fails with `package_preparation_unavailable`. See the
+[English design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.md)
+and [Chinese design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.zh-CN.md).
 
 Two Micrometer gauges report the demand waiting for a claim, so a deployment
 can scale on it: `managed.harness.claim.demand` counts active Sessions with

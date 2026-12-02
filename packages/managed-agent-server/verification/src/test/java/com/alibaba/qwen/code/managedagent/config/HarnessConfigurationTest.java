@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -26,6 +27,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -116,7 +118,8 @@ class HarnessConfigurationTest {
                         "lifecycleV2Profiles", List.of("hosted-workspace-shell/1"))));
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 sessions, mock(JdbcWorkspaceExecutionStore.class), actions, mock(JdbcManagedAgentDefinitionStore.class),
-                resources, mock(JdbcSshWorkspaceStore.class), placements, requests, skills, json, extensions)) {
+                resources, mock(JdbcSshWorkspaceStore.class), placements, requests, skills, json, extensions,
+                noObjects())) {
             assertThat(connector.awaitsContract()).isTrue();
             connector.recordHolderPoller("h1", bootId, capabilities);
             assertThat(connector.awaitsContract()).isFalse();
@@ -139,16 +142,42 @@ class HarnessConfigurationTest {
     }
 
     @Test
-    void startsAwaitingPollerContractAndRequiresSessionStoreBindingKey() {
+    void startsAwaitingPollerContractAndRequiresSessionStoreBindingKey() throws Exception {
         var properties = pullProperties();
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
-                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class))) {
+                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
+                noObjects())) {
             assertThat(connector.awaitsContract()).isTrue();
             assertThat(connector.supportsPackagePreparation()).isFalse();
+        }
+
+        ObjectProvider<ToolPublicationObjectStore> withObjects = noObjects();
+        when(withObjects.getIfAvailable()).thenReturn(mock(ToolPublicationObjectStore.class));
+        String bootId = "11111111-1111-4111-8111-111111111111";
+        byte[] capabilities = new ObjectMapper().writeValueAsBytes(Map.of(
+                "v", 1,
+                "features", List.of("hosted_harness_private_v1", "managed_session_journal_delta_v1"),
+                "transports", List.of("rest"),
+                "hostedHarness", Map.of(
+                        "instanceId", "h1",
+                        "bootId", bootId,
+                        "capabilityDigest", properties.getHarness().getCapabilityDigest(),
+                        "protocolVersions", Map.of("current", 1, "supported", List.of(1)),
+                        "features", List.of("managed-package-preparation/1", "managed-package-preparation-link/1"),
+                        "lifecycleV2Profiles", List.of())));
+        try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
+                mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),
+                mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
+                mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
+                mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
+                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
+                withObjects)) {
+            connector.recordHolderPoller("h1", bootId, capabilities);
+            assertThat(connector.supportsPackagePreparation()).isTrue();
         }
 
         properties.getSessionStore().setBindingKey("");
@@ -157,7 +186,8 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
-                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class)))
+                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
+                noObjects()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Hosted Harness requires an enabled Session Store and binding key");
     }
@@ -173,5 +203,10 @@ class HarnessConfigurationTest {
         properties.getSessionStore().setWorkspaceId("workspace");
         properties.getSessionStore().setBindingKey("b".repeat(64));
         return properties;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<ToolPublicationObjectStore> noObjects() {
+        return mock(ObjectProvider.class);
     }
 }

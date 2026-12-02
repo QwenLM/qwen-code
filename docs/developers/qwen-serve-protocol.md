@@ -4373,8 +4373,13 @@ the quarantined record. A retry alone does not establish that the Store is
 consistent.
 
 Every participating local Store writer checks live readers under the artifact
-commit lock. An install, removal or activation change against a held Store
-fails with `extension_store_in_use` by default. On a global managed mutation
+commit lock. An install, removal, or Store-wide policy change against a held
+Store fails with `extension_store_in_use` by default. Setting or clearing the
+override for one installed extension through the workspace-qualified activation
+endpoint may proceed alongside readers from other workspaces. Readers in the
+target workspace and older readers without a workspace scope still block it.
+These activation edits still share the Store revision and persist under the
+same commit lock. On a global managed mutation
 such as `POST /extensions/:extensionId/update?waitForTurnDrainMs=30000`, the
 original operation waits for the turn and its dependent work to drain and
 rechecks before its first transaction. Poll its original operation ID.

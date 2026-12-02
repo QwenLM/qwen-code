@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.harness;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -23,6 +24,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -694,6 +696,52 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void preparesPackagesOnlyThroughLinksAPollerAdvertises() {
+        var requests = mock(HarnessRequestStore.class);
+        var pool = pool(placementStore(), requests, HarnessPoolConnectorTest::leaf);
+        try (pool) {
+            String boot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1",
+                    "managed-package-preparation-link/1"));
+            // Without object storage there are no links, so nothing can prepare.
+            assertThat(pool.supportsPackagePreparation()).isFalse();
+            for (Runnable call : List.<Runnable>of(
+                    () -> pool.preparePackage(Map.of("tenantId", "tenant"), InputStream.nullInputStream()),
+                    () -> pool.inspectPackage(Map.of("tenantId", "tenant"), InputStream.nullInputStream()),
+                    () -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                            new ByteArrayInputStream(new byte[1])))) {
+                assertThatThrownBy(call::run).isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(503);
+                    assertThat(failure.getCode()).isEqualTo("package_preparation_unavailable");
+                });
+            }
+
+            pool.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class), 1);
+            assertThat(pool.supportsPackagePreparation()).isTrue();
+            // The item goes to the shared queue; no poller takes it here, so it fails as unavailable.
+            assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1])))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            failure -> assertThat(failure.getStatus()).isEqualTo(503));
+            verify(requests).enqueueUnaddressed(eq("tenant"), anyString(), any(), anyLong());
+        }
+        assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                new ByteArrayInputStream(new byte[1])))
+                .isInstanceOf(ManagedAgentException.class);
+        verify(requests, times(1)).enqueueUnaddressed(anyString(), anyString(), any(), anyLong());
+    }
+
+    @Test
+    void withoutTheLinkFeatureDoesNotPrepareEvenWithLinks() {
+        try (var pool = pool(placementStore())) {
+            pool.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class), 1);
+            String boot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1"));
+            assertThat(pool.supportsPackagePreparation()).isFalse();
+        }
+    }
+
+    @Test
     void unclaimedDemandAgeDelegatesWhileOpenAndReturnsNullAfterClose() {
         var placements = placementStore();
         when(placements.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(4_200L);
@@ -707,21 +755,8 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void packagePreparationIsUnavailableAndStreamsAreUnsupported() {
+    void streamsAreUnsupported() {
         try (var pool = pool(placementStore())) {
-            String boot = UUID.randomUUID().toString();
-            pool.recordHolderPoller("a", boot,
-                    capabilities("a", boot, "event-ingest/1", "managed-package-preparation/1"));
-            assertThat(pool.supportsPackagePreparation()).isFalse();
-            for (Runnable call : List.<Runnable>of(
-                    () -> pool.preparePackage(Map.of(), InputStream.nullInputStream()),
-                    () -> pool.inspectPackage(Map.of(), InputStream.nullInputStream()),
-                    () -> pool.previewPackage(Map.of(), InputStream.nullInputStream()))) {
-                assertThatThrownBy(call::run).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getStatus()).isEqualTo(503);
-                    assertThat(error.getCode()).isEqualTo("package_preparation_unavailable");
-                });
-            }
             assertThatThrownBy(() -> pool.stream("tenant", "session", 0, "epoch"))
                     .isInstanceOf(UnsupportedOperationException.class);
             assertThatThrownBy(() -> pool.observeStream("tenant", "session", "boot", 0L, "epoch"))

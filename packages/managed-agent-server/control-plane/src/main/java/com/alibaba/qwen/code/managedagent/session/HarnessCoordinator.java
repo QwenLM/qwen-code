@@ -113,7 +113,6 @@ public class HarnessCoordinator {
     private final Duration batchInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    private final boolean sessionCreateWarm;
     private final Duration claimDeadline;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
@@ -138,7 +137,6 @@ public class HarnessCoordinator {
         this.runtimeWarmer = runtimeWarmer;
         this.executor = executor;
         this.clock = clock;
-        this.sessionCreateWarm = properties.getRuntimeBroker().isSessionCreateWarm();
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch()
                 .getLeaseRenewInterval();
@@ -218,37 +216,9 @@ public class HarnessCoordinator {
                 turnId, false));
     }
 
-    public void warmSession(String tenantId, String sessionId) {
-        if (!sessionCreateWarm || !runtimeWarmer.isEnabled()
-                || !harness.isWorkspaceFilesAvailable() || !worktreeReady(tenantId, sessionId)) {
-            return;
-        }
-        executor.execute(() -> {
-            try {
-                if (!worktreeReady(tenantId, sessionId)) {
-                    return;
-                }
-                runtimeWarmer.warm(sessionId).whenComplete(
-                        (ignored, error) -> {
-                            if (error != null) {
-                                sessionWarmFailed(tenantId, sessionId, error);
-                            }
-                        });
-            } catch (RuntimeException error) {
-                sessionWarmFailed(tenantId, sessionId, error);
-            }
-        });
-    }
-
     private boolean worktreeReady(String tenantId, String sessionId) {
         var worktree = store.findSessionWorktree(tenantId, sessionId);
         return worktree == null || "ready".equals(worktree.state());
-    }
-
-    private static void sessionWarmFailed(String tenantId, String sessionId,
-            Throwable error) {
-        LOG.warn("Managed Runtime create warm failed tenant={} session={}",
-                tenantId, sessionId, error);
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
@@ -257,14 +227,13 @@ public class HarnessCoordinator {
         if (!harness.isAvailable()) {
             return;
         }
-        long now = clock.millis();
-        for (DispatchTarget target : store.findDispatchable(now, 50)) {
+        for (DispatchTarget target : store.findDispatchable(50)) {
             dispatch(target.tenantId(), target.sessionId(), target.turnId());
         }
-        for (DispatchTarget target : store.findRuntimeRecoveryParked(now, 50)) {
+        for (DispatchTarget target : store.findRuntimeRecoveryParked(50)) {
             executor.execute(() -> recoverParkedRuntime(target));
         }
-        for (DispatchTarget target : store.findPullHeldCancels(now, 50)) {
+        for (DispatchTarget target : store.findPullHeldCancels(50)) {
             executor.execute(() -> cancelAdmittedTurn(target.tenantId(), target.sessionId(),
                     target.turnId(), false));
         }
@@ -1228,7 +1197,7 @@ public class HarnessCoordinator {
                         turn.sessionId(), turn.turnId()).orElse(null);
                 if (current == null || !owner.equals(current.dispatchOwner())
                         || current.dispatchLeaseUntil() == null
-                        || current.dispatchLeaseUntil() < clock.millis()
+                        || current.dispatchLeaseUntil() < store.databaseNow()
                         || !Set.of("ACCEPTED", "RUNNING", "CANCELLING")
                                 .contains(current.status())) {
                     return false;
@@ -1678,12 +1647,10 @@ public class HarnessCoordinator {
     }
 
     private boolean parkRuntimeRecovery(TurnRecord turn, String diagnostic) {
-        long retryAfter = Math.addExact(clock.millis(),
-                OperationReconciler.RECHECK.toMillis());
         if (!store.parkTurnForRuntimeRecovery(turn.tenantId(),
                 turn.sessionId(), turn.turnId(), owner,
                 diagnostic,
-                retryAfter)) {
+                OperationReconciler.RECHECK.toMillis())) {
             LOG.warn("Managed runtime recovery park lost to a lease CAS"
                             + " tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId());
@@ -1915,9 +1882,8 @@ public class HarnessCoordinator {
         }
         long delay = Math.min(retryDelay(retryInitialDelay, retryMaxDelay,
                 current.retryCount()), claimWaitLeft);
-        long retryAfter = Math.addExact(clock.millis(), delay);
         store.scheduleTurnRetry(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, retryAfter, exempt);
+                turn.turnId(), owner, delay, exempt);
         LOG.warn("Managed Turn coordination will retry tenant={} session={}"
                         + " turn={} retry={} delayMs={} failure={}",
                 turn.tenantId(), turn.sessionId(), turn.turnId(),
@@ -1952,7 +1918,7 @@ public class HarnessCoordinator {
         long delay = retryDelay(retryInitialDelay, retryMaxDelay,
                 turn.retryCount());
         store.deferTurnRetry(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, clock.millis() + delay);
+                turn.turnId(), owner, delay);
         LOG.warn("Managed Turn coordination deferred tenant={} session={}"
                         + " turn={} retry={} delayMs={}",
                 turn.tenantId(), turn.sessionId(), turn.turnId(),

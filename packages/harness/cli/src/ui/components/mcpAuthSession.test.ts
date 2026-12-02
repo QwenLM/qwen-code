@@ -136,7 +136,7 @@ describe('managed MCP TUI auth session', () => {
         authorizeMcpServer: vi.fn(async () => ({ state })),
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(),
       } as unknown as Config;
       await startMcpAuth(serverName, serverConfig, config);
@@ -181,7 +181,7 @@ describe('managed MCP TUI auth session', () => {
           .mockImplementationOnce(() => newOutcome),
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(),
       } as unknown as Config;
       const oldTask = startMcpAuth(serverName, serverConfig, config);
@@ -224,7 +224,7 @@ describe('managed MCP TUI auth session', () => {
       authorizeMcpServer: vi.fn(),
     };
     const config = {
-      getMcpClientManager: () => authorizationManager(manager),
+      getSessionMcpManager: () => authorizationManager(manager),
       refreshMcpContext: vi.fn(),
     } as unknown as Config;
     const task = startMcpAuth(serverName, serverConfig, config);
@@ -251,7 +251,7 @@ describe('managed MCP TUI auth session', () => {
         restartServer: vi.fn(),
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(),
       } as unknown as Config;
       const task = startMcpAuth(
@@ -295,7 +295,7 @@ describe('managed MCP TUI auth session', () => {
         restartServer: vi.fn(),
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(),
       } as unknown as Config;
       const directConfig: MCPServerConfig = {
@@ -343,6 +343,34 @@ describe('managed MCP TUI auth session', () => {
     expect(coreMocks.tokenStorage.forServer).not.toHaveBeenCalled();
   });
 
+  it('recognizes valid and expired issuerless credentials as well as bound tokens', async () => {
+    const token = {
+      accessToken: 'test-only',
+      tokenType: 'Bearer',
+      expiresAt: Date.now() + 3_600_000,
+      issuer: undefined as string | undefined,
+    };
+    coreMocks.tokenStorage.forServer.mockReturnValue({
+      getCredentials: async () => ({ token }),
+    });
+    const config: MCPServerConfig = {
+      url: 'https://provider.example/mcp',
+      oauth: { enabled: true },
+    };
+    await expect(getMcpCredentialState(serverName, config)).resolves.toBe(
+      'authenticated',
+    );
+    token.expiresAt = Date.now() - 1000;
+    await expect(getMcpCredentialState(serverName, config)).resolves.toBe(
+      'expired',
+    );
+    token.issuer = 'https://auth.example.com';
+    token.expiresAt = Date.now() + 3_600_000;
+    await expect(getMcpCredentialState(serverName, config)).resolves.toBe(
+      'authenticated',
+    );
+  });
+
   it('opens the supplied action and completes through the manager coordinator', async () => {
     const action = {
       type: 'open_url' as const,
@@ -371,7 +399,7 @@ describe('managed MCP TUI auth session', () => {
       restartServer: vi.fn(async () => undefined),
     };
     const config = {
-      getMcpClientManager: () => authorizationManager(manager),
+      getSessionMcpManager: () => authorizationManager(manager),
       refreshMcpContext: vi.fn(async () => undefined),
     } as unknown as Config;
 
@@ -426,7 +454,7 @@ describe('managed MCP TUI auth session', () => {
         authorizeMcpServer,
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(async () => undefined),
       } as unknown as Config;
 
@@ -498,7 +526,7 @@ describe('managed MCP TUI auth session', () => {
         }),
       };
       const config = {
-        getMcpClientManager: () => authorizationManager(manager),
+        getSessionMcpManager: () => authorizationManager(manager),
         refreshMcpContext: vi.fn(async () => undefined),
       } as unknown as Config;
 

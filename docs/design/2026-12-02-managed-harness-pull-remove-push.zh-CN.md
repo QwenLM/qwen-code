@@ -28,7 +28,7 @@ P5 完成后（`main` 提交 `e421c3e80a3`），参考 Kubernetes 部署已经�
 
 ### 非目标
 
-- **基于 work 协议的包准备（package preparation）。** 仍作为独立里程碑（归档可达 100 MiB，超过 holder channel 的 16 MiB 请求体上限）。统一 Pull 后，`preparePackage`、`inspectPackage`、`previewPackage` 统一返回 `503 package_preparation_unavailable`，与 P5 §9 一致。
+- **改动对象链接包准备语义。** 基于对象存储的链接包准备（#18930 引入的 `LinkedPackagePreparation` 与 `managed-package-preparation-link/1`）在统一 Pull 下作为唯一的包准备路径予以保留，并以 `qwen.managed-agent.harness.claim-deadline` 作为未认领截止时长；同时移除 Push 成员兜底（`packagePreparationMember`）。未配置对象存储或缺少 `managed-package-preparation-link/1` 能力时，`supportsPackagePreparation()` 返回 `false`，`preparePackage`、`inspectPackage`、`previewPackage` 以 `503 package_preparation_unavailable` 失败关闭。
 - **独立调度的 Harness Pod 与按实例轮询身份（mTLS）。** 仍作为独立里程碑；所有轮询者继续位于共享 Harness token 信任边界内。
 - **删除 `sdk-java` 中的 `HostedHarnessClient` 或 `QwenHostedHarnessConnector` 叶子翻译层。** `HarnessPoolConnector` 仍为每个持有者在 `HarnessRequestChannel` 之上构造一个 `HostedHarnessClient`，并用 `QwenHostedHarnessConnector` 包装以复用完整的协议序列化与恢复逻辑。
 - **从 `HarnessCoordinator` 单元测试钩子中删除 `SourceStream` / `consumeStream`。** `HarnessPoolConnector` 绝不开流（`stream()` 与 `observeStream()` 抛出 `UnsupportedOperationException`），`HarnessCoordinator` 在 `harness.supportsEventIngest()` 为真时始终请求事件上报并始终向 pull holder 交接（`pullHolderBoot`），不再读取任何 `event-ingest.enabled` 开关。保留 `HarnessConnector` 上可 mock 的 `SourceStream` 钩子可避免无关地重写 50+ 个现有 `HarnessCoordinatorTest` 状态机单测；待这些单测迁至 ingest 夹具后再清理 `SourceStream`。
@@ -96,7 +96,7 @@ P5 完成后（`main` 提交 `e421c3e80a3`），参考 Kubernetes 部署已经�
   - `closeSession(OperationRecord)` 仅联系存活 holder（`select(..., false)`），无存活 holder 时返回 `null`。
   - `prepareSideQuery` 始终走 `holderSideQuery`；`supportsSideQueries` 仅检查 `feature(SIDE_QUERY)`。
   - `supportsClientFiles(SessionRecord)` 检查 `feature(CLIENT_FILES) && sessionProfiles.clientFilesProfile(session)`；`clientFilesOperation` 仅在 `"register"` 时允许认领获取。
-  - `preparePackage`、`inspectPackage`、`previewPackage` 抛出 `503 package_preparation_unavailable`。
+  - `supportsPackagePreparation()` 检查 `linkedPreparation != null && feature(PACKAGE_PREPARATION_LINK)`；`preparePackage`、`inspectPackage`、`previewPackage` 委托给 `LinkedPackagePreparation`（在存在 `ToolPublicationObjectStore` 时由 `HarnessConfiguration` 注入并受 `qwen.managed-agent.harness.claim-deadline` 约束），否则以 `503 package_preparation_unavailable` 失败关闭。
   - `attachedSessions()` 遍历 `channels`，返回与当前 placement 及 epoch 匹配的挂载记录。
   - `stream()` 与 `observeStream()` 抛出 `UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode")`。
   - 后台清理定时器回收过期 `holderPollers` 与无未释放所有权的空闲 `channels`。
@@ -150,7 +150,7 @@ P6.1–P6.3 合入且 CI 通过后：
 - **启动未就绪窗口：** 在兼容 Harness 完成首次 poll 并协商合约前，`harnessContract` 健康项保持 `DOWN` 且 `awaitsContract()` 为真；协商完成前所有特性查询返回 false。
 - **合约同质性：** 第一个合法轮询者确定当前服务实例的合约；后续合约不一致的轮询者不会获得认领，并记录告警日志。
 - **旧版或非 holder 轮询者：** 缺少 `holder-channel/1`、`event-ingest/1`、`first-placement/1` 或 capabilities JSON 文档的轮询者一律被 `403 harness_work_poller_refused` 拒绝。
-- **包准备：** 在包准备迁到 work 协议之前，始终以 `503 package_preparation_unavailable` 失败关闭。
+- **包准备：** 统一通过 `LinkedPackagePreparation` 执行（经未定向 work-poll 任务向声明 `managed-package-preparation-link/1` 的轮询者下发对象存储签名链接，受 `qwen.managed-agent.harness.claim-deadline` 约束）；未启用对象存储、缺少该能力或超时未被认领时以 `503 package_preparation_unavailable` 失败关闭。
 - **驱动中途 holder 过期：** 若 holder 租约在 `attach` 与 Turn 交接之间过期，`HarnessCoordinator` 以 `409 harness_placement_released`（池等待）结束本次尝试并走认领等待重试，绝不回落到私有流。
 
 ## 8. 验证计划与验收标准
@@ -175,7 +175,7 @@ P6.1–P6.3 合入且 CI 通过后：
 
 ## 9. 风险与待决事项
 
-1. **扩展包准备暂不可用。** 在包准备迁到 work 协议之前，所有部署（包括开启 `extensions.enabled=true` 的 systemd 主机）的 `preparePackage` / `inspectPackage` / `previewPackage` 均返回 `503 package_preparation_unavailable`。
+1. **扩展包准备依赖对象存储。** 移除 Push 成员后，`preparePackage` / `inspectPackage` / `previewPackage` 仅通过 `LinkedPackagePreparation` 执行，因此所有部署（包括开启 `extensions.enabled=true` 的 systemd 主机）必须启用 `qwen.managed-agent.object-storage.enabled` 并保证 Harness 可直连对象存储端点，否则包准备将报告不支持并返回 `503 package_preparation_unavailable`。
 2. **既有 systemd / 本地开发主机跨 P6 升级。** 仍配置 `QWEN_MANAGED_AGENT_HARNESS_BASE_URL` 但缺少 `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` 或 `QWEN_MANAGED_HARNESS_WORK_URL` 的主机需按新版模板更新配置后才能启动；preflight 会明确提示缺失的 binding key。
 3. **全量 `Hosted*IT` CI 耗时。** 将约 30 个集成测试类迁到 Pull 后，每次 Spring 启动增加一次首次 poll 合约协商；需在 CI `hosted-harness-mysql` 实测后确认共享 fork 超时预算是否需微调。
 4. **P6.4 监听器移除。** 在 P6.4 落地前，Pull 模式 Harness 进程仍绑定本地回环端口用于内部自分发与探活，但 Java 控制面不再向其发起任何直连请求。

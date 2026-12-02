@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,6 +13,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 
 final class JournalResourceReads {
     private final JournalFencing fencing;
@@ -105,6 +112,74 @@ final class JournalResourceReads {
             fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
             throw JournalStoreRows.invalid("Native snapshot resources require the journal-snapshots read API.");
         }
+        requireFreshOwnerRead();
+        JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
+        fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
+        JournalStoreRows.validateStableId(resourceId, "resourceId");
+        return readResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
+    }
+
+    List<StoredResource> readOwnerMessageBatch(String tenantId, String workspaceId,
+            String sessionId, List<String> resourceIds, String writerToken) {
+        requireFreshOwnerRead();
+        JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
+        fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
+        if (resourceIds.isEmpty() || resourceIds.size() > ManagedSessionStoreModels.MAX_MESSAGE_READ_BATCH
+                || new HashSet<>(resourceIds).size() != resourceIds.size()) {
+            throw JournalStoreRows.invalid("Message resource batch has an invalid size or duplicate IDs.");
+        }
+        for (String id : resourceIds) {
+            JournalStoreRows.validateStableId(id, "resourceId");
+            if (ManagedNativeJournalSnapshots.isSnapshotId(id)) {
+                throw JournalStoreRows.invalid("Native snapshot resources require the journal-snapshots read API.");
+            }
+        }
+        JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);
+        storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
+        fencing.requireReadGrant(head, writerToken);
+        String predicate = "tenant_id = ? AND session_id = ? AND resource_id IN ("
+                + String.join(",", Collections.nCopies(resourceIds.size(), "?")) + ")";
+        var keys = new ArrayList<String>(resourceIds.size() + 2);
+        keys.add(tenantId);
+        keys.add(sessionId);
+        keys.addAll(resourceIds);
+        try (var lease = outputRetention.read(tenantId, sessionId)) {
+            var byId = new HashMap<String, JournalStoreRows.ResourceRow>();
+            findMessageBatch(predicate, keys.toArray())
+                    .forEach(row -> byId.put(row.resourceId(), row));
+            var result = new ArrayList<StoredResource>(resourceIds.size());
+            for (String id : resourceIds) {
+                var row = byId.get(id);
+                if (row == null) {
+                    throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,
+                            "The Managed Session resource does not exist.");
+                }
+                JournalStoreRows.requireResourceScope(row, tenantId, workspaceId, sessionId, id);
+                if (!"managed-message".equals(row.kind()) || !"MYSQL_INLINE".equals(row.storageKind())
+                        || row.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
+                    throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED,
+                            "The batch requires inline Managed message resources.");
+                }
+                storeRows.verifyStoredResource(row);
+                result.add(new StoredResource(id, row.kind(), row.schemaVersion(), row.byteLength(), row.digest(), row.bytes()));
+            }
+            jdbc.update("UPDATE ma_resource SET last_verified_at = " + ManagedSchemaTime.SQL_NOW
+                    + " WHERE " + predicate, keys.toArray());
+            lease.check();
+            return result;
+        }
+    }
+
+    private List<JournalStoreRows.ResourceRow> findMessageBatch(String predicate, Object[] keys) {
+        // Bound blob materialization even if the requested ID names a large or corrupt resource.
+        String columns = ManagedSchemaProjection.RESOURCE.columns().replace("inline_bytes",
+                "CASE WHEN OCTET_LENGTH(inline_bytes) <= " + ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
+                        + " THEN inline_bytes END AS inline_bytes");
+        return jdbc.query("SELECT " + columns + " FROM ma_resource WHERE " + predicate,
+                (result, row) -> JournalStoreRows.resourceRow(result), keys);
+    }
+
+    private void requireFreshOwnerRead() {
         if (TransactionSynchronizationManager
                         .isActualTransactionActive()
                 || TransactionSynchronizationManager
@@ -112,10 +187,6 @@ final class JournalResourceReads {
             throw new IllegalStateException(
                     "Owner resource reads require a fresh transaction boundary");
         }
-        JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
-        fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
-        JournalStoreRows.validateStableId(resourceId, "resourceId");
-        return readResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
     }
 
     InputStream guardedPublicationResource(JournalStoreRows.ResourceRow resource, ToolPublicationRetentionStore.ReadLease lease) {

@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -20,7 +22,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -94,6 +98,10 @@ class HarnessWorkPollTest {
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
                         DIGEST, FEATURES, 101, 0, CAPABILITIES)),
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
+                        DIGEST, FEATURES, 1, 0, CAPABILITIES, -1)),
+                () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
+                        DIGEST, FEATURES, 1, 0, CAPABILITIES, 101)),
+                () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
                         DIGEST, FEATURES, 1, 0, null)),
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
                         DIGEST, FEATURES, 1, 0, JSON.createArrayNode()))));
@@ -129,6 +137,87 @@ class HarnessWorkPollTest {
             assertThat(item.deadline()).isEqualTo(99);
         });
         verify(requests, never()).undeliver(anyString(), any());
+    }
+
+    @Test
+    void aPreparationPollerReceivesSessionFreeWorkWithLinksToItsObjects() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        when(objects.presign(anyString(), anyString(), any())).thenAnswer(call ->
+                URI.create("https://bucket.example/" + call.getArgument(0) + "?" + call.getArgument(1)));
+        var request = preparation("prep-1");
+        when(requests.deliverUnaddressed("boot-b", 8)).thenReturn(List.of(request));
+
+        // Without links, or without the feature or a slot, no poller receives Session-free work.
+        assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        work.usePackagePreparationLinks(objects);
+        assertThat(work.poll("test-token", poll(1, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        assertThat(work.poll("test-token", preparationPoll(0, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        verify(requests, never()).deliverUnaddressed(anyString(), anyInt());
+
+        var reply = work.poll("test-token", preparationPoll(20, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(reply.requests()).singleElement().satisfies(item -> {
+            assertThat(item.sessionId()).isNull();
+            assertThat(item.requestId()).isEqualTo("prep-1");
+            assertThat(item.path()).isEqualTo(PackagePreparationLinks.PATH + "prepare");
+            assertThat(item.headers()).containsEntry("content-type", "application/json")
+                    .containsEntry("X-Qwen-Harness-Boot-Id", "boot-b");
+            var body = new ObjectMapper().readTree(item.body());
+            assertThat(body.at("/source/sha256").asText()).isEqualTo("ab");
+            assertThat(body.at("/source/url").asText())
+                    .isEqualTo("https://bucket.example/" + PackagePreparationLinks.sourceKey("prep-1") + "?GET");
+            assertThat(body.at("/archive/url").asText())
+                    .isEqualTo("https://bucket.example/" + PackagePreparationLinks.archiveKey("prep-1") + "?PUT");
+        });
+        // The links last as long as the item does.
+        verify(objects).presign(PackagePreparationLinks.sourceKey("prep-1"), "GET", Instant.ofEpochMilli(99_000));
+        verify(objects).presign(PackagePreparationLinks.archiveKey("prep-1"), "PUT", Instant.ofEpochMilli(99_000));
+    }
+
+    @Test
+    void aPreparationWhoseLinksCannotBeSignedFailsAloneAndTheHoldersOwnItemsStillLeave() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        when(objects.presign(anyString(), anyString(), any())).thenThrow(new IllegalStateException("no credentials"));
+        work.usePackagePreparationLinks(objects);
+        var held = new Request("t", "held", "request-1", 7, 99, new Exchange("GET", "/x", Map.of(), null));
+        when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(held));
+        when(requests.deliverUnaddressed("boot-b", 1)).thenReturn(List.of(preparation("prep-3")));
+        var features = new ArrayList<>(FEATURES);
+        features.add(PackagePreparationLinks.FEATURE);
+        var poll = new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, features, 0, 0, CAPABILITIES, 1);
+
+        var reply = work.poll("test-token", poll).get(5, TimeUnit.SECONDS);
+
+        assertThat(reply.requests()).extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+        verify(requests).close("t", "prep-3");
+        verify(requests, never()).undeliver(anyString(), any());
+    }
+
+    @Test
+    void theWireCarriesPreparationSlotsAndANullSessionForSessionFreeWork() throws Exception {
+        var json = new ObjectMapper();
+        String poll = "{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\",\"capabilityDigest\":\"" + DIGEST
+                + "\",\"features\":[],\"freeSlots\":0,\"waitMillis\":0";
+        assertThat(json.readValue(poll + ",\"preparationSlots\":2}", HarnessWorkPoll.Poll.class).preparationSlots())
+                .isEqualTo(2);
+        // An earlier Harness sends none.
+        assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).preparationSlots()).isZero();
+        var item = new HarnessWorkPoll.RequestItem("prep-1", "t", null, 0, "POST", "/p", Map.of(), null, 1);
+        assertThat(json.readTree(json.writeValueAsBytes(item)).get("sessionId").isNull()).isTrue();
+    }
+
+    @Test
+    void theTickWakesAPreparationPollerOnceSessionFreeWorkIsQueued() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        when(objects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://bucket.example/object"));
+        work.usePackagePreparationLinks(objects);
+        var request = preparation("prep-2");
+        when(requests.deliverUnaddressed("boot-b", 1)).thenReturn(List.of(), List.of(request));
+        var pending = work.poll("test-token", preparationPoll(1, 20_000));
+        verify(requests, timeout(5_000)).deliverUnaddressed("boot-b", 1);
+        when(requests.hasPendingUnaddressed()).thenReturn(true);
+        // Well before the waiter's own 5-second recheck.
+        assertThat(pending.get(3, TimeUnit.SECONDS).requests()).extracting(HarnessWorkPoll.RequestItem::requestId)
+                .containsExactly("prep-2");
     }
 
     @Test
@@ -703,6 +792,19 @@ class HarnessWorkPollTest {
 
         assertThat(first).isNotDone();
         assertThat(second).isNotDone();
+    }
+
+    private static HarnessWorkPoll.Poll preparationPoll(int preparationSlots, long waitMillis) {
+        var features = new ArrayList<>(FEATURES);
+        features.add(PackagePreparationLinks.FEATURE);
+        return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, features, 0, waitMillis, CAPABILITIES,
+                preparationSlots);
+    }
+
+    private static Request preparation(String requestId) {
+        return new Request("t", null, requestId, 0, 99_000, new Exchange("POST", PackagePreparationLinks.PATH + "prepare",
+                Map.of("content-type", "application/json", "x-qwen-harness-protocol-version", "1"),
+                "{\"metadata\":{},\"source\":{\"byteLength\":3,\"sha256\":\"ab\"}}".getBytes(StandardCharsets.UTF_8)));
     }
 
     private static HarnessWorkPoll.Poll poll(int freeSlots, long waitMillis) {

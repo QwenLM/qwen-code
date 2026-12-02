@@ -214,7 +214,6 @@ public interface ManagedAgentSettings {
             return false;
         }
 
-        public boolean isSessionCreateWarm();
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
