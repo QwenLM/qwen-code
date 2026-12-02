@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import * as processLiveness from '../utils/process-liveness.js';
+import { SessionWriterLease } from './session-writer-lease.js';
 import { SessionService } from './sessionService.js';
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -62,7 +63,7 @@ describe('SessionService project relinking', () => {
         uuid: 'third',
         parentUuid: 'second',
         type: 'assistant',
-        cwd: path.join(root, 'unrelated-project'),
+        cwd: `${oldCwd}-backup`,
         timestamp: '2026-09-24T00:00:02.000Z',
         message: { role: 'model', parts: [{ text: 'external path' }] },
       },
@@ -89,10 +90,6 @@ describe('SessionService project relinking', () => {
       fixture.oldChatsDir,
       `${SESSION_ID}.runtime.json`,
     );
-    const worktreePath = path.join(
-      fixture.oldChatsDir,
-      `${SESSION_ID}.worktree.json`,
-    );
     const prPath = path.join(fixture.oldChatsDir, `${SESSION_ID}.pr.json`);
     const ledgerPath = path.join(
       fixture.oldChatsDir,
@@ -112,14 +109,6 @@ describe('SessionService project relinking', () => {
         hostname: os.hostname(),
         started_at: 1,
         qwen_version: null,
-      }),
-    );
-    fs.writeFileSync(
-      worktreePath,
-      JSON.stringify({
-        worktreePath: path.join(fixture.oldCwd, '.qwen', 'worktrees', 'one'),
-        originalCwd: fixture.oldCwd,
-        workspaceCwd: path.join(fixture.oldCwd, 'packages', 'app'),
       }),
     );
     fs.writeFileSync(prPath, '{"number":42}\n');
@@ -146,7 +135,6 @@ describe('SessionService project relinking', () => {
     );
     expect(fs.existsSync(fixture.transcriptPath)).toBe(false);
     expect(fs.existsSync(runtimePath)).toBe(false);
-    expect(fs.existsSync(worktreePath)).toBe(false);
     expect(fs.existsSync(prPath)).toBe(false);
     expect(fs.existsSync(ledgerPath)).toBe(false);
     expect(fs.existsSync(titlePath)).toBe(false);
@@ -164,9 +152,7 @@ describe('SessionService project relinking', () => {
     expect(migratedRecords[1]['cwd']).toBe(
       path.join(fixture.newCwd, 'packages', 'app'),
     );
-    expect(migratedRecords[2]['cwd']).toBe(
-      path.join(fixture.root, 'unrelated-project'),
-    );
+    expect(migratedRecords[2]['cwd']).toBe(`${fixture.oldCwd}-backup`);
     expect(
       JSON.parse(
         fs.readFileSync(
@@ -175,14 +161,6 @@ describe('SessionService project relinking', () => {
         ),
       ).work_dir,
     ).toBe(fixture.newCwd);
-    expect(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(newChatsDir, `${SESSION_ID}.worktree.json`),
-          'utf8',
-        ),
-      ).workspaceCwd,
-    ).toBe(path.join(fixture.newCwd, 'packages', 'app'));
     expect(
       fs.readFileSync(path.join(newChatsDir, `${SESSION_ID}.pr.json`), 'utf8'),
     ).toBe('{"number":42}\n');
@@ -275,9 +253,124 @@ describe('SessionService project relinking', () => {
     );
     fs.rmSync(first.oldCwd, { recursive: true });
 
+    const lookup = await first.service.findRelinkCandidate(SESSION_ID);
+    expect(lookup).toMatchObject({ status: 'ambiguous' });
+    if (lookup.status !== 'ambiguous') throw new Error('expected ambiguity');
+    expect(lookup.matches).toHaveLength(2);
+    expect(lookup.matches.map((match) => match.recordedCwd)).toEqual(
+      expect.arrayContaining([first.oldCwd, secondOldCwd]),
+    );
+    expect(fs.existsSync(first.transcriptPath)).toBe(true);
+    expect(
+      fs.existsSync(first.service.getSessionTranscriptPath(SESSION_ID)),
+    ).toBe(false);
+  });
+
+  it('returns not_found for an exact UUID that is absent', async () => {
+    const fixture = makeFixture();
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+
     await expect(
-      first.service.findRelinkCandidate(SESSION_ID),
-    ).resolves.toMatchObject({ status: 'ambiguous' });
+      fixture.service.findRelinkCandidate(
+        '22222222-2222-4222-8222-222222222222',
+      ),
+    ).resolves.toEqual({ status: 'not_found' });
+    expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
+  });
+
+  it('refuses a session protected by a live writer lease', async () => {
+    const fixture = makeFixture();
+    const lease = await SessionWriterLease.acquire({
+      runtimeBaseDir: fixture.runtimeBaseDir,
+      sessionId: SESSION_ID,
+      transcriptPath: fixture.transcriptPath,
+      processKind: 'daemon',
+      reclaimPolicy: 'never',
+      takeoverPolicy: 'never',
+    });
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+
+    try {
+      await expect(
+        fixture.service.findRelinkCandidate(SESSION_ID),
+      ).resolves.toMatchObject({
+        status: 'blocked',
+        reason: 'active_writer',
+      });
+      expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
+      expect(
+        fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
+      ).toBe(false);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it('refuses a worktree sidecar that cannot be safely reattached', async () => {
+    const fixture = makeFixture();
+    const worktreePath = path.join(
+      fixture.oldChatsDir,
+      `${SESSION_ID}.worktree.json`,
+    );
+    const original = '{"worktreePath":"/missing/worktree"}\n';
+    fs.writeFileSync(worktreePath, original);
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+
+    await expect(
+      fixture.service.findRelinkCandidate(SESSION_ID),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'unsupported_artifacts',
+    });
+    expect(fs.readFileSync(worktreePath, 'utf8')).toBe(original);
+    expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
+  });
+
+  it('refuses subagent transcripts that cannot be safely reattached', async () => {
+    const fixture = makeFixture();
+    const subagentDir = path.join(
+      fixture.oldStorage.getProjectDir(),
+      'subagents',
+      SESSION_ID,
+    );
+    fs.mkdirSync(subagentDir, { recursive: true });
+    const subagentPath = path.join(subagentDir, 'child.jsonl');
+    fs.writeFileSync(subagentPath, '{"child":true}\n');
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+
+    await expect(
+      fixture.service.findRelinkCandidate(SESSION_ID),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'unsupported_artifacts',
+    });
+    expect(fs.readFileSync(subagentPath, 'utf8')).toBe('{"child":true}\n');
+    expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
+  });
+
+  it('refuses a parseable transcript with no loadable conversation', async () => {
+    const fixture = makeFixture();
+    fs.writeFileSync(
+      fixture.transcriptPath,
+      `${JSON.stringify({
+        sessionId: SESSION_ID,
+        uuid: 'metadata-only',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'metadata',
+        cwd: fixture.oldCwd,
+        timestamp: '2026-09-24T00:00:00.000Z',
+      })}\n`,
+    );
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+
+    await expect(
+      fixture.service.findRelinkCandidate(SESSION_ID),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'invalid_transcript',
+    });
+    expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
   });
 
   it('reports a target sidecar conflict before confirmation', async () => {

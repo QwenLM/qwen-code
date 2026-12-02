@@ -631,9 +631,8 @@ export async function main() {
     await initializeI18n(
       resolveLanguageSetting(settings.merged.general?.language as string),
     );
-    const { handleList: handleListExtensions } = await import(
-      './commands/extensions/list.js'
-    );
+    const { handleList: handleListExtensions } =
+      await import('./commands/extensions/list.js');
     await handleListExtensions();
     process.exit(0);
   }
@@ -652,9 +651,8 @@ export async function main() {
     validateDnsResolutionOrder(settings.merged.advanced?.dnsResolutionOrder),
   );
 
-  const { themeManager, AUTO_THEME_NAME } = await import(
-    './ui/themes/theme-manager.js'
-  );
+  const { themeManager, AUTO_THEME_NAME } =
+    await import('./ui/themes/theme-manager.js');
   // Load custom themes from settings
   themeManager.loadCustomThemes(settings.merged.ui?.customThemes);
 
@@ -689,6 +687,38 @@ export async function main() {
     themeManager.setActiveTheme(AUTO_THEME_NAME);
   }
 
+  const checkExplicitResume = async (
+    sessionId: string,
+    hostOnlyRecovery = false,
+  ) => {
+    const relink = await maybeRelinkResumeSession({
+      sessionId,
+      ...(hostOnlyRecovery ? { hostOnlyRecovery } : {}),
+      cwd: process.cwd(),
+      interactive:
+        isInteractiveInvocation(argv) &&
+        Boolean(process.stdout.isTTY) &&
+        !(
+          isAcpMode ||
+          argv.inputFormat === InputFormat.STREAM_JSON ||
+          (argv.inputFile ?? settings.merged.dualOutput?.inputFile) ||
+          argv.jsonFd !== undefined
+        ),
+    });
+    if (relink.status === 'blocked') {
+      writeStderrLine(relink.message);
+      process.exit(1);
+    }
+    if (relink.status === 'cancelled') {
+      process.exit(0);
+    }
+    if (relink.status === 'relinked') {
+      writeStderrLine(
+        `Reattached session ${sessionId} to ${process.cwd()} (previously ${relink.previousCwd}).`,
+      );
+    }
+  };
+
   // hop into sandbox if we are outside and sandboxing is enabled
   if (!process.env['SANDBOX']) {
     const memoryArgs = settings.merged.advanced?.autoConfigureMemory
@@ -713,9 +743,9 @@ export async function main() {
         isInteractiveInvocation(argv) && Boolean(process.stdout.isTTY),
       protocolMode: Boolean(
         isAcpMode ||
-          argv.inputFormat === InputFormat.STREAM_JSON ||
-          (argv.inputFile ?? settings.merged.dualOutput?.inputFile) ||
-          argv.jsonFd !== undefined,
+        argv.inputFormat === InputFormat.STREAM_JSON ||
+        (argv.inputFile ?? settings.merged.dualOutput?.inputFile) ||
+        argv.jsonFd !== undefined,
       ),
       sandbox: Boolean(sandboxConfig),
     });
@@ -740,8 +770,8 @@ export async function main() {
       process.env[HOST_UPDATE_RELAUNCH_ENV_VAR] = String(
         Boolean(
           hostInstallationInfo.updateCommand ||
-            (hostInstallationInfo.isStandalone &&
-              hostInstallationInfo.standaloneDir),
+          (hostInstallationInfo.isStandalone &&
+            hostInstallationInfo.standaloneDir),
         ),
       );
     }
@@ -752,6 +782,15 @@ export async function main() {
     // another way to decouple refreshAuth from requiring a config.
 
     if (sandboxConfig) {
+      if (
+        typeof argv.resume === 'string' &&
+        cliConfig.isValidSessionId(argv.resume)
+      ) {
+        await checkExplicitResume(
+          argv.resume,
+          Boolean(containerSandbox) && process.platform === 'win32',
+        );
+      }
       const sandboxBootstrapArgv = {
         ...argv,
         continue: undefined,
@@ -1068,9 +1107,8 @@ export async function main() {
 
     if (argv.resume === '') {
       // No argument — show picker
-      const { showResumeSessionPicker } = await import(
-        './ui/components/StandaloneSessionPicker.js'
-      );
+      const { showResumeSessionPicker } =
+        await import('./ui/components/StandaloneSessionPicker.js');
       resolvedSessionId = await showResumeSessionPicker(
         process.cwd(),
         undefined,
@@ -1089,9 +1127,8 @@ export async function main() {
         writeStderrLine(
           `Multiple sessions found with title "${argv.resume}". Please select one:`,
         );
-        const { showResumeSessionPicker } = await import(
-          './ui/components/StandaloneSessionPicker.js'
-        );
+        const { showResumeSessionPicker } =
+          await import('./ui/components/StandaloneSessionPicker.js');
         resolvedSessionId = await showResumeSessionPicker(
           process.cwd(),
           matches,
@@ -1121,31 +1158,7 @@ export async function main() {
       cliConfig.isValidSessionId(argv.resume) &&
       resolvedSessionId === undefined
     ) {
-      const relink = await maybeRelinkResumeSession({
-        sessionId: argv.resume,
-        cwd: process.cwd(),
-        interactive:
-          isInteractiveInvocation(argv) &&
-          Boolean(process.stdout.isTTY) &&
-          !(
-            isAcpMode ||
-            argv.inputFormat === InputFormat.STREAM_JSON ||
-            (argv.inputFile ?? settings.merged.dualOutput?.inputFile) ||
-            argv.jsonFd !== undefined
-          ),
-      });
-      if (relink.status === 'blocked') {
-        writeStderrLine(relink.message);
-        process.exit(1);
-      }
-      if (relink.status === 'cancelled') {
-        process.exit(0);
-      }
-      if (relink.status === 'relinked') {
-        writeStderrLine(
-          `Reattached session ${argv.resume} to ${process.cwd()} (previously ${relink.previousCwd}).`,
-        );
-      }
+      await checkExplicitResume(argv.resume);
     }
   }
 
@@ -1361,12 +1374,10 @@ export async function main() {
       registerCleanup(installInteractiveSignalHandlers(wasRaw));
     }
     if (config.isInteractive() && !wasRaw && process.stdin.isTTY) {
-      const { startEarlyInputCapture, stopAndGetCapturedInput } = await import(
-        './utils/earlyInputCapture.js'
-      );
-      const { detectAndEnableKittyProtocol } = await import(
-        './ui/utils/kittyProtocolDetector.js'
-      );
+      const { startEarlyInputCapture, stopAndGetCapturedInput } =
+        await import('./utils/earlyInputCapture.js');
+      const { detectAndEnableKittyProtocol } =
+        await import('./ui/utils/kittyProtocolDetector.js');
       // Set this as early as possible to avoid spurious characters from
       // input showing up in the output.
       process.stdin.setRawMode(true);
@@ -1399,9 +1410,8 @@ export async function main() {
     }
 
     if (config.isInteractive()) {
-      const { setMaxSizedBoxDebugging } = await import(
-        './ui/components/shared/MaxSizedBox.js'
-      );
+      const { setMaxSizedBoxDebugging } =
+        await import('./ui/components/shared/MaxSizedBox.js');
       setMaxSizedBoxDebugging(isDebugMode);
     }
 
@@ -1553,9 +1563,8 @@ export async function main() {
       // when the probe finishes in time.
       await themeAutoDetectionComplete;
       if (modsWanted(settings)) {
-        const { createInteractiveModSession } = await import(
-          './services/interactive-mod-session.js'
-        );
+        const { createInteractiveModSession } =
+          await import('./services/interactive-mod-session.js');
         createInteractiveModSession(config, settings);
       }
       // Renderer dispatch for the ink→OpenTUI migration: QWEN_TUI_RENDERER
@@ -1565,18 +1574,15 @@ export async function main() {
       // is load-bearing: importing the entry evaluates opentui modules whose
       // module scope touches the native FFI, which can still throw on a
       // runtime that passed the version gate.
-      const { selectTuiRenderer, TUI_RENDERER_STRICT_ENV_VAR } = await import(
-        './ui/opentui/renderer-selection.js'
-      );
+      const { selectTuiRenderer, TUI_RENDERER_STRICT_ENV_VAR } =
+        await import('./ui/opentui/renderer-selection.js');
       const selection = selectTuiRenderer(undefined, undefined, process.env);
-      const { setTuiRendererOfRecord } = await import(
-        './ui/tui-renderer-of-record.js'
-      );
+      const { setTuiRendererOfRecord } =
+        await import('./ui/tui-renderer-of-record.js');
       if (selection.renderer === 'opentui') {
         try {
-          const { startOpenTuiUI } = await import(
-            './ui/opentui/start-opentui-ui.js'
-          );
+          const { startOpenTuiUI } =
+            await import('./ui/opentui/start-opentui-ui.js');
           const started = await startOpenTuiUI(
             config,
             settings,
@@ -1746,9 +1752,8 @@ export async function main() {
       }
     }
 
-    const { validateNonInteractiveAuth } = await import(
-      './validateNonInterActiveAuth.js'
-    );
+    const { validateNonInteractiveAuth } =
+      await import('./validateNonInterActiveAuth.js');
     const nonInteractiveConfig = await validateNonInteractiveAuth(
       settings.merged.security?.auth?.useExternal,
       config,
@@ -1791,9 +1796,8 @@ export async function main() {
 
     if (inputFormat === InputFormat.STREAM_JSON) {
       const trimmedInput = (input ?? '').trim();
-      const { runNonInteractiveStreamJson } = await import(
-        './nonInteractive/session.js'
-      );
+      const { runNonInteractiveStreamJson } =
+        await import('./nonInteractive/session.js');
 
       nonInteractiveHousekeeping?.startNonInteractiveOpenAILogHousekeeping(
         nonInteractiveConfig,
@@ -1905,8 +1909,7 @@ export function registerLspHotReload(
   registerCleanup: (fn: () => void | Promise<void>) => void,
 ): void {
   const lspClient = config.getLspClient?.() as
-    | (ReturnType<Config['getLspClient']> & RuntimeLspClient)
-    | undefined;
+    (ReturnType<Config['getLspClient']> & RuntimeLspClient) | undefined;
   const runtimeConfig = config as Config & RuntimeLspConfig;
   const reinitializeLsp = runtimeConfig.reinitializeLsp;
   if (

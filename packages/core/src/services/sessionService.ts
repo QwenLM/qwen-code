@@ -207,6 +207,7 @@ const SESSION_RELINK_ARTIFACT_SUFFIXES = [
 
 export type SessionRelinkBlockedReason =
   | 'active_writer'
+  | 'unsupported_artifacts'
   | 'writer_status_unknown'
   | 'invalid_transcript'
   | 'managed_session'
@@ -510,8 +511,7 @@ export class SessionIdCaseConflictError extends Error {
     readonly sessionId: string,
     readonly candidateSessionId?: string,
     readonly reason:
-      | 'case_conflict'
-      | 'unreadable_transcript' = 'case_conflict',
+      'case_conflict' | 'unreadable_transcript' = 'case_conflict',
   ) {
     super(
       reason === 'unreadable_transcript'
@@ -695,8 +695,7 @@ export interface ConversationRecord {
  * Data structure for resuming an existing session.
  */
 export interface ResumedSessionData
-  extends SessionSourcesRestoreState,
-    TelemetryDeletionIds {
+  extends SessionSourcesRestoreState, TelemetryDeletionIds {
   conversation: ConversationRecord;
   filePath: string;
   /** The archive fence observed by the active transcript read. */
@@ -789,7 +788,7 @@ function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
   }
   let folded = '';
   const indexMap: number[] = [];
-  for (let i = 0; i < text.length; ) {
+  for (let i = 0; i < text.length;) {
     const char = String.fromCodePoint(text.codePointAt(i)!);
     const foldedChar = normalizeSigma(char.toLowerCase());
     folded += foldedChar;
@@ -1728,6 +1727,34 @@ export class SessionService {
       }
     }
 
+    const lockPath = getSessionWriterLockPath(
+      this.storage.getRuntimeBaseDir(),
+      sessionId,
+    );
+    const unsupportedPaths = [
+      path.join(match.chatsDir, sessionId + '.worktree.json'),
+      path.join(path.dirname(match.chatsDir), 'subagents', sessionId),
+      path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+    ];
+    for (const artifact of [lockPath, ...unsupportedPaths]) {
+      try {
+        await fs.promises.lstat(artifact);
+        return {
+          status: 'blocked',
+          reason:
+            artifact === lockPath ? 'active_writer' : 'unsupported_artifacts',
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return {
+            status: 'blocked',
+            reason: 'source_unavailable',
+            detail: String(error),
+          };
+        }
+      }
+    }
+
     const statusPath = path.join(match.chatsDir, `${sessionId}.runtime.json`);
     const runtimeStatus = await readRuntimeStatus(statusPath);
     const runtimeStatusState = await classifyRuntimeStatus(
@@ -1791,6 +1818,41 @@ export class SessionService {
       };
     }
 
+    let lease: SessionWriterLease;
+    try {
+      lease = await SessionWriterLease.acquire({
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        sessionId: candidate.sessionId,
+        transcriptPath: candidate.sourceTranscriptPath,
+        processKind: 'interactive',
+        reclaimPolicy: 'never',
+        takeoverPolicy: 'never',
+      });
+    } catch (error) {
+      return {
+        status: 'blocked',
+        result: {
+          status: 'blocked',
+          reason:
+            error instanceof SessionWriterError &&
+            error.errorKind === 'session_writer_conflict'
+              ? 'active_writer'
+              : 'source_unavailable',
+          detail: String(error),
+        },
+      };
+    }
+    try {
+      await lease.assertOwnedAndUnchanged();
+      return this.moveRelinkArtifacts(candidate);
+    } finally {
+      await lease.release();
+    }
+  }
+
+  private moveRelinkArtifacts(
+    candidate: SessionRelinkCandidate,
+  ): SessionRelinkMutationResult {
     const targetChatsDir = this.getChatsDir();
     const inPlace = candidate.sourceChatsDir === targetChatsDir;
     fs.mkdirSync(targetChatsDir, { recursive: true });
@@ -1835,6 +1897,18 @@ export class SessionService {
           `Session artifact is not a regular file: ${sourcePath}`,
         );
       }
+      if (suffix === '.worktree.json') {
+        return {
+          status: 'blocked',
+          result: { status: 'blocked', reason: 'unsupported_artifacts' },
+        };
+      }
+      if (
+        suffix === '.jsonl' &&
+        !sameRelinkFileIdentity(candidate.identity, relinkFileIdentity(stats))
+      ) {
+        throw new SessionTranscriptChangedError();
+      }
       const sourceData = fs.readFileSync(sourcePath);
       let data = sourceData;
       if (suffix === '.jsonl') {
@@ -1845,12 +1919,8 @@ export class SessionService {
             candidate.recordedCwd,
           ),
         );
-      } else if (suffix === '.runtime.json' || suffix === '.worktree.json') {
-        data = this.rewriteRelinkJsonSidecar(
-          data,
-          suffix,
-          candidate.recordedCwd,
-        );
+      } else if (suffix === '.runtime.json') {
+        data = this.rewriteRelinkJsonSidecar(data, candidate.recordedCwd);
       }
       artifacts.push({
         sourcePath,
@@ -2067,6 +2137,11 @@ export class SessionService {
     ) {
       return undefined;
     }
+    if (
+      this.reconstructHistory(records as unknown as ChatRecord[]).messages
+        .length === 0
+    )
+      return undefined;
     return { recordedCwd: first['cwd'], records };
   }
 
@@ -2096,25 +2171,19 @@ export class SessionService {
     return `${rewritten.join('\n')}\n`;
   }
 
-  private rewriteRelinkJsonSidecar(
-    data: Buffer,
-    suffix: '.runtime.json' | '.worktree.json',
-    oldRoot: string,
-  ): Buffer {
+  private rewriteRelinkJsonSidecar(data: Buffer, oldRoot: string): Buffer {
     try {
       const parsed: unknown = JSON.parse(data.toString('utf8'));
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return data;
       }
       const object = parsed as Record<string, unknown>;
-      const keys =
-        suffix === '.runtime.json'
-          ? ['work_dir']
-          : ['worktreePath', 'originalCwd', 'workspaceCwd'];
-      for (const key of keys) {
-        if (key in object) {
-          object[key] = remapRelinkPath(object[key], oldRoot, this.projectRoot);
-        }
+      if ('work_dir' in object) {
+        object['work_dir'] = remapRelinkPath(
+          object['work_dir'],
+          oldRoot,
+          this.projectRoot,
+        );
       }
       return Buffer.from(`${JSON.stringify(object, null, 2)}\n`);
     } catch {
@@ -3343,8 +3412,7 @@ export class SessionService {
     for (const record of records) {
       if (record.type === 'system' && record.subtype === 'parent_session') {
         const payload = record.systemPayload as
-          | { parentSessionId?: unknown }
-          | undefined;
+          { parentSessionId?: unknown } | undefined;
         if (
           parentSessionId === undefined &&
           typeof payload?.parentSessionId === 'string'
@@ -3354,8 +3422,7 @@ export class SessionService {
       }
       if (record.type === 'system' && record.subtype === 'session_source') {
         const payload = record.systemPayload as
-          | { sourceType?: unknown; sourceId?: unknown }
-          | undefined;
+          { sourceType?: unknown; sourceId?: unknown } | undefined;
         if (
           sourceType === undefined &&
           typeof payload?.sourceType === 'string'
@@ -3469,8 +3536,7 @@ export class SessionService {
         continue;
       }
       const payload = record.systemPayload as
-        | { sourceType?: unknown; sourceId?: unknown }
-        | undefined;
+        { sourceType?: unknown; sourceId?: unknown } | undefined;
       if (typeof payload?.sourceType !== 'string') continue;
       return {
         sourceType: payload.sourceType,
@@ -3605,8 +3671,7 @@ export class SessionService {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
       const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
+        UserPromptRecordPayload | undefined;
       if (payload?.displayText !== undefined) {
         const displayText = payload.displayText;
         if (displayText) {
@@ -5710,8 +5775,7 @@ export class SessionService {
             }
             if (record.subtype === 'custom_title') {
               const title = record.systemPayload as
-                | CustomTitleRecordPayload
-                | undefined;
+                CustomTitleRecordPayload | undefined;
               return title?.titleSource !== 'auto';
             }
             return (
@@ -5929,8 +5993,7 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-        | undefined;
+        Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
@@ -6223,8 +6286,7 @@ export class SessionService {
     const lock = await this.acquireArchiveWriteLock(sourcePath);
     if (!lock) throw new SessionMoveError(sessionId, 'not_found');
     let targetLock:
-      | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-      | undefined;
+      Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
     let targetWriter: SessionWriterLease | undefined;
     const assertCleanupOwned = () => {
       options.assertCleanupOwned?.();
@@ -6408,8 +6470,7 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-        | undefined;
+        Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
@@ -7616,8 +7677,7 @@ function remapSystemPayloadForFork(
   if (record.type !== 'system') return record.systemPayload;
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
-      | { promptIds?: Array<string | null> }
-      | undefined;
+      { promptIds?: Array<string | null> } | undefined;
     if (!Array.isArray(payload?.promptIds)) return record.systemPayload;
     return {
       ...(payload ?? {}),
@@ -7674,8 +7734,7 @@ function remapSystemPayloadForFork(
     const remapEventPrompt =
       typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
     const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
-      | { promptId?: unknown }
-      | undefined;
+      { promptId?: unknown } | undefined;
     if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
@@ -7867,8 +7926,7 @@ export function replayUiTelemetryFromConversation(
       continue;
     }
     const payload = record.systemPayload as
-      | UiTelemetryRecordPayload
-      | undefined;
+      UiTelemetryRecordPayload | undefined;
     const uiEvent = payload?.uiEvent;
     if (uiEvent && !isLifecycleUiTelemetryEvent(uiEvent)) {
       uiTelemetryService.addReplayedEvent(uiEvent as UiEvent, sessionId);
@@ -7917,8 +7975,7 @@ export function normalizeDerivedBranchTitle(
 export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
 
 let artifactLibraryRetainedRecordsHookForTest:
-  | ((records: readonly ChatRecord[]) => void)
-  | undefined;
+  ((records: readonly ChatRecord[]) => void) | undefined;
 let artifactLibraryMaxRetainedEstimateBytesForTest: number | undefined;
 
 export function setArtifactLibraryRetainedRecordsHookForTest(
@@ -7954,7 +8011,7 @@ async function copyTranscriptWithCwd(
     try {
       const buffer = Buffer.allocUnsafe(64 * 1024);
       const copyRange = async (from: number, to: number) => {
-        for (let position = from; position < to; ) {
+        for (let position = from; position < to;) {
           const length = Math.min(to - position, buffer.length);
           const { bytesRead } = await source.read(buffer, 0, length, position);
           if (bytesRead === 0) throw new SessionTranscriptChangedError();
@@ -8031,7 +8088,7 @@ async function findFirstMaintainableRecord(
     };
   };
 
-  for (let position = 0; ; ) {
+  for (let position = 0; ;) {
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
     if (bytesRead === 0) return parseLine(Buffer.concat(chunks, lineLength));
     const chunk = buffer.subarray(0, bytesRead);

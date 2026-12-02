@@ -41,13 +41,13 @@ artifact set is one shared invariant used by discovery and mutation:
 
 - `<id>.jsonl`
 - `<id>.runtime.json`
-- `<id>.worktree.json`
 - `<id>.pr.json`
 - `<id>.ledger.jsonl`
 - `<id>.title.json`
 
-The title, PR, and ledger sidecars are copied byte-for-byte. Runtime and
-worktree path fields are remapped only when they are inside the old project.
+Title, PR and ledger files retain their original bytes. Recovery remaps the runtime working directory only inside the old project. Worktree metadata or per-session subagent state blocks the move. When both paths map to the same storage directory, recovery updates the transcript and runtime paths in place.
+
+A writer lease covers the mutation even for sessions without a runtime status file. Recovery never takes over an existing lease.
 
 ## Writer and transcript safety
 
@@ -74,17 +74,14 @@ temporary files, and reports a bounded refusal. A refreshed lookup result is
 returned to the CLI so active writers, conflicts, ambiguity, and unavailable
 sources keep their specific diagnostics.
 
-Sandbox hosts perform only authentication bootstrap and defer resume resolution
-to the sandbox child. The child establishes worktree and runtime-directory
-context before lookup. Headless invocations may discover a candidate but never
-move files without an interactive confirmation.
+The host checks the old directory before starting a sandbox. Sandbox children skip cross-project discovery. On Windows with Docker or Podman, a candidate must be recovered in a host terminal with sandboxing disabled so the storage key uses the host path. Headless invocations require a separate interactive confirmation.
 
 ## Validation and acceptance criteria
 
 - Sandbox and non-sandbox explicit UUID resumes reach the same recovery flow.
 - Foreign PID namespaces block; recycled PIDs with mismatched start tokens do
   not.
-- All six artifacts move together and target conflicts are reported before the
+- All eligible artifacts move together and target conflicts are reported before the
   prompt.
 - A recoverable torn tail can be moved and loaded from the destination.
 - Concurrent append and mid-publish failure tests prove identity checking and

@@ -46,6 +46,8 @@ function blockedMessage(result: SessionRelinkLookupResult): string {
   }
   if (result.status !== 'blocked') return '';
   switch (result.reason) {
+    case 'unsupported_artifacts':
+      return 'Sessions with worktree or background subagent state require manual recovery. No files were moved.';
     case 'writer_status_unknown':
       return `Cannot verify whether the saved session still has a writer. Runtime record: ${result.detail}. Check the original host or container and close the session there before retrying.`;
     case 'active_writer':
@@ -80,9 +82,12 @@ export async function maybeRelinkResumeSession(options: {
   sessionId: string;
   cwd: string;
   interactive: boolean;
+  hostOnlyRecovery?: boolean;
   service?: RelinkSessionService;
   confirm?: (message: string) => Promise<boolean>;
 }): Promise<ResumeSessionRelinkResult> {
+  // A sandbox child cannot establish whether a sibling host directory exists.
+  if (process.env['SANDBOX']) return { status: 'unchanged' };
   const service = options.service ?? new SessionService(options.cwd);
   if ((await service.getSessionLocation(options.sessionId)) !== undefined) {
     return { status: 'unchanged' };
@@ -92,6 +97,13 @@ export async function maybeRelinkResumeSession(options: {
   if (lookup.status === 'not_found') return { status: 'unchanged' };
   if (lookup.status !== 'candidate') {
     return { status: 'blocked', message: blockedMessage(lookup) };
+  }
+  if (options.hostOnlyRecovery) {
+    return {
+      status: 'blocked',
+      message:
+        'Run this resume command on the host with container sandboxing disabled to reattach the session using its host path.',
+    };
   }
   if (!options.interactive) {
     return {

@@ -28,6 +28,40 @@ function serviceWithLookup(lookup: unknown) {
 }
 
 describe('resume session relinking', () => {
+  it('skips cross-project discovery inside a sandbox child', async () => {
+    vi.stubEnv('SANDBOX', 'docker');
+    const service = serviceWithLookup({ status: 'candidate', candidate });
+    try {
+      await expect(
+        maybeRelinkResumeSession({
+          sessionId: SESSION_ID,
+          cwd: '/workspace/after',
+          interactive: true,
+          service,
+        }),
+      ).resolves.toEqual({ status: 'unchanged' });
+      expect(service.findRelinkCandidate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps the source intact when the container and host use different path forms', async () => {
+    const service = serviceWithLookup({ status: 'candidate', candidate });
+    const result = await maybeRelinkResumeSession({
+      sessionId: SESSION_ID,
+      cwd: '/workspace/after',
+      interactive: true,
+      hostOnlyRecovery: true,
+      service,
+    });
+    expect(result).toEqual({
+      status: 'blocked',
+      message: expect.stringContaining('host path'),
+    });
+    expect(service.relinkSession).not.toHaveBeenCalled();
+  });
+
   it('does not scan when the session is already in the current project', async () => {
     const service = serviceWithLookup({ status: 'not_found' });
     service.getSessionLocation.mockResolvedValue('active');
