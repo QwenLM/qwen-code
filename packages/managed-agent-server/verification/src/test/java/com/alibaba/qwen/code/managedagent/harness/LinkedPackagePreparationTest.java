@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
@@ -136,6 +137,21 @@ class LinkedPackagePreparationTest {
     }
 
     @Test
+    void anObjectStorageFailureIsUnavailableAndKeepsItsCause() {
+        var outage = new ToolPublicationStorageException(ToolPublicationStorageException.Reason.FAILURE,
+                new IllegalStateException("endpoint unreachable"));
+        objects.failPuts(outage);
+
+        assertThatThrownBy(() -> preparation(60_000).preview(metadata(), new ByteArrayInputStream(SOURCE)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(503);
+                    assertThat(failure.getCode()).isEqualTo("package_preparation_unavailable");
+                    assertThat(failure.getCause()).isSameAs(outage);
+                });
+        assertThat(requests.hasPendingUnaddressed()).isFalse();
+    }
+
+    @Test
     void anInputOverTheLimitIsRefusedBeforeAnythingIsQueued() {
         long size = 100L * 1024 * 1024 + 1;
         InputStream oversized = new InputStream() {
@@ -218,9 +234,17 @@ class LinkedPackagePreparationTest {
     /** Object storage whose links name the key and method they allow. */
     private static final class MemoryObjects implements ToolPublicationObjectStore {
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        private RuntimeException putFailure;
+
+        void failPuts(RuntimeException failure) {
+            putFailure = failure;
+        }
 
         @Override
         public void putIfAbsent(String key, byte[] bytes) {
+            if (putFailure != null) {
+                throw putFailure;
+            }
             objects.putIfAbsent(key, bytes.clone());
         }
 

@@ -222,9 +222,14 @@ final class LinkedPackagePreparation {
         }
     }
 
-    /** Object storage failures are unavailability, as a Push member's would be. */
+    /** Object storage and other unexpected failures are unavailability, as a Push member's would be. */
     private static RuntimeException storage(RuntimeException error) {
-        return error instanceof ManagedAgentException || error instanceof HarnessHttpFailure ? error : unavailable();
+        if (error instanceof ManagedAgentException || error instanceof HarnessHttpFailure) {
+            return error;
+        }
+        LOG.warn("package preparation is unavailable failure={}", error.getMessage(), error);
+        return new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.",
+                error);
     }
 
     private static ManagedAgentException unavailable() {

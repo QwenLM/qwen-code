@@ -21,6 +21,8 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
+// How long a Session-free answer may take to post, even while stopping.
+const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
 // resumes in time once the control plane is reachable again.
 const RETRY_CAP_MS = 5_000;
@@ -218,7 +220,7 @@ export function startHostedHarnessWorkPoll(options: {
   // Session-free work received and not yet answered. The preparation it runs
   // takes its slot only once its local request arrives, so no more is asked
   // for until it ends.
-  let unanswered = 0;
+  const unanswered = new Set<Promise<void>>();
   let failure: string | undefined;
   let lastPoll = Date.now();
   let stalled = false;
@@ -327,7 +329,9 @@ export function startHostedHarnessWorkPoll(options: {
       .filter((entry) => entry.sessionId === request.sessionId)
       .map((entry) => entry.local);
     if (pending.length > 0) await Promise.all(pending);
-    if (stopping.signal.aborted) return;
+    // Session-free work still answers below, so its caller need not wait out
+    // the item's deadline.
+    if (stopping.signal.aborted && request.sessionId !== null) return;
     const headers = new Headers();
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers.set(name, value);
@@ -362,12 +366,23 @@ export function startHostedHarnessWorkPoll(options: {
         body: body.length === 0 ? null : body.toString('base64'),
       };
     } catch (cause) {
-      // Without a reply the caller times out with an unknown outcome, which
-      // is the answer for a call that may have run.
       writeStderrLineSafe(
         `qwen serve: request ${request.requestId}${request.sessionId === null ? '' : ` for Session ${request.sessionId}`} got no local answer: ${reason(cause)}`,
       );
-      return;
+      // Without a reply the caller times out with an unknown outcome, which
+      // is the answer for a call that may have run. A package preparation
+      // has no effect beyond its staged objects, so it fails at once.
+      if (request.sessionId !== null) return;
+      reply = {
+        tenantId: request.tenantId,
+        instanceId: contract.instanceId,
+        bootId: contract.bootId,
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({ code: 'managed_package_preparation_unavailable' }),
+        ).toString('base64'),
+      };
     }
     try {
       const response = await fetch(
@@ -382,7 +397,11 @@ export function startHostedHarnessWorkPoll(options: {
             'content-type': 'application/json',
           },
           body: JSON.stringify(reply),
-          signal: stopping.signal,
+          // A stopping poll still reports Session-free work it cannot finish.
+          signal:
+            request.sessionId === null
+              ? AbortSignal.timeout(REPLY_TIMEOUT_MS)
+              : stopping.signal,
         },
       );
       await response.arrayBuffer().catch(() => undefined);
@@ -469,7 +488,7 @@ export function startHostedHarnessWorkPoll(options: {
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
       const preparationSlots =
-        unanswered > 0 ? 0 : (options.preparationSlots?.() ?? 0);
+        unanswered.size > 0 ? 0 : (options.preparationSlots?.() ?? 0);
       // A claim's load takes a cold-open slot, so without one even a
       // re-offered claim could not run; a held Session still needs its
       // requests.
@@ -510,10 +529,10 @@ export function startHostedHarnessWorkPoll(options: {
       }
       for (const request of outcome.requests) {
         if (request.sessionId === null) {
-          unanswered += 1;
-          void execute(request).finally(() => {
-            unanswered -= 1;
+          const answered = execute(request).finally(() => {
+            unanswered.delete(answered);
           });
+          unanswered.add(answered);
           continue;
         }
         held.add(request.sessionId);
@@ -554,5 +573,6 @@ export function startHostedHarnessWorkPoll(options: {
     clearInterval(stall);
     stopping.abort();
     await running;
+    await Promise.allSettled(unanswered);
   };
 }

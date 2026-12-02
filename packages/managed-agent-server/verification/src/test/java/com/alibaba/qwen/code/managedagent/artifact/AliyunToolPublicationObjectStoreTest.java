@@ -2,8 +2,8 @@ package com.alibaba.qwen.code.managedagent.artifact;
 
 import com.alibaba.qwen.code.managedagent.adapters.artifact.AliyunToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
-import com.aliyun.oss.OSS;
 import com.aliyun.oss.HttpMethod;
+import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.AccessControlList;
 import com.aliyun.oss.model.BucketVersioningConfiguration;

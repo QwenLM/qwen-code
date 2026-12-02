@@ -448,6 +448,68 @@ describe('Hosted Harness work poll', () => {
     expect(stopWriterRenewal).not.toHaveBeenCalled();
   });
 
+  it('answers a package preparation it cannot run locally at once, even while stopping', async () => {
+    const preparation = (requestId: string) => ({
+      requestId,
+      tenantId: 'tenant-a',
+      sessionId: null,
+      placementEpoch: 0,
+      method: 'POST',
+      path: '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{"metadata":{}}').toString('base64'),
+      deadline: 1_764_260_660_000,
+    });
+    const unavailable = {
+      status: 503,
+      body: Buffer.from(
+        '{"code":"managed_package_preparation_unavailable"}',
+      ).toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll <= 2
+        ? {
+            status: 200,
+            body: { claims: [], requests: [preparation(`prep-${poll}`)] },
+          }
+        : undefined,
+    );
+    let received = 0;
+    const app = express();
+    // The first is lost on the way to its own listener; the second is still
+    // running when the poll stops.
+    app.post(preparation('').path, (req) => {
+      received += 1;
+      if (received === 1) req.socket.destroy();
+    });
+    const self = await listen(app);
+    const stop = startHostedHarnessWorkPoll({
+      workUrl: java.url,
+      selfUrl: () => self,
+      token: 'harness-secret',
+      contract,
+      freeSlots: () => 0,
+      preparationSlots: () => 1,
+      owns: () => true,
+      stopWriterRenewal: () => {},
+      pauseMs: 10,
+    });
+    stops.add(stop);
+
+    await vi.waitFor(() => expect(received).toBe(2));
+    expect(java.replies).toHaveLength(1);
+    expect(java.replies[0]).toMatchObject({
+      target: 'prep-1:reply',
+      body: unavailable,
+    });
+    await stop();
+    expect(java.replies).toHaveLength(2);
+    expect(java.replies[1]).toMatchObject({
+      target: 'prep-2:reply',
+      body: unavailable,
+    });
+  });
+
   it('waits for a Session claim load before running its channel requests without blocking other Sessions', async () => {
     const otherSessionId = '33333333-3333-4333-8333-333333333333';
     const samePollAttach = {

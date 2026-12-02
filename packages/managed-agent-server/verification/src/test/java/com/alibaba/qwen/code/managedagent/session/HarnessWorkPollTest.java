@@ -154,6 +154,7 @@ class HarnessWorkPollTest {
         });
         // The links last as long as the item does.
         verify(objects).presign(PackagePreparationLinks.sourceKey("prep-1"), "GET", Instant.ofEpochMilli(99_000));
+        verify(objects).presign(PackagePreparationLinks.archiveKey("prep-1"), "PUT", Instant.ofEpochMilli(99_000));
     }
 
     @Test

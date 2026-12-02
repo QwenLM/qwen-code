@@ -104,7 +104,7 @@ Aliyun store 用它已有的 client 实现这两个方法，因此链接使用�
 - contract 只在启用 work pull 时声明 `managed-package-preparation-link/1`。
 - `registerHostedPackagePreparation` 新增三个链接式路由。它们与现有路由共享容量、磁盘预留、deadline 和 drain 检查。输入从 `source.url` 下载而不是从请求 body 读取，文件必须与 `byteLength` 和 `sha256` 一致才开始 preparation。`prepare` 用一次带 `Content-Length` 的 PUT 上传 `package.tar.gz`，不保留产物。链接必须是 HTTPS，或者 loopback 上的 HTTP。传输直接使用 `node:http(s)`，不跟随重定向，也不走进程的 HTTP 代理。
 - 传输失败返回 502 `managed_package_link_failed`。source 超过其类型的上限属于包本身的失败，与 Push 路径相同。
-- work poll 发送 `preparationSlots`：这些路由此刻还能接纳多少个 preparation，drain 时为 0。已投递的 preparation 要等它的本地请求到达才占用名额，所以只要它收到的任何无 Session 条目还没有回复，就发送 0。只要还有 preparation 名额，即使没有 Session 名额也继续 poll。它接受 `sessionId: null` 的请求条目，像其他条目一样通过自己的监听器运行，但不把它们算作持有的 Session。这个本地请求没有响应头超时，因为 preparation 只在结束时才回复，最长可达 10 分钟 deadline，超过了 `fetch` 允许的 5 分钟。
+- work poll 发送 `preparationSlots`：这些路由此刻还能接纳多少个 preparation，drain 时为 0。已投递的 preparation 要等它的本地请求到达才占用名额，所以只要它收到的任何无 Session 条目还没有回复，就发送 0。只要还有 preparation 名额，即使没有 Session 名额也继续 poll。它接受 `sessionId: null` 的请求条目，像其他条目一样通过自己的监听器运行，但不把它们算作持有的 Session。这个本地请求没有响应头超时，因为 preparation 只在结束时才回复，最长可达 10 分钟 deadline，超过了 `fetch` 允许的 5 分钟。当它自己的监听器没有给出回答时（包括 Harness 正在停止时），它会立即回答 503 `managed_package_preparation_unavailable`，停止过程会等这个回答发出；同样情况下的 Session 条目仍不回答，因为它的调用可能已经执行。
 
 ## 8. 失败语义
 
@@ -112,6 +112,7 @@ Aliyun store 用它已有的 client 实现这两个方法，因此链接使用�
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | claim deadline 内没有有能力的 poller                     | 条目未投递即被关闭；503 `package_preparation_unavailable`                                                    |
 | Harness 拒绝（带错误码的 4xx）                           | 与 Push 路径映射相同，例如带 reasons 的 `managed_package_preparation_failed`                                 |
+| Harness 自己的监听器没有回答，包括正在停止时             | Harness 立即回答 503；503 `package_preparation_unavailable`                                                  |
 | 传输或 Harness 失败（5xx）                               | 503 `package_preparation_unavailable`                                                                        |
 | 投递的 poll 无法签发链接                                 | 该条目被关闭；503 `package_preparation_unavailable`。同一 poll 的其他条目照常发出                            |
 | 投递条目的 poll 应答未到达、Harness 崩溃，或它的回复丢失 | 条目保持已投递状态直到 deadline；503 `package_preparation_unavailable`。除临时对象外，preparation 没有副作用 |
@@ -129,7 +130,7 @@ Aliyun store 用它已有的 client 实现这两个方法，因此链接使用�
 - 链接式 preparation：通过模拟 poller、H2 request store 和内存对象存储完成 prepare、inspect 和 preview；无人认领上限；错误映射；输入超限；两个对象的清理。
 - Pool connector：纯 Pull 模式下有无链接、有无链接特性时的 capability；调用进入共享队列。
 - Aliyun store：签名请求的 key、method、过期时间和 PUT 的 content type；文件带长度流式写入且不覆盖。
-- Harness：针对本地 HTTP 对象存储测试链接式路由，包括 digest 不匹配、输入超限、非 HTTPS 链接和上传失败；poll 客户端的名额和无地址条目。
+- Harness：针对本地 HTTP 对象存储测试链接式路由，包括 digest 不匹配、输入超限、非 HTTPS 链接和上传失败；poll 客户端的名额和无地址条目，包括它自己的监听器失败或停止时的立即回答。
 - 验收：在配置了对象存储的纯 Pull 部署中，零 member 时 import、preview 和 inspection 都成功，包 digest 与归档一致，事后两个暂存对象都已删除。
 
 ## 11. 风险与待定问题

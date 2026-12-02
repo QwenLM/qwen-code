@@ -310,6 +310,14 @@ export function registerHostedPackagePreparation(
   let closed = false;
   let preparing = 0;
   let retained = 0;
+  // How many more preparations the limits admit now: the admission gate and
+  // the slots a work poll advertises.
+  const capacity = (): number =>
+    Math.min(
+      MAX_PREPARING,
+      MAX_PREPARED - artifacts.size,
+      Math.floor((MAX_TEMPORARY_BYTES - retained) / INPUT_DISK_RESERVATION),
+    ) - preparing;
   const release = (id: string, entry: Artifact): Promise<void> => {
     if (artifacts.get(id) !== entry) return Promise.resolve();
     entry.released = true;
@@ -364,12 +372,7 @@ export function registerHostedPackagePreparation(
         res.status(409).json({ code: 'managed_package_preparation_draining' });
         return;
       }
-      if (
-        preparing >= MAX_PREPARING ||
-        artifacts.size + preparing >= MAX_PREPARED ||
-        retained + (preparing + 1) * INPUT_DISK_RESERVATION >
-          MAX_TEMPORARY_BYTES
-      ) {
+      if (capacity() <= 0) {
         res.status(429).json({ code: 'managed_package_preparation_capacity' });
         return;
       }
@@ -582,18 +585,7 @@ export function registerHostedPackagePreparation(
     },
   );
   const freeSlots = (): number =>
-    closed || !lifecycle.accepting()
-      ? 0
-      : Math.max(
-          0,
-          Math.min(
-            MAX_PREPARING,
-            MAX_PREPARED - artifacts.size,
-            Math.floor(
-              (MAX_TEMPORARY_BYTES - retained) / INPUT_DISK_RESERVATION,
-            ),
-          ) - preparing,
-        );
+    closed || !lifecycle.accepting() ? 0 : Math.max(0, capacity());
   const close = async () => {
     closed = true;
     clearInterval(sweep);
