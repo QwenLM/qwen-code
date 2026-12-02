@@ -136,23 +136,26 @@ describe('HttpHookRunner', () => {
   };
 
   describe('managed request evidence', () => {
-    it('proves cancellation during DNS validation did not send a request', async () => {
-      const abort = new AbortController();
-      const pending = httpRunner.execute(
-        createMockConfig(),
-        HookEventName.PreToolUse,
-        createMockInput(),
-        abort.signal,
-        true,
-        new AbortController().signal,
-      );
-      abort.abort();
-      expect(await pending).toMatchObject({
-        outcome: 'cancelled',
-        httpRequestState: 'not_started',
-      });
-      expect(mockFetch).not.toHaveBeenCalled();
-    });
+    it.each([undefined, 'qwen:user-cancel'])(
+      'proves cancellation during DNS validation did not send a request (%s)',
+      async (reason) => {
+        const abort = new AbortController();
+        const pending = httpRunner.execute(
+          createMockConfig(),
+          HookEventName.PreToolUse,
+          createMockInput(),
+          abort.signal,
+          true,
+          new AbortController().signal,
+        );
+        abort.abort(reason);
+        expect(await pending).toMatchObject({
+          outcome: 'cancelled',
+          httpRequestState: 'not_started',
+        });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
 
     it.each(['response', 'body-loss', 'timeout', 'shutdown'])(
       'preserves an in-flight managed response after user cancellation (%s)',
@@ -579,18 +582,28 @@ describe('HttpHookRunner', () => {
       expect(result.error?.message).toContain('20ms');
     });
 
-    it('reports a caller abort during the request as cancelled', async () => {
-      hangUntilAborted();
-      const controller = new AbortController();
+    it.each([undefined, 'qwen:user-cancel'])(
+      'reports a caller abort during the request as cancelled (%s)',
+      async (reason) => {
+        hangUntilAborted();
+        const controller = new AbortController();
 
-      const execution = run({ timeout: 60 }, { signal: controller.signal });
-      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalled());
-      controller.abort();
-      const result = await execution;
+        const execution = httpRunner.execute(
+          createMockConfig({ onFailure: 'block', timeout: 60 }),
+          HookEventName.UserPromptSubmit,
+          createMockInput({ hook_event_name: HookEventName.UserPromptSubmit }),
+          controller.signal,
+        );
+        await vi.waitFor(() => expect(mockFetch).toHaveBeenCalled());
+        controller.abort(reason);
 
-      expect(result.outcome).toBe('cancelled');
-      expect(result.success).toBe(true);
-    });
+        expect(await execution).toMatchObject({
+          outcome: 'cancelled',
+          success: true,
+          output: { continue: true },
+        });
+      },
+    );
 
     it.each(['cancelled', 'timeout'] as const)(
       'reports %s while reading a JSON response body',

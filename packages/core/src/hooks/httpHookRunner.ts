@@ -325,8 +325,9 @@ export class HttpHookRunner {
         const duration = Date.now() - startTime;
 
         if (
-          fetchError instanceof Error &&
-          (fetchError.name === 'AbortError' || combinedSignal.aborted)
+          combinedSignal.aborted ||
+          (signal?.aborted && Object.is(fetchError, signal.reason)) ||
+          (fetchError instanceof Error && fetchError.name === 'AbortError')
         ) {
           // Timeout or abort is a non-blocking error per Qwen Code spec.
           const cancelled =
