@@ -37,7 +37,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings, Settings } from '../../config/settings.js';
-import { themeManager } from '../themes/theme-manager.js';
+import { AUTO_THEME_NAME, themeManager } from '../themes/theme-manager.js';
 import {
   addPermissionRule,
   applyExtensionFavorite,
@@ -77,6 +77,7 @@ interface FakeSettings {
 
 function createFakeSettings(options?: {
   isTrusted?: boolean;
+  system?: Settings;
   user?: Settings;
   workspace?: Settings;
 }): FakeSettings {
@@ -85,6 +86,7 @@ function createFakeSettings(options?: {
   const workspace = options?.workspace ?? {};
   const merged: Record<string, unknown> = {};
   const settings = {
+    system: { settings: options?.system ?? {} },
     user: { settings: user },
     workspace: { settings: workspace },
     get merged() {
@@ -94,6 +96,17 @@ function createFakeSettings(options?: {
     setValue: (scope: SettingScope, key: string, value: unknown) => {
       written.push({ scope, key, value });
       if (key === 'ui.theme') {
+        const scoped =
+          scope === SettingScope.User
+            ? user
+            : scope === SettingScope.Workspace
+              ? workspace
+              : null;
+        if (scoped) {
+          const scopedUi = (scoped.ui ?? {}) as Record<string, unknown>;
+          scopedUi['theme'] = value;
+          (scoped as Record<string, unknown>)['ui'] = scopedUi;
+        }
         const ui = (merged['ui'] ?? {}) as Record<string, unknown>;
         ui['theme'] = value;
         const customThemes: Record<string, unknown> = {};
@@ -127,10 +140,20 @@ function createFakeSettings(options?: {
         }
       }
     },
+    // applyThemeSetting's rollback clears both copies of a scope's file and
+    // then re-merges, so the double carries originalSettings and
+    // recomputeMerged too.
     forScope: (scope: SettingScope) =>
       scope === SettingScope.User
-        ? { settings: user }
-        : { settings: workspace },
+        ? { settings: user, originalSettings: {} }
+        : { settings: workspace, originalSettings: {} },
+    recomputeMerged: () => {
+      const ui = (merged['ui'] ?? {}) as Record<string, unknown>;
+      ui['theme'] =
+        (options?.isTrusted ? workspace.ui?.theme : undefined) ??
+        user.ui?.theme;
+      merged['ui'] = ui;
+    },
   } as unknown as LoadedSettings;
   return { settings, written };
 }
@@ -1225,6 +1248,74 @@ describe('applyThemeSelection', () => {
     expect(result).toEqual({ applied: 'mytheme' });
     expect(loadCustomThemes).toHaveBeenCalled();
     expect(setActiveTheme).toHaveBeenCalledWith('mytheme');
+  });
+
+  it('refuses without writing when system settings pin the theme', () => {
+    const { settings, written } = createFakeSettings({
+      system: { ui: { theme: 'Qwen Light' } } as Settings,
+    });
+    const result = applyThemeSelection(settings, 'Default', SettingScope.User);
+    expect(result.applied).toBeUndefined();
+    expect(result.error).toContain('system settings');
+    expect(written).toEqual([]);
+  });
+
+  it('puts the previous theme back when the new one cannot be activated', () => {
+    const setActiveTheme = vi
+      .spyOn(themeManager, 'setActiveTheme')
+      .mockImplementation((name) => name !== 'Dracula');
+    const { settings, written } = createFakeSettings({
+      user: { ui: { theme: 'Default' } } as Settings,
+    });
+    const result = applyThemeSelection(settings, 'Dracula', SettingScope.User);
+    expect(result.applied).toBeUndefined();
+    expect(result.error).toContain('Dracula');
+    expect(written).toEqual([
+      { scope: SettingScope.User, key: 'ui.theme', value: 'Dracula' },
+      { scope: SettingScope.User, key: 'ui.theme', value: 'Default' },
+    ]);
+    expect(settings.user.settings.ui?.theme).toBe('Default');
+    expect(settings.merged.ui?.theme).toBe('Default');
+    expect(setActiveTheme).toHaveBeenLastCalledWith('Default');
+  });
+
+  it('removes the key again when the scope had no theme before', () => {
+    const setActiveTheme = vi
+      .spyOn(themeManager, 'setActiveTheme')
+      .mockImplementation((name) => name !== 'Dracula');
+    const { settings } = createFakeSettings();
+    const result = applyThemeSelection(settings, 'Dracula', SettingScope.User);
+    expect(result.error).toContain('Dracula');
+    expect(settings.user.settings.ui?.theme).toBeUndefined();
+    expect(setActiveTheme).toHaveBeenLastCalledWith(AUTO_THEME_NAME);
+  });
+
+  it('says so when an untrusted workspace pick is saved to user settings', () => {
+    vi.spyOn(themeManager, 'setActiveTheme').mockReturnValue(true);
+    const { settings, written } = createFakeSettings({ isTrusted: false });
+    const result = applyThemeSelection(
+      settings,
+      'Default',
+      SettingScope.Workspace,
+    );
+    expect(result.applied).toBe('Default');
+    expect(result.notice).toBe('Theme set to Default (user settings).');
+    expect(written).toContainEqual({
+      scope: SettingScope.User,
+      key: 'ui.theme',
+      value: 'Default',
+    });
+  });
+
+  it('adds no notice when the theme is saved where it was asked', () => {
+    vi.spyOn(themeManager, 'setActiveTheme').mockReturnValue(true);
+    const { settings } = createFakeSettings({ isTrusted: true });
+    const result = applyThemeSelection(
+      settings,
+      'Default',
+      SettingScope.Workspace,
+    );
+    expect(result).toEqual({ applied: 'Default' });
   });
 
   it('rejects themes unknown to the selected scope', () => {

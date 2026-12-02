@@ -76,6 +76,7 @@ import {
 import { getErrorMessage } from '../../utils/errors.js';
 import { getToolInvalidReasons, isToolValid } from '../components/mcp/utils.js';
 import { themeManager, AUTO_THEME_NAME } from '../themes/theme-manager.js';
+import { applyThemeSetting } from '../themes/theme-selection.js';
 import { applyOpenTuiTheme } from './theme.js';
 import { getActiveOpenTuiTheme } from './theme-parity.js';
 import {
@@ -702,6 +703,8 @@ function persistScopeToSettingScope(
 /** Parity of useThemeCommand's handleThemeSelect (cancel = undefined). */
 export interface ThemeSelectionResult {
   applied?: string;
+  /** Set when the theme was saved somewhere other than the chosen scope. */
+  notice?: string;
   error?: string;
 }
 
@@ -727,13 +730,32 @@ export function applyThemeSelection(
       }),
     };
   }
-  settings.setValue(scope, 'ui.theme', themeName);
-  if (settings.merged.ui?.customThemes) {
-    themeManager.loadCustomThemes(settings.merged.ui.customThemes);
-  }
-  const effective = settings.merged.ui?.theme;
-  themeManager.setActiveTheme(effective ?? AUTO_THEME_NAME);
+  const {
+    effective,
+    applied,
+    pinnedBySystem,
+    scope: writtenScope,
+  } = applyThemeSetting(settings, scope, themeName);
   applyOpenTuiTheme(getActiveOpenTuiTheme());
+  if (pinnedBySystem) {
+    return {
+      error: t(
+        'The theme is set in system settings, so /theme cannot change it.',
+      ),
+    };
+  }
+  if (!applied || effective !== themeName) {
+    return {
+      error: t('Theme "{{themeName}}" could not be applied.', { themeName }),
+    };
+  }
+  // An untrusted workspace can't hold the theme, so it went to User settings.
+  if (writtenScope !== scope) {
+    return {
+      applied: themeName,
+      notice: t('Theme set to {{themeName}} (user settings).', { themeName }),
+    };
+  }
   return { applied: themeName };
 }
 

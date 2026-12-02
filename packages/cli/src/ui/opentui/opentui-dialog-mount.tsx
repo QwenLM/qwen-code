@@ -402,7 +402,8 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           onSelect={(themeName, scope) => {
             const result = applyThemeSelection(settings, themeName, scope);
             if (result.error) notify(result.error);
-            else if (result.applied) notify(`Theme set to ${result.applied}.`);
+            else if (result.applied)
+              notify(result.notice ?? `Theme set to ${result.applied}.`);
             onClose();
           }}
         />
