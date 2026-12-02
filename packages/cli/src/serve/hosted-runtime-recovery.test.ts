@@ -3760,7 +3760,7 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
-  it('requests every parked stop before polling and carries only the execution that times out', async () => {
+  it('requests every parked stop before polling and carries only the execution that times out (R1-5)', async () => {
     const sibling = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     await parkAtAwaitRuntime('write_file', false, false, true, sibling);
     let currentTime = 1_700_000_000_000;
@@ -3777,7 +3777,19 @@ describe('recoverHostedRuntimeTurn', () => {
       async (id) => {
         if (id === sibling && cancellations.includes(sibling)) {
           siblingPolls++;
-          return { state: siblingPolls === 1 ? 'executing' : 'settled' };
+          // R1-5: the sibling settles with a real payload before the
+          // deadline. The retry's carried result must journal that outcome,
+          // never a synthetic cancellation, or the settled-vs-cancelled
+          // distinction this PR exists for stays unpinned.
+          return siblingPolls === 1
+            ? { state: 'executing' }
+            : {
+                state: 'settled',
+                settled: {
+                  executionStatus: 'success',
+                  responseParts: [{ text: 'wrote b.txt' }],
+                },
+              };
         }
         if (recordReclaimed) return undefined;
         if (id === EXECUTION_ID && cancellations.includes(id)) {
@@ -3841,6 +3853,11 @@ describe('recoverHostedRuntimeTurn', () => {
         ?.response as Record<string, unknown> | undefined;
       expect(response?.['executionStatus']).toBe('unknown');
       expect(String(response?.['error'])).toContain('could not be observed');
+      const siblingResponse = journaled[1]?.message?.parts?.[0]
+        ?.functionResponse?.response as Record<string, unknown> | undefined;
+      expect(siblingResponse?.['executionStatus']).toBe('success');
+      expect(String(siblingResponse?.['output'])).toContain('wrote b.txt');
+      expect(siblingResponse?.['error']).toBeUndefined();
     } finally {
       await replacement.close();
     }
@@ -4184,6 +4201,65 @@ describe('recoverHostedRuntimeTurn', () => {
           response: { executionStatus: 'success' },
         },
       });
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('keeps a durable journaled result over a conflicting settled result (R1-4)', async () => {
+    await parkAtAwaitRuntime('write_file', true);
+    // The retry's stop observes a settled payload that contradicts the
+    // already journaled outcome. The durable record (and the outcome the
+    // checkpoint resolves to) must win, or a retry would overwrite what the
+    // previous attempt proved.
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'settled',
+      settled: {
+        executionStatus: 'error',
+        responseParts: [{ text: 'settled payload must not overwrite' }],
+        error: { message: 'settled after the journal' },
+      },
+    });
+    const replacement = await open('boot-2', false);
+    try {
+      const stopped = await stopParkedRuntimeExecutions({
+        session: replacement,
+        promptId: PROMPT_ID,
+        brokerOptions,
+      });
+      expect([...stopped.settledResults.keys()]).toEqual([EXECUTION_ID]);
+      expect(
+        await settleParkedTurnCancelled({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          ...stopped,
+        }),
+      ).toBe('settled');
+      const results = (await replacement.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+      );
+      expect(results.map((entry) => entry.uuid)).toEqual(['result-1']);
+      const authorization =
+        await replacement.authority.harnessRunAuthorization();
+      if (authorization.status !== 'runnable')
+        throw new Error('Expected runnable checkpoint');
+      const outcomeRef = authorization.checkpoint.tools?.items[0]?.outcomeRef;
+      if (!outcomeRef) throw new Error('Expected a settled outcome');
+      const outcome: unknown = JSON.parse(
+        (await replacement.resources.read(outcomeRef)).toString('utf8'),
+      );
+      expect(outcome).toMatchObject({
+        functionResponse: {
+          id: 'call-1',
+          response: { executionStatus: 'success' },
+        },
+      });
+      const serialized = JSON.stringify(outcome);
+      expect(serialized).not.toContain('settled payload must not overwrite');
+      expect(serialized).not.toContain('settled after the journal');
     } finally {
       await replacement.close();
     }
