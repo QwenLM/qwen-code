@@ -71,8 +71,11 @@ function stripJavaComments(javaCode: string): string {
 }
 
 /** Single declaration pattern shared by both the reader and the liveness guard
- * so their grammars cannot drift apart. */
-const PROFILE_KEYS_DECLARATION = /PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/g;
+ * so their grammars cannot drift apart. Anchoring the field type rejects a
+ * static-block `PROFILE_KEYS = Map.of(...)` assignment whose separate field
+ * declaration line would otherwise remain after stripping and read as live. */
+const PROFILE_KEYS_DECLARATION =
+  /Map<String,\s*String>\s+PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/g;
 
 /** Read the routing DECLARATION, not the selector's control flow. Java routes
  * by looking a profile up in ManagedLoopSkill.PROFILE_KEYS, so there is no
@@ -154,9 +157,11 @@ function documentedLoopProfiles(javaCode: string): string[] {
     ...javaCode.matchAll(
       // The doc body is tempered so it cannot run past its own `*/` while
       // still accepting wrapped multi-line Javadocs with `*` prefixes; the gap
-      // admits line comments and annotations Java allows between a doc and its
-      // declaration; and the modifiers accept any public/static/final order.
-      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*|@[A-Za-z_][\w.]*(?:\([^)]*\))?)*)?(?:(?:public|static|final)\s+){3}String\s+(\w+)\s*=/g,
+      // admits line comments and annotations (including one level of balanced
+      // parentheses, e.g. `@Audited(by = @Auditor("x"))`) Java allows between
+      // a doc and its declaration; and the modifiers accept any
+      // public/static/final order.
+      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*|@[A-Za-z_][\w.]*(?:\((?:[^()]|\([^()]*\))*\))?)*)?(?:(?:public|static|final)\s+){3}String\s+(\w+)\s*=/g,
     ),
   ]
     .filter((match) => /loop|cron/i.test(match[1] ?? ''))
@@ -699,6 +704,7 @@ describe('managed loop skill parity', () => {
           '/** Fixed-interval /loop: plus cron. */',
           '@Deprecated',
           '@SuppressWarnings("unused")',
+          '@Audited(by = @Auditor("x"))',
           'public static final String SHELL_V5 = "x/1";',
         ]),
       ),
@@ -835,6 +841,11 @@ describe('managed loop skill parity', () => {
     expect(
       hasDeclarationRead(
         'private static final Map<String, String> PROFILE_KEYS;\nstatic { PROFILE_KEYS = Map.copyOf(m); }',
+      ),
+    ).toBe(false);
+    expect(
+      hasDeclarationRead(
+        'private static final Map<String, String> PROFILE_KEYS;\nstatic { PROFILE_KEYS = Map.of(WorkspaceToolProfiles.SHELL_V4, "union"); }',
       ),
     ).toBe(false);
     expect(
