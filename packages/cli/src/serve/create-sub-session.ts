@@ -978,54 +978,22 @@ async function deliverSentCompletion(
   }
 }
 
-/** Accumulate the sub-session's first-turn text from its event stream, stopping
- * at `turn_complete`/`turn_error` for `promptId` (or a wall-clock timeout, or
- * an external shutdown signal from `stop()`). */
-async function awaitFirstTurn(
+/** Subscribe before publishing the task: the publication also reaches the
+ * target and can evict an approval from its replay buffer. Both waits read
+ * the same turn, but only the task's timeout pauses for approvals. */
+function observeFirstTurn(
   bridge: AcpSessionBridge,
   sessionId: string,
   promptId: string,
   lastEventId: number,
-  timeoutMs: number,
-  stopSignal?: AbortSignal,
-  options?: {
-    /** Count only chunks stamped with this prompt's ID. */
-    requirePromptId?: boolean;
-    onTimeout?: () => void;
-    /** Called when the session starts or stops waiting on a permission. */
-    onWaitingChange?: (waiting: boolean) => void;
-    pendingPermissionIds?: readonly string[];
-  },
-): Promise<{ result: string; stopReason: string }> {
+  turn: ReturnType<AcpSessionBridge['sendPrompt']>,
+  requirePromptId: boolean,
+  pendingPermissionIds?: readonly string[],
+) {
   const ac = new AbortController();
-  // `ac.signal.aborted` cannot report whether the deadline passed: the `finally`
-  // below aborts unconditionally to tear the subscription down, so by the time
-  // the stopReason is computed the signal is always aborted. Record the timer
-  // firing separately, or a stream that closes early (bridge teardown, WS drop)
-  // is misreported as a 5-minute wall-clock timeout.
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let remaining = timeoutMs;
-  let startedAt = 0;
-  const armTimeout = () => {
-    startedAt = Date.now();
-    timer = setTimeout(() => {
-      timedOut = true;
-      options?.onTimeout?.();
-      ac.abort();
-    }, remaining);
-    timer.unref();
-  };
-  // Compose: the subscription ends on timeout OR daemon shutdown, whichever
-  // fires first. Without this, stop() cannot interrupt a first-turn await and
-  // shutdown hangs for up to timeoutMs (5 min default).
-  const composed = stopSignal
-    ? AbortSignal.any([ac.signal, stopSignal])
-    : ac.signal;
-
+  const waiters = new Set<(waiting: boolean) => void>();
   let acc = '';
   let truncated = false;
-  let stopReason: string | undefined;
 
   const appendChunk = (text: string): void => {
     if (truncated) return;
@@ -1044,29 +1012,21 @@ async function awaitFirstTurn(
     }
   };
 
-  const pendingPermissions = new Set(options?.pendingPermissionIds);
-  if (pendingPermissions.size > 0) options?.onWaitingChange?.(true);
-  else armTimeout();
+  const pendingPermissions = new Set(pendingPermissionIds);
   const trackPermission = (requestId: unknown, pending: boolean): void => {
-    if (!options?.onWaitingChange || typeof requestId !== 'string') return;
+    if (typeof requestId !== 'string') return;
     const before = pendingPermissions.size > 0;
     if (pending) pendingPermissions.add(requestId);
     else pendingPermissions.delete(requestId);
     const after = pendingPermissions.size > 0;
     if (before === after) return;
-    if (after) {
-      clearTimeout(timer);
-      remaining = Math.max(0, remaining - (Date.now() - startedAt));
-    } else {
-      armTimeout();
-    }
-    options.onWaitingChange(after);
+    for (const waiter of waiters) waiter(after);
   };
 
-  try {
+  const read = async (): Promise<string> => {
     for await (const e of bridge.subscribeEvents(sessionId, {
       lastEventId,
-      signal: composed,
+      signal: ac.signal,
     })) {
       if (e.type === 'permission_request') {
         trackPermission((e.data as { requestId?: unknown })?.requestId, true);
@@ -1087,7 +1047,7 @@ async function awaitFirstTurn(
           d?.update?.sessionUpdate === 'agent_message_chunk' &&
           typeof d.update.content?.text === 'string' &&
           (e.promptId === promptId ||
-            (!options?.requirePromptId && e.promptId === undefined)) &&
+            (!requirePromptId && e.promptId === undefined)) &&
           d.update._meta?.source !== 'background_task_completed' &&
           d.update._meta?.source !== 'background_notification' &&
           d.update._meta?.source !== 'background_notification_turn_started'
@@ -1101,14 +1061,13 @@ async function awaitFirstTurn(
           promptBlocked?: boolean;
         };
         if (d?.promptId === promptId) {
-          stopReason =
-            d.promptBlocked === true ? 'blocked' : (d.stopReason ?? 'end_turn');
-          break;
+          return d.promptBlocked === true
+            ? 'blocked'
+            : (d.stopReason ?? 'end_turn');
         }
       } else if (e.type === 'turn_error') {
         const d = e.data as { promptId?: string; message?: string };
         if (d?.promptId === promptId) {
-          stopReason = 'error';
           if (d.message && !truncated) {
             const suffix = `${acc ? '\n' : ''}[turn error] ${d.message}`;
             if (acc.length + suffix.length <= MAX_RESULT_CHARS) {
@@ -1117,28 +1076,80 @@ async function awaitFirstTurn(
               truncated = true;
             }
           }
-          break;
+          return 'error';
         }
       }
     }
-  } finally {
-    clearTimeout(timer);
-    ac.abort(); // tear down the subscription on any exit
-  }
+    return 'incomplete';
+  };
+  const finished = new Promise<string>((resolve, reject) => {
+    read().then(resolve, reject);
+    // Successful dispatch carries no text. A rejected dispatch can leave the
+    // stream open without a terminal event.
+    void turn.catch((error: unknown) => {
+      reject(
+        new Error(
+          `sub-session dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+    });
+  });
 
-  if (stopReason === undefined) {
-    // Distinguish shutdown (stop() called) from timeout from bus-closure so the
-    // caller can tell the difference between "daemon is going away", "the
-    // sub-session turn didn't finish in time", and "the event stream ended
-    // before the turn did".
-    stopReason = stopSignal?.aborted
-      ? 'shutdown'
-      : timedOut
-        ? 'timeout'
-        : 'incomplete';
-  }
-  if (truncated) acc += '\n[…output truncated]';
-  return { result: acc, stopReason };
+  return async function waitForFirstTurn(
+    timeoutMs: number,
+    signal: AbortSignal,
+    options?: {
+      onWaitingChange?: (waiting: boolean) => void;
+      onTimeout?: () => void;
+    },
+  ): Promise<{ result: string; stopReason: string }> {
+    let finishWait!: (reason: string) => void;
+    const stopped = new Promise<string>((resolve) => {
+      finishWait = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let remaining = timeoutMs;
+    let startedAt: number;
+    const armTimeout = () => {
+      startedAt = Date.now();
+      timer = setTimeout(() => {
+        finishWait('timeout');
+        options?.onTimeout?.();
+      }, remaining);
+      timer.unref();
+    };
+    const waitingChanged = (waiting: boolean) => {
+      if (!options?.onWaitingChange) return;
+      if (waiting) {
+        clearTimeout(timer);
+        remaining = Math.max(0, remaining - (Date.now() - startedAt));
+      } else {
+        armTimeout();
+      }
+      options.onWaitingChange(waiting);
+    };
+    const onStop = () => finishWait('shutdown');
+    waiters.add(waitingChanged);
+    try {
+      if (signal.aborted) onStop();
+      else signal.addEventListener('abort', onStop, { once: true });
+      if (options?.onWaitingChange && pendingPermissions.size > 0) {
+        options.onWaitingChange(true);
+      } else {
+        armTimeout();
+      }
+      const stopReason = await Promise.race([finished, stopped]);
+      return {
+        result: truncated ? acc + '\n[…output truncated]' : acc,
+        stopReason,
+      };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onStop);
+      waiters.delete(waitingChanged);
+      if (waiters.size === 0) ac.abort();
+    }
+  };
 }
 
 export function createSubSessionLauncher(
@@ -1929,6 +1940,15 @@ export function createSubSessionLauncher(
       // One session can report several completions to the same caller, and
       // the caller treats a repeated task id as one it already has.
       const completionTaskId = reusing ? `${sessionId}:${promptId}` : sessionId;
+      const waitForFirstTurn = observeFirstTurn(
+        bridge,
+        sessionId,
+        promptId,
+        lastEventId,
+        turn,
+        reusing,
+        pendingPermissionIds,
+      );
 
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
@@ -1958,12 +1978,10 @@ export function createSubSessionLauncher(
         // fire-and-forget path returns immediately and the slot releases
         // before the sub-session has done any work, letting a looping
         // isolated task exhaust the daemon's session pool.
-        const drainAc = new AbortController();
-        const drainSignal = AbortSignal.any([
-          stopAc.signal,
-          drainAc.signal,
-          ...(remote && report ? [report.signal] : []),
-        ]);
+        const drainSignal =
+          remote && report
+            ? AbortSignal.any([stopAc.signal, report.signal])
+            : stopAc.signal;
         const targetStopped = () =>
           remote !== undefined && stopAc.signal.reason === 'workspace_stopped';
         void (async () => {
@@ -1972,47 +1990,25 @@ export function createSubSessionLauncher(
               | ReturnType<typeof buildSentCompletionNotification>
               | undefined;
             try {
-              const turnError: Promise<never> = turn.then(
-                () => new Promise<never>(() => {}),
-                (err) =>
-                  Promise.reject(
-                    new Error(
-                      `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                    ),
-                  ),
-              );
-              const completion = await Promise.race([
-                awaitFirstTurn(
-                  bridge,
-                  sessionId,
-                  promptId,
-                  lastEventId,
-                  sentModeDrainTimeoutMs,
-                  drainSignal,
-                  {
-                    requirePromptId: reusing,
-                    ...(report
-                      ? {
-                          onWaitingChange: (waiting) => report.waiting(waiting),
-                          pendingPermissionIds,
-                        }
-                      : {}),
-                    onTimeout() {
-                      // Once the ACP write starts, the prompt may reach the
-                      // child. Keep FIFO ownership until its RPC settles.
-                      if (!promptWriteStarted) {
-                        followUpDispatchAbort?.abort(
-                          new DOMException(
-                            'Sub-session follow-up dispatch timed out.',
-                            'TimeoutError',
-                          ),
-                        );
-                      }
-                    },
+              const completion = await waitForFirstTurn(
+                sentModeDrainTimeoutMs,
+                drainSignal,
+                {
+                  onWaitingChange: report?.waiting,
+                  onTimeout() {
+                    // Once the ACP write starts, the prompt may reach the
+                    // child. Keep FIFO ownership until its RPC settles.
+                    if (!promptWriteStarted) {
+                      followUpDispatchAbort?.abort(
+                        new DOMException(
+                          'Sub-session follow-up dispatch timed out.',
+                          'TimeoutError',
+                        ),
+                      );
+                    }
                   },
-                ),
-                turnError,
-              ]);
+                },
+              );
               if (
                 (stopAc.signal.aborted && !targetStopped()) ||
                 (remote && report?.signal.aborted)
@@ -2061,10 +2057,7 @@ export function createSubSessionLauncher(
               );
             } finally {
               report?.settled(settledStatus);
-              if (remote) {
-                drainAc.abort();
-                releaseOnce();
-              }
+              if (remote) releaseOnce();
               releaseReusedClient();
             }
             if (!notification) return;
@@ -2090,7 +2083,6 @@ export function createSubSessionLauncher(
               }
             }
           } finally {
-            drainAc.abort();
             // Use releaseOnce (not raw release) — if spawn succeeded but the
             // outer catch also fires release, using raw release would double-
             // free the slot.
@@ -2108,35 +2100,7 @@ export function createSubSessionLauncher(
         };
       }
 
-      // first-turn: hold the slot synchronously until the turn completes.
-      // stopAc.signal is composed inside awaitFirstTurn so stop() aborts
-      // the subscription (stopReason: 'shutdown'). Also race against the
-      // sendPrompt promise — if it rejects (API 429, network timeout, auth
-      // failure), turn_complete/turn_error never fire and the caller would
-      // otherwise wait the full timeout.
       try {
-        const turnError: Promise<never> = turn.then(
-          () => new Promise<never>(() => {}), // never resolves on success
-          (err) =>
-            Promise.reject(
-              new Error(
-                `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-              ),
-            ),
-        );
-        const firstTurn = awaitFirstTurn(
-          bridge,
-          sessionId,
-          promptId,
-          lastEventId,
-          firstTurnTimeoutMs,
-          stopAc.signal,
-          { requirePromptId: reusing },
-        );
-        // The record follows the turn on the observation budget, which pauses
-        // while the target waits on a person; the wait above must not pause,
-        // or an unanswered approval would hold the caller's turn. Subscribing
-        // second leaves a full event bus to refuse the record, not the launch.
         const releaseListed = firstTurnReport?.reserveFirstTurn();
         if (firstTurnReport && releaseListed) {
           const listed = firstTurnReport;
@@ -2147,46 +2111,28 @@ export function createSubSessionLauncher(
             label: subSessionName(info.name ?? info.prompt),
             byPerson: false,
           });
-          const followAc = new AbortController();
-          const followSignal = AbortSignal.any([
-            stopAc.signal,
-            listed.signal,
-            followAc.signal,
-          ]);
+          const followSignal = AbortSignal.any([stopAc.signal, listed.signal]);
           void (async () => {
             let status: Exclude<OutgoingSubSessionStatus, 'running'> = 'failed';
             try {
-              const { stopReason } = await Promise.race([
-                awaitFirstTurn(
-                  bridge,
-                  sessionId,
-                  promptId,
-                  lastEventId,
-                  sentModeDrainTimeoutMs,
-                  followSignal,
-                  {
-                    requirePromptId: reusing,
-                    onWaitingChange: (waiting) => listed.waiting(waiting),
-                    pendingPermissionIds,
-                  },
-                ),
-                turnError,
-              ]);
+              const { stopReason } = await waitForFirstTurn(
+                sentModeDrainTimeoutMs,
+                followSignal,
+                { onWaitingChange: listed.waiting },
+              );
               status = sentCompletionStatus(stopReason);
             } catch {
               if (followSignal.aborted) status = 'cancelled';
             } finally {
-              // A failed dispatch settles the record while its stream is open.
-              followAc.abort();
               listed.settled(status);
               releaseListed();
             }
           })();
         }
-        const { result, stopReason } = await Promise.race([
-          firstTurn,
-          turnError,
-        ]);
+        const { result, stopReason } = await waitForFirstTurn(
+          firstTurnTimeoutMs,
+          stopAc.signal,
+        );
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),
@@ -2386,6 +2332,20 @@ export function createSubSessionLauncher(
       data: { sessionId: callerSessionId },
     });
   };
+  const trimSettled = (list: OutgoingSubSessionTask[]) => {
+    if (list.length <= MAX_OUTGOING_PER_CALLER) return;
+    // Each start or settlement requires at most one eviction.
+    let oldest: OutgoingSubSessionTask | undefined;
+    for (const entry of list) {
+      if (
+        entry.endTime !== undefined &&
+        entry.endTime < (oldest?.endTime ?? Infinity)
+      ) {
+        oldest = entry;
+      }
+    }
+    if (oldest) list.splice(list.indexOf(oldest), 1);
+  };
   const outgoingReport = (callerSessionId: string): OutgoingReport => {
     const key = normalizeSessionIdForLookup(callerSessionId);
     let record: OutgoingSubSessionTask | undefined;
@@ -2418,11 +2378,7 @@ export function createSubSessionLauncher(
           waitingForInput: false,
         };
         const list = [...(outgoing.get(key) ?? []), record];
-        while (list.length > MAX_OUTGOING_PER_CALLER) {
-          const settled = list.findIndex((entry) => entry.status !== 'running');
-          if (settled === -1) break;
-          list.splice(settled, 1);
-        }
+        trimSettled(list);
         outgoing.set(key, list);
         outgoingChanged(callerSessionId);
       },
@@ -2437,6 +2393,7 @@ export function createSubSessionLauncher(
         record.status = status;
         record.endTime = Date.now();
         record.waitingForInput = false;
+        trimSettled(outgoing.get(key)!);
         outgoingChanged(callerSessionId);
       },
     };
