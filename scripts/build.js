@@ -44,14 +44,18 @@ const preflight = () => {
     root,
     'node_modules/ink/build/frame-controller.d.ts',
   );
+  // patches/chokidar+4.0.3.patch adds this call to `_handleDir`, after its
+  // watch attaches. A skipped postinstall leaves 4.0.3 installed without it,
+  // and the lost-add race returns. A regenerated patch that edits this line
+  // fails scripts/tests/package-scripts.test.js until the needle follows.
+  const chokidarPatchNeedle =
+    'if (closer && !initialAdd && !target && !tracked)';
   const hasChokidarPatch = () =>
     ['handler.js', 'esm/handler.js'].every((file) => {
       const handler = join(root, 'node_modules/chokidar', file);
       return (
         existsSync(handler) &&
-        readFileSync(handler, 'utf8').includes(
-          'if (closer && !initialAdd && !target && !tracked)',
-        )
+        readFileSync(handler, 'utf8').includes(chokidarPatchNeedle)
       );
     });
   if (!existsSync(inkFrameController) || !hasChokidarPatch()) {

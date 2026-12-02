@@ -306,6 +306,15 @@ describe('ci-build-cache CLI', () => {
           'if (closer && !initialAdd && !target && !tracked) {}\n',
         );
       }
+      mkdirSync(join(fixture.repo, 'node_modules/chokidar/esm'), {
+        recursive: true,
+      });
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        writeFileSync(
+          join(fixture.repo, 'node_modules/chokidar', file),
+          'if (closer && !initialAdd && !target && !tracked) {}\n',
+        );
+      }
       writeFileSync(fixture.calls, '');
 
       // The cached branch of ci-build-cache.mjs depends on this exact
@@ -318,12 +327,29 @@ describe('ci-build-cache CLI', () => {
         { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
       );
       expect(readFileSync(fixture.calls, 'utf8')).toBe('');
+      const preflight = () =>
+        spawnSync(
+          process.execPath,
+          [join(fixture.repo, 'scripts', 'build.js'), '--preflight'],
+          { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
+        );
+      // An install that skipped lifecycle scripts leaves chokidar 4.0.3
+      // present but unpatched. Only the content check catches it, and both
+      // module copies have to decide the outcome: patch-package patches them
+      // independently.
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        const handler = join(fixture.repo, 'node_modules/chokidar', file);
+        writeFileSync(handler, 'const untouched = true;\n');
+        const unpatched = preflight();
+        expect(unpatched.status).toBe(1);
+        expect(unpatched.stderr).toContain('patches/chokidar+4.0.3.patch');
+        writeFileSync(
+          handler,
+          'if (closer && !initialAdd && !target && !tracked) {}\n',
+        );
+      }
       rmSync(join(fixture.repo, 'node_modules/chokidar/esm/handler.js'));
-      const missingPatch = spawnSync(
-        process.execPath,
-        [join(fixture.repo, 'scripts', 'build.js'), '--preflight'],
-        { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
-      );
+      const missingPatch = preflight();
       expect(missingPatch.status).toBe(1);
       expect(missingPatch.stderr).toContain('patches/chokidar+4.0.3.patch');
       expect(readFileSync(fixture.calls, 'utf8')).toBe('npm run postinstall\n');
