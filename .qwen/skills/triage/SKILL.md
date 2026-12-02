@@ -105,6 +105,12 @@ never retype the path from memory. Run 46774186209 typed `/__w/temp`
 for `/__w/_temp`, so the drafts landed where upload-artifact never looks
 and the run failed with no drafts.
 
+`run_shell_command` starts a fresh shell on every call, so `$DRAFT_DIR`
+is unset in the next one — re-state the copied path in the same command,
+e.g. `DRAFT_DIR=/…/triage-drafts jq -cn … >> "$DRAFT_DIR/actions.jsonl"`.
+A bare `>> "$DRAFT_DIR/actions.jsonl"` in a later call writes to
+`/actions.jsonl` and appends nothing.
+
 Write each body as a file under `$DRAFT_DIR/bodies/`, then append one JSON
 action per line to `$DRAFT_DIR/actions.jsonl` (use `jq -cn` so names and
 labels are escaped safely). Actions execute in file order:
