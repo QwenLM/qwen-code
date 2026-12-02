@@ -16,7 +16,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.MergedAnnotation;
+import org.springframework.core.type.AnnotationMetadata;
+import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.Schedules;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,6 +38,20 @@ public class ManagedAgentPropertiesTest {
     private static final String DURABLE_KEY = "qwen.managed-agent.runtime-broker.durable-local-process";
     private static final String TRUSTED_KEY =
             "qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery";
+
+    @Test
+    void actionParkingRequiresWakeDispatchAtStartup() {
+        var environment = new org.springframework.mock.env.MockEnvironment()
+                .withProperty("qwen.managed-agent.action-parking.enabled", "true");
+        var properties = new ManagedAgentProperties();
+        properties.setEnvironment(environment);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("wake-dispatch.enabled");
+
+        environment.setProperty("qwen.managed-agent.wake-dispatch.enabled", "true");
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
+    }
 
     @Test
     void generatedAccessorsKeepNestedBindingAndInternalStatePrivate() {
@@ -301,6 +319,8 @@ public class ManagedAgentPropertiesTest {
                     "Events.materializeInterval",
                     "RuntimeBroker.childWorkspaceGitTimeout",
                     "Retention.scanDelay",
+                    "McpParking.idleDuration",
+                    "McpParking.scanDelay",
                     "Automation.scanDelay",
                     "Automation.lease",
                     "Automation.lateTolerance",
@@ -350,10 +370,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 39 is the current field
+        // exceptions would go unchecked. 41 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(39);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(41);
     }
 
     @Test
@@ -665,11 +685,19 @@ public class ManagedAgentPropertiesTest {
         var swept = new java.util.TreeSet<String>();
         var placeholder = java.util.regex.Pattern.compile(
                 "\\$\\{(qwen\\.managed-agent\\.[^}:]+)");
-        for (Class<?> owner : moduleClasses()) {
-            for (java.lang.reflect.Method method
-                    : owner.getDeclaredMethods()) {
-                for (Scheduled scheduled
-                        : method.getAnnotationsByType(Scheduled.class)) {
+        for (AnnotationMetadata owner : moduleClassMetadata()) {
+            for (var method : owner.getDeclaredMethods()) {
+                var annotations = method.getAnnotations();
+                var schedules = new ArrayList<Scheduled>();
+                var single = annotations.get(Scheduled.class, MergedAnnotation::isDirectlyPresent);
+                if (single.isPresent()) {
+                    schedules.add(single.synthesize());
+                }
+                var repeated = annotations.get(Schedules.class, MergedAnnotation::isDirectlyPresent);
+                if (repeated.isPresent()) {
+                    schedules.addAll(List.of(repeated.synthesize().value()));
+                }
+                for (Scheduled scheduled : schedules) {
                     for (String attribute : new String[] {
                             scheduled.fixedDelayString(),
                             scheduled.fixedRateString(),
@@ -693,6 +721,7 @@ public class ManagedAgentPropertiesTest {
                 "dispatch.scan-delay",
                 "events.replay-floor-interval",
                 "message-relay.scan-delay",
+                "runtime-broker.mcp-parking.scan-delay",
                 "runtime-broker.retention.scan-delay",
                 "session-resources.scan-delay",
                 "session-worktree.scan-delay",
@@ -721,8 +750,10 @@ public class ManagedAgentPropertiesTest {
                 .containsExactlyInAnyOrderElementsOf(millisKeys);
     }
 
-    private static List<Class<?>> moduleClasses() throws Exception {
-        var classes = new java.util.ArrayList<Class<?>>();
+    private static List<AnnotationMetadata> moduleClassMetadata() throws Exception {
+        // Method signatures can reference optional libraries such as Actuator.
+        // Read annotations from bytecode without resolving those signatures.
+        var classes = new ArrayList<AnnotationMetadata>();
         for (Class<?> marker : List.of(ManagedAgentProperties.class,
                 com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class,
                 com.alibaba.qwen.code.managedagent.session.ManagedAgentService.class,
@@ -745,9 +776,10 @@ public class ManagedAgentPropertiesTest {
             var classNames = names.stream().filter(name -> name.endsWith(".class"))
                     .filter(name -> !name.equals("module-info.class")).toList();
             assertThat(classNames).as("classes containing %s", marker).isNotEmpty();
+            var reader = new SimpleMetadataReaderFactory(marker.getClassLoader());
             for (String name : classNames) {
-                classes.add(Class.forName(name.substring(0, name.length() - ".class".length())
-                        .replace('/', '.'), false, marker.getClassLoader()));
+                var className = name.substring(0, name.length() - ".class".length()).replace('/', '.');
+                classes.add(reader.getMetadataReader(className).getAnnotationMetadata());
             }
         }
         return classes;
@@ -1034,6 +1066,32 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    public void publicChildrenAdmitAnSshBrokerWithNodesAndSessionIsolation() {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("ssh-process");
+        // D5′: the SSH arm mirrors the sshFiles capability expression — a
+        // configured node and session isolation on both classes.
+        assertThat(properties.admitsPublicChildAgents()).isFalse();
+        properties.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node(
+                "remote", "Remote", "remote-host", "/node", "/cli.js", "/state",
+                List.of("/work"), 41270, "0.25.1", List.of())));
+        assertThat(properties.admitsPublicChildAgents()).isTrue();
+        properties.getRuntimeBroker().setIsolationClass("workspace");
+        assertThat(properties.admitsPublicChildAgents()).isFalse();
+        properties.getRuntimeBroker().setIsolationClass("session");
+        properties.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
+        assertThat(properties.admitsPublicChildAgents()).isFalse();
+        properties.getRuntimeBroker().setBoundSessionIsolationClass("session");
+        assertThat(properties.admitsPublicChildAgents()).isTrue();
+        // durable-local-process belongs to the local arm only.
+        properties.getRuntimeBroker().setDurableLocalProcess(false);
+        assertThat(properties.admitsPublicChildAgents()).isTrue();
+        properties.getRuntimeBroker().setProvisioner("external-scratch");
+        assertThat(properties.admitsPublicChildAgents()).isFalse();
+    }
+
+    @Test
     public void publicChildEnvironmentOverrideDisablesTheShippedDefault() throws Exception {
         String key = "qwen.managed-agent.harness.workspace-child-agents-enabled";
         String variable = "QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED";
@@ -1133,30 +1191,17 @@ public class ManagedAgentPropertiesTest {
         nonLocal.getRuntimeBroker().setProvisioner("static");
         assertThatThrownBy(nonLocal::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("local-process");
-    }
 
-    @Test
-    public void sessionCreateWarmDefaultsOffAndRequiresWorkspaceIsolationWithoutSshNodes() {
-        ManagedAgentProperties plain = new ManagedAgentProperties();
-        assertThat(plain.getRuntimeBroker().isSessionCreateWarm()).isFalse();
-
-        ManagedAgentProperties workspace = new ManagedAgentProperties();
-        workspace.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        workspace.getRuntimeBroker().setSessionCreateWarm(true);
-        workspace.validateWorkspaceFiles();
-
-        ManagedAgentProperties session = new ManagedAgentProperties();
-        session.getRuntimeBroker().setSessionCreateWarm(true);
-        assertThatThrownBy(session::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
-
-        ManagedAgentProperties ssh = new ManagedAgentProperties();
-        ssh.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        ssh.getRuntimeBroker().setSessionCreateWarm(true);
-        ssh.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "test-host",
-                "/node", "/cli.js", "/state", List.of("/work"), 41270, "0.25.1", List.of())));
-        assertThatThrownBy(ssh::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
+        ManagedAgentProperties externalWorkspace = new ManagedAgentProperties();
+        externalWorkspace.getRuntimeBroker().setProvisioner("external-workspace");
+        externalWorkspace.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
+        externalWorkspace.getRuntimeBroker().setDurableLocalProcess(false);
+        externalWorkspace.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
+        externalWorkspace.getRuntimeBroker().setExternalProviderUrl("https://provider.example");
+        externalWorkspace.getRuntimeBroker().setExternalProviderToken("test-provider-token");
+        externalWorkspace.getRuntimeBroker().setWorkspaceId("workspace");
+        externalWorkspace.getRuntimeBroker().setWorkspaceCwd("/workspace");
+        assertThatCode(externalWorkspace::validateWorkspaceFiles).doesNotThrowAnyException();
     }
 
     @Configuration(proxyBeanMethods = false)

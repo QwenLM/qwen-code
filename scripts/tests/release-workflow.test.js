@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -386,6 +386,23 @@ mkdir "\${release_state}/bin"
 echo "NPM_CONFIG_PREFIX=\${release_state}" >> "\${GITHUB_ENV}"
 echo "\${release_state}/bin" >> "\${GITHUB_PATH:?}"
 `;
+const canonicalPreflightBootstrap = `set -euo pipefail
+bootstrap=$(mktemp -d "\${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+trap 'rm -rf -- "$bootstrap"' EXIT
+export GH_CONFIG_DIR="$bootstrap/gh"
+mkdir -p "$GH_CONFIG_DIR"
+for script in prepare-release-runner.sh check-disk-floor.sh; do
+  for attempt in 1 2 3; do
+    if gh api "repos/\${GITHUB_REPOSITORY}/contents/.github/scripts/\${script}?ref=\${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+      break
+    fi
+    [ "$attempt" -lt 3 ] || exit 1
+    sleep 2
+  done
+done
+bash "$bootstrap/prepare-release-runner.sh"
+node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"`;
 const releaseRunnerScript = readFileSync(
   '.github/scripts/prepare-release-runner.sh',
   'utf8',
@@ -451,20 +468,50 @@ describe('release workflow', () => {
         String(step.uses ?? '').includes('actions/checkout'),
       );
       expect(checkoutIndex, id).toBeGreaterThan(0);
-      // Every caller must reach the same pinned cleanup implementation.
-      expect(job.steps[restoreIndex]?.uses, id).toBe(
-        '$/.github/actions/prepare-release-runner',
-      );
+      // Every caller must run the same pinned inline preflight bootstrap
+      // instead of a '$/' self-repository action (which downloads the full
+      // ~100 MB repo archive during Set up job).
+      const restoreStep = job.steps[restoreIndex];
+      expect(restoreStep?.uses, id).toBeUndefined();
+      expect(restoreStep?.['working-directory'], id).toBe('${{ runner.temp }}');
+      expect(restoreStep?.shell, id).toBe('bash');
+      expect(restoreStep?.env, id).toEqual({
+        GH_TOKEN: '${{ github.token }}',
+        WORKFLOW_SHA: '${{ github.workflow_sha }}',
+      });
+      expect(restoreStep?.run, id).toBe(canonicalPreflightBootstrap);
     }
     // Full-body equality also catches early exits or a commented-out wipe.
     expect(releaseRunnerScript).toBe(canonicalWipe);
+    // No job may reintroduce a '$/' self-repository action reference.
+    for (const [id, job] of Object.entries(releaseYaml.jobs)) {
+      for (const step of job.steps ?? []) {
+        expect(String(step.uses ?? ''), id).not.toMatch(/^\$\//);
+      }
+    }
     // Pool-routed jobs inherit root-owned leftovers whether or not they
-    // check out, so the exemption above must never extend to them.
+    // check out, so every one must run the same first-step inline preflight.
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) {
         continue;
       }
       expect(wipesWorkspace(job), id).toBe(true);
+      const restoreIndex = (job.steps ?? []).findIndex(
+        (step) => step.name === 'Restore workspace ownership',
+      );
+      expect(restoreIndex, id).toBe(0);
+      const restoreStep = job.steps[restoreIndex];
+      expect(restoreStep?.if, id).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(restoreStep?.uses, id).toBeUndefined();
+      expect(restoreStep?.['working-directory'], id).toBe('${{ runner.temp }}');
+      expect(restoreStep?.shell, id).toBe('bash');
+      expect(restoreStep?.env, id).toEqual({
+        GH_TOKEN: '${{ github.token }}',
+        WORKFLOW_SHA: '${{ github.workflow_sha }}',
+      });
+      expect(restoreStep?.run, id).toBe(canonicalPreflightBootstrap);
       expect(['read', 'write'], id).toContain(job.permissions?.contents);
     }
   });
@@ -530,16 +577,16 @@ describe('release workflow', () => {
     ]);
   });
 
-  it('uses shallow history only for validation jobs', () => {
+  it('uses shallow history for prepare and validation jobs', () => {
     const checkoutDepth = (id) =>
       releaseYaml.jobs[id].steps.find((step) =>
         String(step.uses ?? '').includes('actions/checkout'),
       ).with['fetch-depth'];
 
-    expect(checkoutDepth('prepare')).toBe(0);
     expect(checkoutDepth('publish')).toBe(0);
     expect(checkoutDepth('build_release')).toBe(0);
     for (const id of [
+      'prepare',
       'quality_static',
       'quality_build',
       'quality_typecheck',
@@ -575,6 +622,9 @@ describe('release workflow', () => {
       expect(scriptCheckout.with, jobId).toEqual({
         ref: '${{ github.workflow_sha }}',
         'fetch-depth': 1,
+        // A blob-less sparse checkout fetches missing blobs while checking
+        // out, after the action's retryable fetch has already succeeded.
+        filter: 'blob:limit=1g',
         'persist-credentials': false,
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
@@ -597,6 +647,23 @@ describe('release workflow', () => {
         }
       }
     }
+  });
+
+  it('keeps every sparse checkout blob inside the retryable fetch', () => {
+    // The YAML pin above cannot tell a filter that omits objects from one
+    // that keeps them: `blob:none` and `tree:0` both leave the checkout
+    // fetching from the promisor remote after the action's retries are spent.
+    // Only a size-bounded blob filter above GitHub's file-size limit admits
+    // every blob the sparse set can need.
+    let swept = 0;
+    for (const job of Object.values(releaseYaml.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.name !== 'Checkout release workflow scripts') continue;
+        swept += 1;
+        expect(step.with.filter, step.name).toMatch(/^blob:limit=\d+[kmg]$/);
+      }
+    }
+    expect(swept).toBeGreaterThan(0);
   });
 
   it('re-pins trusted runners before every step that runs one', () => {
@@ -992,6 +1059,95 @@ describe('release workflow', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'fetches version tags in a shallow checkout before resolving the release version',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-shallow-tags-'));
+      const origin = join(directory, 'origin.git');
+      const seed = join(directory, 'seed');
+      const shallow = join(directory, 'shallow');
+      const bin = join(directory, 'bin');
+      const seenTags = join(directory, 'seen-tags');
+      const output = join(directory, 'github-output');
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      };
+      const runGit = (cwd, args) => {
+        const res = spawnSync('git', args, {
+          cwd,
+          env: gitEnv,
+          encoding: 'utf8',
+        });
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout.trim();
+      };
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'node'),
+        '#!/bin/sh\n' +
+          'git tag -l "v*" > "$SEEN_TAGS"\n' +
+          'echo \'{"releaseTag":"v0.28.5","releaseVersion":"0.28.5","npmTag":"latest","previousReleaseTag":"v0.28.4"}\'\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(output, '');
+      try {
+        runGit(directory, ['init', '--bare', origin]);
+        runGit(origin, ['config', 'uploadpack.allowFilter', 'true']);
+        runGit(directory, ['init', seed]);
+        writeFileSync(join(seed, 'README.md'), 'one\n');
+        runGit(seed, ['add', 'README.md']);
+        runGit(seed, ['commit', '-m', 'first']);
+        runGit(seed, ['tag', 'v0.28.4']);
+        writeFileSync(join(seed, 'README.md'), 'two\n');
+        runGit(seed, ['add', 'README.md']);
+        runGit(seed, ['commit', '-m', 'second']);
+        runGit(seed, ['remote', 'add', 'origin', origin]);
+        runGit(seed, ['push', 'origin', 'HEAD:refs/heads/main', '--tags']);
+
+        runGit(directory, [
+          'clone',
+          '--depth=1',
+          '--no-tags',
+          '--branch',
+          'main',
+          `file://${origin}`,
+          shallow,
+        ]);
+        expect(runGit(shallow, ['rev-parse', '--is-shallow-repository'])).toBe(
+          'true',
+        );
+        expect(runGit(shallow, ['tag', '-l', 'v*'])).toBe('');
+
+        const result = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'resolve-version'],
+          {
+            cwd: shallow,
+            encoding: 'utf8',
+            env: {
+              ...gitEnv,
+              PATH: `${bin}:${process.env.PATH}`,
+              IS_NIGHTLY: 'false',
+              IS_PREVIEW: 'false',
+              MANUAL_VERSION: 'v0.28.5',
+              SEEN_TAGS: seenTags,
+              GITHUB_OUTPUT: output,
+            },
+          },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect(readFileSync(seenTags, 'utf8').trim()).toBe('v0.28.4');
+        expect(readFileSync(output, 'utf8')).toContain('RELEASE_TAG=v0.28.5');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'aborts notify-failure instead of filing a duplicate when gh is unreachable',
     () => {
       const directory = mkdtempSync(join(tmpdir(), 'release-notify-'));
@@ -1101,9 +1257,187 @@ describe('release workflow', () => {
         expect(fallback.if).toBe(
           "${{ always() && steps.notify.outcome != 'success' && !steps.notify.outputs.issue_url }}",
         );
+        expect(fallback.run).toContain("--label 'autofix/skip'");
+        expect(fallback.run).not.toContain('autofix/approved');
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
+    },
+  );
+
+  function runNotifyFailureWithExistingIssue({
+    author,
+    excludedLabel,
+    releaseTag = 'v1.2.3',
+    priorRun = 'https://github.example/run/2',
+    commentFails = false,
+  }) {
+    const directory = mkdtempSync(join(tmpdir(), 'release-notify-reuse-'));
+    const bin = join(directory, 'bin');
+    const ghLog = join(directory, 'gh-calls');
+    const issues = join(directory, 'issues.json');
+    const output = join(directory, 'github-output');
+    mkdirSync(bin);
+    writeFileSync(output, '');
+    const labels = [{ name: 'type/bug' }];
+    if (excludedLabel) labels.push({ name: excludedLabel });
+    writeFileSync(
+      issues,
+      JSON.stringify([
+        {
+          number: 15672,
+          url: 'https://github.example/QwenLM/qwen-code/issues/15672',
+          labels,
+          author: { login: author },
+          title: `Release Failed for ${releaseTag} on 2026-11-26`,
+          body: `The release workflow failed.\n\nRun: ${priorRun}\n`,
+        },
+      ]),
+    );
+    writeFileSync(
+      join(bin, 'gh'),
+      '#!/bin/sh\n' +
+        'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
+        'if [ "$1" = issue ] && [ "$2" = list ]; then\n' +
+        '  case "$*" in\n' +
+        '    *no:assignee*) echo true ;;\n' +
+        '    *) cat "$GH_ISSUES" ;;\n' +
+        '  esac\n' +
+        '  exit 0\n' +
+        'fi\n' +
+        'if [ "$1" = issue ] && [ "$2" = comment ] && [ "$GH_COMMENT_FAILS" = true ]; then\n' +
+        '  exit 1\n' +
+        'fi\n' +
+        'if [ "$1" = issue ] && [ "$2" = create ]; then\n' +
+        "  echo 'https://github.example/QwenLM/qwen-code/issues/9999'\n" +
+        'fi\n' +
+        'exit 0\n',
+      { mode: 0o755 },
+    );
+    try {
+      const result = spawnSync(
+        'bash',
+        [releaseStepScriptAbsolutePath, 'notify-failure'],
+        {
+          cwd: directory,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_CALL_LOG: ghLog,
+            GH_ISSUES: issues,
+            GH_COMMENT_FAILS: String(commentFails),
+            GITHUB_OUTPUT: output,
+            GH_REPO: 'QwenLM/qwen-code',
+            RELEASE_TAG: releaseTag,
+            DETAILS_URL: 'https://github.example/run/2',
+            PREPARE_RESULT: 'success',
+            QUALITY_RESULT: 'failure',
+            INTEGRATION_NONE_RESULT: 'skipped',
+            INTEGRATION_DOCKER_RESULT: 'skipped',
+            PUBLISH_RESULT: 'skipped',
+            BUG_LABEL: 'type/bug',
+            READY_FOR_AGENT_LABEL: 'status/ready-for-agent',
+            AUTOFIX_APPROVED_LABEL: 'autofix/approved',
+          },
+        },
+      );
+      return {
+        result,
+        calls: readFileSync(ghLog, 'utf8'),
+        output: readFileSync(output, 'utf8'),
+      };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  it.skipIf(process.platform === 'win32').each([
+    {
+      name: 'reuses the app-authored',
+      author: 'app/github-actions',
+      outcome: 'reuse',
+    },
+    {
+      name: 'replaces the human-authored',
+      author: 'some-maintainer',
+      outcome: 'replace',
+    },
+    {
+      name: 'records but does not dispatch for an autofix-skipped',
+      author: 'app/github-actions',
+      excludedLabel: 'autofix/skip',
+      outcome: 'excluded',
+    },
+    {
+      name: 'records but does not dispatch for an in-progress',
+      author: 'app/github-actions',
+      excludedLabel: 'autofix/in-progress',
+      outcome: 'excluded',
+    },
+  ])(
+    '$name release-failure issue while preserving ownership and evidence',
+    ({ author, excludedLabel, outcome }) => {
+      const { result, calls, output } = runNotifyFailureWithExistingIssue({
+        author,
+        excludedLabel,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      if (outcome === 'reuse') {
+        expect(calls).toContain('issue comment 15672');
+        expect(calls).not.toContain('issue create');
+        expect(calls).toContain('issue_number=15672');
+        expect(output).toBe(
+          'issue_url=https://github.example/QwenLM/qwen-code/issues/15672\n',
+        );
+      } else if (outcome === 'replace') {
+        expect(result.stdout).toContain(
+          'was opened by some-maintainer; creating a workflow-owned issue instead.',
+        );
+        expect(calls).toContain('issue create');
+        expect(calls).not.toContain('issue comment 15672');
+        expect(calls).toContain('issue_number=9999');
+        expect(output).toBe(
+          'issue_url=https://github.example/QwenLM/qwen-code/issues/9999\n',
+        );
+      } else {
+        expect(calls).toContain('issue comment 15672');
+        expect(calls).not.toContain('issue create');
+        expect(calls).not.toContain('workflow run');
+        expect(calls).not.toContain('--add-label');
+        expect(output).toBe(
+          'issue_url=https://github.example/QwenLM/qwen-code/issues/15672\n',
+        );
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each([
+    ['https://github.example/run/2', 15672],
+    ['https://github.example/run/20', 9999],
+  ])('matches unknown release versions by run URL (%s)', (priorRun, issue) => {
+    const { result, calls } = runNotifyFailureWithExistingIssue({
+      author: 'app/github-actions',
+      releaseTag: 'N/A',
+      priorRun,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toContain(`issue_number=${issue}`);
+    if (issue === 9999) expect(calls).not.toContain('issue comment 15672');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'hands an excluded issue comment failure to the workflow fallback',
+    () => {
+      const { result, calls, output } = runNotifyFailureWithExistingIssue({
+        author: 'app/github-actions',
+        excludedLabel: 'autofix/skip',
+        commentFails: true,
+      });
+      expect(result.status).toBe(1);
+      expect(calls).toContain('issue comment 15672');
+      expect(calls).not.toContain('workflow run');
+      expect(output).toBe('');
     },
   );
 
@@ -1137,7 +1471,7 @@ describe('release workflow', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'closes the workflow-owned failure issue once a later attempt succeeds',
+    'reconciles unadopted duplicates and reports linked-only matches',
     () => {
       const directory = mkdtempSync(join(tmpdir(), 'release-reconcile-'));
       const bin = join(directory, 'bin');
@@ -1150,9 +1484,53 @@ describe('release workflow', () => {
           {
             number: 15672,
             url: 'https://github.example/QwenLM/qwen-code/issues/15672',
-            labels: [{ name: 'type/bug' }, { name: 'status/ready-for-agent' }],
-            author: { login: 'github-actions[bot]' },
+            labels: [{ name: 'type/bug' }],
+            author: { login: 'app/github-actions' },
+            assignees: [{ login: 'maintainer' }],
             title: 'Release Failed for v1.2.3 on 2026-10-26',
+          },
+          {
+            number: 15673,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15673',
+            labels: [{ name: 'type/bug' }],
+            author: { login: 'app/github-actions' },
+            title: 'Release Failed for v1.2.3 on 2026-10-27',
+          },
+          {
+            number: 15674,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15674',
+            labels: [{ name: 'type/bug' }],
+            author: { login: 'app/github-actions' },
+            title: 'Release Failed for v1.2.3 on 2026-10-28',
+          },
+          {
+            number: 15675,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15675',
+            labels: [{ name: 'status/need-information' }],
+            author: { login: 'app/github-actions' },
+            title: 'Release Failed for v1.2.3 on 2026-10-29',
+          },
+          {
+            number: 15676,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15676',
+            labels: [{ name: 'status/need-retesting' }],
+            author: { login: 'app/github-actions' },
+            title: 'Release Failed for v1.2.3 on 2026-10-30',
+          },
+          {
+            number: 15677,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15677',
+            labels: [{ name: 'type/bug' }],
+            author: { login: 'app/github-actions' },
+            linkedPr: true,
+            title: 'Release Failed for v1.2.3 on 2026-10-31',
+          },
+          {
+            number: 15678,
+            url: 'https://github.example/QwenLM/qwen-code/issues/15678',
+            labels: [{ name: 'autofix/in-progress' }],
+            author: { login: 'app/github-actions' },
+            title: 'Release Failed for v1.2.3 on 2026-11-01',
           },
         ]),
       );
@@ -1161,8 +1539,15 @@ describe('release workflow', () => {
         '#!/bin/sh\n' +
           'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
           'if [ "$1" = issue ] && [ "$2" = list ]; then\n' +
-          '  cat "$GH_ISSUES"\n' +
+          '  case "$*" in\n' +
+          '    *-linked:pr*) jq -c \'map(select(.linkedPr != true))\' "$GH_ISSUES" ;;\n' +
+          '    *linked:pr*) jq -c \'map(select(.linkedPr == true))\' "$GH_ISSUES" ;;\n' +
+          '    *) cat "$GH_ISSUES" ;;\n' +
+          '  esac\n' +
           '  exit 0\n' +
+          'fi\n' +
+          'if [ "$1" = issue ] && [ "$2" = close ] && [ "$3" = 15673 ]; then\n' +
+          '  exit 1\n' +
           'fi\n' +
           'if [ "$1" = issue ] && [ "$2" = edit ]; then\n' +
           '  case "$*" in\n' +
@@ -1173,34 +1558,72 @@ describe('release workflow', () => {
         { mode: 0o755 },
       );
       try {
+        const environment = {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GH_CALL_LOG: ghLog,
+          GH_ISSUES: issues,
+          GH_REPO: 'QwenLM/qwen-code',
+          RELEASE_TAG: 'v1.2.3',
+          DETAILS_URL: 'https://github.example/run/1',
+          RUN_ATTEMPT: '2',
+        };
         const result = spawnSync(
           'bash',
           [releaseStepScriptAbsolutePath, 'reconcile-failure'],
-          {
-            cwd: directory,
-            encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${bin}:${process.env.PATH}`,
-              GH_CALL_LOG: ghLog,
-              GH_ISSUES: issues,
-              GH_REPO: 'QwenLM/qwen-code',
-              RELEASE_TAG: 'v1.2.3',
-              DETAILS_URL: 'https://github.example/run/1',
-              RUN_ATTEMPT: '2',
-            },
-          },
+          { cwd: directory, encoding: 'utf8', env: environment },
         );
         expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(
+          'https://github.example/QwenLM/qwen-code/issues/15677 was not reconciled because it is linked to a pull request.',
+        );
         const calls = readFileSync(ghLog, 'utf8');
-        expect(calls).toContain('issue comment 15672');
+        for (const adopted of [15672, 15675, 15676, 15677, 15678]) {
+          expect(calls).not.toContain(`issue comment ${adopted}`);
+          expect(calls).not.toContain(`issue edit ${adopted}`);
+          expect(calls).not.toContain(`issue close ${adopted}`);
+        }
+        expect(calls).toContain('issue comment 15673');
+        expect(calls).toContain('issue comment 15674');
         expect(calls).toContain(
-          'issue close 15672 --repo QwenLM/qwen-code --reason not planned',
+          'issue close 15673 --repo QwenLM/qwen-code --reason not planned',
+        );
+        expect(calls).toContain(
+          'issue close 15674 --repo QwenLM/qwen-code --reason not planned',
         );
         expect(calls).not.toContain('issue create');
         // One absent label must not abort the remaining removals or the close.
         expect(calls).toContain('--remove-label status/ready-for-agent');
         expect(calls).toContain('--remove-label autofix/in-progress');
+
+        writeFileSync(
+          issues,
+          JSON.stringify([
+            {
+              number: 15677,
+              url: 'https://github.example/QwenLM/qwen-code/issues/15677',
+              labels: [{ name: 'type/bug' }],
+              author: { login: 'app/github-actions' },
+              linkedPr: true,
+              title: 'Release Failed for v1.2.3 on 2026-10-31',
+            },
+          ]),
+        );
+        writeFileSync(ghLog, '');
+        const linkedOnly = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'reconcile-failure'],
+          { cwd: directory, encoding: 'utf8', env: environment },
+        );
+        expect(linkedOnly.status, linkedOnly.stderr).toBe(0);
+        expect(linkedOnly.stdout).toContain(
+          'https://github.example/QwenLM/qwen-code/issues/15677',
+        );
+        expect(linkedOnly.stdout).toContain('linked to a pull request');
+        expect(linkedOnly.stdout).not.toContain('nothing to reconcile');
+        const linkedCalls = readFileSync(ghLog, 'utf8');
+        expect(linkedCalls).not.toContain('issue comment 15677');
+        expect(linkedCalls).not.toContain('issue close 15677');
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -2578,6 +3001,20 @@ describe('release workflow', () => {
     ).toBeGreaterThan(applyIndex);
   });
 
+  it('forwards runner npm mirror and proxy settings before the sandbox build', () => {
+    expect(dockerIntegrationScript).toMatch(
+      /^source .*docker-build-network\.sh"$/m,
+    );
+    const aptIndex = dockerIntegrationScript.indexOf('apply_apt_mirror');
+    const netIndex = dockerIntegrationScript.indexOf(
+      'apply_docker_build_network',
+    );
+    const buildIndex = dockerIntegrationScript.indexOf('npm run build:sandbox');
+    expect(aptIndex).toBeGreaterThan(-1);
+    expect(netIndex).toBeGreaterThan(aptIndex);
+    expect(buildIndex).toBeGreaterThan(netIndex);
+  });
+
   it('prunes BuildKit cache and gates the docker data root before the build and the vitest phase', () => {
     // #13479: run 37374675168 passed the job-start disk floor gate and the
     // runner still died on ENOSPC 24 minutes into the docker test step. The
@@ -2678,9 +3115,11 @@ describe('release workflow', () => {
     postGateFailAt = 2,
     dockerPsFails = false,
     dockerPsIds = '',
+    aptMirror = '',
     aptDefaultRate,
     aptAliyunRate,
     aptTunaRate,
+    extraEnv = {},
   } = {}) => {
     const directory = mkdtempSync(
       join(tmpdir(), 'release-docker-integration-'),
@@ -2844,18 +3283,30 @@ esac`,
         POST_GATE_FAIL_AT: String(postGateFailAt),
         DOCKER_PS_FAILS: dockerPsFails ? '1' : '0',
         DOCKER_PS_IDS: dockerPsIds,
+        APT_MIRROR: aptMirror,
         CURL_DEFAULT_RATE: String(aptDefaultRate ?? 10000),
         CURL_ALIYUN_RATE: String(aptAliyunRate ?? 5000000),
         CURL_TUNA_RATE: String(aptTunaRate ?? 0),
       };
-      // The floor knobs come from the test, never the ambient environment:
-      // the suite's verdict must not depend on the env of whoever runs it.
+      // The floor and network knobs come from the test, never the ambient
+      // environment: the suite's verdict must not depend on the env of whoever
+      // runs it (for example a self-hosted ECS runner with proxy/mirror vars).
       delete env.DISK_FLOOR_MIN_FREE_KB;
       delete env.DISK_FLOOR_MIN_FREE_INODES;
       delete env.DISK_FLOOR_DOCKER_MIN_FREE_KB;
       delete env.DISK_FLOOR_DOCKER_MIN_FREE_INODES;
       delete env.DISK_FLOOR_DOCKER_POST_MIN_FREE_KB;
       delete env.POST_GATE_EXIT;
+      delete env.NPM_CONFIG_REGISTRY;
+      delete env.npm_config_registry;
+      delete env.COREPACK_NPM_REGISTRY;
+      delete env.HTTP_PROXY;
+      delete env.http_proxy;
+      delete env.HTTPS_PROXY;
+      delete env.https_proxy;
+      delete env.NO_PROXY;
+      delete env.no_proxy;
+      Object.assign(env, extraEnv);
       if (ambientDiskFloorKb !== undefined) {
         env.DISK_FLOOR_MIN_FREE_KB = ambientDiskFloorKb;
       }
@@ -2895,6 +3346,20 @@ esac`,
   };
 
   it.skipIf(process.platform === 'win32')(
+    'uses the runner apt mirror without probing and preserves the CI label',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptMirror: 'mirrors.cloud.aliyuncs.com',
+      });
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain('apt probe:');
+      expect(calls).toContain(
+        '--label org.qwen-code.ci.sandbox=true --build-arg APT_MIRROR=mirrors.cloud.aliyuncs.com',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'selects the fast apt mirror and preserves the CI label in the build flags',
     () => {
       const { result, calls } = runDockerIntegrationScript();
@@ -2915,6 +3380,143 @@ esac`,
       expect(result.status).toBe(0);
       expect(calls).not.toContain('--build-arg APT_MIRROR=');
       expect(calls).toContain('--label org.qwen-code.ci.sandbox=true');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards domestic npm mirror and non-loopback proxy into sandbox build args',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptMirror: 'mirrors.cloud.aliyuncs.com',
+        extraEnv: {
+          npm_config_registry: 'https://registry.npmmirror.com',
+          COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          http_proxy: 'http://127.0.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+          https_proxy: 'http://127.0.0.1:7890',
+          NO_PROXY: 'localhost,127.0.0.1,::1',
+          no_proxy: 'localhost,127.0.0.1,*.aliyuncs.com',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toBeDefined();
+      expect(buildLine).toContain('--label org.qwen-code.ci.sandbox=true');
+      expect(buildLine).toContain(
+        '--build-arg APT_MIRROR=mirrors.cloud.aliyuncs.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
+      );
+      expect(buildLine).toContain(
+        '--build-arg HTTP_PROXY=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg http_proxy=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg HTTPS_PROXY=http://172.17.0.1:7890',
+      );
+      expect(buildLine).toContain(
+        '--build-arg https_proxy=http://172.17.0.1:7890',
+      );
+      const expectedNoProxy =
+        'localhost,127.0.0.1,[::1],.aliyuncs.com,mirrors.cloud.aliyuncs.com,registry.npmmirror.com,.npmmirror.com';
+      expect(buildLine).toContain(`--build-arg 'NO_PROXY=${expectedNoProxy}'`);
+      expect(buildLine).toContain(`--build-arg 'no_proxy=${expectedNoProxy}'`);
+      expect(buildLine).not.toContain('127.0.0.1:7890');
+      expect(buildLine).not.toContain('*');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'adds probe-selected apt mirror to NO_PROXY when forwarding host proxy',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        extraEnv: {
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toContain('--build-arg APT_MIRROR=mirrors.aliyun.com');
+      expect(buildLine).toContain(
+        "--build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],mirrors.aliyun.com'",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'adds any selected non-npmmirror registry host to NO_PROXY when forwarding host proxy',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptMirror: 'mirrors.cloud.aliyuncs.com',
+        extraEnv: {
+          npm_config_registry: 'https://mirrors.example-npm.internal/npm/',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).toContain(
+        '--build-arg NPM_CONFIG_REGISTRY=https://mirrors.example-npm.internal/npm/',
+      );
+      expect(buildLine).toContain(
+        "--build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],mirrors.cloud.aliyuncs.com,mirrors.example-npm.internal'",
+      );
+      expect(buildLine).not.toContain('.npmmirror.com');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'skips default registry, loopback proxies, and credentialed/unsafe URLs',
+    () => {
+      const { result, calls } = runDockerIntegrationScript({
+        aptDefaultRate: 10000,
+        aptAliyunRate: 20000,
+        aptTunaRate: 15000,
+        extraEnv: {
+          npm_config_registry: 'https://registry.npmjs.org/',
+          COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com;id',
+          HTTP_PROXY: 'http://user:s3cr3t@172.17.0.1:7890',
+          http_proxy: 'http://127.0.0.1:7890',
+          HTTPS_PROXY: 'http://localhost:7890',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const buildLine = calls
+        .trim()
+        .split('\n')
+        .find((line) => line.startsWith('npm run build:sandbox'));
+      expect(buildLine).not.toContain('NPM_CONFIG_REGISTRY');
+      expect(buildLine).not.toContain('COREPACK_NPM_REGISTRY');
+      expect(buildLine).not.toContain('HTTP_PROXY');
+      expect(buildLine).not.toContain('HTTPS_PROXY');
+      expect(buildLine).not.toContain('NO_PROXY');
+      expect(`${result.stdout}${result.stderr}${calls}`).not.toContain(
+        's3cr3t',
+      );
+      expect(result.stdout).toContain(
+        'skipped host proxy (reason: userinfo,loopback)',
+      );
+      expect(result.stdout).toContain(
+        'corepack build registry: skipped configured registry (reason: unsupported)',
+      );
     },
   );
 
@@ -4079,19 +4681,345 @@ esac`,
     );
   });
 
-  it('force-pushes the release branch so a retry replaces a failed attempt', () => {
-    // A failed attempt leaves release/<tag> on an older head, and the
-    // retry's divergent bump commit makes a plain push fail as
-    // non-fast-forward, blocking every retry of the release. Force is safe
-    // only while nothing for this version has shipped, so the push is
-    // pinned INSIDE the dry-run guard: the dry-run contract (release.yml's
-    // dispatch input) promises no branch is created, and no other test
-    // pins this guard — a force push outside it would turn a dry run into
-    // a destructive overwrite of the remote branch.
+  it('pushes new release branches without replacing an existing release', () => {
+    expect(releaseStepScript).not.toContain('git push --force');
     expect(releaseStepScript).toMatch(
-      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --force --set-upstream origin "\$\{release_branch_name\}" --follow-tags\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
+      /if \[\[ "\$\{IS_DRY_RUN\}" == "false" \]\]; then[\s\S]*?git push --set-upstream origin "\$\{release_branch_name\}" --follow-tags 2>&1[\s\S]*?\n {4}else\n {6}echo "Dry run enabled\. Skipping push\."/,
     );
   });
+
+  const runPushReleaseBranchScenario = (
+    pushOutcomes,
+    { failTee = false } = {},
+  ) => {
+    const releaseStepScriptAbsolutePath = join(
+      process.cwd(),
+      '.github/scripts/run-release-step.sh',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'release-push-retry-'));
+    const bin = join(dir, 'bin');
+    const log = join(dir, 'calls.log');
+    const counterFile = join(dir, 'push-count');
+    const outcomesFile = join(dir, 'outcomes.json');
+    const githubOutput = join(dir, 'github-output');
+    mkdirSync(bin);
+    writeFileSync(log, '');
+    writeFileSync(counterFile, '0');
+    writeFileSync(outcomesFile, JSON.stringify(pushOutcomes));
+    writeFileSync(githubOutput, '');
+
+    // Minimal stub binaries so `push-release-branch` reaches `git push`
+    // without touching a real remote or sleeping in real time.
+    writeFileSync(
+      join(bin, 'git'),
+      [
+        '#!/usr/bin/env bash',
+        'cmd="${1:-}"',
+        'case "$cmd" in',
+        '  add) exit 0 ;;',
+        '  diff) exit 0 ;;',
+        '  ls-remote) exit 0 ;;',
+        '  push)',
+        '    count="$(cat "$COUNTER_FILE")"',
+        '    next=$((count + 1))',
+        '    printf "%s" "$next" > "$COUNTER_FILE"',
+        '    printf "git %s\\n" "$*" >> "$CALLS_LOG"',
+        '    exec "$REAL_NODE" -e \'const fs = require("node:fs"); const list = JSON.parse(fs.readFileSync(process.env.OUTCOMES_FILE, "utf8")); const idx = Number(process.argv[1]) - 1; const item = list[Math.min(idx, list.length - 1)]; if (item.stderr) process.stderr.write(item.stderr); if (item.stdout) process.stdout.write(item.stdout); process.exit(item.code);\' "$next"',
+        '    ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n', {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(bin, 'sleep'),
+      '#!/usr/bin/env bash\nprintf "sleep %s\\n" "$*" >> "$CALLS_LOG"\n',
+      { mode: 0o755 },
+    );
+    if (failTee) {
+      writeFileSync(join(bin, 'tee'), '#!/usr/bin/env bash\ncat\nexit 1\n', {
+        mode: 0o755,
+      });
+    }
+
+    try {
+      const result = spawnSync(
+        'bash',
+        [releaseStepScriptAbsolutePath, 'push-release-branch'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            REAL_NODE: process.execPath,
+            CALLS_LOG: log,
+            COUNTER_FILE: counterFile,
+            OUTCOMES_FILE: outcomesFile,
+            BRANCH_NAME: 'release/v0.29.2',
+            RELEASE_TAG: 'v0.29.2',
+            RELEASE_VERSION: '0.29.2',
+            IS_DRY_RUN: 'false',
+            CI_BOT_PAT: 'stub-pat',
+            GITHUB_OUTPUT: githubOutput,
+          },
+        },
+      );
+      return { result, calls: readFileSync(log, 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const pushTimeoutRejection =
+    'To https://github.com/QwenLM/qwen-code\n' +
+    ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\n' +
+    "error: failed to push some refs to 'https://github.com/QwenLM/qwen-code'\n";
+
+  it.skipIf(process.platform === 'win32')(
+    'retries push-release-branch on GitHub workflow-check timeout and recovers past 45s',
+    () => {
+      const recovered = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: pushTimeoutRejection },
+        {
+          code: 0,
+          stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+        },
+      ]);
+      expect(recovered.result.status, recovered.result.stderr).toBe(0);
+      expect(recovered.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 180',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(recovered.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+      expect(recovered.result.stderr).toContain(
+        '* [new branch] release/v0.29.2 -> release/v0.29.2',
+      );
+      expect(recovered.result.stdout).toContain('attempt 1 of 4');
+      expect(recovered.result.stdout).toContain('attempt 2 of 4');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'exhausts push-release-branch workflow-check timeout retries and preserves exit status and stderr',
+    () => {
+      const exhausted = runPushReleaseBranchScenario([
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-1\n` },
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-2\n` },
+        { code: 1, stderr: `${pushTimeoutRejection}attempt-marker-3\n` },
+        { code: 128, stderr: `${pushTimeoutRejection}attempt-marker-4\n` },
+      ]);
+      expect(exhausted.result.status).toBe(128);
+      expect(exhausted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 180',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 360',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      for (const marker of [
+        'attempt-marker-1',
+        'attempt-marker-2',
+        'attempt-marker-3',
+        'attempt-marker-4',
+      ]) {
+        expect(exhausted.result.stderr).toContain(marker);
+      }
+      expect(exhausted.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not retry push-release-branch on permission refusals or non-fast-forward conflicts and keeps stderr',
+    () => {
+      const scopeRefusal =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [remote rejected]       release/v0.29.2 -> release/v0.29.2 (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release.yml` without `workflows` scope)\n';
+      const nonFastForward =
+        'To https://github.com/QwenLM/qwen-code\n' +
+        ' ! [rejected]              release/v0.29.2 -> release/v0.29.2 (fetch first)\n';
+
+      const refused = runPushReleaseBranchScenario([
+        { code: 1, stderr: scopeRefusal },
+      ]);
+      expect(refused.result.status).toBe(1);
+      expect(refused.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(refused.result.stderr).toContain(
+        'refusing to allow a Personal Access Token',
+      );
+
+      const conflicted = runPushReleaseBranchScenario([
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(conflicted.result.status).toBe(1);
+      expect(conflicted.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(conflicted.result.stderr).toContain('fetch first');
+
+      // Stops immediately if a retry sees the branch already pushed (fetch first).
+      const raced = runPushReleaseBranchScenario([
+        { code: 1, stderr: pushTimeoutRejection },
+        { code: 1, stderr: nonFastForward },
+      ]);
+      expect(raced.result.status).toBe(1);
+      expect(raced.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+        'sleep 60',
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(raced.result.stderr).toContain(
+        'Unable to determine if workflow can be created or updated due to timeout',
+      );
+      expect(raced.result.stderr).toContain('fetch first');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'streams git push stderr live before the push command returns',
+    async () => {
+      const releaseStepScriptAbsolutePath = join(
+        process.cwd(),
+        '.github/scripts/run-release-step.sh',
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'release-push-stream-'));
+      const bin = join(dir, 'bin');
+      const gateFile = join(dir, 'release-gate');
+      const githubOutput = join(dir, 'github-output');
+      mkdirSync(bin);
+      writeFileSync(githubOutput, '');
+
+      writeFileSync(
+        join(bin, 'git'),
+        [
+          '#!/usr/bin/env bash',
+          'if [ "${1:-}" = "push" ]; then',
+          '  echo "PUSH-LIVE-STREAM-MARKER: pack in flight" >&2',
+          '  i=0',
+          '  while [ ! -f "$GATE_FILE" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done',
+          'fi',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+
+      let child;
+      const killGroup = () => {
+        if (!child?.pid) return;
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }
+      };
+
+      try {
+        child = spawn(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'push-release-branch'],
+          {
+            cwd: dir,
+            detached: true,
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              GATE_FILE: gateFile,
+              BRANCH_NAME: 'release/v0.29.2',
+              RELEASE_TAG: 'v0.29.2',
+              RELEASE_VERSION: '0.29.2',
+              IS_DRY_RUN: 'false',
+              CI_BOT_PAT: 'stub-pat',
+              GITHUB_OUTPUT: githubOutput,
+            },
+          },
+        );
+        let stderr = '';
+        let markerSeenBeforeExit = false;
+        const exitCode = await new Promise((resolveExit, rejectExit) => {
+          const timer = setTimeout(() => {
+            killGroup();
+            rejectExit(
+              new Error(
+                'timed out waiting for live stderr marker before git push exit',
+              ),
+            );
+          }, 8000);
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString();
+            if (
+              !markerSeenBeforeExit &&
+              stderr.includes('PUSH-LIVE-STREAM-MARKER: pack in flight')
+            ) {
+              markerSeenBeforeExit = true;
+              writeFileSync(gateFile, 'go');
+            }
+          });
+          child.once('error', (err) => {
+            clearTimeout(timer);
+            rejectExit(err);
+          });
+          child.once('close', (code) => {
+            clearTimeout(timer);
+            resolveExit(code ?? 1);
+          });
+        });
+
+        expect(markerSeenBeforeExit).toBe(true);
+        expect(exitCode).toBe(0);
+      } finally {
+        killGroup();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a successful git push green even when tee log capture fails',
+    () => {
+      const teeFailed = runPushReleaseBranchScenario(
+        [
+          {
+            code: 0,
+            stderr: ' * [new branch] release/v0.29.2 -> release/v0.29.2\n',
+          },
+        ],
+        { failTee: true },
+      );
+      expect(teeFailed.result.status, teeFailed.result.stderr).toBe(0);
+      expect(teeFailed.calls.trim().split('\n')).toEqual([
+        'git push --set-upstream origin release/v0.29.2 --follow-tags',
+      ]);
+      expect(teeFailed.result.stdout).toContain('push log capture failed');
+    },
+  );
 
   it('reads the release tree with the run-scoped token, not the bot PAT', () => {
     // The publish checkout is read-only and the repository is public, so
@@ -4111,22 +5039,23 @@ esac`,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
   });
 
-  it('serializes publish jobs per release tag', () => {
+  it('serializes publish jobs per npm channel', () => {
     // The pre-push re-validation below is only sound while at most one
-    // publish job pushes and publishes a given version at a time; --force
-    // removed the non-fast-forward rejection that used to serialize the
-    // push itself. The group must sit on the publish job — in-progress
-    // runs are never cancelled, and of queued same-tag runs only the
+    // publish job pushes and publishes on a given channel at a time.
+    // The group must sit on the publish job — in-progress
+    // runs are never cancelled, and of queued same-channel runs only the
     // latest survives, but whichever run reaches the push re-validates
-    // first — and it must be keyed by the computed tag, which only exists
-    // as a prepare output, plus is_dry_run, so a dry run (which ships
-    // nothing) never queues ahead of the real release for the same tag.
+    // first — and it must be keyed by the npm channel this run publishes to,
+    // which only exists as a prepare output, plus is_dry_run, so a dry run
+    // (which ships nothing) never queues ahead of the real release for the
+    // same channel. Channel rather than tag is deliberate: a newer version
+    // must not publish on the same channel while an older one resumes.
     // timeout-minutes bounds the hold a wedged publish (a stalled npm
     // publish or asset upload) keeps on the group: without it the GitHub
-    // default of 360 minutes leaves same-tag retries queued behind it,
+    // default of 360 minutes leaves same-channel retries queued behind it,
     // unable to run, fail, or notify.
     expect(workflow).toMatch(
-      / {2}publish:\n {4}name: 'Publish Release'[\s\S]*?concurrency:\n {6}group: 'release-publish-\$\{\{ needs\.prepare\.outputs\.release_tag \}\}-\$\{\{ needs\.prepare\.outputs\.is_dry_run \}\}'\n {6}cancel-in-progress: false\n {4}timeout-minutes: 90\n {4}environment:\n {6}name: 'production-release'/,
+      / {2}publish:\n {4}name: 'Publish Release'[\s\S]*?concurrency:\n(?: {6}#[^\n]*\n)* {6}group: 'release-publish-\$\{\{ needs\.prepare\.outputs\.npm_tag \}\}-\$\{\{ needs\.prepare\.outputs\.is_dry_run \}\}'\n {6}cancel-in-progress: false\n {4}timeout-minutes: 90\n {4}environment:\n {6}name: 'production-release'/,
     );
   });
 
@@ -4148,12 +5077,11 @@ esac`,
     );
   });
 
-  it('re-validates that the version is still unshipped right before force-pushing', () => {
+  it('re-validates that the version is still unshipped before pushing a new release branch', () => {
     // prepare computed and validated the version minutes to hours before
     // this push (the validation jobs and the production-release approval
     // gate sit in between). A concurrent same-version run can ship in that
-    // window; the force push would then replace the branch tip that the
-    // shipped npm packages, tag, and merge to main anchor to. Pin the
+    // window before this run has created its release branch. Pin the
     // re-validation of prepare's invariant directly before the push, and
     // pinned to the script that owns the published-package list so the
     // guard cannot silently drift from it: the call must sit inside the
@@ -4189,6 +5117,30 @@ esac`,
     expect(pushReleaseBranchStep.env.RELEASE_VERSION).toBe(
       '${{ needs.prepare.outputs.release_version }}',
     );
+    // The resume arm verifies the reused commit is the release source or
+    // its direct single-parent version commit. Without RELEASE_SHA wired
+    // into the step the provenance check can never pass and every resume
+    // is refused.
+    expect(pushReleaseBranchStep.env.RELEASE_SHA).toBe(
+      '${{ needs.prepare.outputs.release_sha }}',
+    );
+    // The resume-time channel guard must ride the same workflow-pinned
+    // script (neither its comparison code nor its npm probes may come from
+    // the selected release ref), run before the write credential is
+    // exported, and turn its decisive exit 1 into the version_refusal
+    // marker.
+    const resumeGuardCall =
+      'node .release-workflow/scripts/assert-release-version.mjs --assert-channel-resumable --version="${RELEASE_VERSION}" --tag="${NPM_TAG}"';
+    const resumeGuard = releaseStepScript.indexOf(resumeGuardCall);
+    expect(resumeGuard).toBeGreaterThan(
+      releaseStepScript.indexOf('if [[ "${IS_DRY_RUN}" == "false" ]]'),
+    );
+    expect(resumeGuard).toBeLessThan(
+      releaseStepScript.indexOf('export GH_TOKEN="${CI_BOT_PAT}"'),
+    );
+    expect(releaseStepScript).toMatch(
+      /node \.release-workflow\/scripts\/assert-release-version\.mjs --assert-channel-resumable --version="\$\{RELEASE_VERSION\}" --tag="\$\{NPM_TAG\}" \|\| channel_status=\$\?[\s\S]*?if \[\[ "\$\{channel_status\}" -eq 1 \]\]; then\n {10}echo "version_refusal=true" >> "\$\{GITHUB_OUTPUT\}"\n {10}exit 1\n {8}fi/,
+    );
     expect(pushReleaseBranchStep.run).toContain('push-release-branch');
     const guard = releaseStepScript.indexOf(
       'node .release-workflow/scripts/assert-release-version.mjs --assert-unreleased="${RELEASE_VERSION}" || guard_status=$?',
@@ -4201,7 +5153,7 @@ esac`,
     );
     expect(
       releaseStepScript.indexOf(
-        'git push --force --set-upstream origin "${release_branch_name}" --follow-tags',
+        'git push --set-upstream origin "${release_branch_name}" --follow-tags',
       ),
     ).toBeGreaterThan(guard);
   });
@@ -4289,6 +5241,78 @@ esac`,
       );
       expect(result.status).toBe(3);
       expect(result.stdout).toContain('has already shipped');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'decides the resume verdict without the release checkout dependencies',
+    () => {
+      // The publish job installs the selected ref's lockfile into the
+      // release checkout, and a bare require('semver') from
+      // .release-workflow/scripts/ walks up into that node_modules. Plant a
+      // copy that reports every version as not-ahead: a guard loading it
+      // would resume a release whose channel already moved past it, in the
+      // first step carrying a write-scoped token. The verdict must survive
+      // the poisoning, so it can only come from the pinned script itself.
+      const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'resume-')));
+      const pinned = join(workspace, '.release-workflow');
+      mkdirSync(join(pinned, 'scripts'), { recursive: true });
+      for (const file of [
+        'assert-release-version.mjs',
+        'release-packages.mjs',
+        'workspaces.js',
+      ]) {
+        writeFileSync(
+          join(pinned, 'scripts', file),
+          readFileSync(join('scripts', file)),
+        );
+      }
+      writeFileSync(
+        join(pinned, 'package.json'),
+        JSON.stringify({ workspaces: ['packages/*'] }),
+      );
+      mkdirSync(join(pinned, 'packages/example'), { recursive: true });
+      writeFileSync(
+        join(pinned, 'packages/example/package.json'),
+        JSON.stringify({ name: '@qwen-code/example' }),
+      );
+      const poisoned = join(workspace, 'node_modules', 'semver');
+      mkdirSync(poisoned, { recursive: true });
+      writeFileSync(
+        join(poisoned, 'package.json'),
+        JSON.stringify({ name: 'semver', main: 'index.js' }),
+      );
+      writeFileSync(
+        join(poisoned, 'index.js'),
+        'module.exports = { parse: (value) => ({ value }), gt: () => false };\n',
+      );
+      const bin = join(workspace, 'bin');
+      mkdirSync(bin);
+      const runGuard = (distTag) => {
+        writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "${distTag}"\n`, {
+          mode: 0o755,
+        });
+        return spawnSync(
+          process.execPath,
+          [
+            join(pinned, 'scripts', 'assert-release-version.mjs'),
+            '--assert-channel-resumable',
+            '--version=1.2.3',
+            '--tag=latest',
+          ],
+          {
+            cwd: workspace,
+            encoding: 'utf8',
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          },
+        );
+      };
+      const ahead = runGuard('9.9.9');
+      expect(ahead.status, ahead.stderr).toBe(1);
+      expect(ahead.stdout).toContain('past 1.2.3');
+      const behind = runGuard('1.2.2');
+      expect(behind.status, behind.stderr).toBe(0);
+      rmSync(workspace, { recursive: true, force: true });
     },
   );
 
@@ -4583,15 +5607,22 @@ describe('release artifact handoff', () => {
       '${{ needs.build_release.outputs.release_commit }}',
     );
     expect(restore.if).toBe("${{ needs.build_release.result == 'success' }}");
+    expect(step('publish', 'Prepare release branch').if).toBe(
+      "${{ needs.build_release.result != 'success' }}",
+    );
+    // A resume rebuilds through these two steps so the trusted
+    // reset/checkout pair between them also covers the retry path.
     for (const name of [
-      'Prepare release branch',
       'Build Bundle and Prepare Package',
       'Build Standalone Archives',
     ]) {
       expect(step('publish', name).if).toBe(
-        "${{ needs.build_release.result != 'success' }}",
+        "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}",
       );
     }
+    expect(releaseStepScript).toContain(
+      'git switch -C "${release_branch_name}" "${release_commit}"',
+    );
     expect(publish.steps.indexOf(restore)).toBeLessThan(
       publish.steps.indexOf(
         step('publish', 'Conditionally push release branch'),

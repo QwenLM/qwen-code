@@ -644,7 +644,7 @@ function DaemonStatusDialogInner({
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
   connectionsOnly?: boolean;
 }) {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
   // Switching targets navigates the page, which only the standalone shell
   // owns; embedders keep a read-only view of the connection.
@@ -691,9 +691,15 @@ function DaemonStatusDialogInner({
     index: number,
   ): void => {
     let next: number;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    if (
+      e.key === (isRtl ? 'ArrowLeft' : 'ArrowRight') ||
+      e.key === 'ArrowDown'
+    ) {
       next = (index + 1) % DAEMON_TABS.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    } else if (
+      e.key === (isRtl ? 'ArrowRight' : 'ArrowLeft') ||
+      e.key === 'ArrowUp'
+    ) {
       next = (index - 1 + DAEMON_TABS.length) % DAEMON_TABS.length;
     } else if (e.key === 'Home') {
       next = 0;
@@ -1266,6 +1272,21 @@ function DaemonStatusDialogInner({
               label={t('daemon.transport.restSse')}
               value={runtime.transport.restSseActive}
             />
+            {/* The admission cap pairs with the aggregate stream occupancy
+                (every surface, issue #17554), not with the REST-only counter
+                above. Daemons predating the cap omit the field entirely;
+                daemons with the cap but no occupancy breakdown show the cap
+                alone. */}
+            {limits.maxSseConnections !== undefined && (
+              <Row
+                label={t('daemon.transport.sseAdmission')}
+                value={
+                  runtime.transport.streamOccupancy
+                    ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
+                    : limitValue(limits.maxSseConnections)
+                }
+              />
+            )}
             {acp.enabled ? (
               <>
                 <Row

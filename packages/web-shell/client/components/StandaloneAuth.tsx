@@ -124,6 +124,39 @@ const EN_COPY: AuthCopy = {
 
 const COPY: Record<WebShellLanguage, AuthCopy> = {
   en: EN_COPY,
+  'zh-TW': {
+    pairingFailed:
+      '配對失敗或二維碼已過期。請掃描新的二維碼，或輸入 daemon 令牌。',
+    heading: '連線到 Qwen Code',
+    connecting: '正在連線…',
+    starting: '守護程序正在啟動…',
+    unreachable: '無法訪問守護程序，正在重試…',
+    remoteUnreachable:
+      '無法連線守護程序，正在重試… 瀏覽器無法區分網路、證書或跨域失敗，請檢視下方的遠端連線配置說明。',
+    notReady: '守護程序尚未就緒，正在重試…',
+    startFailed: '守護程序啟動失敗。',
+    invalidToken:
+      '令牌無效或已過期，請從伺服器遠端連線設定或啟動輸出複製當前 token。',
+    enterToken: '請輸入伺服器遠端連線設定或啟動輸出中的 bearer token。',
+    policyBlocked:
+      '服務或代理拒絕了請求（HTTP 403），請檢查訪問規則、Host 策略，以及遠端連線設定是否允許當前頁面來源。',
+    invalidAddress: 'Daemon 地址無效。請輸入 HTTP 或 HTTPS origin。',
+    mixedContent:
+      '當前 HTTPS 頁面無法連線遠端 HTTP 服務，請使用遠端服務的 HTTPS 地址。',
+    addressChanged: '連線已暫停。點選“連線”以使用填寫的地址。',
+    confirmTarget:
+      '此頁面指向一個本瀏覽器從未連線過的守護程序。僅在你信任它時再連線。',
+    remoteHint: '令牌會傳送到上方顯示的地址。請只輸入該守護程序簽發的令牌。',
+    switchUnavailable: '瀏覽器儲存不可用，因此無法把 token 帶到該 daemon。',
+    addressLabel: 'Daemon 地址',
+    tokenLabel: 'Bearer token（可選）',
+    connect: '連線',
+    local: '返回本地工作區',
+    remoteAddCancel: '取消新增工作區',
+    connectionAddCancel: '取消新增連線',
+    retry: '重試',
+    hint: '該令牌擁有守護程序的完整訪問權限。請僅在從守護程序終端或其二維碼開啟的頁面中輸入。',
+  },
   'zh-CN': {
     pairingFailed:
       '配对失败或二维码已过期。请扫描新的二维码，或输入 daemon 令牌。',
@@ -194,6 +227,43 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connectionAddCancel: 'Отменить добавление подключения',
     retry: 'Повторить',
     hint: 'Этот токен даёт полный доступ к демону. Вводите его только на странице, которую вы открыли из терминала демона или по его QR-коду.',
+  },
+  ar: {
+    pairingFailed:
+      'فشل الاقتران أو انتهت صلاحية رمز QR. امسح رمز QR جديداً، أو أدخل رمز الخادم الخفي.',
+    heading: 'الاتصال بـ Qwen Code',
+    connecting: 'جارٍ الاتصال…',
+    starting: 'الخادم الخفي قيد التشغيل…',
+    unreachable: 'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة…',
+    remoteUnreachable:
+      'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة… لا يستطيع المتصفح التمييز بين فشل الشبكة أو الشهادة أو المصادر المشتركة. راجع إعداد الاتصال البعيد أدناه.',
+    notReady: 'الخادم الخفي غير جاهز بعد. جارٍ إعادة المحاولة…',
+    startFailed: 'فشل بدء تشغيل الخادم الخفي.',
+    invalidToken:
+      'الرمز غير صالح أو منتهي الصلاحية. انسخ الرمز الحالي من إعدادات الاتصال البعيد للخادم أو مخرجات البدء.',
+    enterToken:
+      'أدخل bearer token من إعدادات الاتصال البعيد للخادم أو مخرجات البدء.',
+    policyBlocked:
+      'رفض الخادم أو الوكيل الطلب (HTTP 403). تحقق من قواعد الوصول وسياسة Host وأصول الصفحات المسموح بها في إعدادات الاتصال البعيد.',
+    invalidAddress: 'عنوان الخادم الخفي غير صالح. أدخل أصل HTTP أو HTTPS.',
+    mixedContent:
+      'لا يمكن لهذه الصفحة الآمنة HTTPS الاتصال بخادم خفي بعيد عبر HTTP. استخدم عنوان HTTPS للخدمة البعيدة.',
+    addressChanged:
+      'تم إيقاف الاتصال مؤقتاً. اختر اتصال لاستخدام العنوان المُدخل.',
+    confirmTarget:
+      'تشير هذه الصفحة إلى خادم خفي لم يتصل به هذا المتصفح من قبل. اتصل فقط إذا كنت تثق به.',
+    remoteHint:
+      'يُرسل الرمز إلى العنوان المعروض أعلاه. أدخل فقط رمزاً صادراً عن ذلك الخادم الخفي.',
+    switchUnavailable:
+      'تخزين المتصفح غير متاح، لذا تعذر نقل الرمز إلى ذلك الخادم الخفي.',
+    addressLabel: 'عنوان الخادم الخفي',
+    tokenLabel: 'Bearer token (اختياري)',
+    connect: 'اتصال',
+    local: 'العودة إلى مساحات العمل المحلية',
+    remoteAddCancel: 'إلغاء إضافة مساحة العمل',
+    connectionAddCancel: 'إلغاء إضافة الاتصال',
+    retry: 'إعادة المحاولة',
+    hint: 'يمنح هذا الرمز صلاحية الوصول الكاملة للخادم الخفي. أدخله فقط في صفحة فتحتها من طرفية الخادم الخفي أو رمز QR الخاص به.',
   },
 };
 
@@ -467,6 +537,8 @@ export function StandaloneAuth({
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
         className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
           theme === WebShellThemeId.Light
             ? AppStyles.themeLight
@@ -493,6 +565,8 @@ export function StandaloneAuth({
       data-web-shell-root
       data-web-shell-shadcn
       data-web-shell-gate
+      lang={language}
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
       className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
         theme === WebShellThemeId.Light
           ? AppStyles.themeLight
@@ -503,7 +577,7 @@ export function StandaloneAuth({
         <CardHeader className="items-center text-center">
           <CardTitle className="text-2xl">{copy.heading}</CardTitle>
           {normalizedAddress && (
-            <CardDescription className="font-mono text-xs break-all">
+            <CardDescription className="font-mono text-xs break-all" dir="ltr">
               {normalizedAddress}
             </CardDescription>
           )}
@@ -565,6 +639,7 @@ export function StandaloneAuth({
               <Label htmlFor="daemon-address">{copy.addressLabel}</Label>
               <Input
                 id="daemon-address"
+                dir="ltr"
                 type="url"
                 inputMode="url"
                 autoComplete="url"
@@ -588,6 +663,7 @@ export function StandaloneAuth({
               <Label htmlFor="daemon-bearer-token">{copy.tokenLabel}</Label>
               <Input
                 id="daemon-bearer-token"
+                dir="ltr"
                 type="password"
                 autoComplete="off"
                 autoFocus={needsToken}

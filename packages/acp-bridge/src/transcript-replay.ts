@@ -111,6 +111,8 @@ export interface TranscriptReplayStateV1 {
 
 export interface TranscriptReplayToolMetadata {
   readonly title: string;
+  /** Present when the producer knows whether this title is machine text. */
+  readonly titleIsMachine?: boolean;
   readonly locations: readonly ToolCallLocation[];
   readonly kind: ToolKind;
 }
@@ -480,9 +482,25 @@ export function createAgentRecordTranscriptUpdate(
     typeof payload['error'] === 'string' && payload['error'].length > 0
       ? payload['error']
       : undefined;
+  const sentTo = isObjectRecord(payload['sentTo'])
+    ? payload['sentTo']
+    : undefined;
   const mentionMeta: QwenAgentMessageMeta = {
     kind: 'agent_mention',
     mentionedAgentIds,
+    ...(sentTo &&
+    typeof sentTo['sessionId'] === 'string' &&
+    typeof sentTo['workspaceCwd'] === 'string'
+      ? {
+          sentTo: {
+            sessionId: sentTo['sessionId'],
+            workspaceCwd: sentTo['workspaceCwd'],
+            ...(typeof sentTo['title'] === 'string'
+              ? { title: sentTo['title'] }
+              : {}),
+          },
+        }
+      : {}),
     ...(mentionedSquadIds.length > 0 ? { mentionedSquadIds } : {}),
     ...(mentionError ? { error: mentionError } : {}),
     ...(author ? { author } : {}),
@@ -593,6 +611,8 @@ export interface TranscriptTimingMeta {
   readonly durationMs: number;
   /** `kind === 'request'`: dispatch to first user-visible content. */
   readonly ttftMs?: number;
+  /** `kind === 'request'`: request start to first user-visible content. */
+  readonly firstVisibleOffsetMs?: number;
   /** `kind === 'request'`: 'error' comes from an `api_error` record. */
   readonly status?: 'ok' | 'error';
   readonly responseId?: string;
@@ -920,7 +940,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&
@@ -974,6 +995,7 @@ function parseTelemetryTiming(
   }
 
   const ttftMs = finiteNumber(uiEvent['ttft_ms']);
+  const firstVisibleOffsetMs = finiteNumber(uiEvent['first_visible_offset_ms']);
   const model = nonEmptyString(uiEvent['model']);
   // A request is logged the moment its stream ends, so its `event.timestamp`
   // really is this span's end and the start time follows from the duration.
@@ -995,6 +1017,11 @@ function parseTelemetryTiming(
     status: eventName === EVENT_API_RESPONSE ? 'ok' : 'error',
     ...(ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
       ? { ttftMs }
+      : {}),
+    ...(firstVisibleOffsetMs !== undefined &&
+    firstVisibleOffsetMs >= 0 &&
+    firstVisibleOffsetMs <= durationMs
+      ? { firstVisibleOffsetMs }
       : {}),
     ...(model !== undefined ? { model } : {}),
   };
@@ -1020,6 +1047,9 @@ export function createTranscriptToolCallStartUpdate(
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
+        ...(options.metadata.titleIsMachine !== undefined
+          ? { titleIsMachine: options.metadata.titleIsMachine }
+          : {}),
       },
     }),
   } as SessionUpdate;
@@ -1257,7 +1287,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', qwenDiscreteMessage: true },
         }),
       );
     }
