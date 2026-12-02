@@ -659,6 +659,7 @@ jobs:
         shell: 'bash'
     outputs:
       pr_number: '${{ steps.resolve.outputs.number }}'
+      drafts_verdict: '${{ steps.drafts.outcome }}'
     # startsWith (not contains) prevents false triggers from comments that
     # mention the phrase in quoted text or mid-sentence descriptions.
     # always() so the job still evaluates when the upstream `authorize` job is
@@ -1554,16 +1555,24 @@ jobs:
       # agent typed /__w/temp for /__w/_temp, every draft landed outside
       # QWEN_TRIAGE_DRAFT_DIR, upload-artifact only warned "No files were
       # found", and the publisher's fail-closed gate fired with nothing to
-      # point at. Assert the file-level half of the publisher's contract
-      # here (validateDrafts: regular files, a real bodies/, resolvable body
-      # references); action-level validation stays with the publisher.
+      # point at. Assert the publisher's own contract here by delegating to
+      # validateDrafts — a bash re-statement drifted in both directions — so
+      # the guard cannot disagree with what publish-triage will accept.
       # success() mirrors its TRIAGE_RESULT=success gate; a failed or
       # timed-out agent still uploads whatever it drafted (the always()
       # steps below). Before 'Finalize' so the lifecycle comment reads
-      # "ended early", not "finished", when this fires.
+      # "ended early", not "finished", when this fires. id 'drafts' exposes
+      # the verdict so publish-triage can tell "agent finished, guard
+      # rejected" from "run ended early".
       - name: 'Verify triage drafts'
+        id: 'drafts'
         if: 'success()'
         shell: 'bash'
+        env:
+          NUMBER: '${{ steps.resolve.outputs.number }}'
+          TARGET_KIND: >-
+            ${{ (github.event_name == 'pull_request_target' ||
+                 (github.event_name == 'issue_comment' && github.event.issue.pull_request)) && 'pr' || 'issue' }}
         run: |-
           set -euo pipefail
           DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"
@@ -1572,43 +1581,19 @@ jobs:
             echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing, empty, or not a regular file — nothing will be published. Two causes fit: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR), or a documented no-op exit (the skill's Duplicate Guard skips an already-triaged target on unattended events). Read the agent's response summary to tell them apart."
             exit 1
           fi
-          if [ -L "$DRAFT_DIR/bodies" ] || [ ! -d "$DRAFT_DIR/bodies" ]; then
-            echo "::error title=Triage drafts missing::$DRAFT_DIR/bodies is missing or not a real directory — the publisher rejects it and nothing will be published."
+          # The workspace is chowned to the agent, so execute the validator
+          # from the reviewed commit's object store, not the working tree.
+          KIND="${TARGET_KIND:-issue}"
+          if [ "${GITHUB_EVENT_NAME:-}" = 'workflow_dispatch' ]; then
+            KIND="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}" --jq 'if .pull_request then "pr" else "issue" end')"
+          fi
+          VDIR="$(mktemp -d "${RUNNER_TEMP}/triage-validate-XXXXXX")"
+          git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
+          git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
+          if ! node "$VDIR/triage-publish.mjs" --validate-only --drafts "$DRAFT_DIR" --target-kind "$KIND"; then
+            echo "::error title=Triage drafts invalid::The publisher's validator rejected the drafts (see the error above); nothing will be published. Compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR."
             exit 1
           fi
-          BODIES="$(jq -r 'select(.body | type == "string") | .body | if . == "" or test("\n") then error("empty or multi-line body reference") else . end' "$DRAFTS")" || {
-            echo "::error title=Triage drafts missing::actions.jsonl is not valid JSON, or a body reference is empty or spans lines — the publisher rejects it and nothing will be published."
-            exit 1
-          }
-          while IFS= read -r body; do
-            [ -n "$body" ] || continue
-            case "$body" in
-              bodies/*) ;;
-              *)
-                echo "::error title=Triage drafts missing::body reference '$body' does not point into bodies/ — the publisher rejects it."
-                exit 1
-                ;;
-            esac
-            case "/$body/" in
-              */../*)
-                echo "::error title=Triage drafts missing::body reference '$body' escapes bodies/ — the publisher rejects it."
-                exit 1
-                ;;
-            esac
-            target="$DRAFT_DIR"
-            IFS='/' read -r -a parts <<< "$body"
-            for part in "${parts[@]}"; do
-              target="$target/$part"
-              if [ -L "$target" ]; then
-                echo "::error title=Triage drafts missing::body path '$body' crosses a symlink — the publisher rejects it."
-                exit 1
-              fi
-            done
-            if [ ! -f "$target" ]; then
-              echo "::error title=Triage drafts missing::body file '$body' is missing or not a regular file — the drafts landed elsewhere or the reference is wrong; nothing will be published."
-              exit 1
-            fi
-          done <<< "$BODIES"
           echo "Triage drafts present: $DRAFTS"
 
       # Flip the early status comment to a terminal state so a lingering
@@ -1835,6 +1820,7 @@ jobs:
           GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}'
           NUMBER: '${{ needs.triage.outputs.pr_number || github.event.issue.number }}'
           TRIAGE_RESULT: '${{ needs.triage.result }}'
+          DRAFTS_VERDICT: '${{ needs.triage.outputs.drafts_verdict }}'
           QWEN_MAINTAINER_HANDLE: '${{ vars.QWEN_MAINTAINER_HANDLE }}'
         run: |-
           set -euo pipefail
@@ -1843,7 +1829,11 @@ jobs:
             exit 0
           fi
           if [ ! -f triage-drafts/actions.jsonl ]; then
-            if [ "${TRIAGE_RESULT:-}" = 'success' ]; then
+            # drafts_verdict=failure means the agent finished but the draft
+            # guard rejected its output — the produced-no-drafts error arm,
+            # not the early-ended warning. The warning arm stays for a guard
+            # that never ran (timeout/cancel skips it, verdict=skipped).
+            if [ "${TRIAGE_RESULT:-}" = 'success' ] || [ "${DRAFTS_VERDICT:-}" = 'failure' ]; then
               echo "::error::The triage agent succeeded but produced no drafts; nothing was published."
               exit 1
             fi
