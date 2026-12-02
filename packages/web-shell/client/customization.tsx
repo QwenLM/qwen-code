@@ -438,8 +438,48 @@ export type ArtifactImageRenderer = (
   artifact: DaemonSessionArtifact,
 ) => ReactNode | null | undefined;
 
+export interface ArtifactActionsRenderInfo {
+  artifact: DaemonSessionArtifact;
+  turnId: string;
+  sourceSessionId?: string;
+  workspaceCwd?: string;
+  /** Whether the built-in open/preview action is available (covers external URLs and workspace artifacts). */
+  canOpen: boolean;
+  /** Localized explanation when the workspace artifact is unavailable. */
+  openBlockedReason?: string;
+  /** True when the built-in primary action uses Preview semantics instead of Open. */
+  isPreview: boolean;
+  /** Validated external URL when the artifact opens externally. */
+  externalUrl?: string;
+  /** Whether the built-in workspace download action is available. */
+  canDownload: boolean;
+  /** Whether a built-in download is currently in progress. */
+  isDownloading: boolean;
+  /** Triggers the built-in open/preview flow (respects onRightPanelOpen and external URLs). */
+  open?: () => void;
+  /** Triggers the built-in workspace download flow (shares isDownloading and onError). */
+  download?: () => Promise<void>;
+  /** Built-in download button node, or null when the artifact cannot be downloaded. */
+  defaultDownloadAction: ReactNode | null;
+  /** Built-in open/preview action node (anchor for external URLs, button otherwise). */
+  defaultOpenAction: ReactNode;
+  /** Combined built-in actions node (defaultDownloadAction + defaultOpenAction). */
+  defaultActions: ReactNode;
+}
+
+/**
+ * Customizes the right-side action area of a turn-tail artifact card.
+ * Return `undefined` to keep the built-in actions, `null` or `false` to hide
+ * the action area completely, or a custom React node (which may compose
+ * `defaultActions`, `defaultDownloadAction`, or `defaultOpenAction`).
+ */
+export type ArtifactActionsRenderer = (
+  info: ArtifactActionsRenderInfo,
+) => ReactNode | undefined;
+
 export interface WebShellArtifactCustomization {
   renderImage?: ArtifactImageRenderer;
+  renderActions?: ArtifactActionsRenderer;
 }
 
 export type WebShellBuiltinComposerTagKind =
@@ -595,6 +635,8 @@ export interface WebShellAtProvider {
 }
 
 export interface WebShellComposerApi {
+  /** Prepare this composer's session without submitting a prompt. */
+  ensureSession?(): Promise<string>;
   focus?(): void;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
   setText(text: string): void;

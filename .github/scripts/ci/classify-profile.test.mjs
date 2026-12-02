@@ -483,6 +483,64 @@ test('keeps Java files that TypeScript suites read on the full profile', () => {
   );
 });
 
+test('uses harness_only for changes confined to packages/qwen and the Harness', () => {
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/core/src/index.ts',
+      'packages/harness/cli/package.json',
+      'packages/qwen/src/main.ts',
+    ]),
+    'harness_only',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/harness-source.json',
+      'pnpm-lock.yaml',
+      '.pnpmfile.mjs',
+      'docs/usage.md',
+      '.github/CODEOWNERS',
+    ]),
+    'harness_only',
+  );
+});
+
+test('keeps lockfile changes without a Harness change on the full profile', () => {
+  assert.equal(classifyChangedFiles(['pnpm-lock.yaml']), 'full');
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', '.pnpmfile.mjs', 'README.md']),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', 'packages/sdk-java/pom.xml']),
+    'full',
+  );
+});
+
+test('keeps Harness changes mixed with other packages on the full profile', () => {
+  for (const other of [
+    'packages/cli/src/index.ts',
+    'packages/sdk-java/client/pom.xml',
+    'package.json',
+    'packages/qwen-live/src/index.ts',
+  ]) {
+    assert.equal(
+      classifyChangedFiles(['packages/qwen/src/main.ts', other]),
+      'full',
+      other,
+    );
+  }
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'packages/qwen/src/a.ts',
+        status: 'renamed',
+        previous_filename: 'packages/cli/src/a.ts',
+      },
+    ]),
+    'full',
+  );
+});
+
 test('falls back to full for main CI workflow changes', () => {
   assert.equal(classifyChangedFiles(['.github/workflows/ci.yml']), 'full');
   assert.equal(classifyChangedFiles(['.github/workflows/codeql.yml']), 'full');

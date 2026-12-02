@@ -340,6 +340,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
+  // one pull request reference (open, merged, or closed) via `gh pr view` in
+  // the workspace or session worktree repository (read-only), enabling Web
+  // Shell's `/pr` command to bind immediately without queueing behind a turn.
+  workspace_github_pr_resolve: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -418,6 +423,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /workspace/generate` runs the same stateless, tool-free generation
   // protocol against the resolved workspace runtime without a live session.
   workspace_generation: { since: 'v1' },
+  // Allows explicit workspace selection, fast-only routing and reasoning control.
+  workspace_generation_options: { since: 'v1' },
   // Side question (/btw) against the session's conversation context.
   // Single-turn, tool-free LLM call via runForkedAgent (cache path).
   session_btw: { since: 'v1' },

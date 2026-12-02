@@ -686,6 +686,31 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).toBe('Outside the TUI build/test closure');
   });
 
+  it('selects no TUI lane for a Harness change or its dependency sync', async () => {
+    for (const files of [
+      [{ filename: 'packages/qwen/src/main.ts' }],
+      [
+        { filename: 'packages/harness/core/package.json' },
+        { filename: 'pnpm-lock.yaml' },
+        { filename: '.pnpmfile.mjs' },
+      ],
+    ]) {
+      const { outputs } = await impact(files);
+      expect(outputs.component).toBe('false');
+      expect(outputs.full).toBe('false');
+      expect(outputs.reason).toBe('Outside the TUI build/test closure');
+    }
+    const { outputs } = await impact([
+      { filename: 'packages/harness/core/package.json' },
+      { filename: 'pnpm-lock.yaml' },
+      { filename: 'packages/cli/src/index.ts' },
+    ]);
+    expect(outputs.full).toBe('true');
+    expect((await impact([{ filename: 'pnpm-lock.yaml' }])).outputs.full).toBe(
+      'true',
+    );
+  });
+
   // Parse by value, not by literal spelling: a trailing comment or an
   // `!integrations/...` negation is lint-legal and must still be reconciled.
   const excludedTrees = (yamlText) =>

@@ -7,6 +7,12 @@ import type { ChildProcess } from 'child_process';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+
+export {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  isCommandHookArgs,
+} from '../utils/exec-hook-config.js';
 
 const debugLogger = createDebugLogger('TRUSTED_HOOKS');
 
@@ -91,6 +97,13 @@ export const HOOKS_CONFIG_FIELDS = ['enabled', 'disabled', 'notifications'];
 export interface CommandHookConfig {
   type: HookType.Command;
   command: string;
+  /**
+   * Exec form: when set, `command` is the executable, spawned directly with
+   * these arguments and no shell.
+   */
+  args?: string[];
+  /** Args as configured, before settings environment expansion, for display. */
+  argsForDisplay?: string[];
   name?: string;
   description?: string;
   timeout?: number;
@@ -230,14 +243,43 @@ export enum HookType {
   Prompt = 'prompt',
 }
 
+export function isNonBlankHookCommand(command: unknown): command is string {
+  return typeof command === 'string' && command.trim().length > 0;
+}
+
+/**
+ * What a command hook runs, exactly: the command, plus its `args` in exec
+ * form, so two exec-form hooks with the same executable stay distinct.
+ */
+export function commandHookIdentity(hook: CommandHookConfig): string {
+  return hook.args === undefined
+    ? hook.command
+    : JSON.stringify([hook.command, hook.args]);
+}
+
+/** A command hook as one readable line, with exec-form `args` appended. */
+export function formatCommandHook(
+  hook: Pick<CommandHookConfig, 'command' | 'args' | 'argsForDisplay'>,
+): string {
+  if (!isCommandHookArgs(hook.args)) return hook.command;
+  const args = isCommandHookArgs(hook.argsForDisplay)
+    ? hook.argsForDisplay
+    : hook.args;
+  return [hook.command, ...args]
+    .map((part) => (/^[^\s"']+$/.test(part) ? part : JSON.stringify(part)))
+    .join(' ');
+}
+
 /**
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(hook: HookConfig): string {
   const name = hook.name ?? '';
   switch (hook.type) {
-    case HookType.Command:
-      return name ? `${name}:${hook.command}` : hook.command;
+    case HookType.Command: {
+      const identity = commandHookIdentity(hook);
+      return name ? `${name}:${identity}` : identity;
+    }
     case HookType.Http:
       return name ? `${name}:${hook.url}` : hook.url;
     case HookType.Function:

@@ -4,7 +4,7 @@ import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import {
   type ComposerSubmitCommit,
@@ -155,6 +155,7 @@ async function mount({
   attachmentsEnabled,
   persistFileReferences,
   disabled,
+  language = 'en',
 }: {
   composerInput?: WebShellComposerInput;
   onSubmit?: ReturnType<typeof vi.fn>;
@@ -186,12 +187,14 @@ async function mount({
   attachmentsEnabled?: UseComposerCoreOptions['attachmentsEnabled'];
   persistFileReferences?: boolean;
   disabled?: UseComposerCoreOptions['disabled'];
+  language?: WebShellLanguage;
 } = {}) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
 
   let currentPortalRoot: HTMLElement | null = null;
+  let currentLanguage: WebShellLanguage = language;
   let currentSessionId = sessionId;
   let currentCommands = commands;
   let currentAllowEmptySlashMenu = allowEmptySlashMenu;
@@ -201,7 +204,7 @@ async function mount({
   const render = () => {
     root!.render(
       <WebShellPortalRootContext.Provider value={currentPortalRoot}>
-        <I18nProvider language="en">
+        <I18nProvider language={currentLanguage}>
           <Harness
             composerInput={composerInput}
             onSubmit={onSubmit}
@@ -240,6 +243,10 @@ async function mount({
   });
   return {
     onSubmit,
+    setLanguage(next: WebShellLanguage) {
+      currentLanguage = next;
+      act(() => render());
+    },
     setCommands(next: UseComposerCoreOptions['commands']) {
       currentCommands = next;
       act(() => render());
@@ -3496,6 +3503,35 @@ describe('useComposerCore tags', () => {
     expect(latest!.hasAttachments).toBe(false);
   });
 
+  it('localizes the inline tag remove button in zh-CN and refreshes it on a language switch', async () => {
+    const mounted = await mount({ language: 'zh-CN' });
+    act(() => {
+      latest!.addTags(
+        [{ id: 'orders', value: 'orders', serialized: '@orders' }],
+        { placement: 'inline' },
+      );
+    });
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('en');
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('zh-CN');
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
+  });
+
   it('appends end-placed inline tags without stealing focus', async () => {
     await mount();
 
@@ -4217,6 +4253,94 @@ it('retains the guarded retry draft across its initial session allocation and cl
   );
   expect(latest!.getText()).toBe('');
 });
+
+it('retains the draft when a menu prepares an initial session', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/a' });
+  act(() => latest!.setText('menu draft'));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBe(
+    'menu draft',
+  );
+  await latest!.handle.retainDraftDuringSessionCreation(
+    async (onSessionAllocated) => {
+      onSessionAllocated('created-session');
+      mounted.switchSession('created-session', '/work/a');
+      await act(async () => {});
+      expect(latest!.getText()).toBe('menu draft');
+      expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
+        'menu draft',
+      );
+      // The pre-session record moves into the session instead of lingering as a
+      // pending-task draft.
+      expect(
+        localStorage.getItem(getPendingTaskDraftKey('/work/a')),
+      ).toBeNull();
+    },
+  );
+});
+
+it.each(['immediate', 'deferred', 'after leaving'] as const)(
+  'does not store a recalled history entry as the prepared session draft (%s acceptance)',
+  async (acceptance) => {
+    const workspace = '/work/a';
+    const sessionId = 'created-session';
+    vi.stubGlobal('indexedDB', createFakeIndexedDB().factory);
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['recalled prompt']),
+    );
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      () => acceptance === 'immediate',
+    );
+    const mounted = await mount({ onSubmit, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    const file = { name: 'notes.txt', media_type: 'text/plain', text: 'notes' };
+    act(() => {
+      latest!.setText('menu draft');
+      latest!.handle.restoreFiles([file]);
+      pressHistoryKey('ArrowUp');
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBe(
+      'menu draft',
+    );
+    await latest!.handle.retainDraftDuringSessionCreation(async (allocate) => {
+      allocate(sessionId);
+      mounted.switchSession(sessionId, workspace);
+      await flushDraftAttachments();
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBeNull();
+
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('recalled prompt');
+    if (acceptance === 'after leaving') {
+      mounted.switchSession('other-session', workspace);
+    }
+    if (acceptance !== 'immediate') {
+      act(() => onSubmit.mock.calls[0][3]!());
+    }
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    if (acceptance !== 'after leaving') {
+      expect(latest!.getText()).toBe('menu draft');
+      mounted.switchSession('other-session', workspace);
+    }
+
+    act(() => root!.unmount());
+    container!.remove();
+    await mount({ sessionId, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    expect(latest!.getText()).toBe('menu draft');
+    expect(latest!.pastedFiles).toEqual([file]);
+  },
+);
 
 it('unrelated existing session keeps its draft during retry creation', async () => {
   const onSubmit = vi.fn(() => false);
