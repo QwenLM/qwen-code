@@ -49,7 +49,10 @@ import {
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
 } from './channel-worker-startup-ipc.js';
 import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
-import type { DaemonMetricsBucket } from './daemon-metrics-ring.js';
+import type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+} from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
   WorkspaceRequestContext,
@@ -67,7 +70,7 @@ import type { StreamOccupancySnapshot } from './sse-occupancy.js';
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket };
+export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
@@ -154,6 +157,7 @@ export interface BuildDaemonStatusOptions {
   maxChannelControlWorkspaces?: number;
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
@@ -434,7 +438,10 @@ interface DaemonStatusRuntime {
    * absent when the daemon predates it or the sampler has not sealed a bucket
    * yet. Ordered oldest→newest.
    */
-  metrics?: { series: DaemonMetricsBucket[] };
+  metrics?: {
+    series: DaemonMetricsBucket[];
+    slowRoutes?: DaemonSlowRouteSummary[];
+  };
   activity: {
     activePrompts: number;
     pendingPrompts: number;
@@ -1174,9 +1181,17 @@ export async function buildDaemonStatusResponse(
         rejectedSinceStart: rateLimitHits,
       },
       ...(input.getPerfSnapshot ? { perf: input.getPerfSnapshot() } : {}),
-      ...(input.getMetricsSeries
-        ? { metrics: { series: input.getMetricsSeries() } }
-        : {}),
+      ...(() => {
+        const slowRoutes = input.getSlowRoutes?.();
+        const hasSlowRoutes = Boolean(slowRoutes && slowRoutes.length > 0);
+        if (!input.getMetricsSeries && !hasSlowRoutes) return {};
+        return {
+          metrics: {
+            series: input.getMetricsSeries ? input.getMetricsSeries() : [],
+            ...(hasSlowRoutes ? { slowRoutes } : {}),
+          },
+        };
+      })(),
       activity: {
         activePrompts:
           aggregateRuntimes?.reduce(

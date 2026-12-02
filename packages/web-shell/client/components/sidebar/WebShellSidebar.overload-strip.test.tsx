@@ -157,6 +157,8 @@ function renderSidebar(
     overloadPaused?: boolean;
     overloadDetail?: string;
     onOverloadRefused?: () => void;
+    onInspectOverload?: () => void;
+    onOpenDaemonStatus?: () => void;
     onNewWorktreeSession?: (cwd?: string) => void;
     onLoadStandaloneSession?: (id: string) => void;
     onStandaloneNotice?: (message: string) => void;
@@ -168,7 +170,7 @@ function renderSidebar(
       collapsed={false}
       onCollapsedChange={() => {}}
       onOpenSettings={() => {}}
-      onOpenDaemonStatus={() => {}}
+      onOpenDaemonStatus={props.onOpenDaemonStatus ?? (() => {})}
       onOpenScheduledTasks={() => {}}
       onOpenWorkflows={() => {}}
       onOpenGoals={() => {}}
@@ -620,5 +622,44 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
     expect(strip()).toBeNull();
+  });
+
+  it('opens overload diagnostics when the strip is clicked, falling back to onOpenDaemonStatus', async () => {
+    const onInspectOverload = vi.fn();
+    const onOpenDaemonStatus = vi.fn();
+    renderSidebar({
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+      onInspectOverload,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const element = strip();
+    expect(element).not.toBeNull();
+    expect(element!.tagName).toBe('BUTTON');
+    act(() => {
+      element!.click();
+    });
+    expect(onInspectOverload).toHaveBeenCalledTimes(1);
+    expect(onOpenDaemonStatus).not.toHaveBeenCalled();
+
+    // Without an explicit onInspectOverload, clicking falls back to onOpenDaemonStatus.
+    onInspectOverload.mockClear();
+    onOpenDaemonStatus.mockClear();
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    expect(compact!.tagName).toBe('BUTTON');
+    act(() => {
+      compact!.click();
+    });
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
   });
 });

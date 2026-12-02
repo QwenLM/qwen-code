@@ -11973,6 +11973,10 @@ export function App({
     | 'workspaces'
     | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
+    tab: 'overview' | 'metrics';
+    key: number;
+  }>({ tab: 'overview', key: 0 });
   const [managedSessionId, setManagedSessionId] = useState<string | undefined>(
     () => managedSelectionFromUrl().sessionId,
   );
@@ -27623,6 +27627,10 @@ export function App({
                   }
                   onOpenDaemonStatus={() => {
                     closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
                     openPanel('status');
                   }}
                   onOpenScheduledTasks={() => {
@@ -27686,6 +27694,14 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
+                  onInspectOverload={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'metrics',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -28561,7 +28577,15 @@ export function App({
                         );
                       })()
                     ) : activePanel === 'status' ? (
-                      <DaemonStatusDialog />
+                      <DaemonStatusDialog
+                        initialTab={daemonStatusTabRequest.tab}
+                        tabRequestKey={daemonStatusTabRequest.key}
+                        overloadHint={
+                          overloadPaused && !managedMode
+                            ? overloadDetail
+                            : undefined
+                        }
+                      />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
                         managed={managedMode && managedAgentProvider ? { provider: managedAgentProvider, workspaceId: managedWorkspaceId ?? undefined, sessionId: managedSessionId } : undefined}

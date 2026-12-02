@@ -102,7 +102,7 @@ export interface StatusOutcome {
 }
 
 // The name `autofixPrPaths` gives it: no leading zero.
-const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
+export const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
 
 /** The gate cursor of this watch, or null. The cursor outlives a watch
  * (`cleanup` keeps it), so it may be another repository's PR of the same

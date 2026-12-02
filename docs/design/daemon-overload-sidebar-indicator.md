@@ -105,7 +105,7 @@ New keys in all four shipped catalogs (`en`, `zh-CN`, `zh-TW`, `ru`): `sidebar.o
 
 ## Open questions
 
-- Whether the strip should also offer a "view daemon status" affordance opening the dialog's metrics tab; deferred to keep this slice minimal.
+- ~~Whether the strip should also offer a "view daemon status" affordance opening the dialog's metrics tab; deferred to keep this slice minimal.~~ **Resolved**: the warning strip (both expanded and compact rail) is now an interactive `<button>` wired to `onInspectOverload` (falling back to `onOpenDaemonStatus`), which opens `DaemonStatusDialog` directly on the `metrics` tab. `DaemonStatusDialog` renders a dedicated **System overload diagnostics** card above the tabs (localized across `en`, `zh-CN`, `zh-TW`, `ru`, `ar` in `daemon-overload-copy.ts`, outside the transcript export bundle) displaying the plain-language explanation for `event_loop_lag` / `cpu_load` / `observation_gap`, live readings against active `runtime.loadAdmission.thresholds`, recent slow HTTP routes (`runtime.metrics.slowRoutes`, aggregated over the last ~60 s in `DaemonMetricsRing`), and one-click diagnostic text copy. `GET /autofix-pr/watches` and `GET /workspaces/:workspace/autofix-pr/watches` are also registered in `resolveDaemonTelemetryRoute`, and the underlying worktree vouch/scan path in `autofix-pr` was moved off the synchronous `O(N²)` main-thread loop onto an `O(N * depth)` ancestor check + async bounded-concurrency scan with in-flight coalescing per clone.
 
 ## Files affected
 

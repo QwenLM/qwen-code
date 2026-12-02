@@ -6,13 +6,19 @@
 
 import type { Application, Response } from 'express';
 import { execFile } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   runStatus,
+  STATE_FILE_RE,
   type StatusOutcome,
   type WatchStatus,
 } from '../../commands/autofix-pr/status.js';
-import { parseWorktreePaths } from '../../commands/autofix-pr/state.js';
+import {
+  parseWorktreePaths,
+  vouchedScanRootsAsync,
+} from '../../commands/autofix-pr/state.js';
 import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -28,6 +34,61 @@ const execFileAsync = promisify(execFile);
 
 /** One `git worktree list`: a hang must not hold the page. */
 const GIT_TIMEOUT_MS = 10_000;
+const WORKTREE_SCAN_CONCURRENCY = 16;
+
+// Single-flight coalescing across concurrent requests for workspaces sharing
+// the same git clone: no post-settlement TTL cache (so sequential callers
+// always observe fresh disk state), while simultaneous polls coalesce into one
+// async scan.
+const inFlightCloneScans = new Map<string, Promise<StatusOutcome>>();
+
+async function scanCloneWatchesAsync(
+  worktrees: string[],
+): Promise<StatusOutcome> {
+  const scanRoots = await vouchedScanRootsAsync(worktrees);
+  if (scanRoots.length === 0) {
+    return { now: new Date().toISOString(), watches: [] };
+  }
+  const primary = scanRoots[0]!;
+  const siblings = scanRoots.slice(1);
+  const hasWatch = new Array<boolean>(siblings.length).fill(false);
+  let nextIndex = 0;
+  const workerCount = Math.min(WORKTREE_SCAN_CONCURRENCY, siblings.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < siblings.length) {
+        const idx = nextIndex++;
+        const root = siblings[idx]!;
+        try {
+          const entries = await readdir(join(root, '.qwen', 'tmp'));
+          hasWatch[idx] = entries.some((name) => STATE_FILE_RE.test(name));
+        } catch {
+          hasWatch[idx] = false;
+        }
+      }
+    }),
+  );
+  // Always include `primary` first so a primary `.qwen/tmp` read failure still
+  // surfaces from `runStatus` identically to the synchronous path.
+  const candidateRoots = [
+    primary,
+    ...siblings.filter((_, idx) => hasWatch[idx]),
+  ];
+  return runStatus({ roots: candidateRoots, git: false, session: null });
+}
+
+function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
+  const key = worktrees.join('\0');
+  const existing = inFlightCloneScans.get(key);
+  if (existing) return existing;
+  const pending = scanCloneWatchesAsync(worktrees).finally(() => {
+    if (inFlightCloneScans.get(key) === pending) {
+      inFlightCloneScans.delete(key);
+    }
+  });
+  inFlightCloneScans.set(key, pending);
+  return pending;
+}
 
 /**
  * A watch as the Web Shell sees it: what `status` lists but `thisSession`
@@ -118,7 +179,8 @@ export async function listAutofixPrWatches(
   // The main worktree names the clone for display; the scan covers every
   // worktree, so a watch prepared from any of them is listed.
   const root = worktrees[0]!;
-  const outcome = runStatus({ roots: worktrees, git: false, session: null });
+  const outcome = await coalesceCloneScan(worktrees);
+  assertGenerationOpen?.();
   // The CLI prints `unreadable[].error` with the full state-file path; this
   // view crosses the workspace boundary, so a sibling checkout's absolute
   // path and state-file name are redacted (the remedy names only the PR).

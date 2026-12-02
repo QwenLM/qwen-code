@@ -825,6 +825,7 @@ export type {
   DaemonStatusReportSection,
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
+  DaemonSlowRouteSummary,
   DaemonUpdateAgentRequest,
   DaemonContentHash,
   DaemonWorkspaceAgentDetail,

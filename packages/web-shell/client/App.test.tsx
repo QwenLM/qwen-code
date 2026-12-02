@@ -2257,6 +2257,7 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenChannels?: () => void;
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
+      onInspectOverload?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
@@ -2578,6 +2579,15 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
+            'data-testid': 'inspect-overload',
+            type: 'button',
+            onClick: props.onInspectOverload,
+          },
+          'inspect overload',
+        ),
+        React.createElement(
+          'button',
+          {
             'data-testid': 'open-sessions-overview',
             type: 'button',
             onClick: props.onOpenSessions,
@@ -2859,7 +2869,17 @@ vi.doMock('./components/skills/SkillsManagerPage', async () => {
 vi.doMock('./components/dialogs/DaemonStatusDialog', async () => {
   const React = await import('react');
   return {
-    DaemonStatusDialog: () => React.createElement('div'),
+    DaemonStatusDialog: (props: {
+      initialTab?: string;
+      tabRequestKey?: number;
+      overloadHint?: string;
+    }) =>
+      React.createElement('div', {
+        'data-testid': 'daemon-status-dialog',
+        'data-initial-tab': props.initialTab ?? '',
+        'data-tab-request-key': String(props.tabRequestKey ?? 0),
+        'data-overload-hint': props.overloadHint ?? '',
+      }),
     DaemonConnectionsSettings: () =>
       React.createElement('div', {
         'data-testid': 'daemon-connections-settings',
@@ -68556,6 +68576,48 @@ describe('overload pause guards in App', () => {
       sampledAtMs: 1_000,
     };
   };
+
+  it('opens DaemonStatusDialog on the metrics tab with overloadHint when inspecting overload from the sidebar', async () => {
+    armOverload();
+    const { container } = renderApp();
+    await flush();
+
+    const inspectButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="inspect-overload"]',
+    );
+    expect(inspectButton).not.toBeNull();
+    act(() => {
+      inspectButton!.click();
+    });
+    await flush();
+
+    const dialog = container.querySelector(
+      '[data-testid="daemon-status-dialog"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute('data-initial-tab')).toBe('metrics');
+    expect(dialog!.getAttribute('data-overload-hint')).toContain(
+      'Host load ratio 2.50',
+    );
+    const keyAfterInspect = Number(
+      dialog!.getAttribute('data-tab-request-key'),
+    );
+    expect(keyAfterInspect).toBeGreaterThan(0);
+
+    // Opening Daemon Status through the ordinary menu resets to overview.
+    const statusButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-daemon-status"]',
+    );
+    act(() => {
+      statusButton!.click();
+    });
+    await flush();
+
+    expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
+    expect(Number(dialog!.getAttribute('data-tab-request-key'))).toBe(
+      keyAfterInspect + 1,
+    );
+  });
 
   it('refuses !ls from an empty draft with one warning toast and no sendShellCommand', async () => {
     armOverload();

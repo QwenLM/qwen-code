@@ -105,7 +105,7 @@
 
 ## 开放问题
 
-- 警示条是否还提供打开对话框 metrics 页的"查看 daemon 状态"入口；为保持本切片最小而延期。
+- ~~警示条是否还提供打开对话框 metrics 页的"查看 daemon 状态"入口；为保持本切片最小而延期。~~ **已解决**：警示条（展开态与紧凑 rail 图标态）现已升级为可点击 `<button>`，绑定 `onInspectOverload`（未传时回退 `onOpenDaemonStatus`），点击直接打开 `DaemonStatusDialog` 并切换到 `metrics` 页签。弹窗顶部新增结构化的 **系统过载诊断** 卡片（`daemon-overload-copy.ts` 提供 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语文案，且不进入 transcript 导出 bundle），展示 `event_loop_lag` / `cpu_load` / `observation_gap` 的通俗原因解释、实时读数与服务端 `runtime.loadAdmission.thresholds` 阈值对比、近约 60 秒慢路由热点（`runtime.metrics.slowRoutes`，由 `DaemonMetricsRing` 滚动聚合）及一键复制诊断信息。同时在 `resolveDaemonTelemetryRoute` 中补齐 `GET /autofix-pr/watches` 与 `GET /workspaces/:workspace/autofix-pr/watches` 路由归类，并将 `autofix-pr` 的 worktree 扫描从主线程同步 `O(N²)` 改为 `O(N * depth)` 祖先集合查找 + 异步限并发扫描与同克隆在途合并。
 
 ## 涉及文件
 

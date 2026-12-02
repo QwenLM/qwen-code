@@ -9469,6 +9469,7 @@ async function runQwenServeImpl(
         },
       }),
       getMetricsSeries: () => metricsRing.snapshot(),
+      getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
@@ -9484,8 +9485,8 @@ async function runQwenServeImpl(
             },
           }
         : {}),
-      recordDaemonRequest: (durationMs, statusCode) =>
-        metricsRing.recordRequest(durationMs, statusCode),
+      recordDaemonRequest: (durationMs, statusCode, route) =>
+        metricsRing.recordRequest(durationMs, statusCode, route),
       workspace: workspaceService,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.

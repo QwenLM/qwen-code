@@ -1878,4 +1878,241 @@ describe('DaemonStatusDialog', () => {
     // ...so the toolbar must not claim the dashboard failed to load.
     expect(text).not.toContain('Failed to load daemon status');
   });
+
+  it('renders overload diagnostics with reason, thresholds, slow routes, and copy action', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.39,
+            eventLoopLagP99Ms: 1102,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+            thresholds: {
+              loadRatioEnter: 2.0,
+              loadRatioExit: 1.0,
+              loadCorroborationEnterMs: 250,
+              loadCorroborationExitMs: 100,
+              eventLoopLagEnterMs: 1000,
+              eventLoopLagExitMs: 250,
+              sustainSamples: 3,
+              sampleIntervalMs: 2000,
+            },
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/autofix-pr/watches',
+                count: 14,
+                maxMs: 2271,
+                avgMs: 825,
+                slowCount: 14,
+                lastSeenAtMs: Date.parse('2026-12-01T09:12:34.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="zh-CN">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card).not.toBeNull();
+    const cardText = card!.textContent ?? '';
+    expect(cardText).toContain('系统过载诊断');
+    expect(cardText).toContain('event_loop_lag');
+    expect(cardText).toContain('0.39');
+    expect(cardText).toContain('1102 ms');
+    expect(cardText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
+    expect(cardText).toContain('2271 ms');
+    expect(cardText).toContain('825 ms');
+
+    // Initial tab honors metrics directly.
+    const metricsTab = container.querySelector<HTMLButtonElement>(
+      '#daemon-tab-metrics',
+    );
+    expect(metricsTab?.getAttribute('aria-selected')).toBe('true');
+
+    // Clicking copy copies structured diagnostic text.
+    const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('复制诊断信息'),
+    );
+    expect(copyBtn).toBeDefined();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0]?.[0]).toContain('event_loop_lag');
+    expect(writeText.mock.calls[0]?.[0]).toContain(
+      'GET /workspaces/:workspace/autofix-pr/watches',
+    );
+  });
+
+  it('shows healthy load-admission status on Overview and post-recovery slow routes on Metrics', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 14,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/sessions',
+                count: 5,
+                maxMs: 4200,
+                avgMs: 2100,
+                slowCount: 5,
+                lastSeenAtMs: Date.parse('2026-12-01T09:14:55.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Healthy (0.25 · 14 ms)');
+
+    // Updating tabRequestKey jumps to Metrics and shows the slow-routes card.
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-metrics')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(container.textContent).toContain(
+      'GET /workspaces/:workspace/sessions',
+    );
+    expect(container.textContent).toContain('4200 ms');
+  });
+
+  it('surfaces overload diagnostics using overloadHint when an older daemon omits loadAdmission or during a reactive pause', () => {
+    summaryState = { report: summaryReport, loading: false, error: undefined };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="metrics"
+              tabRequestKey={1}
+              overloadHint="System overloaded (cpu_load)"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain('System overloaded (cpu_load)');
+
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 18,
+            sampledAtMs: Date.parse('2026-12-01T09:15:10.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="metrics"
+              tabRequestKey={2}
+              overloadHint="System overloaded (event_loop_lag)"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const reactiveCard = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(reactiveCard).not.toBeNull();
+    expect(reactiveCard!.textContent).toContain(
+      'System overloaded (event_loop_lag)',
+    );
+  });
 });

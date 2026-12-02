@@ -15,6 +15,7 @@ import {
   useWorkspace,
   useWorkspaceActions,
   type DaemonMetricsSeriesBucket,
+  type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
   type DaemonStatusReportSection,
@@ -41,8 +42,15 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { SvgLineChart, type ChartSeries } from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
+import {
+  DEFAULT_OVERLOAD_THRESHOLDS,
+  formatOverloadDiagnosticsText,
+  getDaemonOverloadCopy,
+  resolveOverloadReasonCopy,
+  type DaemonOverloadCopy,
+} from './daemon-overload-copy';
 import styles from './DaemonStatusDialog.module.css';
-import { XIcon } from 'lucide-react';
+import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
 // The cheap in-memory summary is polled continuously; the expensive detail
 // (per-session, workspace diagnostics, auth — the daemon may spawn the ACP
@@ -57,7 +65,7 @@ const REFRESH_INTERVAL_MS = 5000;
 // diagnostics (sessions/workspace you open when something is wrong) are
 // different intents — and 6 cards + 7 charts + diagnostics overflow one 70vh
 // scroll. Status badge / refresh / issues stay global above the tabs.
-type DaemonTab = 'overview' | 'usage' | 'metrics' | 'diagnostics';
+export type DaemonTab = 'overview' | 'usage' | 'metrics' | 'diagnostics';
 const DAEMON_TABS: ReadonlyArray<{ id: DaemonTab; labelKey: string }> = [
   { id: 'overview', labelKey: 'daemon.tab.overview' },
   { id: 'usage', labelKey: 'daemon.tab.usage' },
@@ -635,14 +643,214 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   );
 }
 
+function SlowRoutesTable({
+  routes,
+  copy,
+}: {
+  routes: readonly DaemonSlowRouteSummary[];
+  copy: DaemonOverloadCopy;
+}) {
+  return (
+    <div className={styles.slowRoutesWrap}>
+      <table className={styles.slowRoutesTable}>
+        <thead>
+          <tr>
+            <th>{copy.slowRoutesColRoute}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColCount}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColMax}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColAvg}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {routes.map((row) => (
+            <tr key={row.route}>
+              <td className={styles.slowRoutesRoute} title={row.route}>
+                <code>{row.route}</code>
+              </td>
+              <td className={styles.slowRoutesNum}>{row.count}</td>
+              <td className={styles.slowRoutesNum}>{row.maxMs} ms</td>
+              <td className={styles.slowRoutesNum}>{row.avgMs} ms</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function OverloadDiagnosticsCard({
+  report,
+  overloadHint,
+  activeTab,
+  onSelectTab,
+  copy,
+}: {
+  report: DaemonStatusReport;
+  overloadHint?: string;
+  activeTab: DaemonTab;
+  onSelectTab: (tab: DaemonTab) => void;
+  copy: DaemonOverloadCopy;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const la = report.runtime.loadAdmission;
+  const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
+  const reasonCopy = resolveOverloadReasonCopy(copy, la?.reason);
+  const slowRoutes = report.runtime.metrics?.slowRoutes ?? [];
+  const sustainSeconds = Math.round(
+    (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
+  );
+  const sampledLabel =
+    la && la.sampledAtMs > 0
+      ? new Date(la.sampledAtMs).toLocaleTimeString()
+      : '—';
+  const activeSessions = report.runtime.sessions.active;
+  const activePrompts = report.runtime.activity?.activePrompts ?? 0;
+  const queuedPrompts = report.runtime.activity?.queuedPrompts ?? 0;
+
+  const handleCopy = () => {
+    const text = formatOverloadDiagnosticsText({ report, overloadHint });
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copiedTimerRef.current = null;
+        }, 2000);
+      },
+      () => {},
+    );
+  };
+
+  return (
+    <section
+      className={`${styles.card} ${styles.overloadCard}`}
+      data-web-shell-overload-diagnostics
+    >
+      <div className={styles.overloadHeader}>
+        <div className={styles.overloadHeading}>
+          <TriangleAlertIcon
+            size={15}
+            strokeWidth={1.75}
+            className={styles.overloadIcon}
+            aria-hidden="true"
+          />
+          <h3 className={styles.overloadTitle}>{copy.cardTitle}</h3>
+          <span className={`${styles.badge} ${styles.levelWarning}`}>
+            {copy.stateOverloaded}
+          </span>
+        </div>
+        <div className={styles.overloadActions}>
+          {activeTab !== 'metrics' && (
+            <button
+              type="button"
+              className={styles.refreshButton}
+              onClick={() => onSelectTab('metrics')}
+            >
+              {copy.viewMetricsButton}
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.refreshButton}
+            onClick={handleCopy}
+          >
+            {copied ? copy.copiedButton : copy.copyButton}
+          </button>
+        </div>
+      </div>
+
+      <div className={styles.overloadReasonTitle}>{reasonCopy.title}</div>
+      <p className={styles.overloadDescription}>{reasonCopy.explanation}</p>
+      <p className={styles.overloadImpact}>{copy.impactNote}</p>
+
+      {la && (
+        <div className={styles.overloadMetricsGrid}>
+          <div className={styles.overloadMetric}>
+            <span className={styles.rowLabel}>{copy.loadRatioLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {la.loadRatio.toFixed(2)}
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {copy.triggerRecover(
+                `≥ ${thresholds.loadRatioEnter.toFixed(1)} (p99 ≥ ${thresholds.loadCorroborationEnterMs} ms)`,
+                `< ${thresholds.loadRatioExit.toFixed(1)} / p99 < ${thresholds.loadCorroborationExitMs} ms`,
+              )}
+            </span>
+          </div>
+          <div className={styles.overloadMetric}>
+            <span className={styles.rowLabel}>{copy.eventLoopLagLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {Math.round(la.eventLoopLagP99Ms)} ms
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {copy.triggerRecover(
+                `≥ ${thresholds.eventLoopLagEnterMs} ms`,
+                `< ${thresholds.eventLoopLagExitMs} ms`,
+              )}{' '}
+              · {copy.sustainSuffix(thresholds.sustainSamples, sustainSeconds)}
+            </span>
+          </div>
+          <div className={styles.overloadMetric}>
+            <span className={styles.rowLabel}>{copy.activityLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {activeSessions} / {activePrompts} / {queuedPrompts}
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {copy.sampledAtLabel}: {sampledLabel}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {overloadHint && !la?.overloaded && (
+        <div className={styles.overloadHintRow}>
+          <span className={styles.rowLabel}>{copy.reactiveHintLabel}:</span>{' '}
+          <span>{overloadHint}</span>
+        </div>
+      )}
+
+      <div className={styles.overloadSlowSection}>
+        <div className={styles.overloadSubTitle}>{copy.slowRoutesTitle}</div>
+        {slowRoutes.length > 0 ? (
+          <SlowRoutesTable routes={slowRoutes} copy={copy} />
+        ) : (
+          <div className={styles.overloadEmpty}>{copy.slowRoutesEmpty}</div>
+        )}
+      </div>
+
+      <p className={styles.overloadTip}>{reasonCopy.tip}</p>
+    </section>
+  );
+}
+
 function DaemonStatusDialogInner({
   onChangeTarget,
   onAddConnection = onChangeTarget,
   connectionsOnly = false,
+  initialTab = 'overview',
+  tabRequestKey = 0,
+  overloadHint,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
   connectionsOnly?: boolean;
+  initialTab?: DaemonTab;
+  tabRequestKey?: number;
+  overloadHint?: string;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -680,7 +888,15 @@ function DaemonStatusDialogInner({
   useEffect(() => {
     return retireConnectionProbe;
   }, [retireConnectionProbe]);
-  const [activeTab, setActiveTab] = useState<DaemonTab>('overview');
+  const [activeTab, setActiveTab] = useState<DaemonTab>(initialTab);
+  const lastTabRequestKeyRef = useRef(tabRequestKey);
+  useEffect(() => {
+    if (lastTabRequestKeyRef.current !== tabRequestKey) {
+      lastTabRequestKeyRef.current = tabRequestKey;
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, tabRequestKey]);
+  const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the
   // tablist, so keyboard-only users can switch tabs without tabbing through all
@@ -1051,6 +1267,8 @@ function DaemonStatusDialogInner({
   const rollupReport = fullReport ?? report;
 
   const { daemon, runtime, security, limits, capabilities } = report;
+  const showOverloadCard =
+    runtime.loadAdmission?.overloaded === true || Boolean(overloadHint);
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,
@@ -1097,6 +1315,16 @@ function DaemonStatusDialogInner({
           </button>
         </div>
       </div>
+
+      {showOverloadCard && (
+        <OverloadDiagnosticsCard
+          report={report}
+          overloadHint={overloadHint}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          copy={overloadCopy}
+        />
+      )}
 
       {rollupReport.issues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
@@ -1265,6 +1493,18 @@ function DaemonStatusDialogInner({
                 runtime.process.heapUsed,
               )}`}
             />
+            {runtime.loadAdmission && (
+              <Row
+                label={overloadCopy.runtimeRowLabel}
+                value={
+                  !runtime.loadAdmission.enabled
+                    ? overloadCopy.stateDisabled
+                    : runtime.loadAdmission.overloaded
+                      ? `${overloadCopy.stateOverloaded}${runtime.loadAdmission.reason ? ` (${runtime.loadAdmission.reason})` : ''}`
+                      : `${overloadCopy.stateHealthy} (${runtime.loadAdmission.loadRatio.toFixed(2)} · ${Math.round(runtime.loadAdmission.eventLoopLagP99Ms)} ms)`
+                }
+              />
+            )}
           </Card>
 
           <Card title={t('daemon.transport.title')}>
@@ -1439,7 +1679,17 @@ function DaemonStatusDialogInner({
           id="daemon-tabpanel-metrics"
           aria-labelledby="daemon-tab-metrics"
           tabIndex={0}
+          className={styles.metricsPanel}
         >
+          {!showOverloadCard &&
+            (report.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
+              <Card title={overloadCopy.slowRoutesTitle}>
+                <SlowRoutesTable
+                  routes={report.runtime.metrics!.slowRoutes!}
+                  copy={overloadCopy}
+                />
+              </Card>
+            )}
           <MetricsCharts series={report.runtime.metrics?.series ?? []} />
         </div>
       )}
@@ -1488,8 +1738,14 @@ function DaemonStatusDialogInner({
 // the boundary, so a transient bad payload recovers on the next open.
 export function DaemonStatusDialog({
   onChangeTarget = navigateToDaemon,
+  initialTab,
+  tabRequestKey,
+  overloadHint,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
+  initialTab?: DaemonTab;
+  tabRequestKey?: number;
+  overloadHint?: string;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1503,7 +1759,12 @@ export function DaemonStatusDialog({
         </div>
       )}
     >
-      <DaemonStatusDialogInner onChangeTarget={onChangeTarget} />
+      <DaemonStatusDialogInner
+        onChangeTarget={onChangeTarget}
+        initialTab={initialTab}
+        tabRequestKey={tabRequestKey}
+        overloadHint={overloadHint}
+      />
     </ErrorBoundary>
   );
 }

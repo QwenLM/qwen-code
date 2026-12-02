@@ -37,6 +37,7 @@ import {
   assertOwnedBySession,
   parseWorktreePaths,
   vouchedScanRoots,
+  vouchedScanRootsAsync,
   withWatchLock,
   type AutofixPrState,
 } from './state.js';
@@ -99,6 +100,46 @@ describe('vouchedScanRoots', () => {
     const missing = join(dir, 'does-not-exist');
     const vouched = vouchedScanRoots([missing, foreign]);
     expect(vouched).toEqual([missing]);
+  });
+
+  it('drops roots nested in another root .qwen/tmp and keeps sync/async in parity', async () => {
+    const nestedExact = join(wt, '.qwen', 'tmp');
+    const nestedChild = join(wt, '.qwen', 'tmp', 'autofix-pr-7');
+    const nestedDeep = join(wt, '.qwen', 'tmp', 'a', 'b');
+    const siblingPrefix = join(wt, '.qwen', 'tmp2');
+    git(bare, 'worktree', 'add', '-q', '--detach', nestedChild);
+    git(bare, 'worktree', 'add', '-q', '--detach', siblingPrefix);
+    const roots = [
+      bare,
+      wt,
+      nestedExact,
+      nestedChild,
+      nestedDeep,
+      siblingPrefix,
+      foreign,
+    ];
+    const syncVouched = vouchedScanRoots(roots);
+    const asyncVouched = await vouchedScanRootsAsync(roots);
+    expect(syncVouched).toEqual([bare, wt, siblingPrefix]);
+    expect(asyncVouched).toEqual(syncVouched);
+    expect(
+      await vouchedScanRootsAsync([join(dir, 'missing'), foreign]),
+    ).toEqual([join(dir, 'missing')]);
+  });
+
+  it('handles hundreds of worktree roots without O(N^2) event-loop stalls', async () => {
+    const syntheticSiblings = Array.from({ length: 400 }, (_, i) =>
+      join(dir, `wt-${i}`),
+    );
+    const nested = join(wt, '.qwen', 'tmp', 'autofix-pr-99');
+    const roots = [bare, wt, nested, ...syntheticSiblings];
+    const t0 = performance.now();
+    const syncResult = vouchedScanRoots(roots);
+    const syncMs = performance.now() - t0;
+    const asyncResult = await vouchedScanRootsAsync(roots);
+    expect(syncResult).toEqual([bare, wt]);
+    expect(asyncResult).toEqual(syncResult);
+    expect(syncMs).toBeLessThan(200);
   });
 });
 

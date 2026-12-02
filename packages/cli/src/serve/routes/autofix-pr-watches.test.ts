@@ -365,4 +365,32 @@ describe('autofix-pr watch routes', () => {
       rmSync(linked, { recursive: true, force: true });
     }
   });
+
+  it('isolates generation closure across concurrent callers sharing a clone scan', async () => {
+    const linked = join(root, '..', `${root.split('/').at(-1)}-linked`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    try {
+      let calls = 0;
+      const closesAfterScan = () => {
+        calls += 1;
+        // Open before and after git, closed right after the scan settles.
+        if (calls >= 3) throw new WorkspaceGenerationClosedError();
+      };
+      const [closedResult, healthyResult] = await Promise.allSettled([
+        listAutofixPrWatches(root, closesAfterScan),
+        listAutofixPrWatches(linked),
+      ]);
+      expect(closedResult.status).toBe('rejected');
+      expect(
+        closedResult.status === 'rejected' && closedResult.reason,
+      ).toBeInstanceOf(WorkspaceGenerationClosedError);
+      expect(healthyResult.status).toBe('fulfilled');
+      if (healthyResult.status === 'fulfilled') {
+        expect(healthyResult.value.watches.map((w) => w.pr)).toEqual([7]);
+      }
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
 });

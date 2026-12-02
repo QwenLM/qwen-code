@@ -1616,6 +1616,40 @@ describe('buildDaemonStatusResponse', () => {
       getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
     });
     expect(withSeries.runtime.metrics?.series).toHaveLength(1);
+    expect(withSeries.runtime.metrics?.slowRoutes).toBeUndefined();
+
+    const withSlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [
+        {
+          route: 'GET /workspaces/:workspace/autofix-pr/watches',
+          count: 14,
+          maxMs: 1_820,
+          avgMs: 910,
+          slowCount: 14,
+          lastSeenAtMs: 123_456,
+        },
+      ],
+    });
+    expect(withSlowRoutes.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 14,
+        maxMs: 1_820,
+        avgMs: 910,
+        slowCount: 14,
+        lastSeenAtMs: 123_456,
+      },
+    ]);
+
+    // Empty slowRoutes is omitted to keep healthy summaries compact.
+    const withEmptySlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [],
+    });
+    expect(withEmptySlowRoutes.runtime.metrics?.slowRoutes).toBeUndefined();
 
     // Omitting the provider leaves no `metrics` key — backward compatible with
     // older clients that don't expect it.

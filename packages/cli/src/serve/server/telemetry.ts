@@ -852,6 +852,15 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
   }
+  if (req.method === 'GET' && path === '/autofix-pr/watches') {
+    return { route: 'GET /autofix-pr/watches' };
+  }
+  if (
+    req.method === 'GET' &&
+    /^\/workspaces\/[^/]+\/autofix-pr\/watches$/.test(path)
+  ) {
+    return { route: 'GET /workspaces/:workspace/autofix-pr/watches' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
@@ -1069,7 +1078,11 @@ export function daemonTelemetryMiddleware(
   // routes (those `resolveDaemonTelemetryRoute` matches) are counted, matching
   // the OTel counter's scope, so the "requests" line reflects daemon API
   // traffic rather than static-asset or unrouted noise.
-  recordRequest?: (durationMs: number, statusCode: number) => void,
+  recordRequest?: (
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+  ) => void,
 ): (req: Request, res: Response, next: NextFunction) => void {
   const workspaceHashByCwd = new Map<string, string>();
   // The rejected-traceparent breadcrumb is rate-limited per middleware
@@ -1245,7 +1258,7 @@ export function daemonTelemetryMiddleware(
               route.route !== 'GET /daemon/status' &&
               route.route !== 'POST /session/:id/heartbeat'
             ) {
-              recordRequest?.(durationMs, res.statusCode);
+              recordRequest?.(durationMs, res.statusCode, route.route);
             }
             resolve();
           };

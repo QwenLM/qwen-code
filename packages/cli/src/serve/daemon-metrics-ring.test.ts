@@ -208,6 +208,66 @@ describe('DaemonMetricsRing', () => {
     snap.push({ ...snap[0], t: 9999 });
     expect(ring.snapshot()).toHaveLength(1);
   });
+  it('aggregates slow routes across open and recent sealed windows and evicts old ones', () => {
+    const ring = new DaemonMetricsRing({ capacity: 20 });
+    ring.recordRequest(80, 200, 'GET /fast', 1_000);
+    ring.recordRequest(
+      1_200,
+      200,
+      'GET /workspaces/:workspace/autofix-pr/watches',
+      1_100,
+    );
+    ring.recordRequest(
+      600,
+      200,
+      'GET /workspaces/:workspace/autofix-pr/watches',
+      1_200,
+    );
+    // Visible immediately in the open window before sealing.
+    expect(ring.slowRoutesSnapshot()).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 2,
+        maxMs: 1_200,
+        avgMs: 900,
+        slowCount: 2,
+        lastSeenAtMs: 1_200,
+      },
+    ]);
+
+    ring.sample(5_000, GAUGES);
+    ring.recordRequest(
+      2_400,
+      200,
+      'GET /workspaces/:workspace/sessions',
+      6_000,
+    );
+    ring.recordRequest(400, 200, 'GET /workspaces/:workspace/sessions', 6_100);
+    expect(ring.slowRoutesSnapshot()).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/sessions',
+        count: 2,
+        maxMs: 2_400,
+        avgMs: 1_400,
+        slowCount: 2,
+        lastSeenAtMs: 6_100,
+      },
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 2,
+        maxMs: 1_200,
+        avgMs: 900,
+        slowCount: 2,
+        lastSeenAtMs: 1_200,
+      },
+    ]);
+
+    // After 13 sealed idle windows (> 12 retained), old slow routes expire.
+    for (let i = 0; i < 13; i++) {
+      ring.sample(10_000 + i * 5_000, GAUGES);
+    }
+    expect(ring.slowRoutesSnapshot()).toEqual([]);
+  });
 });
 
 describe('computeCpuPercent', () => {

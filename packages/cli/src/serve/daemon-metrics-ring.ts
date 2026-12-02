@@ -147,6 +147,42 @@ export interface DaemonMetricsRingOptions {
 // past the cap.
 const MAX_SAMPLES_PER_WINDOW = 4096;
 
+/** Recent bucket count aggregated for slow-route diagnostics (~60 s at 5 s). */
+const RECENT_ROUTE_WINDOW_BUCKETS = 12;
+
+/** Cap on distinct route templates tracked per 5 s window. */
+const MAX_ROUTES_PER_WINDOW = 64;
+
+/** Default threshold (ms) for flagging a route as slow in diagnostics. */
+export const DEFAULT_SLOW_ROUTE_MIN_MS = 250;
+
+/** Default maximum number of slow routes returned in a snapshot. */
+export const DEFAULT_SLOW_ROUTE_LIMIT = 5;
+
+/** One aggregated hotspot row for Daemon Status overload diagnostics. */
+export interface DaemonSlowRouteSummary {
+  /** Normalized low-cardinality HTTP route template. */
+  route: string;
+  /** Completed requests for this route in the recent window. */
+  count: number;
+  /** Slowest single request duration in the recent window (ms). */
+  maxMs: number;
+  /** Mean request duration in the recent window (ms). */
+  avgMs: number;
+  /** Completed requests at or above the slow threshold (250 ms) in the recent window. */
+  slowCount: number;
+  /** Epoch ms when this route last completed a request in the recent window. */
+  lastSeenAtMs: number;
+}
+
+interface RouteWindowAccumulator {
+  count: number;
+  totalMs: number;
+  maxMs: number;
+  slowCount: number;
+  lastSeenAtMs: number;
+}
+
 /**
  * Fixed-size ring of {@link DaemonMetricsBucket}. Accumulates event-driven
  * activity (requests, prompt/LLM latencies, tokens, pipe bytes) into an open
@@ -159,9 +195,13 @@ const MAX_SAMPLES_PER_WINDOW = 4096;
 export class DaemonMetricsRing {
   private readonly capacity: number;
   private readonly buckets: DaemonMetricsBucket[] = [];
+  private readonly recentRouteWindows: Array<
+    Map<string, RouteWindowAccumulator>
+  > = [];
   private curRequests = 0;
   private curErrors = 0;
   private readonly curDurations: number[] = [];
+  private curRoutes = new Map<string, RouteWindowAccumulator>();
   private curPromptsCompleted = 0;
   private readonly curQueueWaits: number[] = [];
   private readonly curPromptDurations: number[] = [];
@@ -178,10 +218,35 @@ export class DaemonMetricsRing {
   }
 
   /** Fold one completed HTTP request into the open window. */
-  recordRequest(durationMs: number, statusCode: number): void {
+  recordRequest(
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+    nowMs = Date.now(),
+  ): void {
     this.curRequests += 1;
     if (statusCode >= 400) this.curErrors += 1;
     pushCapped(this.curDurations, durationMs);
+    if (route && Number.isFinite(durationMs) && durationMs >= 0) {
+      let acc = this.curRoutes.get(route);
+      if (!acc && this.curRoutes.size < MAX_ROUTES_PER_WINDOW) {
+        acc = {
+          count: 0,
+          totalMs: 0,
+          maxMs: 0,
+          slowCount: 0,
+          lastSeenAtMs: 0,
+        };
+        this.curRoutes.set(route, acc);
+      }
+      if (acc) {
+        acc.count += 1;
+        acc.totalMs += durationMs;
+        if (durationMs > acc.maxMs) acc.maxMs = durationMs;
+        if (durationMs >= DEFAULT_SLOW_ROUTE_MIN_MS) acc.slowCount += 1;
+        if (nowMs > acc.lastSeenAtMs) acc.lastSeenAtMs = nowMs;
+      }
+    }
   }
 
   /** Fold one prompt's queue wait (dispatched from the per-session FIFO). */
@@ -277,9 +342,14 @@ export class DaemonMetricsRing {
     if (this.buckets.length > this.capacity) {
       this.buckets.splice(0, this.buckets.length - this.capacity);
     }
+    this.recentRouteWindows.push(this.curRoutes);
+    if (this.recentRouteWindows.length > RECENT_ROUTE_WINDOW_BUCKETS) {
+      this.recentRouteWindows.shift();
+    }
     this.curRequests = 0;
     this.curErrors = 0;
     this.curDurations.length = 0;
+    this.curRoutes = new Map();
     this.curPromptsCompleted = 0;
     this.curQueueWaits.length = 0;
     this.curPromptDurations.length = 0;
@@ -295,6 +365,61 @@ export class DaemonMetricsRing {
   /** Oldest→newest copy of the retained buckets (safe to serialize). */
   snapshot(): DaemonMetricsBucket[] {
     return this.buckets.slice();
+  }
+
+  /**
+   * Top slow normalized routes observed over the recent rolling window (~60 s)
+   * plus the current open window. Only routes whose peak request latency meets
+   * `minMaxMs` (default 250 ms) are included, sorted slowest first.
+   */
+  slowRoutesSnapshot(options?: {
+    minMaxMs?: number;
+    limit?: number;
+  }): DaemonSlowRouteSummary[] {
+    const minMaxMs = options?.minMaxMs ?? DEFAULT_SLOW_ROUTE_MIN_MS;
+    const limit = Math.max(1, options?.limit ?? DEFAULT_SLOW_ROUTE_LIMIT);
+    const merged = new Map<string, RouteWindowAccumulator>();
+    const addWindow = (win: Map<string, RouteWindowAccumulator>) => {
+      for (const [route, stats] of win) {
+        const cur = merged.get(route);
+        if (!cur) {
+          merged.set(route, { ...stats });
+        } else {
+          cur.count += stats.count;
+          cur.totalMs += stats.totalMs;
+          if (stats.maxMs > cur.maxMs) cur.maxMs = stats.maxMs;
+          cur.slowCount += stats.slowCount;
+          if (stats.lastSeenAtMs > cur.lastSeenAtMs) {
+            cur.lastSeenAtMs = stats.lastSeenAtMs;
+          }
+        }
+      }
+    };
+    for (const win of this.recentRouteWindows) {
+      addWindow(win);
+    }
+    addWindow(this.curRoutes);
+
+    const rows: DaemonSlowRouteSummary[] = [];
+    for (const [route, stats] of merged) {
+      if (stats.maxMs < minMaxMs) continue;
+      rows.push({
+        route,
+        count: stats.count,
+        maxMs: Math.round(stats.maxMs),
+        avgMs: stats.count > 0 ? Math.round(stats.totalMs / stats.count) : 0,
+        slowCount: stats.slowCount,
+        lastSeenAtMs: stats.lastSeenAtMs,
+      });
+    }
+    rows.sort(
+      (a, b) =>
+        b.maxMs - a.maxMs ||
+        b.slowCount - a.slowCount ||
+        b.count - a.count ||
+        a.route.localeCompare(b.route),
+    );
+    return rows.slice(0, limit);
   }
 }
 

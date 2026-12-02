@@ -747,6 +747,9 @@ interface WebShellSidebarProps {
   overloadPaused?: boolean;
   overloadDetail?: string;
   onOverloadRefused?: () => void;
+  /** Opens overload diagnostics when the user clicks the warning strip.
+   * Defaults to `onOpenDaemonStatus`. */
+  onInspectOverload?: () => void;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1427,6 +1430,7 @@ export function WebShellSidebar({
   overloadPaused = false,
   overloadDetail,
   onOverloadRefused,
+  onInspectOverload,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -3622,24 +3626,38 @@ export function WebShellSidebar({
     '--web-shell-sidebar-max-width': `${getSidebarMaxWidth()}px`,
   } as CSSProperties;
   const newSessionDisabled = creatingSession || overloadPaused;
-  const renderOverloadStrip = (compactRail = false) => (
-    <div
-      className={styles.overloadStrip}
-      data-web-shell-overload-strip
-      role="status"
-      title={overloadDetail}
-      aria-label={
-        overloadDetail
-          ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
-          : t('sidebar.overloadPaused')
-      }
-    >
-      <TriangleAlertIcon size={14} strokeWidth={1.5} />
-      {!compactRail && (!collapsed || homePreviewOpen) && (
-        <span>{t('sidebar.overloadPaused')}</span>
-      )}
-    </div>
-  );
+  const renderOverloadStrip = (compactRail = false) => {
+    const showLabel = !compactRail && (!collapsed || homePreviewOpen);
+    return (
+      <button
+        type="button"
+        className={styles.overloadStrip}
+        data-web-shell-overload-strip
+        title={overloadDetail}
+        aria-label={
+          overloadDetail
+            ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
+            : t('sidebar.overloadPaused')
+        }
+        onClick={() => openNavigation(onInspectOverload ?? onOpenDaemonStatus)}
+      >
+        <TriangleAlertIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+        {showLabel && (
+          <>
+            <span className={styles.overloadStripLabel}>
+              {t('sidebar.overloadPaused')}
+            </span>
+            <ChevronRightIcon
+              size={12}
+              strokeWidth={1.75}
+              className={`${styles.overloadStripChevron} rtl:-scale-x-100`}
+              aria-hidden="true"
+            />
+          </>
+        )}
+      </button>
+    );
+  };
 
   useEffect(() => {
     if (!currentSessionId) return;
