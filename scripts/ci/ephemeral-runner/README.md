@@ -422,9 +422,12 @@ legacy width and inline-Pin expectations. Current, touch-integrated layouts
 retain the current 85% and action-sheet assertions.
 
 `baseIncludeSessionList` is computed after staging. Before capture includes the
-mobile scene only when the layout is recognized and that scene exists as a
-regular file. Unknown or missing output makes the selector exclude only that
-scene, including when base already carries the old spec, while other before
+mobile scene only when the layout is recognized, that scene exists as a
+regular file, and a current-layout fixture either already understands
+base-layout capabilities or has been fully injected or backported. Degradation
+that retains a protocol-unaware current-layout fixture skips only its
+incompatible before scene. Unknown or missing output makes the selector exclude
+only that scene, including when base already carries the old spec, while other before
 scenarios and all after captures continue. A compatible newly injected scene is
 included; a missing or rolled-back scene is not.
 
@@ -436,7 +439,7 @@ or other unsuitable scenario target stops that group with one warning rather
 than retrying a failed replacement. A compatible single-scenario backport keeps
 its own atomic sibling-copy replacement.
 
-The real Git regressions now cover 35 staging invocations, including these
+The real Git regressions now cover 36 staging invocations, including these
 failure paths, mixed-width and comment-only layouts, the historical 0.7
 spelling, supported/unknown helper changes, and the base-before selection with a
 missing output. They verify exact injected scenario/helper contents, the full

@@ -37,6 +37,14 @@ fi
   echo "baseCurrentLayout=${base_current_layout}"
 } >> "${GITHUB_OUTPUT}"
 
+base_scenario_current_capable=0
+if [ "${base_current_layout}" = '1' ] && \
+  [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+  grep -Fq -- 'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT' \
+    'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
+  base_scenario_current_capable=1
+fi
+
 # Validate coupled e2e inputs before any injection, so a new scenario
 # cannot be paired with an older helper.
 compatible_e2e_delta=1
@@ -130,6 +138,12 @@ stage_missing_scenarios() {
     echo "::warning::could not stage ${failed_scenario}; restored base files without mixing e2e inputs."
     return 1
   fi
+
+  for scenario in "${injected[@]}"; do
+    if [ "${scenario}" = 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
+      base_scenario_current_capable=1
+    fi
+  done
 }
 
 if [ "${compatible_e2e_delta}" -eq 1 ] && ! stage_missing_scenarios; then
@@ -169,13 +183,20 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
       rm -f -- "${temporary}"
       echo '::warning::could not copy the corrected scenario; preserving the available base fixture.'
+    else
+      base_scenario_current_capable=1
     fi
   fi
 fi
 
-# Selection follows staging, including a compatible newly injected scenario.
-if { [ "${base_current_layout}" = '0' ] || [ "${base_current_layout}" = '1' ]; } && \
-  [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
+# Selection follows completed staging, not just the file existing.
+if [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+  [ "${base_current_layout}" = '0' ]; then
+  base_include_session_list=1
+fi
+if [ -f 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+  [ "${base_current_layout}" = '1' ] && \
+  [ "${base_scenario_current_capable}" -eq 1 ]; then
   base_include_session_list=1
 fi
 echo "baseIncludeSessionList=${base_include_session_list}" >> "${GITHUB_OUTPUT}"

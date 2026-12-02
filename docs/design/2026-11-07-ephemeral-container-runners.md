@@ -524,7 +524,7 @@ base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 35 Linux staging cases using independently
+compatibility backport verified with 36 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
@@ -543,8 +543,12 @@ menu and current width.
 
 The before command includes the mobile scenario only when
 `baseIncludeSessionList=1`, which requires a recognized `0` or `1` layout and a
-regular staged scenario file. Unknown or missing output excludes only this one
-before scene, including when base already has the old spec; all other before
+regular staged scenario file. For a current layout, an existing fixture must
+already understand base-layout capabilities, or have been fully corrected by
+injection or backport. If degradation retains a protocol-unaware fixture, its
+mobile before is skipped rather than running incompatible expectations. Unknown
+or missing output excludes only this one before scene, including when base
+already has the old spec; all other before
 scenarios continue, as do all after captures. The selector is computed after
 staging, so a compatible newly injected scenario can be selected, while a missing
 or rolled-back one cannot. This preserves older base fixtures without requiring

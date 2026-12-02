@@ -45,6 +45,7 @@ on:
       - '.github/workflows/web-shell-visuals.yml'
       # The staging helper and its regression contract.
       - '.github/scripts/stage-web-shell-visuals.sh'
+      - '.github/scripts/stage-web-shell-layout.awk'
       - '.github/scripts/ci-runner-routing.test.mjs'
       # The before/after compositor, so a compose-only change is exercised.
       - '.github/scripts/web-shell-visuals-compose.mjs'

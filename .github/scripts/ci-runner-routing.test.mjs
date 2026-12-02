@@ -1406,6 +1406,7 @@ describe('credential-free jobs on the disposable pool', () => {
     );
     for (const relative of [
       '.github/scripts/stage-web-shell-visuals.sh',
+      '.github/scripts/stage-web-shell-layout.awk',
       '.github/scripts/ci-runner-routing.test.mjs',
     ]) {
       assert.ok(
@@ -1463,6 +1464,7 @@ describe('credential-free jobs on the disposable pool', () => {
       runtimeDeltaPath,
       hasBaseFixture = true,
       usesRealFixture = false,
+      baseHasCurrentContract = false,
       fetchFails = false,
       compareFailure,
       layoutVariant = 'canonical',
@@ -1542,11 +1544,22 @@ describe('credential-free jobs on the disposable pool', () => {
             head,
           );
         };
+        const baseFixtureContents = baseHasCurrentContract
+          ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+          : 'historical fixture';
+        if (baseHasCurrentContract) {
+          assert.ok(
+            baseFixtureContents.includes(
+              'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT',
+            ),
+            'the original fixture must really support current-base capabilities',
+          );
+        }
         run('git', ['init', '--quiet'], head);
         if (hasBaseFixture) {
-          write(fixture, 'historical fixture');
+          write(fixture, baseFixtureContents);
         }
-        if (usesRealFixture && hasBaseFixture) {
+        if ((usesRealFixture || baseHasCurrentContract) && hasBaseFixture) {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
             readFileSync(
@@ -1641,7 +1654,7 @@ describe('credential-free jobs on the disposable pool', () => {
           ? '// The long source makes the real cp hit its write cap.\n'.repeat(
               2048,
             )
-          : usesRealFixture
+          : usesRealFixture || baseHasCurrentContract
             ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
             : e2eSupportChange
               ? [
@@ -1693,7 +1706,7 @@ describe('credential-free jobs on the disposable pool', () => {
           );
           env.PATH = `${faultGitDir}:${env.PATH}`;
         }
-        if (usesRealFixture) {
+        if (usesRealFixture || baseHasCurrentContract) {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
             readFileSync(
@@ -1799,10 +1812,15 @@ describe('credential-free jobs on the disposable pool', () => {
           assert.match(realGit, /^\/[\w./-]+$/, label);
           const faultGitDir = join(root, 'fault-git-bin');
           mkdirSync(faultGitDir, { recursive: true });
-          const option = compareFailure === 'e2e' ? '--name-only' : '--quiet';
+          const option =
+            compareFailure === 'e2e-status'
+              ? '--name-status'
+              : compareFailure === 'e2e'
+                ? '--name-only'
+                : '--quiet';
           writeFileSync(
             join(faultGitDir, 'git'),
-            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'e2e' ? 2 : 128}\nfi\nexec "${realGit}" "$@"\n`,
+            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'repo' ? 128 : 2}\nfi\nexec "${realGit}" "$@"\n`,
             { mode: 0o755 },
           );
           env.PATH = `${faultGitDir}:${env.PATH}`;
@@ -1858,11 +1876,16 @@ describe('credential-free jobs on the disposable pool', () => {
           !runtimeDeltaPath &&
           !fetchFails &&
           !compareFailure &&
-          !copyFailureTarget;
+          !copyFailureTarget &&
+          !copyFails;
         const expectedBeforeInclusion =
           !expectsUnknownBaseLayout &&
           existsSync(join(base, fixture)) &&
-          statSync(join(base, fixture)).isFile()
+          statSync(join(base, fixture)).isFile() &&
+          (legacyLayout ||
+            baseHasCurrentContract ||
+            shouldBackport ||
+            !hasBaseFixture)
             ? 1
             : 0;
         assert.equal(
@@ -1959,7 +1982,7 @@ describe('credential-free jobs on the disposable pool', () => {
           copyFailureTarget ||
           (compareFailure && compareFailure !== 'repo')
             ? hasBaseFixture
-              ? 'historical fixture'
+              ? baseFixtureContents
               : undefined
             : scenarioContents;
         if (directoryTarget) {
@@ -2025,7 +2048,7 @@ describe('credential-free jobs on the disposable pool', () => {
           );
           assert.equal(
             stagedContents,
-            hasBaseFixture ? 'historical fixture' : undefined,
+            hasBaseFixture ? baseFixtureContents : undefined,
             label,
           );
           assert.match(stagingOutput, /could not (?:stage|copy)/, label);
@@ -2044,7 +2067,7 @@ describe('credential-free jobs on the disposable pool', () => {
         } else if (hasBaseFixture && !directoryTarget) {
           assert.equal(
             stagedContents,
-            shouldBackport ? scenarioContents : 'historical fixture',
+            shouldBackport ? scenarioContents : baseFixtureContents,
             label,
           );
         } else if (!directoryTarget) {
@@ -2214,7 +2237,7 @@ describe('credential-free jobs on the disposable pool', () => {
         if (compareFailure) {
           assert.match(
             stagingOutput,
-            compareFailure === 'e2e'
+            ['e2e', 'e2e-status'].includes(compareFailure)
               ? /could not compare e2e inputs \(status 2\)/
               : /could not compare the remaining runtime inputs \(status 128\)/,
             `${label}: comparison failure must explain why the base was preserved`,
@@ -2255,7 +2278,15 @@ describe('credential-free jobs on the disposable pool', () => {
       hasActionSheet: true,
       hasTouchHook: true,
       hasProductionDelta: true,
-      label: 'a real Web Shell production delta preserves historical fixtures',
+      label:
+        'a production delta with a protocol-unaware fixture goes after-only',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      baseHasCurrentContract: true,
+      label: 'a production delta retains an already capability-aware fixture',
     });
     runStaging({
       hasActionSheet: true,
@@ -2444,6 +2475,8 @@ describe('credential-free jobs on the disposable pool', () => {
         hasActionSheet: true,
         hasTouchHook: true,
         hasProductionDelta: false,
+        e2eSupportChange: true,
+        supportedDependencyOnly: true,
         compareFailure: 'e2e-status',
         label:
           'a name-status comparison failure also preserves the base inputs',
