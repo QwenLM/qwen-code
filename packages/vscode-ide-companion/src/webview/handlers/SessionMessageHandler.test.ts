@@ -793,6 +793,64 @@ describe('SessionMessageHandler', () => {
     });
   });
 
+  it('accepts a 200-character rename title containing a non-BMP character', async () => {
+    const agentManager = {
+      isConnected: true,
+      currentSessionId: 'session-1',
+      renameSession: vi.fn().mockResolvedValue(true),
+    };
+    const sendToWebView = vi.fn();
+    const handler = new SessionMessageHandler(
+      agentManager as never,
+      {} as never,
+      null,
+      sendToWebView,
+      vi.fn(),
+    );
+
+    const title = '\u{20BB7}' + 'a'.repeat(199);
+    await handler.handle({
+      type: 'renameQwenSession',
+      data: { sessionId: 'session-1', title },
+    });
+
+    expect(agentManager.renameSession).toHaveBeenCalledWith(
+      'session-1',
+      title,
+    );
+    expect(sendToWebView).toHaveBeenCalledWith({
+      type: 'sessionRenamed',
+      data: { sessionId: 'session-1', title },
+    });
+  });
+
+  it('still rejects a rename title of 201 characters', async () => {
+    const agentManager = {
+      isConnected: true,
+      currentSessionId: 'session-1',
+      renameSession: vi.fn().mockResolvedValue(true),
+    };
+    const sendToWebView = vi.fn();
+    const handler = new SessionMessageHandler(
+      agentManager as never,
+      {} as never,
+      null,
+      sendToWebView,
+      vi.fn(),
+    );
+
+    await handler.handle({
+      type: 'renameQwenSession',
+      data: { sessionId: 'session-1', title: 'a'.repeat(201) },
+    });
+
+    expect(agentManager.renameSession).not.toHaveBeenCalled();
+    expect(sendToWebView).toHaveBeenCalledWith({
+      type: 'error',
+      data: { message: 'Name is too long. Maximum 200 characters.' },
+    });
+  });
+
   it('syncs ACP session id alignment through the owning router setter', async () => {
     mockProcessImageAttachments.mockImplementation(
       async (promptText: string) => ({
