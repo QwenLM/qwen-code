@@ -1055,7 +1055,6 @@ export class HookEventHandler {
       const registryHookConfigs = plan?.hookConfigs || [];
       const sessionHookConfigs = sessionHooks.map((entry) => entry.config);
       const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
-      deadline?.watch(eventName, input, allHookConfigs, this.hookAggregator);
 
       if (allHookConfigs.length === 0) {
         return {
@@ -1095,6 +1094,17 @@ export class HookEventHandler {
         number,
         ReturnType<typeof startHookLifecycle>
       >();
+      deadline?.watch(
+        eventName,
+        input,
+        allHookConfigs,
+        this.hookAggregator,
+        // A once hook claims its key before sending the request. Only a hook
+        // still in the queue can skip because another invocation claimed it.
+        (hook, index) =>
+          !lifecycles.has(index) &&
+          this.hookRunner.willSkipOnceHook(hook, eventName),
+      );
       const onHookStart = (config: HookConfig, index: number) => {
         const lifecycle = signal?.aborted
           ? undefined

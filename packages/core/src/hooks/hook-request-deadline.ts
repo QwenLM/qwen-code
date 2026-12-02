@@ -39,6 +39,7 @@ export class HookRequestDeadline {
     input: HookInput,
     hooks: HookConfig[],
     aggregator: HookAggregator,
+    willSkip: (hook: HookConfig, index: number) => boolean,
   ): void {
     const guards = hooks.map((hook) =>
       blocksOnHookFailure(hook, eventName, input),
@@ -49,7 +50,8 @@ export class HookRequestDeadline {
     this.completed = completed;
     this.getTimeoutOutput = () => {
       const pending = guards.findIndex(
-        (guard, index) => guard && !completed.has(index),
+        (guard, index) =>
+          guard && !completed.has(index) && !willSkip(hooks[index], index),
       );
       if (pending !== -1) {
         return blockOnFailure(

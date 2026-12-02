@@ -598,6 +598,7 @@ import {
   formatCommandHook,
   isCommandHookArgs,
   isNonBlankHookCommand,
+  type HookOnFailure,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
@@ -1693,6 +1694,7 @@ type QwenMcpServerConfig = {
 
 type QwenHookConfig = {
   type: 'command' | 'http';
+  onFailure?: HookOnFailure;
   command?: string;
   /** The settings read returns null for invalid configured args. */
   args?: string[] | null;
@@ -2797,6 +2799,10 @@ function normalizeHookConfig(
     config.headers = normalizeStringRecord(input['headers']);
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
+  }
+  const onFailure = input['onFailure'];
+  if (onFailure === 'block' || onFailure === 'continue') {
+    config.onFailure = onFailure;
   }
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;

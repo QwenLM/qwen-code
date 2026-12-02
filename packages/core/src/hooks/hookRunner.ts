@@ -741,6 +741,13 @@ export class HookRunner {
     this.httpRunner.updateAllowedUrls(allowedUrls);
   }
 
+  willSkipOnceHook(config: HookConfig, eventName: HookEventName): boolean {
+    return (
+      config.type === HookType.Http &&
+      this.httpRunner.hasExecutedOnce(config, eventName)
+    );
+  }
+
   /**
    * Execute a single hook
    * @param hookConfig Hook configuration

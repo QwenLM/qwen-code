@@ -2902,8 +2902,12 @@ describe('HookEventHandler', () => {
         new RealHookAggregator(),
         mockSessionHooksManager,
       );
+      const execute = runner.executeHook.bind(runner);
       vi.spyOn(runner, 'executeHook').mockImplementation(
-        async (hookConfig, eventName) => {
+        async (hookConfig, eventName, ...args) => {
+          if (hookConfig.type === HookType.Http) {
+            return execute(hookConfig, eventName, ...args);
+          }
           if (
             hookConfig.type === HookType.Command &&
             hookConfig.command === 'pending'
@@ -2966,6 +2970,7 @@ describe('HookEventHandler', () => {
     });
 
     afterEach(() => {
+      vi.restoreAllMocks();
       vi.useRealTimers();
     });
 
@@ -3002,6 +3007,93 @@ describe('HookEventHandler', () => {
       expect(await response).toMatchObject({
         shouldStop: true,
         stopReason: expect.stringContaining('timed out'),
+      });
+    });
+
+    const onceGuard = {
+      type: HookType.Http,
+      url: 'https://192.0.2.1/guard',
+      onFailure: 'block',
+      once: true,
+      timeout: 180,
+    } as const;
+
+    it('skips a spent once guard even if another request claims it while this batch waits', async () => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      plan([pending, onceGuard], true);
+      const waiting = pre();
+
+      plan([onceGuard]);
+      expect(await pre()).toMatchObject({ shouldProceed: true });
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      plan([pending, onceGuard], true);
+      const subsequent = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await waiting).toMatchObject({ shouldProceed: true });
+      expect(await subsequent).toMatchObject({ shouldProceed: true });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a completed sibling denial after the only once guard is spent', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(null, { status: 204 }),
+      );
+      plan([onceGuard]);
+      expect(await pre()).toMatchObject({ shouldProceed: true });
+
+      const deny = { type: HookType.Command, command: 'deny' } as const;
+      vi.mocked(runner.executeHook).mockResolvedValueOnce({
+        hookConfig: deny,
+        eventName: HookEventName.PreToolUse,
+        success: true,
+        duration: 1,
+        output: {
+          hookSpecificOutput: {
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'sibling denied',
+          },
+        },
+      });
+      plan([deny, onceGuard, pending], true);
+      const response = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await response).toMatchObject({
+        shouldProceed: false,
+        blockReason: 'sibling denied',
+      });
+    });
+
+    it('denies a timeout for a first-time once guard both before and during its request', async () => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          () =>
+            new Promise<Response>((resolve) =>
+              setTimeout(
+                () => resolve(new Response(null, { status: 204 })),
+                90_000,
+              ),
+            ),
+        );
+      plan([pending, onceGuard], true);
+      const queued = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await queued).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+
+      plan([onceGuard]);
+      const running = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await running).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
       });
     });
 

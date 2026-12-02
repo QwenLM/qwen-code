@@ -93,6 +93,18 @@ async function validateResolvedHost(
   });
 }
 
+function onceHookKey(
+  config: HttpHookConfig,
+  eventName: HookEventName,
+): string | undefined {
+  if (!config.once) return undefined;
+  return JSON.stringify([
+    config.url,
+    eventName,
+    blocksOnHookFailure(config, eventName),
+  ]);
+}
+
 /**
  * HTTP Hook Runner - executes HTTP hooks by sending POST requests
  */
@@ -107,6 +119,11 @@ export class HttpHookRunner {
   ) {
     this.allowPrivateNetworkHosts = allowPrivateNetworkHosts;
     this.urlValidator = new UrlValidator(allowedUrls, allowPrivateNetworkHosts);
+  }
+
+  hasExecutedOnce(config: HttpHookConfig, eventName: HookEventName): boolean {
+    const key = onceHookKey(config, eventName);
+    return key !== undefined && this.executedOnceHooks.has(key);
   }
 
   /**
@@ -170,12 +187,8 @@ export class HttpHookRunner {
     }
 
     // Check once flag
-    if (hookConfig.once) {
-      const onceKey = JSON.stringify([
-        hookConfig.url,
-        eventName,
-        blocksOnHookFailure(hookConfig, eventName),
-      ]);
+    const onceKey = onceHookKey(hookConfig, eventName);
+    if (onceKey !== undefined) {
       if (this.executedOnceHooks.has(onceKey)) {
         debugLogger.debug(
           `Skipping once hook ${hookId} - already executed for ${eventName}`,

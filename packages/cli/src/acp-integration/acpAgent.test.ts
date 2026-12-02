@@ -24168,6 +24168,46 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('qwen/settings preserves command and HTTP failure policies through a hook edit', async () => {
+    const settings = makeCoreSettings();
+    const hooks = [
+      { type: 'command', command: 'audit', onFailure: 'block' },
+      { type: 'http', url: 'https://example.com/guard', onFailure: 'block' },
+      { type: 'command', command: 'notify', onFailure: 'continue' },
+      { type: 'http', url: 'https://example.com/notify' },
+    ];
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [{ hooks }],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks).toEqual(hooks);
+      expect(definition.hooks[3]).not.toHaveProperty('onFailure');
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: { ...definition, matcher: 'Bash' },
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [{ matcher: 'Bash', hooks }],
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings preserves configured exec arguments through a hook edit', async () => {
     const settings = makeCoreSettings();
     const args = ['${HOOK_SCRIPT}', ' with spaces ', ''];
