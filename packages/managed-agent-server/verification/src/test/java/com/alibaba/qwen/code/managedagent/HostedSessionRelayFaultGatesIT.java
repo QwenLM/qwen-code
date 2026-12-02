@@ -512,9 +512,8 @@ class HostedSessionRelayFaultGatesIT {
             relay.countDown();
         }
         settleAndCheckDelivered(lead);
-        // The relay discovers only planned, accepting and unknown entries:
-        // one withdrawn before its first claim never enters the ledger,
-        // however many scans ran since the release.
+        // A cancelled command is discoverable through an existing open ledger row.
+        // This one was withdrawn before its first claim, so it has no row to reconcile.
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND"
                         + " delivery_id = ?",
