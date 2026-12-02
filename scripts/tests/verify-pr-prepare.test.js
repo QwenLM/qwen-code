@@ -5120,6 +5120,12 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'scripts/prepare.js',
       'scripts/prepare.py',
       'scripts/prepare.tsx',
+      'scripts/copy_files.js',
+      'scripts/generate-settings-schema.ts',
+      'scripts/esbuild-shims.js',
+      'packages/harness/scripts/copy_files.js',
+      'packages/sdk-typescript/scripts/bundle-cli.js',
+      'packages/vscode-ide-companion/scripts/prepackage.js',
       'scripts/check-i18n.ts',
       'scripts/codemod/fixtures/after.tsx',
       'packages/core/scripts/postinstall.js',
@@ -5177,6 +5183,14 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'scripts/prepare.js': 'build-or-install-script',
       'scripts/prepare.py': 'build-or-install-script',
       'scripts/prepare.tsx': 'build-or-install-script',
+      'scripts/copy_files.js': 'build-or-install-script',
+      'scripts/generate-settings-schema.ts': 'build-or-install-script',
+      'scripts/esbuild-shims.js': 'build-or-install-script',
+      'packages/harness/scripts/copy_files.js': 'build-or-install-script',
+      'packages/sdk-typescript/scripts/bundle-cli.js':
+        'build-or-install-script',
+      'packages/vscode-ide-companion/scripts/prepackage.js':
+        'build-or-install-script',
       'packages/core/scripts/postinstall.js': 'build-or-install-script',
       'packages/cua-driver/typescript/install.js': 'build-or-install-script',
       'packages/cua-driver/typescript/scripts/install-native.mjs':

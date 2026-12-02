@@ -969,19 +969,31 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
    `--model-upstream` plus `--model-key-file` (for host-side UDS model proxy
    access without exposing the real API key inside the sandbox), optional
    `--run-checker`, and the sandboxed command after `--`.
-   - **Toolchain and PATH:** the sandbox `PATH` includes only standard system
-     bin directories plus each mounted toolchain's `bin` subdirectory when the
-     bound prefix contains one. Whenever Node or another runtime lives outside
-     standard system bin directories (for example under nvm, volta, asdf, or a
-     custom prefix), pass `--toolchain` using `<prefix>:<name>` syntax pointing
-     to the toolchain prefix directory (not its `bin` child directory), and
-     never bind a directory overlapping `--pr-clone` or `--artifact-dir`.
+   - **Toolchain and PATH:** the sandbox `PATH` contains only the two base
+     system directories — /usr/bin and /bin — plus the bin subdirectory of each
+     mounted toolchain when the bound prefix contains one; by default it omits
+     paths under /usr/local/bin. Whenever Node or another runtime lives outside
+     those two directories, such as under /usr/local/bin on GitHub Actions
+     images and source-built or Linuxbrew hosts, or under nvm, volta, asdf, or
+     a custom prefix, pass `--toolchain` using `<prefix>:<name>` syntax
+     pointing to the toolchain prefix directory, for example binding /usr/local
+     as local rather than its bin child directory, and never bind a directory
+     overlapping `--pr-clone` or `--artifact-dir`.
+   - **Launcher exit status vs. command exit status:** the launcher exit code
+     and JSON `ok` field reflect only sandbox lifecycle, teardown, and
+     checker-gate integrity (`outputStatus` equal to complete), not whether the
+     sandboxed verification command succeeded. A failing test command inside
+     the sandbox still exits zero from the launcher with `ok` set to true and
+     records its exit code in `commandExitCode` (and output in `stdout` and
+     `stderr`), so always inspect `commandExitCode` rather than relying on the
+     launcher exit code alone.
    - **Isolation and teardown:** the launcher builds a minimal tmpfs root
-     (never bind-mounting host root read-only and never mounting host `$HOME`),
-     injects synthesized `passwd`, `group`, `hosts`, and `nsswitch.conf` files
-     via `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
-     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
-     worker process group and scratch files via
+     (never bind-mounting host root read-only, never mounting host `$HOME`,
+     and binding only public CA certificate files rather than private TLS key
+     subtrees), injects synthesized `passwd`, `group`, `hosts`, and
+     `nsswitch.conf` files via `--ro-bind-data`, clears host env, loads the
+     nested-`CLONE_NEWUSER` seccomp BPF filter, isolates networking
+     (`--unshare-all`), reaps the worker process group and scratch files via
      `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
      artifact directory against post-round symlink replacement, and writes
      host-owned `execution-record.json` under `--launcher-dir` plus

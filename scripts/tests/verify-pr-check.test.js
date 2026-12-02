@@ -6789,6 +6789,29 @@ describe('bwrap lightweight backend contract', () => {
       /mode bwrap requires a host-held --execution-record/,
     );
 
+    // R2-6: anti-forgery cross-checks on every field compared against execution-record.json.
+    for (const [field, badValue] of [
+      ['backend', 'container'],
+      ['executionClass', 'hardware-isolated'],
+      ['prTrust', 'external'],
+      ['runId', 'bw-different-round'],
+      ['headRefOid', 'f'.repeat(40)],
+    ]) {
+      const tamperedBoundary = JSON.stringify(
+        makeBwrapBoundary(rec, recText, { [field]: badValue }),
+      );
+      const res = checkBoundary(tamperedBoundary, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      });
+      expect(res.errors.join('\n'), `perturbed ${field}`).toMatch(
+        new RegExp(
+          `boundary\\.json ${field} .* must match execution-record\\.json`,
+        ),
+      );
+    }
+
     // Hardware-isolated requirement refuses bwrap execution-record and boundary.
     expect(
       checkExecutionRecord(recText, {
@@ -6975,30 +6998,44 @@ describe('bwrap lightweight backend contract', () => {
       /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
     );
 
-    // Contradictory Boundary prose claiming a VM or Docker image in a bwrap report triggers a warning.
-    const proseWarn = checkArtifacts({
-      files: validFiles({
-        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Ran in node:22-bookworm with --network none.\n`,
-        boundary: boundaryText,
-        boundaryGate: null,
-      }),
-      evidence: ['01-ab-cells.png'],
-      expectedBase: BASE,
-      expectedHead: HEAD,
-      coordinates: ANCHOR.coordinates,
-      expectedContextSha256: 'c'.repeat(64),
-      executionRecordText: recText,
-      executionRecordSha256: recSha,
-    });
-    expect(proseWarn.errors).toEqual([]);
-    expect(proseWarn.warnings.join('\n')).toMatch(
-      /boundary\.json records a bwrap sandbox/,
-    );
+    // R2-1: Contradictory Boundary prose claiming a container image (without --network none),
+    // QEMU/KVM, Docker, or VM in a bwrap report triggers a warning.
+    for (const contradictoryProse of [
+      'Ran in node:22-bookworm.',
+      'Ran in debian:bookworm-slim.',
+      'Ran inside the ubuntu:24.04 container image.',
+      'Ran in QEMU/KVM guest.',
+      'Ran inside a Docker container.',
+      'Ran inside a container.',
+      'Ran in a VM on the host.',
+      'Ran in node:22-bookworm with --network none.',
+    ]) {
+      const proseWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${contradictoryProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(proseWarn.errors, contradictoryProse).toEqual([]);
+      expect(proseWarn.warnings.join('\n'), contradictoryProse).toMatch(
+        /boundary\.json records a bwrap sandbox/,
+      );
+    }
 
-    // R1-15: truthful-negative Boundary prose must NOT trigger a contradiction warning.
+    // R1-15 & R2-1: truthful-negative and colon-bearing telemetry Boundary prose must stay silent.
     for (const truthfulProse of [
       'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
       'bwrap sandbox sharing the host kernel, not a virtual machine.',
+      'Bubblewrap (bwrap) sandbox (KVM unavailable; sha256:1234abcd; uid:1000; 12:30 UTC).',
+      'bwrap sandbox running node:test with node:fs helpers.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({

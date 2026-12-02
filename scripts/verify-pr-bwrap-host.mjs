@@ -78,6 +78,7 @@ import {
   inspectPidState,
   isPathWithinApprovedRoots,
   reapOwnership,
+  writeAtomicPrivate,
   writeExecutionRecordAndBoundary,
   writeOwnershipRecord,
 } from './verify-pr-vm-lifecycle.mjs';
@@ -668,7 +669,16 @@ function readSingleLinkJsonFile(filePath, label) {
   if (st.size > MAX_HOST_JSON_BYTES) {
     return { error: `${label} exceeds maximum size`, text: null, parsed: null };
   }
-  const text = readFileSync(filePath, 'utf8');
+  let text;
+  try {
+    text = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    return {
+      error: `${label} unreadable (${error.code ?? 'ERR'})`,
+      text: null,
+      parsed: null,
+    };
+  }
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -740,17 +750,34 @@ export function buildBwrapLaunchPlan({
 
   let resolvedHostHome = hostHome;
   if (resolvedHostHome === null) {
+    const candidateHome = homedir();
+    if (typeof candidateHome !== 'string' || !isAbsolute(candidateHome)) {
+      throw new Error(
+        'cannot enforce sensitive host path boundary: host home directory is unset or non-absolute',
+      );
+    }
     try {
-      resolvedHostHome = realpathSync(homedir());
-    } catch {
-      resolvedHostHome = null;
+      resolvedHostHome = realpathSync(candidateHome);
+    } catch (error) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: host home directory unreadable (${error.code ?? 'ENOENT'}): ${candidateHome}`,
+      );
     }
   } else if (typeof resolvedHostHome === 'string' && resolvedHostHome !== '') {
+    if (!isAbsolute(resolvedHostHome)) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: hostHome must be an absolute path: ${resolvedHostHome}`,
+      );
+    }
     try {
       resolvedHostHome = realpathSync(resolvedHostHome);
     } catch {
       resolvedHostHome = resolve(resolvedHostHome);
     }
+  } else {
+    throw new Error(
+      'cannot enforce sensitive host path boundary: hostHome must be null or a non-empty absolute path',
+    );
   }
 
   const realPrClone = realpathSync(prCloneDir);
@@ -960,11 +987,26 @@ export function buildBwrapLaunchPlan({
     '/etc/alternatives',
     '/etc/alternatives',
     '--ro-bind-try',
-    '/etc/ssl',
-    '/etc/ssl',
+    '/etc/ssl/certs',
+    '/etc/ssl/certs',
     '--ro-bind-try',
-    '/etc/pki',
-    '/etc/pki',
+    '/etc/ssl/openssl.cnf',
+    '/etc/ssl/openssl.cnf',
+    '--ro-bind-try',
+    '/etc/ca-certificates',
+    '/etc/ca-certificates',
+    '--ro-bind-try',
+    '/etc/pki/tls/certs',
+    '/etc/pki/tls/certs',
+    '--ro-bind-try',
+    '/etc/pki/tls/cert.pem',
+    '/etc/pki/tls/cert.pem',
+    '--ro-bind-try',
+    '/etc/pki/tls/openssl.cnf',
+    '/etc/pki/tls/openssl.cnf',
+    '--ro-bind-try',
+    '/etc/pki/ca-trust/extracted',
+    '/etc/pki/ca-trust/extracted',
     '--proc',
     '/proc',
     '--dev',
@@ -1101,19 +1143,30 @@ function validateDirNoSymlinkPrefix(
   label,
   { mustExist = false } = {},
 ) {
-  const resolvedDir = resolve(dirPath);
-  if (mustExist) {
-    try {
-      const st = lstatSync(resolvedDir);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return `${label} must be a real directory: ${dirPath}`;
-      }
-    } catch (error) {
-      return `${label} invalid (${error.code ?? 'ENOENT'}): ${dirPath}`;
-    }
+  if (
+    typeof dirPath !== 'string' ||
+    !isAbsolute(dirPath) ||
+    dirPath.includes('\0')
+  ) {
+    return `${label} must be an absolute path without NUL bytes: ${dirPath}`;
   }
-  let cursor = resolvedDir;
-  while (cursor && !isFilesystemRoot(cursor)) {
+  const rawParts = dirPath.split(/\/+/);
+  let cursor = '/';
+  let missingPrefix = false;
+  for (let i = 1; i < rawParts.length; i += 1) {
+    const part = rawParts[i];
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (missingPrefix) {
+        return `${label} path contains invalid ".." traversal through missing component: ${dirPath}`;
+      }
+      cursor = dirname(cursor);
+      continue;
+    }
+    cursor = cursor === '/' ? `/${part}` : `${cursor}/${part}`;
+    if (missingPrefix) {
+      continue;
+    }
     try {
       const st = lstatSync(cursor);
       if (st.isSymbolicLink()) {
@@ -1123,13 +1176,22 @@ function validateDirNoSymlinkPrefix(
         return `${label} path component is not a directory at ${cursor}: ${dirPath}`;
       }
     } catch (error) {
-      if (error.code !== 'ENOENT') {
+      if (error.code === 'ENOENT') {
+        missingPrefix = true;
+      } else {
         return `${label} path unreadable at ${cursor} (${error.code ?? 'ERR'}): ${dirPath}`;
       }
     }
-    const next = dirname(cursor);
-    if (next === cursor) break;
-    cursor = next;
+  }
+  if (mustExist) {
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return `${label} must be a real directory: ${dirPath}`;
+      }
+    } catch (error) {
+      return `${label} invalid (${error.code ?? 'ENOENT'}): ${dirPath}`;
+    }
   }
   return null;
 }
@@ -1153,11 +1215,64 @@ function readSingleLinkKeyFile(filePath) {
       value: null,
     };
   }
-  const key = readFileSync(filePath, 'utf8').trim();
+  if (st.size > MAX_HOST_JSON_BYTES) {
+    return { error: '--model-key-file exceeds maximum size', value: null };
+  }
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    return {
+      error: `--model-key-file unreadable (${error.code ?? 'ERR'})`,
+      value: null,
+    };
+  }
+  const key = raw.trim();
   if (!key) {
     return { error: '--model-key-file is empty', value: null };
   }
   return { error: null, value: key };
+}
+
+function killWorkerGroup(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already exited.
+    }
+  }
+}
+
+function revokeTokenFileDirect(tokenPath) {
+  let st;
+  try {
+    st = lstatSync(tokenPath);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return;
+  let data = {};
+  try {
+    const parsed = JSON.parse(readFileSync(tokenPath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      data = parsed;
+    }
+  } catch {
+    data = {};
+  }
+  if (data.revoked === true) return;
+  data.revoked = true;
+  data.revokedBy = 'verify-pr-bwrap-host';
+  data.revokedAt = new Date().toISOString();
+  try {
+    writeAtomicPrivate(tokenPath, `${JSON.stringify(data, null, 2)}\n`);
+  } catch {
+    // Best-effort revocation; caller checks isTokenFileRevoked.
+  }
 }
 
 function removeScratchTree(scratchDir, approvedRoots) {
@@ -1263,29 +1378,22 @@ export async function runBwrapRound({
     }
   }
 
-  mkdirSync(launcherDir, { recursive: true, mode: 0o700 });
-  mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
-  const realLauncher = realpathSync(launcherDir);
-  const realArtifact = realpathSync(artifactDir);
-  const realPrClone = realpathSync(prCloneDir);
+  const canonicalLauncher = resolve(launcherDir);
+  const canonicalArtifact = resolve(artifactDir);
+  const realPrClone = realpathSync(resolve(prCloneDir));
 
   if (
-    realLauncher === realArtifact ||
-    withinPrefix(realArtifact, realLauncher) ||
-    withinPrefix(realLauncher, realArtifact) ||
-    withinPrefix(realPrClone, realLauncher) ||
-    withinPrefix(realLauncher, realPrClone)
+    canonicalLauncher === canonicalArtifact ||
+    withinPrefix(canonicalArtifact, canonicalLauncher) ||
+    withinPrefix(canonicalLauncher, canonicalArtifact) ||
+    withinPrefix(realPrClone, canonicalLauncher) ||
+    withinPrefix(canonicalLauncher, realPrClone)
   ) {
     errors.push(
       'launcherDir must not overlap or nest inside artifactDir or prCloneDir',
     );
     return result;
   }
-
-  const effectiveApprovedRoots = [
-    realLauncher,
-    ...approvedRoots.filter((r) => typeof r === 'string' && r.trim() !== ''),
-  ];
 
   const ctxRead = readSingleLinkJsonFile(contextPath, 'host context');
   if (ctxRead.error) {
@@ -1294,7 +1402,7 @@ export async function runBwrapRound({
   }
   const realContext = realpathSync(contextPath);
   if (
-    withinPrefix(realArtifact, realContext) ||
+    withinPrefix(canonicalArtifact, realContext) ||
     withinPrefix(realPrClone, realContext)
   ) {
     errors.push(
@@ -1354,6 +1462,34 @@ export async function runBwrapRound({
     return result;
   }
 
+  try {
+    mkdirSync(canonicalLauncher, { recursive: true, mode: 0o700 });
+    mkdirSync(canonicalArtifact, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    errors.push(`dir-create-failed:${error.code ?? error.message}`);
+    return result;
+  }
+  const realLauncher = realpathSync(canonicalLauncher);
+  const realArtifact = realpathSync(canonicalArtifact);
+
+  if (
+    realLauncher === realArtifact ||
+    withinPrefix(realArtifact, realLauncher) ||
+    withinPrefix(realLauncher, realArtifact) ||
+    withinPrefix(realPrClone, realLauncher) ||
+    withinPrefix(realLauncher, realPrClone)
+  ) {
+    errors.push(
+      'launcherDir must not overlap or nest inside artifactDir or prCloneDir',
+    );
+    return result;
+  }
+
+  const effectiveApprovedRoots = [
+    realLauncher,
+    ...approvedRoots.filter((r) => typeof r === 'string' && r.trim() !== ''),
+  ];
+
   const scratchDir = join(realLauncher, 'scratch');
   const fdsDir = join(scratchDir, 'fds');
   const socketDir = proxyOptions ? join(scratchDir, 'proxy') : null;
@@ -1361,9 +1497,15 @@ export async function runBwrapRound({
   const tokenFile = join(realLauncher, 'proxy-token.json');
   const ownershipPath = join(realLauncher, 'ownership.json');
 
-  mkdirSync(fdsDir, { recursive: true, mode: 0o700 });
-  if (socketDir) {
-    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(fdsDir, { recursive: true, mode: 0o700 });
+    if (socketDir) {
+      mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+    }
+  } catch (error) {
+    removeScratchTree(scratchDir, effectiveApprovedRoots);
+    errors.push(`scratch-create-failed:${error.code ?? error.message}`);
+    return result;
   }
 
   let proxyServer = null;
@@ -1377,11 +1519,16 @@ export async function runBwrapRound({
     }
     const token = randomBytes(24).toString('hex');
     const nonce = randomBytes(24).toString('hex');
-    writeFileSync(
-      tokenFile,
-      `${JSON.stringify({ revoked: false, createdAt: new Date().toISOString() }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    try {
+      writeAtomicPrivate(
+        tokenFile,
+        `${JSON.stringify({ revoked: false, createdAt: new Date().toISOString() }, null, 2)}\n`,
+      );
+    } catch (error) {
+      removeScratchTree(scratchDir, effectiveApprovedRoots);
+      errors.push(`token-write-failed:${error.code ?? error.message}`);
+      return result;
+    }
     try {
       proxyServer = createModelProxy({
         baseUrl: proxyOptions.upstreamBaseUrl,
@@ -1404,6 +1551,7 @@ export async function runBwrapRound({
           // Ignore close error.
         }
       }
+      revokeTokenFileDirect(tokenFile);
       removeScratchTree(scratchDir, effectiveApprovedRoots);
       errors.push(`proxy-listen-failed:${error.code ?? error.message}`);
       return result;
@@ -1411,11 +1559,16 @@ export async function runBwrapRound({
     roundEnv.QWEN_VERIFY_PROXY_SOCKET = '/proxy/model.sock';
     roundEnv.QWEN_VERIFY_PROXY_TOKEN = token;
   } else {
-    writeFileSync(
-      tokenFile,
-      `${JSON.stringify({ revoked: false, scope: 'no-proxy', createdAt: new Date().toISOString() }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    try {
+      writeAtomicPrivate(
+        tokenFile,
+        `${JSON.stringify({ revoked: false, scope: 'no-proxy', createdAt: new Date().toISOString() }, null, 2)}\n`,
+      );
+    } catch (error) {
+      removeScratchTree(scratchDir, effectiveApprovedRoots);
+      errors.push(`token-write-failed:${error.code ?? error.message}`);
+      return result;
+    }
   }
 
   const seccompBpf = requireSeccomp
@@ -1449,6 +1602,7 @@ export async function runBwrapRound({
     if (proxyServer) {
       await new Promise((r) => proxyServer.close(() => r()));
     }
+    revokeTokenFileDirect(tokenFile);
     removeScratchTree(scratchDir, effectiveApprovedRoots);
     errors.push(`launch-plan-refused:${error.message}`);
     return result;
@@ -1469,6 +1623,7 @@ export async function runBwrapRound({
   let timedOut = false;
   let outputTruncated = false;
   let spawnError = false;
+  let ownershipWritten = false;
   let exitCode = null;
   const stdoutChunks = [];
   const stderrChunks = [];
@@ -1497,40 +1652,9 @@ export async function runBwrapRound({
       closeSync(fd);
     }
 
-    if (workerPid !== null) {
-      writeOwnershipRecord(ownershipPath, {
-        runId,
-        backend: 'bwrap',
-        worker: {
-          pid: workerPid,
-          expectedExeTokens: [basename(probe.bwrapPath)],
-          processGroupId: workerPid,
-        },
-        socketPaths: proxySocketPath ? [proxySocketPath] : [],
-        socketDir: socketDir ?? undefined,
-        tokenFile,
-      });
-    }
-
-    let timer = null;
-    if (Number.isFinite(timeoutSec) && timeoutSec > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        if (workerPid && workerPid > 1) {
-          try {
-            process.kill(-workerPid, 'SIGKILL');
-          } catch {
-            try {
-              process.kill(workerPid, 'SIGKILL');
-            } catch {
-              // Already exited.
-            }
-          }
-        }
-      }, timeoutSec * 1000);
-      timer.unref();
-    }
-
+    // Attach drain and exit listeners BEFORE writing ownership so a write
+    // failure (e.g. ENOSPC or single-link guard) still kills and reaps the
+    // spawned child cleanly without leaking handles or scratch files.
     child.stdout.on('data', (chunk) => {
       if (stdoutBytes + chunk.length > MAX_CAPTURE_BYTES) {
         outputTruncated = true;
@@ -1558,7 +1682,7 @@ export async function runBwrapRound({
       stderrBytes += chunk.length;
     });
 
-    exitCode = await new Promise((resolveExit) => {
+    const exitPromise = new Promise((resolveExit) => {
       child.once('error', (err) => {
         spawnError = true;
         errors.push(`bwrap-spawn-error:${err.code ?? err.message}`);
@@ -1568,7 +1692,62 @@ export async function runBwrapRound({
         resolveExit(code ?? -1);
       });
     });
+
+    let ownershipFailed = false;
+    if (workerPid !== null) {
+      try {
+        writeOwnershipRecord(ownershipPath, {
+          runId,
+          backend: 'bwrap',
+          worker: {
+            pid: workerPid,
+            expectedExeTokens: [basename(probe.bwrapPath)],
+            processGroupId: workerPid,
+          },
+          socketPaths: proxySocketPath ? [proxySocketPath] : [],
+          socketDir: socketDir ?? undefined,
+          tokenFile,
+        });
+        ownershipWritten = true;
+      } catch (error) {
+        ownershipFailed = true;
+        spawnError = true;
+        errors.push(`ownership-write-failed:${error.code ?? error.message}`);
+        killWorkerGroup(workerPid);
+      }
+    }
+
+    let timer = null;
+    if (!ownershipFailed && Number.isFinite(timeoutSec) && timeoutSec > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killWorkerGroup(workerPid);
+      }, timeoutSec * 1000);
+      timer.unref();
+    }
+
+    if (ownershipFailed) {
+      let killFailsafe = null;
+      exitCode = await Promise.race([
+        exitPromise,
+        new Promise((resolveTimeout) => {
+          killFailsafe = setTimeout(() => {
+            killWorkerGroup(workerPid);
+            resolveTimeout(-1);
+          }, 5000);
+          killFailsafe.unref();
+        }),
+      ]);
+      if (killFailsafe) clearTimeout(killFailsafe);
+    } else {
+      exitCode = await exitPromise;
+    }
     if (timer) clearTimeout(timer);
+    endedAt = new Date().toISOString();
+  } catch (error) {
+    spawnError = true;
+    errors.push(`bwrap-launch-failed:${error.code ?? error.message}`);
+    killWorkerGroup(workerPid);
     endedAt = new Date().toISOString();
   } finally {
     for (const fd of openFds.splice(0)) {
@@ -1593,10 +1772,13 @@ export async function runBwrapRound({
   result.stderr = Buffer.concat(stderrChunks).toString('utf8');
 
   let reapReport = { status: 'failed', errors: ['ownership-not-written'] };
-  if (existsSync(ownershipPath)) {
+  if (ownershipWritten && existsSync(ownershipPath)) {
     reapReport = reapOwnership(ownershipPath, {
       approvedRoots: effectiveApprovedRoots,
     });
+  } else {
+    killWorkerGroup(workerPid);
+    revokeTokenFileDirect(tokenFile);
   }
   const scratchRemoved = removeScratchTree(scratchDir, effectiveApprovedRoots);
   const workerAlive =

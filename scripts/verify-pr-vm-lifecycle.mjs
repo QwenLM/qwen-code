@@ -141,7 +141,7 @@ function readSingleLinkRegularFile(filePath) {
 
 let atomicTmpSeq = 0;
 
-function writeAtomicPrivate(filePath, content) {
+export function writeAtomicPrivate(filePath, content) {
   try {
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {

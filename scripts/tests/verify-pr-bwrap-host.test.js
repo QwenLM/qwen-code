@@ -10,6 +10,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -36,6 +37,7 @@ import {
   checkExecutionRecord,
 } from '../verify-pr-check.mjs';
 import { isTokenFileRevoked } from '../verify-pr-model-proxy.mjs';
+import { inspectPidState } from '../verify-pr-vm-lifecycle.mjs';
 
 const BWRAP_SCRIPT = fileURLToPath(
   new URL('../verify-pr-bwrap-host.mjs', import.meta.url),
@@ -310,6 +312,31 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(hasPair(plan.argv, '--tmpfs', '/')).toBe(true);
     expect(hasPair(plan.argv, '--ro-bind', '/')).toBe(false);
     expect(hasPair(plan.argv, '--bind', '/')).toBe(false);
+    // R2-7: bind only public CA trust paths, never /etc/ssl or /etc/pki wholesale (which expose private key subtrees).
+    expect(
+      hasTriple(plan.argv, '--ro-bind-try', '/etc/ssl/certs', '/etc/ssl/certs'),
+    ).toBe(true);
+    expect(
+      hasTriple(
+        plan.argv,
+        '--ro-bind-try',
+        '/etc/pki/ca-trust/extracted',
+        '/etc/pki/ca-trust/extracted',
+      ),
+    ).toBe(true);
+    expect(
+      hasTriple(
+        plan.argv,
+        '--ro-bind-try',
+        '/etc/pki/tls/certs',
+        '/etc/pki/tls/certs',
+      ),
+    ).toBe(true);
+    expect(hasPair(plan.argv, '--ro-bind-try', '/etc/ssl')).toBe(false);
+    expect(hasPair(plan.argv, '--ro-bind', '/etc/ssl')).toBe(false);
+    expect(hasPair(plan.argv, '--ro-bind-try', '/etc/pki')).toBe(false);
+    expect(hasPair(plan.argv, '--ro-bind', '/etc/pki')).toBe(false);
+    expect(plan.argv.some((a) => /\/private(?:\/|$)/.test(a))).toBe(false);
     expect(hasTriple(plan.argv, '--ro-bind-data', '3', '/etc/passwd')).toBe(
       true,
     );
@@ -833,6 +860,280 @@ describe('verify-pr-bwrap-host unit tests', () => {
     });
     expect(noSec.ok).toBe(false);
     expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
+
+    // R2-2: unreadable context file (chmod 000) returns structured refusal and leaves no host dirs behind.
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const noReadDir = join(root, 'ctx-noread');
+      mkdirSync(noReadDir, { recursive: true });
+      const noReadCtx = writeHostContext(noReadDir);
+      const uncreatedLauncher = join(root, 'l-noread-uncreated');
+      const uncreatedArt = join(root, 'art-noread-uncreated');
+      chmodSync(noReadCtx.path, 0o000);
+      try {
+        const noReadOut = await runBwrapRound({
+          contextPath: noReadCtx.path,
+          contextSha256: noReadCtx.sha256,
+          launcherDir: uncreatedLauncher,
+          artifactDir: uncreatedArt,
+          prCloneDir: prClone,
+          command: ['/usr/bin/true'],
+        });
+        expect(noReadOut.ok).toBe(false);
+        expect(noReadOut.errors.join('\n')).toMatch(/host context unreadable/);
+        expect(existsSync(uncreatedLauncher)).toBe(false);
+        expect(existsSync(uncreatedArt)).toBe(false);
+      } finally {
+        chmodSync(noReadCtx.path, 0o600);
+      }
+    }
+
+    // R2-3: <symlink>/../launcher must be refused before lexical `..` collapse and never create target under symlink target.
+    const deepSub = join(root, 'deep', 'sub');
+    mkdirSync(deepSub, { recursive: true });
+    symlinkSync(deepSub, join(root, 'state'));
+    const dotDotLinkOut = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: `${join(root, 'state')}/../launcher`,
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(dotDotLinkOut.ok).toBe(false);
+    expect(dotDotLinkOut.errors.join('\n')).toMatch(/symbolic link/);
+    expect(existsSync(join(root, 'deep', 'launcher'))).toBe(false);
+
+    // R2-3: `..` traversal through a missing component must also fail closed.
+    const dotDotMissingOut = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir: `${join(root, 'missing-dir')}/../launcher`,
+      artifactDir: safeArt,
+      prCloneDir: prClone,
+      command: ['/usr/bin/true'],
+    });
+    expect(dotDotMissingOut.ok).toBe(false);
+    expect(dotDotMissingOut.errors.join('\n')).toMatch(
+      /invalid "\.\." traversal/,
+    );
+
+    // R2-9: unresolvable HOME must fail closed instead of silently disabling credential-path refusals.
+    const sshOutside = join(root, 'home-me', '.ssh');
+    mkdirSync(sshOutside, { recursive: true });
+    const prevHome = process.env.HOME;
+    process.env.HOME = join(root, 'does-not-exist-home');
+    try {
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-unresolvable-home',
+          prCloneDir: prClone,
+          artifactDir: safeArt,
+          toolchainBinds: [{ hostPath: sshOutside, name: 'tools' }],
+          command: ['/usr/bin/true'],
+          prlimitPath: '/usr/bin/prlimit',
+        }),
+      ).toThrow(/sensitive host path/);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+
+    // R2-6: readSingleLinkKeyFile refusal branches via CLI (`--model-key-file`).
+    const keyBase = join(root, 'real-key.txt');
+    writeFileSync(keyBase, 'sk-real\n', { mode: 0o600 });
+    const keySymlink = join(root, 'sym-key.txt');
+    symlinkSync(keyBase, keySymlink);
+    const keyHardA = join(root, 'hard-a.txt');
+    const keyHardB = join(root, 'hard-b.txt');
+    writeFileSync(keyHardA, 'sk-hard\n', { mode: 0o600 });
+    linkSync(keyHardA, keyHardB);
+    const keyDir = join(root, 'key-as-dir');
+    mkdirSync(keyDir, { recursive: true });
+    const keyEmpty = join(root, 'empty-key.txt');
+    writeFileSync(keyEmpty, '   \n', { mode: 0o600 });
+    const keyCases = [
+      ['relative-key.txt', /--model-key-file must be an absolute path/],
+      [keySymlink, /--model-key-file must be a single-link regular file/],
+      [keyHardA, /--model-key-file must be a single-link regular file/],
+      [keyDir, /--model-key-file must be a single-link regular file/],
+      [keyEmpty, /--model-key-file is empty/],
+    ];
+    for (const [candidate, pattern] of keyCases) {
+      const cliKey = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          okCtx.path,
+          '--context-sha256',
+          okCtx.sha256,
+          '--launcher-dir',
+          join(root, 'l-key'),
+          '--artifact-dir',
+          safeArt,
+          '--pr-clone',
+          prClone,
+          '--model-upstream',
+          'http://127.0.0.1:9999/v1',
+          '--model-key-file',
+          candidate,
+          '--',
+          '/usr/bin/true',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliKey.status, candidate).toBe(2);
+      expect(cliKey.stderr, candidate).toMatch(pattern);
+    }
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const keyUnreadable = join(root, 'unreadable-key.txt');
+      writeFileSync(keyUnreadable, 'sk-hidden\n', { mode: 0o600 });
+      chmodSync(keyUnreadable, 0o000);
+      try {
+        const cliKeyUnreadable = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            okCtx.path,
+            '--context-sha256',
+            okCtx.sha256,
+            '--launcher-dir',
+            join(root, 'l-key-unreadable'),
+            '--artifact-dir',
+            safeArt,
+            '--pr-clone',
+            prClone,
+            '--model-upstream',
+            'http://127.0.0.1:9999/v1',
+            '--model-key-file',
+            keyUnreadable,
+            '--',
+            '/usr/bin/true',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(cliKeyUnreadable.status).toBe(2);
+        expect(cliKeyUnreadable.stderr).toMatch(/--model-key-file unreadable/);
+      } finally {
+        chmodSync(keyUnreadable, 0o600);
+      }
+    }
+  });
+
+  it('probes custom bwrapBin via /opt/probe-bwrap mount and cleans up cleanly on ownership-write-failed (R2-10)', async () => {
+    const root = makeTempDir('vbw-stub-');
+    const stubDir = join(root, 'custom-bin');
+    mkdirSync(stubDir, { recursive: true });
+    const stubPrlimit = join(stubDir, 'prlimit');
+    writeFileSync(stubPrlimit, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    chmodSync(stubPrlimit, 0o755);
+
+    const probeLog = join(root, 'probe-argv.log');
+    const pidMarker = join(root, 'worker.pid');
+    const stubBwrap = join(stubDir, 'custom-bwrap');
+    writeFileSync(
+      stubBwrap,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "bubblewrap 0.11.0"
+  exit 0
+fi
+printf '%s\\n' "$*" >> ${JSON.stringify(probeLog)}
+case "$*" in
+  *"/proc/self/status"*)
+    for n in user mnt pid net ipc uts; do
+      printf 'NS:%s=%s:[999999999]\\n' "$n" "$n"
+    done
+    echo "---MOUNTINFO---"
+    echo "1 0 0:1 / / rw - tmpfs tmpfs rw"
+    echo "---STATUS---"
+    case "$*" in
+      *"--seccomp"*)
+        printf 'Seccomp:\\t2\\nNoNewPrivs:\\t1\\nCapEff:\\t0000000000000000\\n'
+        echo "---NESTED---"
+        printf 'RC=1\\nbwrap: Creating new namespace failed: Operation not permitted\\n'
+        ;;
+      *)
+        printf 'Seccomp:\\t0\\nNoNewPrivs:\\t1\\nCapEff:\\t0000000000000000\\n'
+        echo "---NESTED---"
+        printf 'RC=0\\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  *)
+    printf '%s\\n' "$$" > ${JSON.stringify(pidMarker)}
+    exec /bin/sleep 30
+    ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(stubBwrap, 0o755);
+
+    // Deterministic custom bwrapBin probe check (works even under Ubuntu AppArmor path-keyed userns).
+    const probeWith = probeBwrapCapabilities({
+      bwrapBin: stubBwrap,
+      prlimitBin: stubPrlimit,
+      seccomp: true,
+    });
+    const probeWithout = probeBwrapCapabilities({
+      bwrapBin: stubBwrap,
+      prlimitBin: stubPrlimit,
+      seccomp: false,
+    });
+    expect(probeWith.ok).toBe(true);
+    expect(probeWith.seccompNestedUsernsBlocked).toBe(true);
+    expect(probeWithout.ok).toBe(true);
+    expect(probeWithout.seccompNestedUsernsBlocked).toBe(false);
+    const loggedArgv = readFileSync(probeLog, 'utf8');
+    expect(loggedArgv).toContain(
+      `--ro-bind ${realpathSync(stubBwrap)} /opt/probe-bwrap`,
+    );
+    expect(loggedArgv).toContain('/opt/probe-bwrap --unshare-user');
+
+    // R2-10: pre-create ownership.json as a directory so writeOwnershipRecord throws AFTER spawn;
+    // round must resolve with { ok: false }, ownership-write-failed, killed worker, revoked token, and no scratch/boundary.
+    const ctxDir = join(root, 'ctx');
+    const prClone = join(root, 'clone');
+    const artDir = join(prClone, 'tmp', 'pr18900-verify-20261201-120099');
+    const launcherDir = join(root, 'launcher-ownfail');
+    mkdirSync(ctxDir, { recursive: true });
+    mkdirSync(artDir, { recursive: true });
+    mkdirSync(join(launcherDir, 'ownership.json'), { recursive: true });
+    const okCtx = writeHostContext(ctxDir);
+
+    const out = await runBwrapRound({
+      contextPath: okCtx.path,
+      contextSha256: okCtx.sha256,
+      launcherDir,
+      artifactDir: artDir,
+      prCloneDir: prClone,
+      bwrapBin: stubBwrap,
+      prlimitBin: stubPrlimit,
+      timeoutSec: 15,
+      command: ['/usr/bin/true'],
+    });
+    expect(out.ok).toBe(false);
+    expect(out.errors.join('\n')).toMatch(/ownership-write-failed/);
+    expect(out.boundaryPath).toBeNull();
+    expect(existsSync(join(artDir, 'boundary.json'))).toBe(false);
+    expect(existsSync(join(launcherDir, 'scratch'))).toBe(false);
+    expect(isTokenFileRevoked(join(launcherDir, 'proxy-token.json'))).toBe(
+      true,
+    );
+    if (existsSync(pidMarker)) {
+      const spawnedPid = Number.parseInt(
+        readFileSync(pidMarker, 'utf8').trim(),
+        10,
+      );
+      if (Number.isInteger(spawnedPid) && spawnedPid > 1) {
+        expect(inspectPidState(spawnedPid).alive).toBe(false);
+      }
+    }
   });
 });
 
@@ -860,23 +1161,37 @@ describe.skipIf(!liveProbe.ok)(
       expect(withoutSeccomp.seccompSupported).toBe(false);
       expect(withoutSeccomp.seccompNestedUsernsBlocked).toBe(false);
 
-      // F4 regression: probing a custom bwrap binary outside /usr must still
-      // bind-mount that exact binary and flip seccompNestedUsernsBlocked cleanly.
+      // F4 regression: probing a custom bwrap binary outside /usr must bind-mount
+      // that exact binary and flip seccompNestedUsernsBlocked cleanly when the host
+      // allows unprivileged userns on relocated binaries (Ubuntu 24.04+ AppArmor
+      // profile `/etc/apparmor.d/bwrap` restricts userns exclusively to `/usr/bin/bwrap`,
+      // in which case the relocated copy must fail closed cleanly).
       const customDir = makeTempDir('vbw-custom-bin-');
       const customBwrap = join(customDir, 'custom-bwrap');
       copyFileSync(withSeccomp.bwrapPath, customBwrap);
+      const relocatedAllowed =
+        spawnSync(
+          customBwrap,
+          ['--unshare-user', '--ro-bind', '/', '/', '--', '/usr/bin/true'],
+          { encoding: 'utf8', timeout: 5000 },
+        ).status === 0;
       const customWith = probeBwrapCapabilities({
         bwrapBin: customBwrap,
         seccomp: true,
       });
-      const customWithout = probeBwrapCapabilities({
-        bwrapBin: customBwrap,
-        seccomp: false,
-      });
-      expect(customWith.ok).toBe(true);
-      expect(customWith.seccompNestedUsernsBlocked).toBe(true);
-      expect(customWithout.ok).toBe(true);
-      expect(customWithout.seccompNestedUsernsBlocked).toBe(false);
+      if (relocatedAllowed) {
+        const customWithout = probeBwrapCapabilities({
+          bwrapBin: customBwrap,
+          seccomp: false,
+        });
+        expect(customWith.ok).toBe(true);
+        expect(customWith.seccompNestedUsernsBlocked).toBe(true);
+        expect(customWithout.ok).toBe(true);
+        expect(customWithout.seccompNestedUsernsBlocked).toBe(false);
+      } else {
+        expect(customWith.ok).toBe(false);
+        expect(customWith.reasons.length).toBeGreaterThan(0);
+      }
 
       // CLI --preflight exits 0 and emits valid JSON.
       const cli = spawnSync(process.execPath, [BWRAP_SCRIPT, '--preflight'], {
@@ -975,6 +1290,9 @@ describe.skipIf(!liveProbe.ok)(
             nestedStatus: nested.status,
             hostHomeVisible: ${JSON.stringify(Boolean(hostHome))} ? fs.existsSync(${JSON.stringify(hostHome ?? '/nonexistent')}) : false,
             escapeSymlinkVisible: fs.existsSync('/work/escape-home'),
+            sslPrivateVisible: fs.existsSync('/etc/ssl/private'),
+            pkiPrivateVisible: fs.existsSync('/etc/pki/tls/private'),
+            caCertsReadable: fs.existsSync('/etc/ssl/certs') || fs.existsSync('/etc/pki/tls/certs'),
             hasRealKey: Boolean(process.env.OPENAI_API_KEY),
             userInfoOk: os.userInfo().username === 'verify',
             sandboxHostname: os.hostname(),
@@ -1011,6 +1329,9 @@ describe.skipIf(!liveProbe.ok)(
       expect(observed.nestedStatus).not.toBe(0);
       expect(observed.hostHomeVisible).toBe(false);
       expect(observed.escapeSymlinkVisible).toBe(false);
+      expect(observed.sslPrivateVisible).toBe(false);
+      expect(observed.pkiPrivateVisible).toBe(false);
+      expect(observed.caCertsReadable).toBe(true);
       expect(observed.hasRealKey).toBe(false);
       expect(observed.userInfoOk).toBe(true);
       expect(observed.sandboxHostname).toBe('verify-bwrap');
@@ -1094,6 +1415,9 @@ describe.skipIf(!liveProbe.ok)(
       expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(true);
 
       // `--help` after `--` belongs to the sandboxed command, not the launcher.
+      // Use `/usr/bin/sh -c` rather than `/usr/bin/printf` directly so Rust
+      // uutils-coreutils `printf` (Ubuntu 25.10+ runners) does not intercept
+      // `--help` as its own option.
       const helpCmdLauncher = join(root, 'launcher-help-arg');
       const helpRes = spawnSync(
         process.execPath,
@@ -1111,8 +1435,10 @@ describe.skipIf(!liveProbe.ok)(
           '--pr-clone',
           prClone,
           '--',
-          '/usr/bin/printf',
-          '%s\n',
+          '/usr/bin/sh',
+          '-c',
+          'printf "arg=%s\\n" "$1"',
+          '_',
           '--help',
         ],
         { encoding: 'utf8', timeout: 30000 },
@@ -1120,7 +1446,7 @@ describe.skipIf(!liveProbe.ok)(
       expect(helpRes.status).toBe(0);
       const helpParsed = JSON.parse(helpRes.stdout);
       expect(helpParsed.ok).toBe(true);
-      expect(helpParsed.stdout.trim()).toBe('--help');
+      expect(helpParsed.stdout.trim()).toBe('arg=--help');
     });
 
     it('fails closed on hardware-isolated/external PRs, tampered context digest, timeouts, and forged mode:bwrap without host execution-record', async () => {

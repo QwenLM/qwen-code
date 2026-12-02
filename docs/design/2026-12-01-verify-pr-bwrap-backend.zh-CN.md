@@ -52,12 +52,12 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 
 `scripts/verify-pr-bwrap-host.mjs` 从 `--tmpfs /` 而非 `--ro-bind / /` 构造沙箱根目录：
 
-- 系统只读挂载：`/usr`，以及按宿主机布局匹配的 `/bin`、`/sbin`、`/lib`、`/lib64`（usr-merge 符号链接或只读目录绑定）、`/etc/ld.so.cache` 与可选的 `/etc/alternatives`、`/etc/ssl`、`/etc/pki`。
+- 系统只读挂载：`/usr`，以及按宿主机布局匹配的 `/bin`、`/sbin`、`/lib`、`/lib64`（usr-merge 符号链接或只读目录绑定）、`/etc/ld.so.cache`、可选的 `/etc/alternatives`，以及仅限公开 CA 信任路径（`/etc/ssl/certs`、`/etc/ssl/openssl.cnf`、`/etc/ca-certificates`、`/etc/pki/tls/certs`、`/etc/pki/tls/cert.pem`、`/etc/pki/tls/openssl.cnf`、`/etc/pki/ca-trust/extracted`，绝不整树挂载 `/etc/ssl` 或 `/etc/pki` 以排除私钥子目录）。
 - 通过 `--ro-bind-data <fd>` 注入最小合成 `/etc` 文件（零暴露宿主机 `/etc`）：
   - `/etc/passwd` 与 `/etc/group`（仅含当前 UID/GID 的单行 `verify` 记录，确保 `os.userInfo()` 不读宿主机 `/etc/passwd` 也能正常工作）。
   - `/etc/hosts`（`127.0.0.1 localhost`、`::1 localhost`）与 `/etc/nsswitch.conf`（`hosts: files`），确保在 `--unshare-net` 下 Vite/Vitest 与沙箱内本地回环服务可正常解析 `localhost`。
-- 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`。
-- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`（当 `<host-dir>/bin` 存在时将 `/opt/<name>/bin` 加入 `PATH`）；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）、任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`），或任何与可写 `prCloneDir` / `artifactDir` 重叠的 `trustedScriptsDir` / `toolchainBinds` 均以 fail-closed 拒绝。
+- 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`；若宿主机 `$HOME` 无法解析则 fail-closed 拒绝，绝不静默跳过凭据路径守卫。
+- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`（当 `<host-dir>/bin` 存在时将 `/opt/<name>/bin` 加入默认仅含 `/usr/bin:/bin` 的 `PATH`）；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）、任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`），或任何与可写 `prCloneDir` / `artifactDir` 重叠的 `trustedScriptsDir` / `toolchainBinds` 均以 fail-closed 拒绝。
 - 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用。既有容器门禁使用的共享 `CREDENTIAL_ENV` 保持不变以避免收紧存量容器流程；`bwrap` 在自身启动器内叠加 `BWRAP_EXTRA_CREDENTIAL_ENV`、`HOME`/`QWEN_HOME` 覆写禁止以及 `SECRET_ENV_NAME_RE`（覆盖 token、secret、private key、JWT、数据库 `*_URL`/`*_URI`、`PGPASSWORD`、`MYSQL_PWD`，仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）。
 - 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；同时将 `scripts/`、`packages/**/scripts/` 与 `integrations/**/scripts/` 下具备构建/生命周期文件名的脚本（`.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`/`.py`，排除 `/src/`、`__tests__`/`test`/`tests`/`fixtures` 及 `*.test.*`/`*.spec.*`）、`packages/` 与 `integrations/` 下 1–2 层包根的生命周期/构建脚本（`build`/`install`/`postinstall`/`preinstall`/`prepare`，扩展名限 `.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.py`，排除 `/src/`）以及 `esbuild*`/`build.mjs` 构建入口纳入 `build-or-install-script` 强制升级规则，直接路由至 `hardware-isolated`，同时避免误升级常规 `/src/` 源码、开发脚本或测试夹具。
 
