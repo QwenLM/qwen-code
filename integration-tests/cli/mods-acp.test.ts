@@ -176,6 +176,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     const inlineBody = 'Agenda item: compare the sample trends.';
     const authoredUri = 'file:///draft.txt';
     const authoredBody = 'Add an example to the introduction.';
+    const quotedBody = 'The illustration goes between the file-format lines.';
     let inlineToolIssued = false;
     let inlineAttachmentDelivered = false;
     server = await startFakeOpenAIServer(async ({ body }) => {
@@ -323,6 +324,18 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
                         type: 'text',
                         text: `File: ${authoredUri}\n${authoredBody}`,
                       },
+                    ],
+                  },
+                  {
+                    displayText: 'Example format',
+                    content: [
+                      { type: 'text', text: 'Here is a quote of the format:' },
+                      {
+                        type: 'text',
+                        text: '\n--- Content from referenced files ---',
+                      },
+                      { type: 'text', text: quotedBody },
+                      { type: 'text', text: '\n--- End of content ---' },
                     ],
                   },
                   {
@@ -517,6 +530,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         );
         expect(modelUserText.join('\n')).toContain(inlineBody);
         expect(modelUserText.join('\n')).toContain(authoredBody);
+        expect(modelUserText.join('\n')).toContain(quotedBody);
         const prompts = () =>
           of(first.sessionId).find((log) =>
             log.startsWith('acp-probe: prompts '),
@@ -528,6 +542,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect(prompts()).toContain(`Review @${authoredUri}`);
         expect(prompts()).toContain(`File: ${authoredUri}`);
         expect(prompts()).toContain(authoredBody);
+        expect(prompts()).toContain(quotedBody);
         return;
       }
       const second = await client.newSession({

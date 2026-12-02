@@ -412,6 +412,44 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('keeps a legacy ACP File section already present in the displayed input', () => {
+    const prompt = 'Review @file:///draft.txt';
+    const body =
+      'File: file:///draft.txt\nAdd an example to the introduction.\n';
+    const parts = [{ text: prompt }, { text: body }];
+    const message = {
+      ...record('user', 'user', parts, 'mid_turn_user_message'),
+      systemPayload: { displayText: `${prompt}\n${body}`.trim() },
+    };
+
+    expect(transcriptRows([message], {})).toEqual([
+      { role: 'user', text: prompt + body, toolUses: [] },
+    ]);
+  });
+
+  it('still omits referenced file expansion in a marked ACP input', () => {
+    const prompt = 'Review @notes.txt';
+    const parts = [
+      { text: prompt },
+      { text: '\n--- Content from referenced files ---' },
+      { text: '\nContent from notes.txt:\n' },
+      { text: 'The picnic starts at noon.' },
+      { text: '\n--- End of content ---' },
+    ];
+    const message = {
+      ...record('user', 'user', parts, 'mid_turn_user_message'),
+      systemPayload: {
+        displayText: prompt,
+        hasInlineTextAttachment: false,
+        hasReferencedFileExpansion: true,
+      },
+    };
+
+    expect(transcriptRows([message], {})).toEqual([
+      { role: 'user', text: prompt, toolUses: [] },
+    ]);
+  });
+
   it('gives uuids on ranged reads and reads on from a row', () => {
     const last = transcriptRows(transcript, { last: 2 });
     expect(last).toEqual([

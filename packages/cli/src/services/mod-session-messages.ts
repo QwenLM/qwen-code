@@ -71,18 +71,33 @@ const textOf = (parts: Part[]) =>
     .join('');
 
 function userTextOf(parts: Part[], record: ChatRecord): string {
-  const mayHaveInlineTextAttachment =
-    record.subtype === 'mid_turn_user_message' &&
-    (record.systemPayload as MidTurnUserMessageRecordPayload | undefined)
-      ?.hasInlineTextAttachment !== false;
+  const midTurn =
+    record.subtype === 'mid_turn_user_message'
+      ? (record.systemPayload as MidTurnUserMessageRecordPayload | undefined)
+      : undefined;
+  const legacyDisplayText =
+    midTurn?.hasInlineTextAttachment === undefined &&
+    typeof midTurn?.displayText === 'string'
+      ? midTurn.displayText
+      : undefined;
   const prompt = parts[0]?.text;
-  if (mayHaveInlineTextAttachment && prompt) {
+  if (
+    record.subtype === 'mid_turn_user_message' &&
+    midTurn?.hasInlineTextAttachment !== false &&
+    prompt
+  ) {
     // ACP puts the @URI in the prompt and the expanded file in a separate part.
     parts = parts.filter(({ text }, index) => {
-      const uri = index > 0 && text?.match(/^File: ([^\n]+)\n/)?.[1];
-      return !uri || !prompt.includes(`@${uri}`);
+      if (index === 0 || !text) return true;
+      const uri = text.match(/^File: ([^\n]+)\n/)?.[1];
+      return (
+        !uri ||
+        !prompt.includes(`@${uri}`) ||
+        legacyDisplayText?.includes(text.trim()) === true
+      );
     });
   }
+  if (midTurn?.hasReferencedFileExpansion === false) return textOf(parts);
   const start = parts.findIndex(
     (part) => part.text === REFERENCED_FILES_HEADER,
   );

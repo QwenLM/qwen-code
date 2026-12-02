@@ -30925,6 +30925,9 @@ describe('Session', () => {
             },
           ],
           '[User message with attachments]',
+          undefined,
+          undefined,
+          { hasInlineTextAttachment: true, hasReferencedFileExpansion: false },
         );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage.mock.calls.flatMap(

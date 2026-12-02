@@ -745,6 +745,7 @@ export interface MidTurnUserMessageRecordPayload {
   attachmentReferences?: UserPromptAttachmentReference[];
   /** Absent when the recorder did not distinguish inline attachments. */
   hasInlineTextAttachment?: boolean;
+  hasReferencedFileExpansion?: boolean;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -3942,7 +3943,10 @@ export class ChatRecordingService {
     displayText: string,
     goalContext?: GoalTurnPermit,
     attachmentReferences?: UserPromptAttachmentReference[],
-    hasInlineTextAttachment?: boolean,
+    attachmentExpansion?: Pick<
+      MidTurnUserMessageRecordPayload,
+      'hasInlineTextAttachment' | 'hasReferencedFileExpansion'
+    >,
   ): void {
     try {
       const record: ChatRecord = {
@@ -3954,9 +3958,7 @@ export class ChatRecordingService {
         systemPayload: {
           displayText,
           ...(attachmentReferences ? { attachmentReferences } : {}),
-          ...(hasInlineTextAttachment !== undefined && {
-            hasInlineTextAttachment,
-          }),
+          ...attachmentExpansion,
         },
       };
       this.appendRecord(record);

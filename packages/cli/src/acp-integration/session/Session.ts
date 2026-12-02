@@ -12710,6 +12710,7 @@ export class Session implements SessionContext {
     for (const [index, message] of messages.entries()) {
       const displayText =
         message.kind === 'text' ? message.message : message.displayText;
+      let hasReferencedFileExpansion = false;
       let rawParts: Part[];
       try {
         if (message.kind === 'text') {
@@ -12721,6 +12722,9 @@ export class Session implements SessionContext {
             (signal) =>
               this.#resolvePrompt(message.content, signal, {
                 deferBridgeConversions: true,
+                onReferencedFileExpansion: () => {
+                  hasReferencedFileExpansion = true;
+                },
               }),
           );
           // Keep local resolution bounded, then let media bridges own their
@@ -12832,15 +12836,18 @@ export class Session implements SessionContext {
               ...stripReferencedAttachmentDataParts(built, message.content),
             ]
           : built;
-      if (
+      const hasInlineTextAttachment =
         message.kind === 'structured' &&
-        message.content.filter((block) => block.type === 'text').length > 1 &&
-        !message.content.some(
+        message.content.some(
           (block) =>
             block.type === 'resource' &&
             'text' in block.resource &&
             block.resource.text,
-        )
+        );
+      if (
+        message.kind === 'structured' &&
+        (message.content.filter((block) => block.type === 'text').length > 1 ||
+          (hasInlineTextAttachment && !attachmentReferences))
       ) {
         // A later text block can look like an expanded attachment.
         recorder?.recordMidTurnUserMessage(
@@ -12848,7 +12855,7 @@ export class Session implements SessionContext {
           displayText,
           undefined,
           attachmentReferences,
-          false,
+          { hasInlineTextAttachment, hasReferencedFileExpansion },
         );
       } else if (attachmentReferences) {
         recorder?.recordMidTurnUserMessage(
@@ -21120,6 +21127,7 @@ export class Session implements SessionContext {
       promptLast?: boolean;
       onFullTurnModel?: (model: string) => boolean;
       deferBridgeConversions?: boolean;
+      onReferencedFileExpansion?: () => void;
     } = {},
   ): Promise<Part[]> {
     const FILE_URI_SCHEME = 'file://';
@@ -21364,6 +21372,7 @@ export class Session implements SessionContext {
 
     // Read files using readManyFiles utility
     if (pathSpecsToRead.length > 0) {
+      options.onReferencedFileExpansion?.();
       const readResult = await readManyFiles(this.config, {
         paths: pathSpecsToRead,
         signal: abortSignal,
