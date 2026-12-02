@@ -86,7 +86,9 @@ export function buildSubscriptionModelProviders(
   );
   const higherFile =
     higherOwner === undefined ? undefined : settings.forScope(higherOwner);
-  const higherModels = higherFile?.settings.modelProviders?.[provider] ?? [];
+  const higherModels = (
+    higherFile?.settings.modelProviders?.[provider] ?? []
+  ).map((model) => ({ ...model, baseUrl: QWEN_SUBSCRIPTION_BASE_URL }));
   const winnerIndex = higherModels.findIndex(
     (model) => model.id === selected.id && model.baseUrl === selected.baseUrl,
   );
@@ -114,9 +116,12 @@ export function buildSubscriptionModelProviders(
   );
   const sourceFile =
     sourceScope === undefined ? undefined : settings.forScope(sourceScope);
-  const previous = sourceFile?.settings.modelProviders?.[provider] ?? [];
-  const original =
-    sourceFile?.originalSettings.modelProviders?.[provider] ?? previous;
+  const previous = (sourceFile?.settings.modelProviders?.[provider] ?? []).map(
+    (model) => ({ ...model, baseUrl: QWEN_SUBSCRIPTION_BASE_URL }),
+  );
+  const original = (
+    sourceFile?.originalSettings.modelProviders?.[provider] ?? previous
+  ).map((model) => ({ ...model, baseUrl: QWEN_SUBSCRIPTION_BASE_URL }));
   const inheritWinner =
     winner &&
     !previous.some(
@@ -131,9 +136,12 @@ export function buildSubscriptionModelProviders(
         ...original,
         ...(inheritWinner
           ? [
-              higherFile?.originalSettings.modelProviders?.[provider]?.[
-                winnerIndex
-              ] ?? winner,
+              {
+                ...(higherFile?.originalSettings.modelProviders?.[provider]?.[
+                  winnerIndex
+                ] ?? winner),
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+              },
             ]
           : []),
       ],

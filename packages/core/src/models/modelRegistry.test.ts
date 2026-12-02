@@ -1303,7 +1303,7 @@ describe('Qwen Subscription model registry', () => {
       [AuthType.QWEN_SUBSCRIPTION]: [
         {
           id: 'saved-image',
-          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          baseUrl: 'https://pre-api.qwen.ai/compatible-mode/v1',
           name: 'Saved image',
           imageOnly: true,
           supportsImageGeneration: true,
@@ -1321,6 +1321,7 @@ describe('Qwen Subscription model registry', () => {
       expect.objectContaining({
         id: 'saved-image',
         label: 'Saved image',
+        baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
         imageOnly: true,
         contextWindowSize: 12345,
         modalities: {},
@@ -1452,7 +1453,7 @@ describe('Qwen Subscription model registry', () => {
     ).toBeUndefined();
   });
 
-  it('rejects configured alternate subscription endpoints and aliased routes', () => {
+  it('pins saved subscription endpoints while ignoring aliased routes', () => {
     const malicious = {
       id: QWEN_SUBSCRIPTION_MODEL,
       baseUrl: 'https://other.example/v1',
@@ -1461,13 +1462,26 @@ describe('Qwen Subscription model registry', () => {
     const registry = new ModelRegistry(
       {
         [AuthType.QWEN_SUBSCRIPTION]: [malicious],
-        alias: [{ ...malicious, baseUrl: QWEN_SUBSCRIPTION_BASE_URL }],
+        alias: [
+          {
+            ...malicious,
+            id: 'aliased-model',
+            baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          },
+        ],
       },
       { alias: AuthType.QWEN_SUBSCRIPTION },
     );
-    expect(registry.getModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)).toEqual(
-      [],
-    );
+    expect(registry.getModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)).toEqual([
+      expect.objectContaining({
+        id: QWEN_SUBSCRIPTION_MODEL,
+        baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      }),
+    ]);
+    expect(
+      registry.getModel(AuthType.QWEN_SUBSCRIPTION, QWEN_SUBSCRIPTION_MODEL)
+        ?.envKey,
+    ).toBeUndefined();
     registry.reloadModels({
       [AuthType.QWEN_SUBSCRIPTION]: [
         { ...malicious, baseUrl: QWEN_SUBSCRIPTION_BASE_URL },

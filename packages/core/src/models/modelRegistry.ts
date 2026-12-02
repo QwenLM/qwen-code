@@ -670,7 +670,6 @@ export class ModelRegistry {
     const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
     if (Array.isArray(saved)) {
       for (const model of saved) {
-        if (model.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) continue;
         const discovered = configs.get(model.id);
         if (discovered) {
           if (

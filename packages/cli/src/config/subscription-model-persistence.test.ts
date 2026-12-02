@@ -196,7 +196,7 @@ describe('persistSubscriptionModel', () => {
           'qwen-subscription': [
             {
               id: 'main',
-              baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+              baseUrl: 'https://pre-api.qwen.ai/compatible-mode/v1',
               subscriptionChatModel: true,
               generationConfig: {
                 customHeaders: { 'X-Private': '${SUBSCRIPTION_SAVE_SECRET}' },
@@ -222,6 +222,12 @@ describe('persistSubscriptionModel', () => {
       );
       expect(raw).toContain('${SUBSCRIPTION_SAVE_SECRET}');
       expect(raw).not.toContain('expanded-private-value');
+      expect(raw).not.toContain('pre-api.qwen.ai');
+      expect(
+        settings.merged.modelProviders?.['qwen-subscription']?.every(
+          (model) => model.baseUrl === QWEN_SUBSCRIPTION_BASE_URL,
+        ),
+      ).toBe(true);
       expect(
         settings.merged.modelProviders?.['qwen-subscription']?.map(
           (model) => model.id,
@@ -239,7 +245,11 @@ describe('persistSubscriptionModel', () => {
   it('allows an identical higher-scope definition without copying unrelated project entries', () => {
     vi.stubEnv('SELECTED_IMAGE_NAME', 'Image');
     const snapshot = getSubscriptionModelConfig(image)!;
-    const projectImage = { ...snapshot, name: '${SELECTED_IMAGE_NAME}' };
+    const projectImage = {
+      ...snapshot,
+      baseUrl: 'https://pre-api.qwen.ai/compatible-mode/v1',
+      name: '${SELECTED_IMAGE_NAME}',
+    };
     const inherited = {
       id: 'inherited-main',
       baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
@@ -270,6 +280,9 @@ describe('persistSubscriptionModel', () => {
         (model: { id: string }) => model.id,
       ),
     ).toEqual(['inherited-main', 'image']);
+    expect(saved.modelProviders['qwen-subscription'][1].baseUrl).toBe(
+      QWEN_SUBSCRIPTION_BASE_URL,
+    );
     expect(saved.modelProviders['qwen-subscription'][1].name).toBe(
       '${SELECTED_IMAGE_NAME}',
     );
