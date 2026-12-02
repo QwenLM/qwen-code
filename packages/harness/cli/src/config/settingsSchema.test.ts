@@ -37,6 +37,7 @@ describe('SettingsSchema', () => {
         'mcpServers',
         'general',
         'ui',
+        'privacy',
         'model',
         'context',
         'tools',
@@ -68,6 +69,7 @@ describe('SettingsSchema', () => {
       const nestedSettings: Array<keyof Settings> = [
         'general',
         'ui',
+        'privacy',
         'model',
         'context',
         'tools',
@@ -93,13 +95,13 @@ describe('SettingsSchema', () => {
       expect(properties['model']).toBeDefined();
       expect(
         properties['protocol']?.options?.map((option) => option.value),
-      ).toEqual(['openai', 'openai-responses', 'anthropic']);
+      ).toEqual(['openai', 'openai-responses', 'anthropic', 'gemini']);
       expect(
         properties['type']?.options?.map((option) => option.value),
       ).toEqual(['openai-compatible', 'alibaba', 'aliyun-bailian']);
       expect(
         properties['authType']?.options?.map((option) => option.value),
-      ).toEqual(['bearer', 'api-key']);
+      ).toEqual(['bearer', 'api-key', 'google-api-key']);
       expect(properties['image']).toBeUndefined();
       expect(provider.forbiddenProperties).toContain('image');
       expect(
@@ -399,6 +401,10 @@ describe('SettingsSchema', () => {
       expect(getSettingsSchema().ui.properties.hideBanner.showInDialog).toBe(
         false,
       );
+      expect(
+        getSettingsSchema().privacy.properties.usageStatisticsEnabled
+          .showInDialog,
+      ).toBe(false);
 
       // Check that advanced settings are hidden from dialog
       expect(getSettingsSchema().security.properties.auth.showInDialog).toBe(
