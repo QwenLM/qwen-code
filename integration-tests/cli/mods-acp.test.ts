@@ -397,6 +397,11 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           sessionId: first.sessionId,
           prompt: [{ type: 'text', text }],
         });
+      // The ACP prompt can resolve while the Mod is still summarizing its answer.
+      const waitForFirstTurnHook = () =>
+        vi.waitFor(() => expect(of(first.sessionId)).toContainEqual(note(1)), {
+          timeout: 30_000,
+        });
       if (scenario === 'clear') {
         expect((await promptFirst('Before clear')).stopReason, stderr).toBe(
           'end_turn',
@@ -448,6 +453,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect((await promptFirst('Before docs')).stopReason, stderr).toBe(
           'end_turn',
         );
+        await waitForFirstTurnHook();
         const requestOffset = server.requests.length;
         const messageOffset = agentMessages.length;
         const textPath = join(workspace, 'notes.txt');
@@ -492,6 +498,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect((await promptFirst('Before status')).stopReason, stderr).toBe(
           'end_turn',
         );
+        await waitForFirstTurnHook();
         const requestOffset = server.requests.length;
         const goalOffset = goalUpdates.length;
         expect((await promptFirst('/goal')).stopReason, stderr).toBe(
