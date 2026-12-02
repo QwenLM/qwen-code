@@ -108,6 +108,20 @@ export class LeadingThinkingBlockDemoter {
     return released;
   }
 
+  /**
+   * Drops buffered text at a truncated or aborted stream end. The text is not
+   * delivered, but the debug log records how much was discarded.
+   */
+  discard(): number {
+    const discarded = this.pending.length;
+    this.pending = '';
+    this.decided = true;
+    debugLogger.debug(
+      `leading thinking block: discarded ${discarded} chars on a truncated or aborted stream`,
+    );
+    return discarded;
+  }
+
   /** Returns true once the buffer has reached a verdict. */
   private advance(final: boolean, blockOnlyIsReasoning: boolean): boolean {
     for (;;) {

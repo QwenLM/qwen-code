@@ -54,8 +54,8 @@ quarantine 上限一致）。
    缓冲区逐字交回。
 
 streaming 传输错误时缓冲区会被扣留而不是释放。释放会把原始块展示给用户，并把该
-次尝试标记为已交付内容，从而关闭 transport replay。正常结束时会 flush；非
-streaming 响应会检查同一个未闭合判定。
+次尝试标记为已交付内容，从而关闭 transport replay。丢弃时会记录字节数。正常结束
+时会 flush；非 streaming 响应会检查同一个未闭合判定。
 
 ## 工具调用结束
 

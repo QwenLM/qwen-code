@@ -61,8 +61,9 @@ The demoter can end in four ways:
 
 On a streaming transport error the buffer is withheld rather than released.
 Delivering it would show the raw block and mark the attempt as delivered
-content, which closes transport replay. A clean end flushes it; a non-streaming
-response checks the same unclosed verdict.
+content, which closes transport replay. The discard is logged with its byte
+count. A clean end flushes it; a non-streaming response checks the same unclosed
+verdict.
 
 ## Tool-call finish
 

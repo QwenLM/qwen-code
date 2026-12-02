@@ -494,15 +494,19 @@ function flushThinkingHolds(
   const demoter = context.leadingThinkingBlockDemoter;
   context.leadingThinkingBlockDemoter = undefined;
   let leadingParts: Part[] = [];
-  if (completed && abortSignal?.aborted !== true && demoter) {
-    const flushed = demoter.flush();
-    if (flushed.unclosed) {
-      throw new InvalidStreamError(
-        'Model response leaked thinking tags.',
-        'PROTOCOL_TAG_LEAK',
-      );
+  if (demoter) {
+    if (completed && abortSignal?.aborted !== true) {
+      const flushed = demoter.flush();
+      if (flushed.unclosed) {
+        throw new InvalidStreamError(
+          'Model response leaked thinking tags.',
+          'PROTOCOL_TAG_LEAK',
+        );
+      }
+      leadingParts = flushed.parts;
+    } else {
+      demoter.discard();
     }
-    leadingParts = flushed.parts;
   }
 
   const toResponse = (parts: Part[]): GenerateContentResponse | undefined => {
