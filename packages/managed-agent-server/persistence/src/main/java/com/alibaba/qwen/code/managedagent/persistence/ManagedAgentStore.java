@@ -721,9 +721,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public boolean parkTurnForRuntimeRecovery(String tenantId,
-            String sessionId, String turnId, String owner, String message,
-            long recheckDelayMillis) {
+    public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
+            String owner, String message, long recheckDelayMillis) {
         return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
                 recheckDelayMillis);
     }
