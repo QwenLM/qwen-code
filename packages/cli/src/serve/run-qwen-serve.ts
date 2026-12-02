@@ -2489,6 +2489,7 @@ function currentServeFeaturesForRunQwenServe(
   sessionArtifactsPersistenceAvailable: boolean,
   workspaceRuntimeAvailable: boolean,
   currentSessionSchedulingAvailable: boolean,
+  workspaceGenerationOptionsAvailable: boolean,
   env: Readonly<Record<string, string | undefined>>,
   nativeDirectoryPickerAvailable: boolean,
   localPathOpenAvailable: boolean,
@@ -2516,6 +2517,7 @@ function currentServeFeaturesForRunQwenServe(
     sessionBtwStreamAvailable: true,
     currentSessionSchedulingAvailable,
     workspaceGenerationAvailable: true,
+    workspaceGenerationOptionsAvailable,
     rateLimit: opts.rateLimit === true,
     reloadAvailable: true,
     channelReloadAvailable: opts.channelSelection !== undefined,
@@ -2556,6 +2558,7 @@ function createBootstrapCapabilities(input: {
   sessionArtifactsPersistenceAvailable: boolean;
   workspaceRuntimeAvailable: boolean;
   currentSessionSchedulingAvailable: boolean;
+  workspaceGenerationOptionsAvailable: boolean;
   permissionPolicy: PermissionPolicy | undefined;
   env: Readonly<Record<string, string | undefined>>;
   nativeDirectoryPickerAvailable: boolean;
@@ -2575,6 +2578,7 @@ function createBootstrapCapabilities(input: {
       input.sessionArtifactsPersistenceAvailable,
       input.workspaceRuntimeAvailable,
       input.currentSessionSchedulingAvailable,
+      input.workspaceGenerationOptionsAvailable,
       input.env,
       input.nativeDirectoryPickerAvailable,
       input.localPathOpenAvailable,
@@ -2733,6 +2737,7 @@ function createBootstrapServeApp(input: {
   sessionArtifactsPersistenceAvailable: boolean;
   workspaceRuntimeAvailable: boolean;
   currentSessionSchedulingAvailable: boolean;
+  getWorkspaceGenerationOptionsAvailable: () => Promise<boolean>;
   permissionPolicy: PermissionPolicy | undefined;
   multiWorkspaceCapabilitiesRequireRuntime: boolean;
   getRuntimeError: () => string | undefined;
@@ -2754,6 +2759,7 @@ function createBootstrapServeApp(input: {
     sessionArtifactsPersistenceAvailable,
     workspaceRuntimeAvailable,
     currentSessionSchedulingAvailable,
+    getWorkspaceGenerationOptionsAvailable,
     permissionPolicy,
     multiWorkspaceCapabilitiesRequireRuntime,
     getRuntimeError,
@@ -2821,7 +2827,7 @@ function createBootstrapServeApp(input: {
     app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
   }
 
-  app.get(BOOTSTRAP_CAPABILITIES_PATH, (_req: Request, res: Response): void => {
+  app.get(BOOTSTRAP_CAPABILITIES_PATH, async (_req: Request, res: Response) => {
     if (opts.profile === 'hosted-harness') {
       res.setHeader('Retry-After', '1');
       res.status(503).json({ error: 'Hosted Harness is starting.' });
@@ -2844,6 +2850,8 @@ function createBootstrapServeApp(input: {
         sessionArtifactsPersistenceAvailable,
         workspaceRuntimeAvailable,
         currentSessionSchedulingAvailable,
+        workspaceGenerationOptionsAvailable:
+          await getWorkspaceGenerationOptionsAvailable(),
         permissionPolicy,
         env: process.env,
         nativeDirectoryPickerAvailable,
@@ -2853,7 +2861,7 @@ function createBootstrapServeApp(input: {
     );
   });
 
-  app.get(BOOTSTRAP_DAEMON_STATUS_PATH, (req: Request, res: Response): void => {
+  app.get(BOOTSTRAP_DAEMON_STATUS_PATH, async (req: Request, res: Response) => {
     const detail = parseDaemonStatusDetail(req.query['detail']);
     if (!detail.ok || !detail.detail) {
       res.status(400).json({
@@ -2862,6 +2870,8 @@ function createBootstrapServeApp(input: {
       });
       return;
     }
+    const workspaceGenerationOptionsAvailable =
+      await getWorkspaceGenerationOptionsAvailable();
     const runtimeError = getRuntimeError();
     // Same gate the runtime applies (see runQwenServeImpl): pinned journal
     // flags or a budget with no usable pool disable growth, so the
@@ -3008,6 +3018,7 @@ function createBootstrapServeApp(input: {
           sessionArtifactsPersistenceAvailable,
           workspaceRuntimeAvailable,
           currentSessionSchedulingAvailable,
+          workspaceGenerationOptionsAvailable,
           process.env,
           nativeDirectoryPickerAvailable,
           localPathOpenAvailable,
@@ -5552,6 +5563,21 @@ async function runQwenServeImpl(
     return [...new Set(bridges)];
   };
 
+  const readBootWorkspaceTrust = async (
+    settingsRuntime: Awaited<ReturnType<typeof loadSettingsRuntimeModules>>,
+    trustPolicy: typeof import('../config/daemon-trust-policy.js'),
+  ) => {
+    settingsRuntime.environment.preResolveHomeEnvOverrides();
+    const bootTrustSnapshot = await trustPolicy.readDaemonTrustPolicySnapshot();
+    const trustedWorkspace =
+      deps.trustedWorkspace ??
+      trustPolicy.evaluateDaemonWorkspaceTrust(
+        bootTrustSnapshot,
+        boundWorkspace,
+      ).targetTrusted;
+    return { bootTrustSnapshot, trustedWorkspace };
+  };
+
   const buildRuntime = async (): Promise<{
     app: Application;
     bridge: AcpSessionBridge | undefined;
@@ -5574,8 +5600,8 @@ async function runQwenServeImpl(
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
     cliVersion = resolvedCliVersion;
-    settingsRuntime.environment.preResolveHomeEnvOverrides();
-    const bootTrustSnapshot = await trustPolicy.readDaemonTrustPolicySnapshot();
+    const { bootTrustSnapshot, trustedWorkspace } =
+      await readBootWorkspaceTrust(settingsRuntime, trustPolicy);
     let latestTrustPolicySnapshot = bootTrustSnapshot;
     let publishedWorkflowTrustPolicy: WorkflowTrustPolicyPublication = {
       publication: 0,
@@ -5600,12 +5626,6 @@ async function runQwenServeImpl(
       return admission;
     };
     const workflowTrustIdeScopeCwd = process.cwd();
-    const bootPrimaryTrustDecision = trustPolicy.evaluateDaemonWorkspaceTrust(
-      bootTrustSnapshot,
-      boundWorkspace,
-    );
-    const trustedWorkspace =
-      deps.trustedWorkspace ?? bootPrimaryTrustDecision.targetTrusted;
     if (shouldPreheat && !trustedWorkspace) {
       shouldPreheat = false;
       startup.preheat.status = 'not_scheduled';
@@ -9849,6 +9869,7 @@ async function runQwenServeImpl(
 
   cliVersion ??= await cliVersionPromise;
 
+  let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
   const bootstrapApp = createBootstrapServeApp({
     opts,
     getPort: () => actualPort,
@@ -9862,6 +9883,21 @@ async function runQwenServeImpl(
       deps.bridge === undefined ||
       typeof deps.bridge.getWorkspaceRuntimeLifecycleSnapshot === 'function',
     currentSessionSchedulingAvailable: false,
+    getWorkspaceGenerationOptionsAvailable: async () => {
+      if (deps.bridge && !deps.bridge.generateWorkspaceContent) return false;
+      return (bootstrapWorkspaceGenerationOptions ??= Promise.all([
+        loadSettingsRuntimeModules(),
+        import('../config/daemon-trust-policy.js'),
+      ])
+        .then(async ([settingsRuntime, trustPolicy]) => {
+          const { trustedWorkspace } = await readBootWorkspaceTrust(
+            settingsRuntime,
+            trustPolicy,
+          );
+          return trustedWorkspace;
+        })
+        .catch(() => false));
+    },
     permissionPolicy,
     multiWorkspaceCapabilitiesRequireRuntime: workspaceInputs.length > 1,
     getRuntimeError: () => runtimeStartupError,

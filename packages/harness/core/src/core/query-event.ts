@@ -32,6 +32,8 @@ export interface StreamEvent {
   event: ModelStreamEvent;
   /** 宿主请求身份，仅由最终协议出口投影。 */
   requestId?: string;
+  /** 本次请求实际采用的窗口，供协议出口计算占比，不进入 Provider 用量。 */
+  contextWindow?: number;
   parent_tool_use_id?: string | null;
   session_id?: string;
   /** Set on `message_stop` when trailing blocks were abandoned before completion. */
@@ -40,6 +42,8 @@ export interface StreamEvent {
 
 export interface AssistantBlockEvent {
   type: 'assistant_block';
+  /** Stable identity shared by the streamed block and its transcript message. */
+  uuid: string;
   message: ModelMessage;
   index: number;
   requestId?: string;
@@ -134,8 +138,10 @@ export interface Terminal {
   numTurns: number;
   usage: NonNullableUsage;
   durationMs: number;
-  /** Correlation metadata populated by the Agent loop for downstream consumers. */
+  /** Correlation metadata populated by the Agent loop for telemetry consumers. */
   requestSetId?: string;
+  /** Time to the first streamed token of the first model request. */
+  firstTtftMs?: number;
   /** Detailed interrupt phase exposed as SDK result `terminal_reason`. */
   abortKind?: 'aborted_streaming' | 'aborted_tools';
   /** Hook 主动结束本轮的原因，同时暴露为 SDK result 的 terminal_reason。 */

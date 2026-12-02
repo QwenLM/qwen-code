@@ -1104,7 +1104,7 @@ export default {
   'Manage Qwen Code hooks': '管理 Qwen Code Hook',
   'List all configured hooks': '列出所有已配置的 Hook',
   'No hooks were loaded.': '未載入任何 Hook。',
-  'skipped (unsupported args)': '已略過（不支援 args）',
+  'skipped (invalid args)': '已略過（args 無效）',
   Hooks: 'Hook',
   'A hook stopped the turn: {{reason}}': 'Hook 已結束本輪對話：{{reason}}',
   'Loading hooks...': '正在加載 Hook...',

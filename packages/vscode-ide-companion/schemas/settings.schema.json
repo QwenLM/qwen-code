@@ -280,7 +280,7 @@
           "default": true
         },
         "sandbox": {
-          "description": "Run the REVIEWED repository's own commands — `npm ci` with its install scripts, the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and today those commands inherit the review process's whole environment (on CI that includes the model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers and runs directly when neither does; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container or host); \"off\" is today's behaviour and stays the default, because containerising a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
+          "description": "Run the REVIEWED repository's own commands — dependency installation (using two-phase online `--ignore-scripts` acquisition plus offline lifecycle rebuild in shared-kernel sandboxes), the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and unsandboxed commands inherit the review process's whole environment (on CI that includes model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers, falls back to Linux bubblewrap (`bwrap`) when no container runtime answers on Linux, and runs directly when none is available; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container first with Linux `bwrap` fallback for trusted PRs, container-only for external content-allowlist downgrades, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container, bwrap, or host); \"off\" is today's behaviour and stays the default, because sandboxing a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
           "enum": [
             "off",
             "auto",
@@ -2183,8 +2183,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2295,8 +2302,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2407,8 +2421,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2519,8 +2540,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2631,8 +2659,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2743,8 +2778,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2855,8 +2897,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2967,8 +3016,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3079,8 +3135,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3191,8 +3254,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3303,8 +3373,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3415,8 +3492,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3527,8 +3611,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3639,8 +3730,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3751,8 +3849,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3863,8 +3968,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3975,8 +4087,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4087,8 +4206,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4199,8 +4325,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4311,8 +4444,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4423,8 +4563,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4535,8 +4682,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4647,8 +4801,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",

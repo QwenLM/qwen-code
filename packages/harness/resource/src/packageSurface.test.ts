@@ -52,6 +52,8 @@ describe('public package surface', () => {
       'SkillProvider',
       'UserSkillProvider',
       'ProjectSkillProvider',
+      'createProjectResourcePaths',
+      'getProjectSkillDirectorySets',
       'AgentProvider',
       'UserAgentProvider',
       'ProjectAgentProvider',

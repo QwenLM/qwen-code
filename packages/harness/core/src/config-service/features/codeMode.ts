@@ -34,10 +34,14 @@ function resolveDefaultMode(
   return 'off';
 }
 
+export function getCodeModeEnvironmentOverride(): boolean | undefined {
+  return parseBoolean(process.env[CODE_MODE_FEATURE_ENV]);
+}
+
 function parseCodeModeFeatureConfig(value: unknown): CodeModeFeatureConfig {
   const record = parseObjectGateValue(value);
   // An explicit environment false also overrides an enabled remote rollout.
-  const environmentEnabled = parseBoolean(process.env[CODE_MODE_FEATURE_ENV]);
+  const environmentEnabled = getCodeModeEnvironmentOverride();
   return {
     enabled:
       environmentEnabled ?? parseEnabledGateValue(record ?? value) === true,
@@ -52,8 +56,10 @@ function parseCodeModeFeatureConfig(value: unknown): CodeModeFeatureConfig {
  * Missing or malformed remote values disable rollout unless the environment
  * overrides; never reuse another identity's value.
  */
-export function getCodeModeFeatureConfig(): CodeModeFeatureConfig {
-  return parseCodeModeFeatureConfig(getConfigValue(CODE_MODE_FEATURE_GATE));
+export function getCodeModeFeatureConfig(qcsAvailable = true): CodeModeFeatureConfig {
+  return parseCodeModeFeatureConfig(
+    qcsAvailable ? getConfigValue(CODE_MODE_FEATURE_GATE) : undefined,
+  );
 }
 
 export function registerCodeModeFeature(): void {

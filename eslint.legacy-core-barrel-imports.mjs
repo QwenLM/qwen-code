@@ -12,7 +12,6 @@ export const legacyCoreBarrelImports = [
   'packages/cli/src/acp-integration/active-work-reporter.ts',
   'packages/cli/src/acp-integration/authMethods.ts',
   'packages/cli/src/acp-integration/extension-skills.ts',
-  'packages/cli/src/acp-integration/generation.ts',
   'packages/cli/src/acp-integration/live/capture-screen-context.ts',
   'packages/cli/src/acp-integration/live/live-speak-to-user.ts',
   'packages/cli/src/acp-integration/live/live-task-tools.ts',
