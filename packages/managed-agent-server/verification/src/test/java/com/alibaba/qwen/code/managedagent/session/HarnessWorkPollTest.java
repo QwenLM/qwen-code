@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
@@ -154,18 +155,32 @@ class HarnessWorkPollTest {
             byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
                     .getBytes(StandardCharsets.UTF_8);
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
+            byte[] sideQuery = ("{\"queryId\":\"q\",\"claim\":{\"instanceId\":\"pod-b\",\"bootId\":\"boot-b\","
+                    + "\"generation\":1},\"store\":{\"tenantId\":\"t\"}}").getBytes(StandardCharsets.UTF_8);
+            byte[] register = "{\"action\":\"register\",\"serverId\":\"local-files\",\"tokenNonce\":\"n\"}"
+                    .getBytes(StandardCharsets.UTF_8);
             when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(
                     new Request("t", "held", "load", 7, 99, new Exchange("POST", "/session/held/load", Map.of(), stored)),
-                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision))));
+                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision)),
+                    new Request("t", "held", "query", 7, 99, new Exchange("POST", "/side-queries", Map.of(), sideQuery)),
+                    new Request("t", "held", "files", 7, 99,
+                            new Exchange("POST", "/session/held/client-files", Map.of(), register))));
             when(placements.get("t", "held")).thenReturn(new Placement("t", "held", "ws", "pod-b", "boot-b", 7, "ACTIVE"));
 
             var items = bound.poll("test-token", holderPoll(0)).get(5, TimeUnit.SECONDS).requests();
 
+            var policy = new WriterCredentialPolicy(properties);
             var load = new ObjectMapper().readTree(items.get(0).body());
             assertThat(load.path("managedSessionStore").path("writerToken").asText()).isEqualTo(
-                    new WriterCredentialPolicy(properties).issue("t", "ws", "held", "pod-b", "boot-b", 7));
+                    policy.issue("t", "ws", "held", "pod-b", "boot-b", 7));
             assertThat(load.path("sessionId").asText()).isEqualTo("held");
             assertThat(items.get(1).body()).isSameAs(decision);
+            var query = new ObjectMapper().readTree(items.get(2).body());
+            assertThat(query.path("claim").path("token").asText())
+                    .isEqualTo(policy.sideQueryClaim("t", "q", "pod-b", "boot-b", 1));
+            assertThat(query.path("store").path("token").asText()).isEqualTo("test-token");
+            assertThat(new ObjectMapper().readTree(items.get(3).body()).path("token").asText())
+                    .isEqualTo(policy.clientFilesToken("t", "held", "local-files", "n"));
         } finally {
             bound.shutdown();
         }
@@ -198,6 +213,25 @@ class HarnessWorkPollTest {
         assertThat(answer.getValue().body()).containsExactly(1);
         // Only the recorded reply wakes a caller waiting for it on this instance.
         verify(harness).requestAnswered("t", "request-1");
+    }
+
+    @Test
+    void aRefusedClaimIsAbandonedOnlyWithTheHarnessTokenAndForTheReportingProcess() {
+        var refusal = new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", "boot-b");
+        for (Runnable refused : List.<Runnable>of(
+                () -> work.abandon("wrong-token", refusal),
+                () -> work.abandon(null, refusal),
+                () -> work.abandon("test-token", new HarnessWorkPoll.ClaimRefusal("t", "s", 3, "pod-b", null)))) {
+            assertThatThrownBy(refused::run).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+        verify(placements, never()).abandonClaim(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        // A refusal of a claim already consumed or superseded is answered the same way.
+        work.abandon("test-token", refusal);
+        when(placements.abandonClaim("t", "s", "pod-b", "boot-b", 3)).thenReturn(true);
+        work.abandon("test-token", refusal);
+        verify(placements, times(2)).abandonClaim("t", "s", "pod-b", "boot-b", 3);
     }
 
     @Test
@@ -316,7 +350,7 @@ class HarnessWorkPollTest {
         try {
             var unplaced = new Placement("t", "fresh", "ws", null, null, 0, "UNASSIGNED");
             when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
-            when(placements.findFirstPlacementCandidates(100)).thenReturn(List.of(new Candidate(unplaced, false)));
+            when(placements.findFirstPlacementCandidates(100, false)).thenReturn(List.of(new Candidate(unplaced, false)));
             when(placements.claim("t", "fresh", unplaced, "pod-b", "boot-b", true)).thenReturn(
                     new Claim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false));
 
@@ -326,6 +360,32 @@ class HarnessWorkPollTest {
             verify(harness, never()).claimLoad(any(), any(), any());
             verify(placements, never()).findClaimCandidates(anyInt());
             verify(harness).recordHolderPoller(eq("pod-b"), eq("boot-b"), any(), eq(true));
+        } finally {
+            ingesting.shutdown();
+        }
+    }
+
+    @Test
+    void aPullOnlyPollerClaimsASessionPendingCloseWithoutALoadAndSkipsAFencedOne() throws Exception {
+        var ingesting = ingestingWork();
+        try {
+            when(harness.pullOnly()).thenReturn(true);
+            var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+            var fenced = candidate("fenced", 2);
+            var closing = candidate("closing", 2);
+            when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+            when(placements.findFirstPlacementCandidates(100, true)).thenReturn(List.of(
+                    new Candidate(fenced, false, lifecycle), new Candidate(closing, false, lifecycle)));
+            when(placements.claimForLifecycle(fenced, lifecycle, "pod-b", "boot-b")).thenThrow(
+                    new ManagedAgentException(409, "workspace_lifecycle_claim_fenced", "The claim moved."));
+            when(placements.claimForLifecycle(closing, lifecycle, "pod-b", "boot-b")).thenReturn(
+                    new Claim(new Placement("t", "closing", "ws", "pod-b", "boot-b", 3, "ACTIVE"), 99, false));
+
+            var reply = ingesting.poll("test-token", firstPlacementPoll(0)).get(5, TimeUnit.SECONDS);
+
+            assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "closing", 3, 99, null));
+            verify(harness, never()).claimLoad(any(), any(), any());
+            verify(placements, never()).claim(any(), any(), any(), any(), any(), anyBoolean());
         } finally {
             ingesting.shutdown();
         }
@@ -367,7 +427,7 @@ class HarnessWorkPollTest {
         try {
             var placed = new Claim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false);
             when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(placed));
-            when(placements.findFirstPlacementCandidates(100)).thenReturn(List.of());
+            when(placements.findFirstPlacementCandidates(100, false)).thenReturn(List.of());
             var create = new Request("t", "fresh", "request-1", 1, 99,
                     new Exchange("POST", "/session", Map.of("Content-Type", "application/json"), new byte[3]));
             var arrived = new AtomicBoolean();
@@ -403,7 +463,7 @@ class HarnessWorkPollTest {
                     .get(5, TimeUnit.SECONDS);
 
             assertThat(reply.claims()).isEmpty();
-            verify(placements, never()).findFirstPlacementCandidates(anyInt());
+            verify(placements, never()).findFirstPlacementCandidates(anyInt(), anyBoolean());
             verify(harness, never()).claimLoad(any(), any(), any());
             verify(harness).recordHolderPoller(eq("pod-b"), eq("boot-b"), any(), eq(false));
         } finally {

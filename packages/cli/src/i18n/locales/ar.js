@@ -1181,7 +1181,7 @@ export default {
   'Manage Qwen Code hooks': 'إدارة خطافات (hooks) Qwen Code',
   'List all configured hooks': 'سرد جميع الخطافات المهيّأة',
   'No hooks were loaded.': 'لم يتم تحميل أي خطافات.',
-  'skipped (unsupported args)': 'تم التخطي (وسائط غير مدعومة)',
+  'skipped (invalid args)': 'تم التخطي (وسائط غير صالحة)',
   Hooks: 'الخطافات (Hooks)',
   'A hook stopped the turn: {{reason}}': 'أوقف أحد الخطافات الدور: {{reason}}',
   'Loading hooks...': 'جارٍ تحميل الخطافات...',

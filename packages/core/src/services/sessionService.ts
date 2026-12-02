@@ -100,6 +100,11 @@ import {
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
+  readDeletedTelemetryIds,
+  TELEMETRY_DELETION_FIELDS,
+  type TelemetryDeletionIds,
+} from '../utils/message-group-deletion.js';
+import {
   acquireSessionArchiveWriteLock,
   advanceSessionArchiveGeneration,
   assertSessionArchiveReadIdentity,
@@ -689,7 +694,9 @@ export interface ConversationRecord {
 /**
  * Data structure for resuming an existing session.
  */
-export interface ResumedSessionData extends SessionSourcesRestoreState {
+export interface ResumedSessionData
+  extends SessionSourcesRestoreState,
+    TelemetryDeletionIds {
   conversation: ConversationRecord;
   filePath: string;
   /** The archive fence observed by the active transcript read. */
@@ -5437,12 +5444,24 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
+    const deletedTelemetry: TelemetryDeletionIds = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const deletedIds = new Set<string>();
+      for (const record of records) {
+        if (record.sessionId !== sessionId) continue;
+        for (const id of readDeletedTelemetryIds(record, field) ?? []) {
+          deletedIds.add(id);
+        }
+      }
+      if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
+    }
 
     return {
       conversation,
       filePath,
       ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
+      ...deletedTelemetry,
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -6959,6 +6978,8 @@ export class SessionService {
             messageUuid: record.uuid,
           },
         };
+        // Forks do not carry the source session's deleted background work.
+        for (const field of TELEMETRY_DELETION_FIELDS) delete next[field];
         if (!isSideRecord) {
           prevUuid = record.uuid;
         }
@@ -7615,9 +7636,19 @@ function remapSystemPayloadForFork(
     );
   }
   if (record.subtype === 'ui_telemetry') {
-    const payload = record.systemPayload as
-      | { uiEvent?: Record<string, unknown> }
+    let payload = record.systemPayload as
+      | { uiEvent?: Record<string, unknown>; rootAgentPromptId?: string }
       | undefined;
+    if (typeof payload?.rootAgentPromptId === 'string') {
+      payload = {
+        ...payload,
+        rootAgentPromptId: remapForkPromptId(
+          payload.rootAgentPromptId,
+          sourceSessionId,
+          newSessionId,
+        ),
+      };
+    }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
       const event = payload!.uiEvent!;
       return {
@@ -7640,15 +7671,37 @@ function remapSystemPayloadForFork(
     }
     const promptId = payload?.uiEvent?.['prompt_id'];
     const sourcePrefix = `${sourceSessionId}#`;
-    if (typeof promptId === 'string' && promptId.startsWith(sourcePrefix)) {
+    const remapEventPrompt =
+      typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
+    const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
+      | { promptId?: unknown }
+      | undefined;
+    if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
         uiEvent: {
           ...payload?.uiEvent,
-          prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+          ...(remapEventPrompt
+            ? {
+                prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+              }
+            : {}),
+          ...(typeof adjustment?.promptId === 'string'
+            ? {
+                tool_api_overlap_adjustment: {
+                  ...adjustment,
+                  promptId: remapForkPromptId(
+                    adjustment.promptId,
+                    sourceSessionId,
+                    newSessionId,
+                  ),
+                },
+              }
+            : {}),
         },
       } as unknown as ChatRecord['systemPayload'];
     }
+    return payload as ChatRecord['systemPayload'];
   }
   if (
     record.subtype === 'session_artifact_event' ||

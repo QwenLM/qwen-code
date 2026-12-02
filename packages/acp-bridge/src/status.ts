@@ -972,6 +972,7 @@ export interface ServeSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface ServeSessionMonitorTaskStatus {
@@ -1300,6 +1301,11 @@ export interface ServeSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: ServeSessionShellTaskRuntime | null;
+  /**
+   * Reconstructed shell task metadata when the task was evicted from the
+   * in-memory registry but its terminal sidecar remains on disk.
+   */
+  task?: ServeSessionShellTaskStatus;
 }
 
 export interface ServeSessionAgentsStatus {
@@ -1414,6 +1420,8 @@ export interface ServeSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
@@ -1605,6 +1613,8 @@ export interface ServeHookEventMeta {
 export interface ServeCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;
