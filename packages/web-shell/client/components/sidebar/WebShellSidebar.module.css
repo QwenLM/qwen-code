@@ -223,7 +223,9 @@
   );
 }
 
-.newChatButton:disabled {
+.newChatButton:disabled,
+.pluginButton:disabled,
+.collapseButton:disabled {
   cursor: not-allowed;
   opacity: 0.48;
 }
@@ -242,8 +244,9 @@
   color: var(--warning-color);
 }
 
-.newChatButton:hover,
-.pluginButton:hover,
+.newChatButton:hover:not(:disabled),
+.pluginButton:hover:not(:disabled),
+.pluginButton[aria-current='page'],
 .footerButton:hover,
 .projectRow:hover,
 .sessionRow:hover,
@@ -252,8 +255,9 @@
 .sessionGroupHeader:focus-visible,
 .sessionGroupActionButton:hover,
 .sessionGroupActionButton:focus-visible,
-.collapseButton:hover,
+.collapseButton:hover:not(:disabled),
 .collapseButton:focus-visible,
+.collapseButton[aria-current='page'],
 .iconButton:hover,
 .iconButton:focus-visible,
 .projectIconButton:hover,
@@ -3129,15 +3133,29 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
-.moreMenu .navIcon {
+.moreMenu .navIcon,
+.moreMenu .collapseButton > .navIcon {
   width: 16px;
-  flex-basis: 16px;
+  height: 16px;
+  flex: 0 0 16px;
 }
 
-.moreMenu button:hover,
-.moreMenu button:focus-visible {
+.footerActions .collapseButton .navIcon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.moreMenu button:hover:not(:disabled),
+.moreMenu button:focus-visible,
+.moreMenu button[aria-current='page'] {
   background: var(--accent);
   color: var(--accent-foreground);
+}
+
+.moreMenu button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
 }
 
 .moreLocalFiles::after {
