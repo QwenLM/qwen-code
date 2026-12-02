@@ -925,7 +925,7 @@ test('activity shows partial source failure and retries without losing healthy r
   await expect(activity.getByRole('alert')).toHaveCount(0);
 });
 
-test('activity stacks a permanent preview notice without a retry button', async ({
+test('activity stacks a permanent preview notice without a retry button @smoke', async ({
   page,
 }, testInfo) => {
   await activityFixture(page, testInfo, {
