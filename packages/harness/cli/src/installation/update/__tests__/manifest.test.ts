@@ -25,6 +25,7 @@ import {
   enforceHTTPS,
   isRetryableError,
   ErrDownloadStalled,
+  parseWindowsAvx2Support,
   parseLinuxCpuFlags,
   linuxCpuSupportsBunBaselineX64,
   linuxCpuSupportsBunOptimizedX64,
@@ -426,6 +427,14 @@ describe('pickFile', () => {
     expect(getWindowsBuildNumber('10.0.14393')).toBe(14393);
     expect(getWindowsBuildNumber('10.0.17763')).toBe(17763);
     expect(getWindowsBuildNumber('invalid')).toBeNull();
+  });
+
+  it('parses Windows AVX2 PowerShell output', () => {
+    expect(parseWindowsAvx2Support('true\r\n')).toBe(true);
+    expect(parseWindowsAvx2Support('false\n')).toBe(false);
+    expect(parseWindowsAvx2Support('warning\ntrue\n')).toBe(true);
+    expect(parseWindowsAvx2Support('unknown\n')).toBeNull();
+    expect(parseWindowsAvx2Support('')).toBeNull();
   });
 
   it('requires node-sea only on pre-1809 Windows builds', () => {
