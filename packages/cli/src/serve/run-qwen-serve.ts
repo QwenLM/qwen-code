@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { buildImageModelSettingsWrites } from './model-configuration.js';
 import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
@@ -6563,11 +6562,20 @@ async function runQwenServeImpl(
     ) =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
+        const imageModelConfiguration =
+          key === 'imageModel'
+            ? await import('./model-configuration.js')
+            : undefined;
+        assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        if (key === 'imageModel') {
+        if (imageModelConfiguration) {
           fresh.setValues(
-            buildImageModelSettingsWrites(fresh, scope, value),
+            imageModelConfiguration.buildImageModelSettingsWrites(
+              fresh,
+              scope,
+              value,
+            ),
             undefined,
             assertGenerationOpen,
           );
