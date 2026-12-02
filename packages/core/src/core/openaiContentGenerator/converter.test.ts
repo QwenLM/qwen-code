@@ -1161,6 +1161,37 @@ describe('OpenAIContentConverter', () => {
         ]);
       });
 
+      it('demotes a leading block when a tool call finishes with stop', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>hidden</thinking>' }));
+
+        const finish = send(
+          stream,
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          'stop',
+        );
+
+        expect(partsOf(finish)).toEqual([
+          thoughtPart('hidden'),
+          {
+            functionCall: {
+              id: 'call_1',
+              name: 'read_file',
+              args: {},
+            },
+          },
+        ]);
+      });
+
       it('produces the same parts on the streaming path', () => {
         const stream = contentOnlyStream();
         const first = send(stream, {

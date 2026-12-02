@@ -1661,7 +1661,10 @@ export function convertOpenAIChunkToLlm(
       !reasoningText &&
       requestContext.hasStructuredReasoningContent !== true &&
       requestContext.hasThinkingTagInReasoning !== true;
-    const blockOnlyIsReasoning = choice.finish_reason === 'tool_calls';
+    const blockOnlyIsReasoning =
+      choice.finish_reason === 'tool_calls' ||
+      Boolean(choice.delta?.tool_calls?.length) ||
+      toolCallParser.getCompletedToolCalls().length > 0;
     if (typeof choice.delta?.content === 'string') {
       const rawContent = choice.delta.content;
       const replayState = requestContext.textDeltaState;
