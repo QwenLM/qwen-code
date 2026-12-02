@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExten
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.StandaloneSkill;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -22,6 +23,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
@@ -107,26 +109,33 @@ final class AgentSessionAdmissions {
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
-        if (!requireCreationScope(tenantId, idempotencyKey, false)) {
-            var receipt = ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, true);
-            if (receipt == null) {
-                throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
+        try {
+            if (!requireCreationScope(tenantId, idempotencyKey, false)) {
+                var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
+                if (receipt == null) {
+                    throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
+                }
+                ManagedWorkspaceRegistry.requireSessionVisibility(
+                        storeRows.requireSession(tenantId, receipt.sessionId()), actorId, workspaces);
+                return sessionCommands.replayCommand(receipt, requestDigest);
             }
-            ManagedWorkspaceRegistry.requireSessionVisibility(
-                    storeRows.requireSession(tenantId, receipt.sessionId()), actorId, workspaces);
-            return sessionCommands.replayCommand(receipt, requestDigest);
+            requireModelConfiguration(modelConfig);
+            AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision,
+                    false);
+            Admission admission = insertSession(tenantId, operation, idempotencyKey,
+                    requestDigest, agentId, title, input, payloadDigest,
+                    null, actorId, pin);
+            ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), memoryStoreId);
+            if (modelConfig != null) {
+                modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
+            }
+            return admission;
+        } catch (PessimisticLockingFailureException error) {
+            if (JournalFencing.deadlockVictim(error)) {
+                throw new CreationDeadlockException(error);
+            }
+            throw error;
         }
-        requireModelConfiguration(modelConfig);
-        AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision,
-                false);
-        Admission admission = insertSession(tenantId, operation, idempotencyKey,
-                requestDigest, agentId, title, input, payloadDigest,
-                null, actorId, pin);
-        ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), memoryStoreId);
-        if (modelConfig != null) {
-            modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
-        }
-        return admission;
     }
 
     // Pre-admission capability read for default Skill discovery: resolves the
@@ -429,8 +438,8 @@ final class AgentSessionAdmissions {
         } catch (DuplicateKeyException existing) {
             // The independently persisted creation-mode claim cannot be overwritten by replay.
         }
-        ManagedReceipts.Receipt existing = ManagedReceipts.find(jdbc, namespace, tenantId, scope,
-                tenantId, idempotencyKey, true);
+        ManagedReceipts.Receipt existing = ManagedReceipts.findShared(jdbc, namespace, tenantId, scope,
+                tenantId, idempotencyKey);
         if (existing == null
                 || !Boolean.valueOf(workspaceBound).equals(existing.workspaceBound())) {
             throw new ManagedAgentException(409, "idempotency_conflict",

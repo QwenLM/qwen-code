@@ -22,6 +22,13 @@
 
 import * as path from 'node:path';
 import type { MemoryScope } from '../memory/structured-memory-store.js';
+import {
+  EDIT_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
+} from '../tools/tool-names.js';
 
 /** A single memory root the extraction fork can write to. */
 export interface MemoryExtractionRoot {
@@ -39,6 +46,32 @@ export interface PreviousGeneratedMemory {
   filePath: string;
   /** Full file content captured after that extraction committed. */
   content: string;
+}
+
+export function buildMemoryExtractionToolPolicy(
+  writableDirectories: readonly string[],
+) {
+  const directories = writableDirectories.join(', ');
+  const writable = writableDirectories.length > 0;
+  const readTools: string[] = [
+    READ_FILE_TOOL_NAME,
+    GREP_TOOL_NAME,
+    GLOB_TOOL_NAME,
+  ];
+  const allowedTools = writable
+    ? [...readTools, EDIT_TOOL_NAME, WRITE_FILE_TOOL_NAME]
+    : readTools;
+  const files = readTools.join(', ');
+  const edits = writable ? `, and Edit/Write within ${directories}` : '';
+  const scope = writable
+    ? `, and Edit/Write for paths inside the memory director${writableDirectories.length === 1 ? 'y' : 'ies'} only (${directories})`
+    : '';
+  return {
+    allowedTools,
+    instructions: `Available tools: ${files}${scope}. All other tools — MCP, Agent, Bash, and PowerShell — will be denied.`,
+    mcp: 'MCP tools are not available to the memory agent',
+    other: `only ${files}${edits} are allowed`,
+  };
 }
 
 /**
@@ -222,6 +255,9 @@ function buildScopeRoutingBlock(roots: readonly MemoryExtractionRoot[]): string 
 export function buildMemoryExtractionDirective(
   roots: readonly MemoryExtractionRoot[],
   newMessageCount: number,
+  toolInstructions = buildMemoryExtractionToolPolicy(
+    roots.map(({ dir }) => dir),
+  ).instructions,
 ): string {
   const multiRoot = roots.length > 1;
 
@@ -229,10 +265,6 @@ export function buildMemoryExtractionDirective(
     files.length > 0
       ? `\n\n${heading}\n\n${files.map((f) => `- ${f}`).join('\n')}\n\nCheck this list before writing — update an existing file rather than creating a duplicate.`
       : '';
-
-  const dirList = multiRoot
-    ? roots.map((r) => `${r.scope} scope: ${r.dir}`).join('; ')
-    : (roots[0]?.dir ?? '');
 
   const manifest = multiRoot
     ? roots
@@ -243,11 +275,11 @@ export function buildMemoryExtractionDirective(
     : buildManifest(roots[0]?.files ?? [], '## Existing memory files');
 
   const opener = [
-    `You are now acting as the memory extraction subagent. Analyze the most recent ~${newMessageCount} messages above and use them to update your persistent memory system.`,
+    `You are now acting as the memory extraction subagent. Analyze the most recent ~${newMessageCount} messages above and use them to update your persistent memory systems.`,
     '',
-    `Available tools: Read, Grep, Glob, and Edit/Write for paths inside the memory director${multiRoot ? 'ies' : 'y'} only (${dirList}). All other tools will be denied.`,
+    toolInstructions,
     '',
-    `You have a limited turn budget. Edit requires a prior Read of the same file, so the efficient strategy is: turn 1 — issue all Read calls in parallel for every file you might update; turn 2 — issue all Write/Edit calls in parallel. Do not interleave reads and writes across multiple turns.`,
+    'You have a limited turn budget. Edit requires a prior Read of the same file, so the efficient strategy is: turn 1 — issue all Read calls in parallel for every file you might update; turn 2 — issue all Write/Edit calls in parallel. Do not interleave reads and writes across multiple turns.',
     '',
     `You MUST only use content from the last ~${newMessageCount} messages to update your persistent memories. Do not waste any turns attempting to investigate or verify that content further — no grepping source files, no reading code to confirm a pattern exists, no git commands.${manifest}`,
   ].join('\n');
@@ -364,6 +396,8 @@ export function buildMemoryExtractionDirective(
 
   const parts: string[] = [
     opener,
+    '',
+    "If nothing is worth saving, output only 'Nothing to save.' Do not explain why.",
     '',
     'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
     '',

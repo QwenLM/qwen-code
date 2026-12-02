@@ -17,8 +17,10 @@ import * as fs from 'node:fs/promises';
 import { AgentTool } from '../agents/subagent-tool.js';
 import { READ_FILE_TOOL_NAME } from '../tools/tool-names.js';
 import { CONFIG_DIR } from '../utils/paths.js';
+import { ResourceService } from '@qwen-code/resource';
 
 // Mock minimum dependencies that have side effects or external calls
+vi.mock('../services/uiTelemetry.js');
 vi.mock('../core/tokenLimits.js');
 vi.mock('../services/fileDiscoveryService.js');
 vi.mock('../services/gitService.js');
@@ -26,10 +28,14 @@ vi.mock('../services/trackerService.js');
 
 describe('Config Agents Reload Integration', () => {
   let tmpDir: string;
+  let resourceService: ResourceService;
 
   beforeEach(async () => {
     // Create a temporary directory for the test
     tmpDir = await createTmpDir({});
+    // The host binds the user resource root before any Config acquires resources.
+    resourceService = new ResourceService();
+    resourceService.getUserResource({ homeDir: path.join(tmpDir, 'home') });
 
     // Create the `${CONFIG_DIR}/agents` directory structure
     await fs.mkdir(path.join(tmpDir, CONFIG_DIR, 'agents'), {
@@ -38,6 +44,7 @@ describe('Config Agents Reload Integration', () => {
   });
 
   afterEach(async () => {
+    await resourceService.dispose();
     await cleanupTmpDir(tmpDir);
     vi.clearAllMocks();
   });
@@ -69,6 +76,7 @@ Test System Prompt`;
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: true,
       agents: {
         overrides: {
@@ -115,6 +123,7 @@ Test System Prompt`;
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: true,
       agents: {
         overrides: {
@@ -159,6 +168,7 @@ Test System Prompt`;
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: false,
     };
 
@@ -197,6 +207,7 @@ Test System Prompt`;
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: true,
       agents: {
         overrides: {
@@ -269,6 +280,7 @@ System prompt for ${name}`,
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: true,
       sessionAgent: sessionAgentName,
     };
@@ -312,6 +324,7 @@ Test System Prompt`,
       model: 'test-model',
       cwd: tmpDir,
       debugMode: false,
+      resourceService,
       enableAgents: true,
     };
 
