@@ -51,9 +51,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -184,14 +186,15 @@ public class RuntimeBrokerHttpControllerTest {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
         var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
         AtomicReference<Map<String, Object>> publicationReceipt = new AtomicReference<>();
         RuntimePublicationVerifier verifier = externalPublicationVerifier(publicationReceipt);
-        try (Fixture original = new Fixture(source, scope, provisioner, "original", verifier);
-                Fixture worker = new Fixture(source, scope, provisioner, "worker", verifier);
-                Fixture acknowledger = new Fixture(source, scope, provisioner, "acknowledger", verifier);
-                Fixture publisher = new Fixture(source, scope, provisioner, "publisher", verifier);
-                Fixture releaser = new Fixture(source, scope, provisioner, "releaser", verifier)) {
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original", verifier);
+                Fixture worker = new Fixture(source, scope, provisioners.get(), "worker", verifier);
+                Fixture acknowledger = new Fixture(source, scope, provisioners.get(), "acknowledger", verifier);
+                Fixture publisher = new Fixture(source, scope, provisioners.get(), "publisher", verifier);
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser", verifier)) {
             HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                     "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                     "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
@@ -266,13 +269,14 @@ public class RuntimeBrokerHttpControllerTest {
                 ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
         String runtimeId = "11111111-1111-4111-8111-111111111111";
         var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
         AtomicReference<Map<String, Object>> publicationReceipt = new AtomicReference<>();
         RuntimePublicationVerifier verifier = externalPublicationVerifier(publicationReceipt);
-        try (Fixture original = new Fixture(source, scope, provisioner, "original", verifier);
-                Fixture deferredStarter = new Fixture(source, scope, provisioner, "deferred-starter", verifier);
-                Fixture canceller = new Fixture(source, scope, provisioner, "canceller", verifier);
-                Fixture pubAcker = new Fixture(source, scope, provisioner, "pub-acker", verifier)) {
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original", verifier);
+                Fixture deferredStarter = new Fixture(source, scope, provisioners.get(), "deferred-starter", verifier);
+                Fixture canceller = new Fixture(source, scope, provisioners.get(), "canceller", verifier);
+                Fixture pubAcker = new Fixture(source, scope, provisioners.get(), "pub-acker", verifier)) {
             HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                     "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                     "runtimeSessionId", runtimeId, "turnKind", "bootstrap"));
@@ -374,7 +378,7 @@ public class RuntimeBrokerHttpControllerTest {
                             "protocolVersion", 1, "requestId", "start-local-v3", "harnessSessionId", "harness",
                             "runtimeSessionId", runtimeId, "payloadJson", payload));
             assertEquals(200, startedLocalV3.statusCode(), startedLocalV3.body());
-            try (Fixture localAcker = new Fixture(source, scope, provisioner, "local-acker", verifier)) {
+            try (Fixture localAcker = new Fixture(source, scope, provisioners.get(), "local-acker", verifier)) {
                 localAcker.transport.runtimeStatus = Map.of("state", "settled");
                 HttpResponse<String> ackedLocal = localAcker.post(
                         "/executions/" + preparedLocalV3.getExecutionCallId() + ":acknowledge", Map.of(
@@ -403,11 +407,12 @@ public class RuntimeBrokerHttpControllerTest {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 "sha256:" + "1".repeat(64), "session");
         var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_SCRATCH, placements);
-        try (Fixture original = new Fixture(source, scope, provisioner, "original");
-                Fixture worker = new Fixture(source, scope, provisioner, "worker");
-                Fixture publisher = new Fixture(source, scope, provisioner, "publisher");
-                Fixture releaser = new Fixture(source, scope, provisioner, "releaser")) {
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_SCRATCH, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture worker = new Fixture(source, scope, provisioners.get(), "worker");
+                Fixture publisher = new Fixture(source, scope, provisioners.get(), "publisher");
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser")) {
             HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                     "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                     "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
@@ -443,19 +448,85 @@ public class RuntimeBrokerHttpControllerTest {
     }
 
     @Test
+    void staleGenerationExternalReleaseNeverAdoptsNewerBindingGeneration() throws Exception {
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:broker-stale-release-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        var placements = new AtomicInteger();
+        try (Fixture original = new Fixture(source, scope,
+                externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements), "original")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String bindingId = JSON.parseObject(acquired.body()).getJSONObject("runtime").getString("bindingId");
+
+            var realBindings = new JdbcRuntimeBindingRepository(source,
+                    new AesGcmSecretProtector("test", new byte[32]));
+            var lookups = new AtomicInteger();
+            RuntimeBindingRepository racingBindings = new DelegatingBindingRepository(realBindings) {
+                @Override
+                public RuntimeBindingRecord findById(String id) {
+                    if (bindingId.equals(id) && lookups.incrementAndGet() == 2) {
+                        try (var connection = source.getConnection();
+                                var statement = connection.prepareStatement(
+                                        "UPDATE ma_runtime_binding SET runtime_generation = 2,"
+                                                + " attestation_generation = 2 WHERE binding_id = ?")) {
+                            statement.setString(1, id);
+                            statement.executeUpdate();
+                        } catch (Exception error) {
+                            throw new RuntimeException(error);
+                        }
+                    }
+                    return super.findById(id);
+                }
+            };
+            FailingTransport coldTransport = new FailingTransport();
+            var coldService = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                    externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements),
+                    coldTransport, racingBindings, new JdbcRuntimeSessionRepository(source),
+                    new JdbcToolExecutionRepository(source), "cold-releaser",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1));
+            try (Fixture coldReleaser = new Fixture(coldService)) {
+                HttpResponse<String> released = coldReleaser.post("/tool-sessions/runtime:release", Map.of(
+                        "protocolVersion", 1, "requestId", "stale-release", "harnessSessionId", "harness"));
+                assertEquals(503, released.statusCode(), released.body());
+                assertEquals("runtime_reconciliation_required", JSON.parseObject(released.body()).getString("code"));
+                assertEquals(2, lookups.get());
+                assertEquals(RuntimeSessionRecord.State.READY,
+                        new JdbcRuntimeSessionRepository(source)
+                                .findHistorical("tenant", "harness", "runtime").getState());
+                assertEquals(0, coldTransport.releases.get());
+                assertEquals(0, coldTransport.attestations.get());
+                assertEquals(0, coldTransport.acquisitions.get());
+            }
+        }
+    }
+
+    @Test
     void nonExternalAndUnadmittedBindingsStayLocalOnlyAcrossBrokerReplicas() throws Exception {
+        record LocalOnlyCase(String kind, boolean managedContext, RuntimeScope scope) { }
         for (var entry : List.of(
-                Map.entry("local-process", new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                new LocalOnlyCase("local-process", true, new RuntimeScope("tenant", "workspace", "1", "/workspace",
                         WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session")),
-                Map.entry(RuntimeProviderKinds.EXTERNAL_WORKSPACE, new RuntimeScope("tenant", "workspace", "1",
-                        "/workspace", ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST, "session")))) {
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_WORKSPACE, true, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST, "session")),
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_SCRATCH, true, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session")),
+                new LocalOnlyCase(RuntimeProviderKinds.EXTERNAL_SCRATCH, false, new RuntimeScope("tenant", "workspace",
+                        "1", "/workspace", "sha256:" + "1".repeat(64), "workspace")))) {
             var source = new org.h2.jdbcx.JdbcDataSource();
             source.setURL("jdbc:h2:mem:broker-local-only-" + java.util.UUID.randomUUID()
                     + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
             ManagedSchema.initialize(source);
-            RuntimeProvisioner provisioner = externalTestProvisioner(entry.getKey(), new AtomicInteger());
-            try (Fixture original = new Fixture(source, entry.getValue(), provisioner, "original");
-                    Fixture cold = new Fixture(source, entry.getValue(), provisioner, "cold")) {
+            var placements = new AtomicInteger();
+            try (Fixture original = new Fixture(source, entry.scope(),
+                    externalTestProvisioner(entry.kind(), entry.managedContext(), placements), "original");
+                    Fixture cold = new Fixture(source, entry.scope(),
+                            externalTestProvisioner(entry.kind(), entry.managedContext(), placements), "cold")) {
                 HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                         "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                         "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
@@ -498,10 +569,11 @@ public class RuntimeBrokerHttpControllerTest {
             throws Exception {
         ManagedSchema.initialize(source);
         var placements = new AtomicInteger();
-        RuntimeProvisioner provisioner = externalTestProvisioner(RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
-        try (Fixture original = new Fixture(source, scope, provisioner, "original");
-                Fixture binder = new Fixture(source, scope, provisioner, "binder");
-                Fixture preparer = new Fixture(source, scope, provisioner, "preparer")) {
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture binder = new Fixture(source, scope, provisioners.get(), "binder");
+                Fixture preparer = new Fixture(source, scope, provisioners.get(), "preparer")) {
             HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
                     "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
                     "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
@@ -547,7 +619,7 @@ public class RuntimeBrokerHttpControllerTest {
             assertEquals(1, original.transport.acquisitions.get());
             assertEquals(0, original.transport.controls.get());
 
-            verifyFileExecutionAcrossColdReplicas(source, scope, provisioner, binding);
+            verifyFileExecutionAcrossColdReplicas(source, scope, provisioners, binding);
             assertEquals(1, placements.get());
         }
     }
@@ -600,8 +672,18 @@ public class RuntimeBrokerHttpControllerTest {
     }
 
     private static RuntimeProvisioner externalTestProvisioner(String kind, AtomicInteger placements) {
+        return externalTestProvisioner(kind, !RuntimeProviderKinds.EXTERNAL_SCRATCH.equals(kind), placements);
+    }
+
+    private static RuntimeProvisioner externalTestProvisioner(String kind, boolean managedContext,
+            AtomicInteger placements) {
         return new RuntimeProvisioner() {
             private final URI endpoint = URI.create("http://127.0.0.1:1234");
+            private final Set<List<Object>> retainedLeases = ConcurrentHashMap.newKeySet();
+
+            private List<Object> leaseKey(RuntimeLease lease) {
+                return List.of(lease.getRuntimeInstanceId(), lease.getLeaseId(), lease.getEpoch(), lease.getToken());
+            }
 
             @Override
             public String kind() {
@@ -610,8 +692,7 @@ public class RuntimeBrokerHttpControllerTest {
 
             @Override
             public RuntimeProvisionRequest createRequest(RuntimeScope requested, String isolationKey) {
-                String storageId = RuntimeProviderKinds.EXTERNAL_SCRATCH.equals(kind)
-                        ? null : requested.getWorkspaceId();
+                String storageId = managedContext ? requested.getWorkspaceId() : null;
                 return new RuntimeProvisionRequest(requested, isolationKey, kind(), storageId);
             }
 
@@ -622,8 +703,10 @@ public class RuntimeBrokerHttpControllerTest {
 
             @Override
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
-                return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
-                        endpoint, seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+                RuntimeLease lease = new RuntimeLease(seed.getProvisionalRuntimeId(),
+                        endpoint, seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+                retainedLeases.add(leaseKey(lease));
+                return CompletableFuture.completedFuture(lease);
             }
 
             @Override
@@ -641,21 +724,28 @@ public class RuntimeBrokerHttpControllerTest {
             @Override
             public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
                     RuntimeProvisionSeed seed, RuntimeResourceHandle handle, RuntimeLease lastLease) {
+                retainedLeases.add(List.of(seed.getProvisionalRuntimeId(),
+                        seed.getLeaseId(), seed.getEpoch(), seed.getToken()));
                 return CompletableFuture.completedFuture(RuntimeObservation.ready(handle,
                         endpoint, seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
+            }
+
+            @Override
+            public boolean isUsable(RuntimeLease lease) {
+                return lease != null && retainedLeases.contains(leaseKey(lease));
             }
         };
     }
 
     private static void verifyFileExecutionAcrossColdReplicas(DataSource source, RuntimeScope scope,
-            RuntimeProvisioner provisioner, RuntimeBindingRecord binding) throws Exception {
+            Supplier<RuntimeProvisioner> provisioners, RuntimeBindingRecord binding) throws Exception {
         String payload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"marker.txt\",\"content\":\"replica marker\"}}";
         String digest = "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(payload.getBytes(StandardCharsets.UTF_8)));
-        try (Fixture reserver = new Fixture(source, scope, provisioner, "reserver");
-                Fixture reader = new Fixture(source, scope, provisioner, "reader");
-                Fixture starter = new Fixture(source, scope, provisioner, "starter");
-                Fixture releaser = new Fixture(source, scope, provisioner, "releaser")) {
+        try (Fixture reserver = new Fixture(source, scope, provisioners.get(), "reserver");
+                Fixture reader = new Fixture(source, scope, provisioners.get(), "reader");
+                Fixture starter = new Fixture(source, scope, provisioners.get(), "starter");
+                Fixture releaser = new Fixture(source, scope, provisioners.get(), "releaser")) {
             var reserved = reserver.post("/executions:prepare", Map.of(
                     "protocolVersion", 1, "requestId", "reserve", "idempotencyKey", "file-write",
                     "harnessSessionId", "harness", "runtimeSessionId", "runtime", "turnId", "turn",
