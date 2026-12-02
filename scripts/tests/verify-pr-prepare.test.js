@@ -33,6 +33,7 @@ import {
   REVIEW_STATE_QUERY,
   artifactDirName,
   classifyPrTrust,
+  detectFidelityTriggerPaths,
   detectCredentialSignals,
   detectIsolation,
   detectMandatoryEscalations,
@@ -6120,6 +6121,70 @@ describe('trust classification and mandatory escalation (§4)', () => {
       const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
       expect(artMatch).not.toBeNull();
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
+    });
+
+    it('detectFidelityTriggerPaths detects production extract-repack/image-derivation diffs and records them in host context.json', () => {
+      const diff = [
+        'diff --git a/scripts/vm-rootfs.mjs b/scripts/vm-rootfs.mjs',
+        '+++ b/scripts/vm-rootfs.mjs',
+        '+execFileSync("debugfs", ["-R", "rdump / out", img]);',
+        'diff --git a/docs/design/verify-pr.md b/docs/design/verify-pr.md',
+        '+++ b/docs/design/verify-pr.md',
+        '+debugfs rdump mkfs.ext4',
+        'diff --git a/scripts/tests/vm.test.js b/scripts/tests/vm.test.js',
+        '+++ b/scripts/tests/vm.test.js',
+        '+debugfs rdump',
+      ].join('\n');
+      expect(
+        detectFidelityTriggerPaths(
+          [
+            'scripts/vm-rootfs.mjs',
+            'docs/design/verify-pr.md',
+            'scripts/tests/vm.test.js',
+          ],
+          diff,
+        ),
+      ).toEqual(['scripts/vm-rootfs.mjs']);
+
+      // End-to-end prepare writes fidelityTriggerPaths into the digest-bound host snapshot.
+      const { dir, base } = makeRepo();
+      writeFileSync(
+        join(dir, 'scripts-repack.mjs'),
+        'export const cmd = "mkfs.ext4 -d rootfs img.ext4";\n',
+      );
+      execFileSync('git', ['-C', dir, 'add', 'scripts-repack.mjs'], {
+        env: gitEnv,
+      });
+      execFileSync(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e.com',
+          'commit',
+          '-m',
+          'add repack script',
+        ],
+        { env: gitEnv },
+      );
+      const newHead = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+      const fakeGhEnv = installFakeGh(snapshotFor({ base, head: newHead }));
+      const outDir = makeTmpDir();
+      const contextOut = join(outDir, 'host-repack.json');
+      const res = runPrepare(
+        dir,
+        ['42', '--repo', REPO, '--context-out', contextOut],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      const written = JSON.parse(readFileSync(contextOut, 'utf8'));
+      expect(written.fidelityTriggerPaths).toEqual(['scripts-repack.mjs']);
     });
   });
 });

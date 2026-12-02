@@ -1930,22 +1930,33 @@ secondary claims. Budget by value:
    Every `merge-ready` round MUST explicitly declare `"transform"` in
    `assertions.json` — `"none"`, `"extract-repack"`, or
    `"full-differential-oracle"` — AND a matching structured `**Transform.**`
-   line in `report.md`'s `Methodology` section. Values are trimmed, lowercased
-   and have `_` normalized to `-`; missing, conflicting, empty, non-string,
-   unknown, or mismatched values refuse `merge-ready`. Under `"transform": "none"`,
-   non-empty `fidelityAxes` is refused while prose mentions of extract-repack or
-   image derivation emit an advisory warning (never refusing honest denials).
+   line in `report.md`'s `Methodology` section. Values are trimmed, lowercased,
+   have emphasis/code wrappers stripped, and have `_` normalized to `-`;
+   missing, conflicting, empty, non-string, unknown, or mismatched values
+   refuse `merge-ready`. When host-held `context.json` records
+   `fidelityTriggerPaths` (computed by `prepare` from the PR git diff),
+   `"transform": "none"` is refused fail-closed. Under `"transform": "none"`
+   on non-transform diffs, non-empty `fidelityAxes` is refused while prose
+   mentions of extract-repack or image derivation emit an advisory warning
+   (never refusing honest denials).
    Both `"extract-repack"` and `"full-differential-oracle"` require
    `assertions.json` `fidelityAxes` to measure all five exact checker axis
    identifiers — `file-type`, `inode-topology`, `metadata`, `content`, and
    `sparse-layout` — each with `{ axis, measured: true, logicalBytes, measuredAt }`
    (or top-level `fidelityAxesHead`, a 7–40 hex commit OID matching the verified
-   head) where `logicalBytes > 0` comes from the actual fixture measurement.
+   head) where `logicalBytes > 0` comes from the actual fixture measurement,
+   **AND** a verified `fidelity-probe.json` measurement artifact (or host-held
+   `--fidelity-probe` + `--fidelity-probe-sha256`) produced by
+   `scripts/verify-pr-fidelity-probe.mjs` across two distinct non-overlapping
+   source/target directories whose `manifestSha256`, `headRefOid`, `uid`, and
+   per-axis observed results mechanically corroborate every declared axis.
    `sparse-layout` additionally carries `{ sparse: true, sparseBytes }`: positive
    and smaller than `logicalBytes` (for example 64 / 1936), measured on the
    fixture itself. A non-array, empty, duplicate, or unknown `fidelityAxes`
-   entry, a stale/missing head binding, a zero-hole input, `sparse: false`,
-   another volume's sparseness, or a raw count of regular files fails closed. A
+   entry, a missing/tampered/same-directory `fidelity-probe.json`, a stale/missing
+   head binding, a zero-hole input, `sparse: false`,
+   another volume's sparseness, or a raw count of regular files fails closed
+   and names each failing axis. A
    root-only container run (`uid: 0`) unconditionally requires
    `{ kind: "root-only", axis: "metadata", detail }` in `notCovered` (only
    root-affected axes `metadata`, `file-type`, and `inode-topology` are accepted;
@@ -3404,13 +3415,14 @@ the report what the count holds.
    item — the maintainer withdrew it, so no `reviewCoverage` row is owed for it.
    A resolved maintainer
    thread whose blocking comment belongs to a standing `CHANGES_REQUESTED`
-   review, appears after the thread's opening comment, or is followed by a later
-   maintainer reply re-asserting that the defect still reproduces is treated as
-   an **open** blocking item (and may never use `no-defect-claimed`);
-   only a resolved first-comment maintainer blocking thread without a standing
-   change request and without a later maintainer re-assertion accepts
-   `no-defect-claimed` with a resolving-commit OID (`commit <7-40 hex>` or a
-   full 40-hex SHA) in `reason` or a published citation in `report.md`. Each row gives the
+   review, appears after the thread's opening comment, or is followed by ANY
+   later maintainer reply is structurally treated as an **open** blocking item
+   (and may never use `no-defect-claimed`);
+   only a reply-free resolved first-comment maintainer blocking thread without
+   a standing change request accepts `no-defect-claimed` with a resolving-commit
+   OID (`commit <7-40 hex>` with digit+letter, or a full 40-hex SHA, matching
+   the PR's commits in host `context.json` when present) in `reason` or a
+   published citation in `report.md`. Each row gives the
    reviewer, the claim in a few words, and its status at the verified head:
    `reproduced` (a failed assertion attributed to `pr`, judged like any
    other), `not reproduced` (name the measurement), `not measured` (say

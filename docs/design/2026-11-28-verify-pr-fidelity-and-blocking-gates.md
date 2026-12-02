@@ -369,84 +369,66 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     and cannot substitute for the `sparse-layout` measurement. - Require EVERY `merge-ready` round to explicitly declare the transform
     protocol through BOTH `assertions.json transform` (`"none"`,
     `"extract-repack"`, or `"full-differential-oracle"`, normalized via
-    trim/lowercase/`_`→`-`) AND a matching structured `**Transform.** <value>`
-    line in `report.md`'s `Methodology` section. Missing, conflicting, empty,
-    non-string, unknown, or mismatched values are hard errors. When
-    `transform === "none"`, non-empty `fidelityAxes` is a hard error while
-    prose mentions of extract-repack/image derivation are demoted to an
-    advisory warning (so honest denials never falsely refuse). A present
-    `fidelityAxes` field is strictly validated element-by-element (rejecting
-    non-arrays, empty arrays under `merge-ready`, non-objects,
-    non-canonical/unknown axis names, and duplicate axes). Both
+    trim/lowercase/emphasis-stripping/`_`→`-`) AND a matching structured
+    `**Transform.** <value>` line in `report.md`'s `Methodology` section
+    (ignoring `<details>` folds). When host-held `context.json` records
+    `fidelityTriggerPaths` (computed by `verify-pr-prepare.mjs` from the PR
+    git diff), `transform === "none"` is refused fail-closed. Missing,
+    conflicting, empty, non-string, unknown, or mismatched values are hard
+    errors. When `transform === "none"` on non-transform diffs, non-empty
+    `fidelityAxes` is a hard error while prose mentions of extract-repack/
+    image derivation are demoted to an advisory warning. Both
     `extract-repack` and `full-differential-oracle` require all five exact
     axes (`file-type`, `inode-topology`, `metadata`, `content`,
-    `sparse-layout`) to be declared with
-    `{ axis, measured: true, logicalBytes, measuredAt }` (or top-level
-    `fidelityAxesHead`, 7–40 hex OID bound to the verified head, and
-    `logicalBytes > 0`), and `sparse-layout` additionally requires
-    `{ sparse: true, sparseBytes }` with `0 < sparseBytes < logicalBytes`.
-    Neither transform label may waive the five-axis measurements or head
-    binding. - Treat any visible `P0`, `P1`, `P0s`, `P1s`, `Critical`, `Blocker(s)`, or
-    Chinese blocking label (`阻塞项：`, `严重缺陷：`, `关键漏洞：`) outside
-    fenced code, HTML comments, URLs, and closed inline code spans as blocking
-    by default unless a closed exemption predicate applies (explicit zero/none
-    statement, immediate negation — never exempting missing-fix or zero-fixed
-    statements like `No P1 fix landed`, `No P1 was fixed`, or `没有 P1 修复落地`
-    — terminal zero count, resolved disposition row or Previous-findings item,
-    zero-count summary, explicit doc-reference Markdown link `[P1](url)` with
-    no active defect cue, decimal `P1.5` or hyphenated identifier `p1-compat`,
-    benign compound noun `critical paths`/`P1 teams`, completed-fix
+    `sparse-layout`) with `{ axis, measured: true, logicalBytes, measuredAt }`
+    (case-insensitive 7–40 hex OID bound to the verified head, excluding
+    month-year words such as `dec2026`), `sparse-layout` with
+    `0 < sparseBytes < logicalBytes`, **and** a verified
+    `fidelity-probe.json` measurement artifact (or host-held
+    `--fidelity-probe` + `--fidelity-probe-sha256`) produced by
+    `scripts/verify-pr-fidelity-probe.mjs` across distinct non-overlapping
+    source/target directories whose `manifestSha256`, `headRefOid`, `uid`
+    (matching `boundary-gate.json`), and per-axis measurements mechanically
+    corroborate each axis (failing closed and naming the exact failing axis). - Treat any visible `P0`, `P1`, `P0s`, `P1s`, `Critical`, `Blocker(s)`,
+    leading `🔴` defect labels, or Chinese blocking labels (`阻塞项：`,
+    `严重缺陷：`, `关键漏洞：`) outside fenced code, HTML comments, URLs,
+    and closed inline code spans as blocking by default unless a closed
+    exemption predicate applies (explicit zero/none statement including
+    compound negations like `No P1 blockers remain`, immediate negation —
+    never exempting missing-fix or zero-fixed statements like `No P1 fix
+landed` — terminal zero count, resolved disposition row or
+    Previous-findings item, zero-count summary, `Reproduction steps:` UI-text
+    mentions, explicit doc-reference Markdown link `[P1](url)` with no active
+    defect cue, decimal `P1.5` or hyphenated identifier `p1-compat`, benign
+    compound noun `critical paths`/`P1 teams` when unformatted, completed-fix
     confirmation clause with no negation and no contrastive non-P2/nit clause,
-    or bare dotted heading); recognize count qualifiers on blocking headings
-    (`### Blocking issues (2 open)`), count multiple distinct severity tags
-    per line (`- **P1** A. **P0** B.`), split GFM table rows on unescaped `|`
-    before inline code spans per GFM §4.10 while preserving literal `\``,
-match `</details>`directly on the original string (avoiding`U+0130`lowercase offset shifts), and eliminate exponential blockquote ReDoS;
-never collapse token-less bilingual rows or non-identity IDs by list
-position without a shared valid finding ID or non-generic technical token,
-restrict terse`closed`lead-in stripping to explicit resolution targets
-(so`R2-1: Closed on the main thread; ...`keeps its ID), and reject
-translation`<summary>`lines carrying standalone blocking tags. Never
-exempt standing`CHANGES_REQUESTED`reviews as clean verify reports;
-recognize`qwen-code-ci-bot`and`Verdict: ✅ merge-ready`(including bold
-variants) only when the visible non-fenced headline declares a clean
-verdict and neither a non-clean verdict anywhere in the body nor an open
-blocking prose/table/heading defect appears; require every review-snapshot
-entry to carry a string`body`. `fixed`, `resolved`, `closed`and`verified`count completed dispositions, not open findings; only an
-explicitly named open column or a generic quantity column can establish a
-zero-open summary without losing a defect description. A`None at this time`line under a blocking heading is filler: it does not
-      delete a following real list, while an actually empty section still
-      produces no finding.
-    - Refuse`no-defect-claimed`on every open blocking item, irrespective of
-      authorship, AND treat any blocking maintainer reply after a thread's
-      opening comment (or any opening blocker followed by a maintainer reply
-      re-asserting that the defect still reproduces) as OPEN regardless of
-     `thread.resolved`: only fresh `not-reproduced` evidence on the verified
-      head for that exact finding discharges it; a measurement attributed to
-      another comment cannot close this one. On genuinely resolved first-comment
-      maintainer blocking threads not tied to a standing change request and with
-      no later maintainer re-assertion, require either a commit-introduced OID
-      (`commit <7-40 hex>`or a full 40-hex SHA) in`reason`or a published
-      citation in`report.md`.
-    - Refuse `merge-ready`if any blocking finding marked`not-reproduced`lacks
-      a matching visible citation (ignoring fenced/indented code blocks, pasted
-      checker diagnostic lines, HTML comments, negated table status cells,
-      preceding EN/ZH negated list intros, and inverted first-person/report
-      negated citation clauses — refusing any negated action verb targeting a
-      review/finding/anchor/pronoun except closed positive-verification verbs
-      such as`reproduce`/`observe`/`find any bug`, without false-firing on bug
-      descriptions or inverting coordinated `Verified A and did not verify B`or
-      leaking`<B> findings 1 and 2`onto`<A> findings 3 and 4`— using a
-      closed platform/mode allowlist for scoped caveats, respecting real
-      thematic-break vs Setext heading boundaries, and enforcing a trailing
-      non-digit boundary on anchor IDs) — plus explicit per-finding number
-      disclosure (supporting atomic Markdown link labels`[finding 2](urlB)`,
-      Oxford commas, findings-first comma clauses, immediately enclosing finding
-      headings without crossing intervening paragraphs, real GFM table masks,
-      and foreign anchor isolation across `#issuecomment-`, `#discussion_r`,
-      `#pullrequestreview-`, `/files#r`, `/changes#r`, `/commits/<sha>#r`,
-      query-string URLs, standalone 6+-digit `#r<id>`, and snapshot-known IDs
-      rather than arbitrary dates or short `#r1`/`#r2`) — in **both `report.md`      and`comment.md` (when present)\*\*.
+    or bare heading over an empty/zero sentence); respect explicit `Severity`
+    columns in tables so prose left of `Severity = P2` never overrides row
+    severity while severity-less tables scan every description cell (`**P1**`,
+    `(P1)`, `P1:`, `🔴`, unmatched `` `P1 ``); recognize 1-space nested
+    category headers (`- Export issues:\n - [P1] ...`), parenthesized fix
+    notes (`R1-8: was fixed (in #123).`), quoted `> [P1]` lines inside
+    `merge-ready` verify reports, count qualifiers on blocking headings,
+    multiple distinct severity tags per line, and `U+0130`-safe `</details>`
+    matching. - Refuse `no-defect-claimed` on every open blocking item, irrespective of
+    authorship, AND structurally treat any blocking maintainer reply after a
+    thread's opening comment OR any resolved opening blocker followed by ANY
+    later maintainer reply as OPEN regardless of `thread.resolved`: only a
+    reply-free resolved first-comment maintainer blocking thread without a
+    standing change request accepts `no-defect-claimed`, and requires a
+    resolving-commit OID (`commit <7-40 hex>` containing both a digit and a
+    hex letter, or a full 40-hex SHA, matching a commit in host `context.json`
+    `commits` when supplied) in `reason` or a published citation in
+    `report.md`. - Refuse `merge-ready` if any blocking finding marked `not-reproduced` lacks
+    a matching visible citation (ignoring fenced/indented code blocks, pasted
+    checker diagnostic lines, HTML comments, emoji/qualified negated table
+    status cells, parent list-item negations such as `- Did not verify:\n  - <url>`,
+    inverted modal/passive/first-person negated clauses such as `Unable to
+verify`, `We failed to review`, `has not been reviewed yet`, `未复核`, and
+    contrasting `but not` slices, while preserving positive verification
+    statements such as `Verified A: we did not change this behavior.` and
+    `Unable to reproduce A`) in **both `report.md` and `comment.md` (when
+    present)**.
 
 ### 3. Skill Protocol Hardening (`.qwen/skills/verify-pr/SKILL.md`)
 
@@ -493,15 +475,21 @@ zero-open summary without losing a defect description. A`None at this time`line 
 
 ## Constraints and Risks
 
-- `review-threads.json` still captures the latest 100 top-level comments
+- `review-threads.json` captures the latest 100 top-level comments
   (`issueCommentCount` discloses truncation when `> 100`); comments beyond the
   100-comment window are outside the mechanical check.
-- Prompt-level adherence to the five fidelity axes and mid-round delta probe bar
-  still depends on agents following the explicit coverage / _Not covered_
-  contract; the new `uid=0` warning and `--review-threads` gate mechanically
-  catch the two silent bypasses that enabled `#18581`'s false `merge-ready`.
-- `verify-pr-check.mjs` remains free of runtime imports from other repo scripts
-  so sparse-checkout CI publish lanes continue to execute standalone.
+- On long-lived PRs whose prior maintainer comments contain open blocking tags
+  outside clean `merge-ready` reports (including historical rounds or unresolved
+  discussions), every extracted item in the 100-item snapshot is mechanically
+  owed a `reviewCoverage` entry before `merge-ready`, so authors and verifiers
+  must account for or resolve historical blocking comments rather than silently
+  skipping them.
+- `verify-pr-check.mjs` and `scripts/verify-pr-fidelity-probe.mjs` remain free
+  of runtime imports from other repo scripts so sparse-checkout CI publish lanes
+  continue to execute standalone, and `.github/workflows/qwen-triage.yml` uses a
+  portable `sha256sum || shasum -a 256` fallback plus a single-process
+  exact-prefix `awk` guard (immune to `pipefail` SIGPIPE 141 and substring
+  spoofing).
 
 ## Validation Plan and Acceptance Criteria
 

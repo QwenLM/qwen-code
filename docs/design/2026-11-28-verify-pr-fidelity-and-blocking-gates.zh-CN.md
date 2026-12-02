@@ -271,60 +271,52 @@
     `sparse-layout`；每条均须含非空说明，且同一轴不得同时在 `fidelityAxes` 标
     `measured: true` 又在 `notCovered` 标 `kind: "root-only"`）时，均拒绝
     `merge-ready`。该披露不免除规程要求的非 root 实测，也不能替代
-    `sparse-layout` 的测量。- 要求**每一轮 `merge-ready`** 同时通过 `assertions.json` 的机读 `transform`
-    字段（`"none"`、`"extract-repack"` 或 `"full-differential-oracle"`，先
-    trim、小写并把 `_` 归一为 `-`）与 `report.md` `Methodology` 节中对应的结构
-    化 `**Transform.** <value>` 行显式声明变换协议并严格一致；缺失、冲突、空
-    值、非字符串、未知值或两处不一致一律报错。当 `transform === "none"` 时，非
-    空 `fidelityAxes` 仍报硬错，而报告散文提及解包重打包/镜像派生则降级为告警
-    （使诚实否定不再误阻断）。`fidelityAxes` 存在时逐项严格校验（拒绝非数组、
-    `merge-ready` 下的空数组、非对象元素、非精确规范轴名与重复轴）。
-    `extract-repack` 与 `full-differential-oracle` **均**要求提供全部五个精确轴
-    标识符（`file-type`、`inode-topology`、`metadata`、`content`、
-    `sparse-layout`），每轴具 `{ axis, measured: true, logicalBytes, measuredAt }`
-    （或顶层 `fidelityAxesHead`，须为与已验证 head 匹配的 7–40 位十六进制提交
-    OID 且 `logicalBytes > 0`），且 `sparse-layout` 另需
-    `{ sparse: true, sparseBytes }`（`0 < sparseBytes < logicalBytes`），任何标
-    签均不可豁免五轴实测或 head 绑定。- 围栏代码、HTML 注释、URL 和已闭合行内代码之外的可见 `P0`、`P1`、`P0s`、
-    `P1s`、`Critical`、`Blocker(s)` 与中文阻塞标签（`阻塞项：`、`严重缺陷：`、
-    `关键漏洞：`）默认视为阻塞，仅命中封闭豁免集合（零/无声明、紧前否定——但绝
-    不豁免 `No P1 fix landed` / `No P1 was fixed` / `没有 P1 修复落地` 等缺失修
-    复或零修复语句——终结态零计数、已解决状态行或历史发现区已修项、零计数汇总、
-    明确文档引用语境且无活跃缺陷线索的 Markdown 链接 `[P1](url)`、小数 `P1.5`
-    与连字符标识符 `p1-compat`、良性复合名词 `critical paths`/`P1 teams`、无否
-    定词且后续转折子句仅涉非阻塞 P2/建议的已完成修复确认子句、光秃句点标题）时
-    豁免；支持带计数修饰的阻塞标题（`### Blocking issues (2 open)`）、同行多标
-    签计数（`- **P1** A. **P0** B.`），表格行按 GFM §4.10 先依未转义 `|` 切分
-    再解行内反引号并保留字面 `\``，直接对原串匹配 `</details>`避免`U+0130`小写偏移错位，并消除嵌套引用 ReDoS；无共享合法 finding ID 且无共享非泛型技
-术 token 的双语条目永不凭列表位置合并，裸分词`closed`仅在明确解决目标下剥
-离（保留`R2-1: Closed on the main thread; ...`的编号），并拒绝丢弃自身携
-带阻塞标签的`<summary>`折叠头；站立`CHANGES_REQUESTED` 永不按干净报告豁
-免，`qwen-code-ci-bot`与`Verdict: ✅ merge-ready`（含加粗变体）仅在可见非
-围栏首段声明干净判定且全文无非干净判定、无未解决阻塞散文/表格/标题缺陷时豁
-免；快照条目强制校验 `body` 为字符串。`fixed`、`resolved`、`closed`、
-`verified`是已完成处置数，不是开放发现数；必须依具名开放列或一般数量列判
-断零开放汇总，不能因此丢掉缺陷描述。阻塞标题下的`None at this time`是占位
-      行，不会丢弃后续真实列表；真正空的小节仍不产生发现。
-    - 所有开放阻塞项一律禁止以`no-defect-claimed`驳回（不设作者豁免），且线程中
-      非首条的维护者阻塞回复，以及后续跟有维护者重申复现/未修复的开篇阻塞项，无论
-     `thread.resolved`真假均视作开放（OPEN）：只有针对该项本身在已验证 head 上获
-      得的`not-reproduced`证据才能解除阻塞，不能借用另一条评论的实测；无
-      standing`CHANGES_REQUESTED`且无后续维护者重申的真正已解决首条维护者阻塞
-      线程允许`not-reproduced`，或在 `reason` 含提交关键字引导的 OID
-      （`commit <7-40 hex>`或 40 位完整 SHA）或`report.md`已引用该线程时允许
-     `no-defect-claimed`；
-    - 对 `not-reproduced` 项在 **`report.md`与`comment.md`（存在时）两处可见正文**
-      核对引用（屏蔽围栏/缩进代码块、粘贴门禁报错行、HTML 注释、表格否定状态格、中
-      英文前导否定列表引导行以及反转的一/三方报告否定引用子句——除 `reproduce`/
-      `observe`/`find any bug`等封闭正向核验动词外一律拒收，不误伤缺陷描述中
-      的`ignores`/`does not verify`，不颠倒并列 `Verified A and did not verify B`，
-      也不把 `<B> findings 1 and 2`泄漏给`<A> findings 3 and 4`——平台限定采用封
-      闭白名单，区分真实分隔线与 Setext 标题边界，并对锚点数字 ID 要求非数字尾边
-      界），支持原子 Markdown 链接标签 `[finding 2](urlB)`、牛津逗号、发现编号在
-      前的逗号并列子句、仅紧贴正文上方的发现小标题（不跨越中间段落）、真实 GFM 表
-      格掩码，以及覆盖 `#issuecomment-`、`#discussion_r`、`#pullrequestreview-`、
-      `/files#r`、`changes#r`、`commits/<sha>#r`、带查询串 URL、6 位以上独立
-      `#r<id>`和快照已知 ID（不误判 8 位日期或短`#r1`/`#r2`）的外来锚点隔离。
+    `sparse-layout` 的测量。
+    - 要求**每一轮 `merge-ready`** 同时通过 `assertions.json` 的机读 `transform`
+      字段（`"none"`、`"extract-repack"` 或 `"full-differential-oracle"`，先
+      trim、小写、去强调包装并把 `_` 归一为 `-`）与 `report.md` `Methodology` 节
+      中对应的结构化 `**Transform.** <value>` 行显式声明变换协议并严格一致（忽略
+      `<details>` 折叠译文）。当宿主 `context.json` 记录了 `fidelityTriggerPaths`
+      （由 `verify-pr-prepare.mjs` 基于 PR git diff 独立计算）时，拒绝
+      `transform === "none"`。缺失、冲突、空值、非字符串、未知值或两处不一致一律报
+      错。当非变换 PR 声明 `transform === "none"` 时，非空 `fidelityAxes` 仍报硬错，
+      散文提及则降级为告警。`extract-repack` 与 `full-differential-oracle` **均**
+      要求提供全部五个精确轴标识符（`file-type`、`inode-topology`、`metadata`、
+      `content`、`sparse-layout`）及大小写不敏感的已验证 head 绑定（过滤
+      `dec2026` 等月份词）、`sparse-layout` 真实稀疏字节
+      （`0 < sparseBytes < logicalBytes`），**并**绑定由
+      `scripts/verify-pr-fidelity-probe.mjs` 在两个互不重叠的独立目录上生成的
+      `fidelity-probe.json`（或宿主持有的 `--fidelity-probe` +
+      `--fidelity-probe-sha256`），机械校验 `manifestSha256`、`headRefOid`、`uid`
+      （与 `boundary-gate.json` 对账）及全部五轴实测结果，缺失或失败时点名具体轴。
+    - 围栏代码、HTML 注释、URL 和已闭合行内代码之外的可见 `P0`、`P1`、`P0s`、
+      `P1s`、`Critical`、`Blocker(s)`、行首 `🔴` 缺陷标记与中文阻塞标签
+      （`阻塞项：`、`严重缺陷：`、`关键漏洞：`）默认视为阻塞，仅命中封闭豁免集合
+      （含 `No P1 blockers remain` 等复合零/无声明、紧前否定——绝不豁免
+      `No P1 fix landed` 等缺失修复语句——终结态零计数、已解决处置行或历史发现区已
+      修项、零计数汇总、`Reproduction steps:` 界面文本引用、无活跃缺陷线索的文档链
+      接 `[P1](url)`、小数 `P1.5` 与连字符标识符 `p1-compat`、未加格式化修饰的良性
+      复合名词 `critical paths`/`P1 teams`、无否定词且后续转折仅涉非阻塞 P2/建议的
+      已完成修复确认子句、无列表零缺陷句下的光秃标题）时豁免；表格存在显式
+      `Severity` 列时仅以该列定级（避免 `Severity = P2` 左侧散文 `critical` 越权），
+      无 `Severity` 列的表格按单元格全量扫描（`**P1**`、`(P1)`、`P1:`、`🔴`、未闭合
+      反引号 `` `P1 ``）；支持 1 空格缩进子列表的父分类标题（`- Export issues:\n - [P1] ...`）、
+      修复谓语后的括号注记（`R1-8: was fixed (in #123).`）、`merge-ready` 验证报告
+      中的 `> [P1]` 引用行、阻塞标题计数修饰、同行多标签计数以及 `U+0130` 安全的
+      `</details>` 匹配。
+    - 所有开放阻塞项一律禁止以 `no-defect-claimed` 驳回（不设作者豁免），且线程中
+      非首条维护者阻塞回复，以及已解决但后续跟有**任意**维护者回复的开篇阻塞项，均
+      结构性视为开放（OPEN）：仅无 standing `CHANGES_REQUESTED` 且无后续维护者回复
+      的已解决首条维护者阻塞线程允许 `no-defect-claimed`，并要求 `reason` 含同时包
+      含数字与字母的 `commit <7-40 hex>` 或 40 位完整 SHA（宿主 `context.json` 带
+      `commits` 时须匹配该 PR 的真实提交）或在 `report.md` 存在可见引用。
+    - 对 `not-reproduced` 项在 **`report.md` 与 `comment.md`（存在时）两处可见正文**
+      核对引用（屏蔽围栏/缩进代码块、粘贴门禁报错行、HTML 注释、含 emoji 或修饰词
+      的表格否定状态格、父列表项否定如 `- Did not verify:\n  - <url>`、反转的
+      modal/被动/一三方否定子句如 `Unable to verify`、`We failed to review`、
+      `has not been reviewed yet`、`未复核` 以及转折 `but not` 切片，同时保留
+      `Verified A: we did not change this behavior.` 与 `Unable to reproduce A` 等正
+      向核验陈述）。
 
 ### 3. Skill 规程加固（`.qwen/skills/verify-pr/SKILL.md`）
 
@@ -362,13 +354,16 @@
 
 ## 约束与风险
 
-- `review-threads.json` 仍抓取最新 100 条顶层评论（超限时由 `issueCommentCount` 披
+- `review-threads.json` 抓取最新 100 条顶层评论（超限时由 `issueCommentCount` 披
   露截断），超出最近 100 条窗口的顶层评论不在机械校验范围内。
-- 五轴保真协议与中途 delta 探针门槛在规程层仍依赖执行体遵守覆盖与 _Not covered_
-  披露契约；新增的 `uid=0` 告警与 `--review-threads` 门禁则在机械层堵住了导致
-  `#18581` 误报 `merge-ready` 的两个静默绕过点。
-- `verify-pr-check.mjs` 继续保持不运行时依赖其他仓库脚本，确保 CI 稀疏签出发布车
-  道独立运行。
+- 在长期演进的 PR 上，只要最近 100 条快照内的历史维护者评论在非干净
+  `merge-ready` 报告之外包含未决阻塞标签，每一条都会在 `merge-ready` 前机械记账
+  并要求 `reviewCoverage` 交代；作者与验证轮次须显式处理或解决历史阻塞评论，不可
+  静默跳过。
+- `verify-pr-check.mjs` 与 `scripts/verify-pr-fidelity-probe.mjs` 继续保持不运
+  行时依赖其他仓库脚本，确保 CI 稀疏签出发布车道独立运行；
+  `.github/workflows/qwen-triage.yml` 使用可移植的 `sha256sum || shasum -a 256`
+  回退与单进程精确前缀 `awk` 守卫（免疫 `pipefail` SIGPIPE 141 与子串欺骗）。
 
 ## 验证计划与验收标准
 

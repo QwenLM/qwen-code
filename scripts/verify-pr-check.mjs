@@ -128,11 +128,13 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
 // zero count (`Critical (0)`, `P1: 0`, `0 open P1s`). Never exempt missing-fix
 // or zero-fixed statements (`No P1 fix landed`, `0 P1 bugs resolved`).
 const NEGATED_TAG_CUE_RE =
-  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有新增|无新增|未发现|没有|无任何|零|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking)\s+)*$/iu;
+  /(?:\b(?:no|zero|without|cannot|never)\b|\bnone\s+of\b|\bnot\b|\b\w+n['\u2019]t\b|没有新增|无新增|未发现|没有|无任何|零|(?<![\p{Script=Han}])(?:无|非)|不是|不存在|未见|不含)\s*(?:\*\*|__|\*|_)?\s*(?:(?:a|an|the|this|these|those|our|any|more|further|remaining|left|open|new|real|actual|blocking|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/iu;
 const VISIBLE_BLOCKING_SEVERITY_RE =
   /(?<![A-Za-z0-9_-])(?:P0(?:\s*\/\s*P1)?|P1)s?(?![A-Za-z0-9_-]|\.\d)|(?<![A-Za-z0-9_-])(?:Critical|Blockers?)(?![A-Za-z0-9_-])|(?<![无非不未没零])(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?=(?:\*\*|__)?\s*[:：—–-]|】|\])/giu;
 const ZERO_BEFORE_SEVERITY_RE =
-  /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real)\s+)*$/i;
+  /(?:\b0|\bzero|零)\s+(?:(?:open|new|remaining|blocking|real|P0(?:\s*\/\s*P1)?|P1|critical)\s+)*$/i;
+const RED_CIRCLE_BLOCKING_LINE_RE =
+  /^\s*(?:>\s*|\|\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?🔴(?:\*\*|__)?\s+(?!(?:0|none|n\/a|无)(?:\b|$))[\p{L}\p{N}`*_[【]/iu;
 const MISSING_OR_ZERO_FIX_AFTER_RE =
   /^\s*(?:(?:\*\*|__|`|\]|】|\)|）|<\/(?:b|strong|em|i)>)\s*)*(?:(?:fix|fixes|patch|patches|remediation|resolution|mitigation)\b|修复|解决|(?:(?:issues?|bugs?|defects?|findings?|items?|blockers?|vulnerabilit(?:y|ies)|regressions?)\s+)?(?:have\s+been\s+|has\s+been\s+|were\s+|was\s+|are\s+|is\s+|got\s+)?(?:fixed|resolved|addressed|landed|closed)\b)/i;
 const ZERO_AFTER_SEVERITY_RE =
@@ -296,7 +298,9 @@ function findUnexemptedBlockingSeverityMatches(
       continue;
     }
     const unformatted =
-      !/(?:\*\*|__|[*_]|\[|【|\(|（|<\/?(?:b|strong|em|i)>)\s*$/i.test(before);
+      !/(?:\*\*|__|[*_]|\[|【|\(|（|<\/?(?:b|strong|em|i)>|🔴)\s*$/iu.test(
+        before,
+      );
     if (
       /^critical$/i.test(m[0]) &&
       unformatted &&
@@ -407,7 +411,7 @@ const BLOCKING_SECTION_HEADING_RE = new RegExp(
   'iu',
 );
 const EMPTY_BLOCKING_PARAGRAPH_RE =
-  /^\s*(?:>\s*)*(?:None\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|for\s+this\s+head|at\s+the\s+verified\s+head)|No\s+blockers?\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open))\s*[.!?。！]?\s*$/i;
+  /^\s*(?:>\s*)*(?:(?:all\s+clear|clean)(?:[,;—–:\s-]+(?:nothing|none|zero|no\b)[^\n]*)?|(?:none|nothing|zero)\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found|to\s+(?:fix|address|report)|for\s+this\s+head|at\s+the\s+verified\s+head|issues?\s+(?:found|open|remain(?:s|ing)?|left))|(?:no|0|zero)\s+(?:open\s+|remaining\s+|blocking\s+)?(?:(?:P0(?:\s*\/\s*P1)?|P1|Critical)\s+)?(?:blockers?|issues?|findings?|items?|defects?|bugs?)(?:\s+(?:at\s+this\s+time|here|remain(?:s|ing)?|open|left|found))?|无(?:新增|开放|未解决)?阻塞(?:项|问题)?|未发现(?:阻塞|严重)?(?:问题|缺陷)|没有(?:阻塞|严重)?(?:问题|缺陷)|全部清零)\s*[.!?。！]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别|严重性)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const LEADING_SEVERITY_KV_NO_COLON_RE = new RegExp(
@@ -500,15 +504,15 @@ const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|sk
 const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
 const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|unaddressed|uncited|unmentioned|omitted|skipped|ignored)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|包含|列出|检查|审阅|查看|打开)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未)(?:验证|核验|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|this\s+(?:report|round)|the\s+(?:report|round|verifier|agent))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet)\s+)?(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)\s*[:：—–-])[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
-  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:is|was|were|are|remains?)\s+(?:not\s+(?:restated|cited|mentioned|referenced|covered|addressed|verified|checked|re-?checked|tested|included|inspected|reviewed|opened|read|examined|evaluated)|unmentioned|uncited|unaddressed|unverified|omitted|skipped|ignored|excluded|left\s+out)\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|unverified|omitted|skipped|ignored|excluded)\b|(?:未|没有|并未)(?:验证|核验|覆盖|处理|提及|复述|引用|检查|审阅)|(?:已|被)(?:跳过|忽略|略过))`,
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:has|have|had)\s+not\s+(?:yet\s+)?been\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:is|was|were|are|remains?|will\s+not\s+be|cannot\s+be|could\s+not\s+be)\s+(?:not\s+(?:yet\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
   'i',
 );
 const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
-  /^(?:\*\*|__|`)?(?:not\s+(?:verified|checked|tested|covered|addressed|cited|mentioned|restated)|unverified|omitted|skipped|ignored|excluded|left\s+out|未验证|未核验|未覆盖|未处理|跳过|已跳过|被忽略|忽略)(?:\*\*|__|`)?(?:\s*[.,!。]?|\s*\([^)]*\))$/i;
+  /^(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|inspected|examined|evaluated)|unable\s+to\s+(?:verify|check|test|review)|failed\s+to\s+(?:verify|check|test|review)|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|todo|tbd|out\s+of\s+scope|left\s+out|未验证|未核验|未核实|未复核|未覆盖|未处理|待验证|暂未验证|无法验证|未能验证|跳过|已跳过|被忽略|忽略)$/i;
 const PASTED_CHECKER_ERROR_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
 // Project-wide test/build/lint commands without a specific file target: kept in
@@ -2040,15 +2044,46 @@ function extractMethodologyTransform(text) {
   if (candidates.length === 0) {
     return { present: false, raw: null, normalized: null, conflicting: false };
   }
-  const lineStartTokenRe =
-    /^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_/-]+)`?/i;
-  const anyTokenRe =
-    /(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*`?([A-Za-z0-9_/-]+)`?/gi;
+  const transformValSource =
+    String.raw`((?:\*\*|__|[*_` +
+    '`' +
+    String.raw`]|<(?:b|strong|em|i)>)*[A-Za-z0-9][A-Za-z0-9_/-]*(?:\*\*|__|[*_` +
+    '`' +
+    String.raw`]|<\/(?:b|strong|em|i)>)*)`;
+  const lineStartTokenRe = new RegExp(
+    String.raw`^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
+    'i',
+  );
+  const anyTokenRe = new RegExp(
+    String.raw`(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
+    'gi',
+  );
   const collectFromSection = (sectionLines) => {
     const hits = [];
+    let detailsDepth = 0;
     for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
-      const line = sectionLines[sIdx];
-      if (/^\s*>/.test(line)) continue;
+      const rawLine = sectionLines[sIdx];
+      if (/^\s*>/.test(rawLine)) continue;
+      // Strip `<details>...</details>` spans (U+0130-safe tag scan on the
+      // original line) while preserving visible prefixes/suffixes outside folds
+      // (`**Transform.** none. <details>...</details>`).
+      let line = '';
+      let cursor = 0;
+      for (const tag of rawLine.matchAll(/<details\b[^>]*>|<\/details>/gi)) {
+        if (detailsDepth === 0) {
+          line += rawLine.slice(cursor, tag.index);
+        }
+        if (/^<details/i.test(tag[0])) {
+          detailsDepth += 1;
+        } else {
+          detailsDepth = Math.max(0, detailsDepth - 1);
+        }
+        cursor = tag.index + tag[0].length;
+      }
+      if (detailsDepth === 0) {
+        line += rawLine.slice(cursor);
+      }
+      if (line.trim() === '') continue;
       // Strip inline code spans that wrap the label itself (`` `**Transform.**` ``),
       // while keeping `` **Transform.** `none` `` intact.
       const cleanLine = line.replace(/`[^`]*\*\*Transform[^`]*`/gi, ' ');
@@ -2056,7 +2091,9 @@ function extractMethodologyTransform(text) {
         // Use matchAll so same-line dual declarations (`**Transform.** none.
         // **Transform.** extract-repack.`) are both collected and flagged.
         for (const m of cleanLine.matchAll(anyTokenRe)) {
-          const raw = m[1];
+          const raw = normalizeTableCellToken(
+            m[1].replace(/<\/?(?:b|strong|em|i)>/gi, ''),
+          );
           hits.push({
             raw,
             normalized: raw
@@ -3025,14 +3062,14 @@ function isBlankOrQuoteBlank(line) {
 }
 
 const REPRO_STEP_LINE_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?(?:\s+steps?)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
 
 // Used ONLY inside `extractDefectBodyForPairing` (never for splitting nested
 // blocking items like `Observed: [P1] R2-2: …`): keeps Expected/Actual/Observed/
 // Evidence sub-lines out of bilingual pairing tokens so shared commands inside
 // them cannot merge two unrelated findings.
 const PAIRING_DETAIL_SKIP_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|expected(?:\s+(?:behavior|result))?|actual(?:\s+(?:behavior|result))?|observed|evidence|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|预期(?:结果|行为)?|实际(?:结果|行为)?|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?(?:\s+steps?)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|expected(?:\s+(?:behavior|result))?|actual(?:\s+(?:behavior|result))?|observed|evidence|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|预期(?:结果|行为)?|实际(?:结果|行为)?|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
 
 const REPRO_SENTENCE_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:run|execute)\b[^\n]*(?:\brepro(?:duce|duction)?\b|:\s*$)|(?:运行|执行)[^\n]*(?:复现|重现|：\s*$))/i;
@@ -3070,11 +3107,29 @@ function isZeroOrNoneBlockingLine(rawLine) {
   return false;
 }
 
+function isNonBlockingReproUiMention(rawLine) {
+  const reproPrefix = REPRO_STEP_LINE_RE.exec(rawLine);
+  if (!reproPrefix) return false;
+  const afterRepro = rawLine.slice(reproPrefix[0].length);
+  const leadsWithTag =
+    LEADING_BACKTICK_BRACKET_TAG_RE.test(afterRepro) ||
+    LEADING_FORMATTED_BLOCKING_TAG_RE.test(afterRepro) ||
+    LINE_LEADING_BLOCKING_TAG_RE.test(afterRepro) ||
+    /^\s*(?:\*\*|__|`)?(?:\[|【|［)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】|］)/i.test(
+      afterRepro,
+    ) ||
+    /^\s*(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]/i.test(
+      afterRepro,
+    );
+  return !leadsWithTag && currentStatement(afterRepro).id === null;
+}
+
 function isStandaloneBlockingLine(rawLine) {
   const normalizedLine = normalizeFullwidthSeverity(rawLine);
   const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(rawLine));
   return (
     !isZeroOrNoneBlockingLine(rawLine) &&
+    !isNonBlockingReproUiMention(rawLine) &&
     (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
       LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
       LIST_P0_P1_TAG_RE.test(normalizedLine) ||
@@ -3083,6 +3138,7 @@ function isStandaloneBlockingLine(rawLine) {
       SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
       LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
       LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) ||
+      RED_CIRCLE_BLOCKING_LINE_RE.test(stripped) ||
       findUnexemptedBlockingSeverityMatches(stripped, { limit: 1 }).length > 0)
   );
 }
@@ -3482,7 +3538,13 @@ function extractBlockingFindingsFromSection(
         if (!cells) break;
         const severityCellIndices = new Set(severityCols);
         let hasSeverityCell = false;
+        // When a table declares an explicit Severity/Priority column, only
+        // that column classifies row severity so prose words like `critical`
+        // in a Detail column to its left cannot override `Severity = P2`, and
+        // description words like `Fixed blocker` in a resolved disposition row
+        // cannot re-trigger an already-classified row.
         for (let c = 0; c < cells.length; c++) {
+          if (severityCols.length > 0 && !severityCols.includes(c)) continue;
           const norm = normalizeTableCellToken(cells[c] ?? '');
           if (
             STANDALONE_BLOCKING_SEVERITY_RE.test(norm) ||
@@ -3515,14 +3577,26 @@ function extractBlockingFindingsFromSection(
           );
         // Exclude already-identified severity cells so `| [P1] | 0 |` stays a
         // pure zero-count summary row rather than an independent inline tag.
+        // When no explicit Severity column exists on the table, inspect non-
+        // count/non-status cells with the full visible severity detector
+        // (`**P1**`, `(P1)`, `P1:`, unmatched backtick `` `P1 ``, and `🔴`).
         const hasInlineTagInRow = cells.some((cell, idx) => {
           if (severityCellIndices.has(idx)) return false;
           const cleaned = normalizeFullwidthSeverity(
             stripInlineCodeSpans(cell),
           );
-          return (
+          if (
             BRACKET_BLOCKING_TAG_RE.test(cleaned) ||
             SEVERITY_KV_BLOCKING_TAG_RE.test(cleaned)
+          ) {
+            return true;
+          }
+          if (severityCols.length > 0) return false;
+          if (countCols.includes(idx) || statusCols.includes(idx)) return false;
+          return (
+            RED_CIRCLE_BLOCKING_LINE_RE.test(cleaned) ||
+            findUnexemptedBlockingSeverityMatches(cleaned, { limit: 1 })
+              .length > 0
           );
         });
         // Skip rows ONLY in confirmed historical finding-disposition tables
@@ -3665,7 +3739,8 @@ function extractBlockingFindingsFromSection(
         nextIdx < lines.length &&
         !fenced[nextIdx] &&
         (NONE_ONLY_LINE_RE.test(lines[nextIdx]) ||
-          EMPTY_BLOCKING_PARAGRAPH_RE.test(lines[nextIdx]))
+          EMPTY_BLOCKING_PARAGRAPH_RE.test(lines[nextIdx]) ||
+          isZeroOrNoneBlockingLine(lines[nextIdx]))
       ) {
         // A filler "none" line does not end this heading's lists.
         nextIdx++;
@@ -3951,8 +4026,7 @@ function extractBlockingFindingsFromSection(
           }
           const itemMatch = LIST_ITEM_RE.exec(curLine);
           if (itemMatch) {
-            const isNestedSubItem =
-              lineIndentWidth(itemMatch[1]) > baseIndent + 1;
+            const isNestedSubItem = lineIndentWidth(itemMatch[1]) > baseIndent;
             const startsBlocker = startsIndependentBlockingLineAt(
               lines,
               fenced,
@@ -4006,7 +4080,7 @@ function extractBlockingFindingsFromSection(
                     }
                     const m = LIST_ITEM_RE.exec(lines[scan]);
                     if (!m) break;
-                    if (lineIndentWidth(m[1]) <= baseIndent + 1) break;
+                    if (lineIndentWidth(m[1]) <= baseIndent) break;
                     if (
                       startsIndependentBlockingLineAt(
                         lines,
@@ -4237,22 +4311,23 @@ const FIX_MODIFIER_TOKEN_SOURCE =
   '`[^`\\n]+`' +
   String.raw`|(?:[^\s,.;:!?—–)）\]】<]|\.(?!\s|$))+)`;
 const FIX_VERB_NON_CLOSED_EN_SOURCE = String.raw`(?:fixed|resolved|addressed|verified|superseded|landed|merged|remediated|patched|mitigated)`;
+const FIX_PAREN_NOTE_SOURCE = String.raw`(?:\s*(?:\([^)\n]{1,80}\)|（[^）\n]{1,80}）))?`;
 const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
   [
     // English with auxiliary or completion adverb: `was fixed`, `already resolved`.
     // Keep `closed` restricted to explicit resolution targets even with `is/was`
     // so `R2-1: is closed on the main thread; worker leaks` retains its ID.
-    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
-    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)*closed(?![\w-])(?:\s+(?:in\s+(?:commit|pr|round|r\d+|#?\d+|head|main)|at\s+[0-9a-f]{7,40}|(?:last|previous|earlier)\s+round|previously|already|now|upstream|above|here)\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,2})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?${FIX_PAREN_NOTE_SOURCE}\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)*closed(?![\w-])(?:\s+(?:in\s+(?:commit|pr|round|r\d+|#?\d+|head|main)|at\s+[0-9a-f]{7,40}|(?:last|previous|earlier)\s+round|previously|already|now|upstream|above|here)\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,2})?${FIX_PAREN_NOTE_SOURCE}\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // English terse form (`R1-8: fixed.`, `R1-8: fixed last round.`, `R1-8: fixed in legacy.ts.`):
-    String.raw`^\s*${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    String.raw`^\s*${FIX_VERB_NON_CLOSED_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?${FIX_PAREN_NOTE_SOURCE}\s*(?:$|[,.;:!?—–)）\]】\n])`,
     // CJK must carry a completion/prior-round prefix and reach a clause boundary
     // right after the completion verb (so `已关闭的会话…` / `已关闭会话时…` never match).
     String.raw`^\s*(?:均已|都已|已经|已|在上一轮|上一轮(?:已|已经)?|上轮(?:已|已经)?|此前(?:已|已经)?|之前(?:已|已经)?|原(?:本)?已)(?:\s*(?:在|于|由|被)\s*(?:` +
       '`[^`\\n]+`' +
       String.raw`|[^\s，。；,;!！?？]{0,32}?)(?:\s*(?:中|里|内))?\s*)?(?:修复|解决|关闭|验证|取代|处理|合并|合入|修正)(?:了|过|完毕|完成)?(?:\s*(?:于|在)\s*(?:` +
       '`[^`\\n]+`' +
-      String.raw`|(?:[^\s，。；,.!?！？)）\]】]|\.(?!\s|$))+))?\s*(?:$|[，。；,.!?！？—–)）\]】\n])`,
+      String.raw`|(?:[^\s，。；,.!?！？)）\]】]|\.(?!\s|$))+))?${FIX_PAREN_NOTE_SOURCE}\s*(?:$|[，。；,.!?！？—–)）\]】\n])`,
   ].join('|'),
   'i',
 );
@@ -5172,7 +5247,6 @@ function isIgnoredTopLevelReviewComment(comment) {
     for (let idx = 0; idx < visLines.length; idx++) {
       if (visFenced[idx]) continue;
       const ln = visLines[idx];
-      if (/^\s*>/.test(ln)) continue;
       nonQuotedVisible.push({
         idx,
         line: ln,
@@ -5519,37 +5593,16 @@ export function extractBlockingReviewItems(
       truncations.push(msg);
       hardTruncations.push(msg);
     }
-    // Detect whether a later maintainer reply in this thread re-asserts that
-    // the blocker still reproduces or adds another blocking finding: resolving
-    // the thread afterwards must not let `no-defect-claimed` dismiss it.
-    const threadReassertedAfter = (idx) => {
+    // R8-2: structural reopen — a resolved thread with ANY later maintainer
+    // reply stays OPEN (`resolved: false`). Only a reply-free resolved thread
+    // (with no standing CHANGES_REQUESTED review) keeps `resolved: true` and
+    // may use `no-defect-claimed`.
+    const hasLaterMaintainerReply = (idx) => {
       for (let later = idx + 1; later < thread.comments.length; later++) {
         const reply = thread.comments[later];
-        if (!isPlainObject(reply)) continue;
-        if (!MAINTAINER_ASSOCIATIONS.has(reply.association)) continue;
-        if (typeof reply.body !== 'string') continue;
-        if (extractBlockingFindings(reply.body, { verifiedHead }).length > 0) {
-          return true;
-        }
-        const { lines: rLines, fenced: rFenced } = scanMarkdownVisibility(
-          reply.body,
-        );
-        const visibleReply = rLines
-          .filter((ln, li) => !rFenced[li] && !/^\s*>/.test(ln))
-          .join('\n')
-          // Strip explicit non-reproduction / non-failure confirmations
-          // ("no longer reproduces/fails/breaks", "not broken/failing",
-          // "does not reproduce") before checking active defect cues so a
-          // maintainer confirming a fix does not reopen a resolved thread.
-          .replace(
-            /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+(?:reproduc\w*|fail\w*|break\w*|crash\w*|leak\w*|occur\w*|happen\w*)\b|\b(?:not|no\s+longer)\s+(?:broken|failing|vulnerable|exploitable|open|present)\b|不再(?:复现|报错|崩溃|失败)|没有再复现/gi,
-            ' ',
-          );
         if (
-          ACTIVE_DEFECT_RE.test(visibleReply) ||
-          /\b(?:still\s+(?:works|happens|occurs|hits|triggers|exists|an\s+issue)|(?:did\s+not|didn['\u2019]t|doesn['\u2019]t|does\s+not)\s+(?:fix|resolve|address)|same\s+(?:bug|issue|crash|bypass|leak|error|failure))\b|还是(?:不行|报错|崩溃|失败|有\s*bug|有问题)|依然(?:报错|崩溃|失败|有问题)|仍(?:然)?(?:报错|崩溃|失败|有问题|未修|可利用|存在)/i.test(
-            visibleReply,
-          )
+          isPlainObject(reply) &&
+          MAINTAINER_ASSOCIATIONS.has(reply.association)
         ) {
           return true;
         }
@@ -5591,14 +5644,14 @@ export function extractBlockingReviewItems(
       }
       const commentReview =
         typeof comment.review === 'string' ? comment.review.trim() : '';
-      // A blocking maintainer comment after the thread's opening comment
-      // (`commentIdx > 0`) or an opening blocker followed by a later maintainer
-      // re-assertion stays OPEN regardless of `thread.resolved`, so only fresh
-      // `not-reproduced` evidence + published citations can discharge it.
+      // R8-2: A blocking maintainer comment after the thread's opening comment
+      // (`commentIdx > 0`) or an opening blocker followed by ANY later
+      // maintainer reply stays OPEN regardless of `thread.resolved`, so only
+      // fresh `not-reproduced` evidence + published citations can discharge it.
       const resolvedWithoutStandingCr =
         commentIdx === 0 &&
         thread.resolved === true &&
-        !threadReassertedAfter(commentIdx) &&
+        !hasLaterMaintainerReply(commentIdx) &&
         (commentReview === '' || !standingChangeRequestUrls.has(commentReview));
       pushFindings('thread', commentUrl, comment.author, comment.body, {
         resolved: resolvedWithoutStandingCr,
@@ -5998,7 +6051,13 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
       // were verified and <A> ...`) never leaks B's finding numbers onto A,
       // while `did not verify (B)` and `did not check / verify B` keep their
       // negation intact.
-      if (prevOtherIdx >= 0 && INTERVENING_PREDICATE_RE.test(betweenPrev)) {
+      if (
+        prevOtherIdx >= 0 &&
+        (INTERVENING_PREDICATE_RE.test(betweenPrev) ||
+          /\b(?:not|no|never|except|excluding|without|unable|failed)\b|未|没有|并未|无法|未能|除了/i.test(
+            betweenPrev,
+          ))
+      ) {
         let localBetween = betweenPrev;
         const sepRe =
           /(?:\b(?:and|but|however|while|whereas|yet)\b|[—–;；]|\/|\(|（)/gi;
@@ -6008,8 +6067,12 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
           const head = betweenPrev.slice(0, sep.index);
           const tail = betweenPrev.slice(sep.index + sep[0].length);
           const tok = sep[0];
+          const tailHasNegation =
+            /\b(?:not|no|never|except|excluding|without|unable|failed)\b|未|没有|并未|无法|未能|除了/i.test(
+              tail,
+            );
           if (tok === '(' || tok === '（') {
-            if (INTERVENING_PREDICATE_RE.test(tail)) {
+            if (INTERVENING_PREDICATE_RE.test(tail) || tailHasNegation) {
               localBetween = tail;
               break;
             }
@@ -6020,7 +6083,7 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
               /(?:not|n['\u2019]t|never)\s+[a-z]+(?:-[a-z]+)?\s*$/i.test(
                 head,
               ) ||
-              !INTERVENING_PREDICATE_RE.test(tail)
+              (!INTERVENING_PREDICATE_RE.test(tail) && !tailHasNegation)
             ) {
               continue;
             }
@@ -6029,6 +6092,7 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
           }
           if (
             INTERVENING_PREDICATE_RE.test(tail) ||
+            tailHasNegation ||
             INTERVENING_PREDICATE_RE.test(head) ||
             extractReferencedFindingIntervals(head).length > 0
           ) {
@@ -6037,7 +6101,10 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
           }
         }
         kept.push(
-          INTERVENING_PREDICATE_RE.test(localBetween)
+          INTERVENING_PREDICATE_RE.test(localBetween) ||
+            /\b(?:not|no|never|except|excluding|without|unable|failed)\b|未|没有|并未|无法|未能|除了/i.test(
+              localBetween,
+            )
             ? `${localBetween}${forward}`
             : forward,
         );
@@ -6103,7 +6170,12 @@ function isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds = null) {
         const beforeAnchor = firstPartSpan
           ? part.slice(0, firstPartSpan.start)
           : part;
-        if (INTERVENING_PREDICATE_RE.test(beforeAnchor)) {
+        if (
+          INTERVENING_PREDICATE_RE.test(beforeAnchor) ||
+          /\b(?:not|no|never|except|excluding|without|unable|failed)\b|未|没有|并未|无法|未能|除了/i.test(
+            beforeAnchor,
+          )
+        ) {
           return part;
         }
         return `${sentenceLeadPredicate}${part}`;
@@ -6352,26 +6424,50 @@ function isNegatedCitationClause(clause) {
 function isNegatedCitationTableRow(line) {
   const cells = splitMarkdownTableRow(line);
   if (!cells || cells.length < 2) return false;
-  return cells.some((cell) =>
-    NEGATED_CITATION_TABLE_STATUS_CELL_RE.test(cell.trim()),
-  );
+  return cells.some((cell) => {
+    const cleaned = normalizeTableCellToken(cell)
+      .replace(/(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+/gu, ' ')
+      .replace(/\s*(?:\([^)]*\)|（[^）]*）|[—–:-]\s*.*|[.,!。]+)\s*$/g, '')
+      .trim();
+    return NEGATED_CITATION_TABLE_STATUS_CELL_RE.test(cleaned);
+  });
 }
 
+const NEGATED_LIST_HEADER_RE =
+  /^(?:(?:\*\*|__|#{1,6}\s+)*)(?:(?:did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|unable\s+to|failed\s+to|not)\s+(?:verify|verified|check|checked|re-?check|re-?checked|test|tested|cover|covered|address|addressed|review|reviewed|inspect|inspected|include|included)\b|(?:unverified|untested|unchecked|unreviewed|omitted|skipped|ignored|deferred|pending|out\s+of\s+scope)\b|(?:本轮|本报告|我们)?(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|检查)|(?:待验证|跳过|已跳过|超出范围))/i;
+
 function listIntroNegatesBullet(lines, idx) {
-  if (!LIST_ITEM_RE.test(lines[idx])) return false;
+  const curMatch = LIST_ITEM_RE.exec(lines[idx]);
+  if (!curMatch) return false;
+  let curIndent = lineIndentWidth(curMatch[1]);
   let j = idx - 1;
-  while (j >= 0 && (lines[j].trim() === '' || LIST_ITEM_RE.test(lines[j]))) {
-    j--;
+  while (j >= 0) {
+    const raw = lines[j];
+    if (raw.trim() === '') {
+      j--;
+      continue;
+    }
+    const m = LIST_ITEM_RE.exec(raw);
+    if (m) {
+      const prevIndent = lineIndentWidth(m[1]);
+      if (prevIndent < curIndent) {
+        curIndent = prevIndent;
+        const parentText = raw.slice(m[0].length).trim();
+        if (
+          isNegatedCitationClause(parentText) ||
+          NEGATED_LIST_HEADER_RE.test(parentText)
+        ) {
+          return true;
+        }
+      }
+      j--;
+      continue;
+    }
+    const intro = raw.trim();
+    if (!/[:：]\s*$/.test(intro)) return false;
+    return isNegatedCitationClause(intro) || NEGATED_LIST_HEADER_RE.test(intro);
   }
-  if (j < 0) return false;
-  const intro = lines[j].trim();
-  if (!/[:：]\s*$/.test(intro)) return false;
-  return (
-    isNegatedCitationClause(intro) ||
-    /^(?:(?:\*\*|__|#{1,6}\s+)*)(?:(?:not\s+(?:verified|covered|checked|tested|addressed|included)|unverified|omitted|skipped|ignored)\b|未验证|未核验|未覆盖|未处理)/i.test(
-      intro,
-    )
-  );
+  return false;
 }
 
 // Closed allowlist of genuine platform/OS/runtime/mode caveats (`on Windows`,
@@ -6423,7 +6519,10 @@ export function reportMentionsReviewFinding(
   if (findingCount <= 1) {
     for (let i = 0; i < filteredLines.length; i++) {
       if (!textMentionsReviewTokens(filteredLines[i], tokens)) continue;
-      if (tableMask[i] && isNegatedCitationTableRow(filteredLines[i])) {
+      if (
+        (tableMask[i] || filteredLines[i].includes('|')) &&
+        isNegatedCitationTableRow(filteredLines[i])
+      ) {
         continue;
       }
       if (listIntroNegatesBullet(filteredLines, i)) continue;
@@ -6456,7 +6555,10 @@ export function reportMentionsReviewFinding(
 
   for (let i = 0; i < filteredLines.length; i++) {
     if (!textMentionsReviewTokens(filteredLines[i], tokens)) continue;
-    if (tableMask[i] && isNegatedCitationTableRow(filteredLines[i])) {
+    if (
+      (tableMask[i] || filteredLines[i].includes('|')) &&
+      isNegatedCitationTableRow(filteredLines[i])
+    ) {
       continue;
     }
     if (listIntroNegatesBullet(filteredLines, i)) continue;
@@ -6484,6 +6586,7 @@ function checkReviewCoverage(
     reportText = null,
     commentText = null,
     knownUrls = null,
+    prCommitOids = null,
   } = {},
 ) {
   const errors = [];
@@ -6637,17 +6740,27 @@ function checkReviewCoverage(
         } else if (entry.status === 'no-defect-claimed' && item.resolved) {
           // Resolved maintainer blocking threads using `no-defect-claimed` must
           // name a resolving commit (`commit <7-40 hex>` or a full 40-hex OID)
-          // in `reason`, or cite the thread in `report.md`. Bare 8-digit dates
-          // or hex-like words (`20251129`, `defaced`) do not satisfy this gate.
+          // in `reason`, or cite the thread in `report.md`. Require at least
+          // one digit AND one hex letter so both dates (`20251129`) and pure-
+          // letter hex words (`cafebabe`, `defaced`) are rejected; when host
+          // `--context` supplies the PR's actual commit list (`prCommitOids`),
+          // the cited OID must match a real commit on the PR.
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
-          // A git OID is hexadecimal, so it must contain at least one `[a-f]`:
-          // an all-digit run (`commit 20251129`) is a date, not a commit, and the
-          // `commit` keyword alone must not turn it into commit evidence.
-          const hasCommitOid =
-            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{40}\b)/i.test(
-              reasonText,
-            );
+          const citedOids = [];
+          for (const m of reasonText.matchAll(
+            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b((?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39}|(?=[0-9a-f]*[a-f])[0-9a-f]{40})\b|\b((?=[0-9a-f]*[a-f])[0-9a-f]{40})\b)/gi,
+          )) {
+            const oid = (m[1] ?? m[2] ?? '').toLowerCase();
+            if (oid) citedOids.push(oid);
+          }
+          const hasValidCommitOid =
+            citedOids.length > 0 &&
+            (!Array.isArray(prCommitOids) ||
+              prCommitOids.length === 0 ||
+              citedOids.some((cited) =>
+                prCommitOids.some((realOid) => sameCommit(realOid, cited)),
+              ));
           const citedInReport = reportMentionsReviewFinding(
             reportText,
             item.url,
@@ -6655,9 +6768,15 @@ function checkReviewCoverage(
             findingCount,
             { knownUrls },
           );
-          if (!hasCommitOid && !citedInReport) {
+          if (!hasValidCommitOid && !citedInReport) {
+            const prHint =
+              citedOids.length > 0 &&
+              Array.isArray(prCommitOids) &&
+              prCommitOids.length > 0
+                ? ` (cited OID ${JSON.stringify(citedOids[0])} does not match any commit in host --context)`
+                : '';
             errors.push(
-              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID (commit <7-40 hex> or 40-hex SHA) in reason or a published citation in report.md`,
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID (commit <7-40 hex> or 40-hex SHA) in reason or a published citation in report.md${prHint}`,
             );
           }
         } else if (entry.status === 'not-reproduced') {
@@ -6870,6 +6989,8 @@ function reportClaimsFidelityTransform(reportText) {
   return false;
 }
 
+export const FIDELITY_PROBE_SCHEMA = 'verify-pr-fidelity-probe-v1';
+
 export function checkArtifacts({
   files,
   evidence = [],
@@ -6888,6 +7009,9 @@ export function checkArtifacts({
   reviewThreadsText = null,
   expectedReviewSha256 = undefined,
   hasHostContext = false,
+  prCommitOids = null,
+  fidelityTriggerPaths = null,
+  fidelityProbeText = null,
 }) {
   const errors = [];
   const warnings = [];
@@ -7273,6 +7397,7 @@ export function checkArtifacts({
           reportText: readableReportText,
           commentText: readableCommentText,
           knownUrls: reviewCheck.knownUrls,
+          prCommitOids,
         },
       );
       errors.push(...coverageCheck.errors);
@@ -7283,6 +7408,7 @@ export function checkArtifacts({
       verdict,
       reportText: readableReportText,
       commentText: readableCommentText,
+      prCommitOids,
     });
     errors.push(...coverageCheck.errors);
     warnings.push(...coverageCheck.warnings);
@@ -7492,6 +7618,9 @@ export function checkArtifacts({
       }
     }
   }
+  // Track numeric uid from boundary-gate.json so fidelity-probe.json can be
+  // cross-checked against the isolation gate's real kernel uid.
+  let boundaryGateUid = null;
   if (
     boundaryMode === 'container' &&
     files.boundaryGate &&
@@ -7499,6 +7628,9 @@ export function checkArtifacts({
   ) {
     try {
       const parsedGate = JSON.parse(files.boundaryGate);
+      if (isPlainObject(parsedGate) && typeof parsedGate.uid === 'number') {
+        boundaryGateUid = parsedGate.uid;
+      }
       if (isPlainObject(parsedGate) && parsedGate.uid === 0) {
         warnings.push(
           'boundary-gate.json records uid=0 (root) inside the verification container: root bypasses non-root permission, chown, and ownership-warning code paths (such as debugfs rdump ownership warnings); run the container with --user "$(id -u):$(id -g)" or explicitly exercise non-root paths and record any root-only coverage under Not covered',
@@ -7547,42 +7679,59 @@ export function checkArtifacts({
   // R6-1: Every merge-ready round must explicitly declare `transform` in
   // assertions.json ("none" | "extract-repack" | "full-differential-oracle")
   // AND a matching structured `**Transform.** <value>` line in report.md's
-  // Methodology section. Prose transform scanning is advisory (warning only)
-  // when transform="none", eliminating both silent opt-outs and prose over-blocks.
+  // Methodology section. Host-held `fidelityTriggerPaths` (computed by
+  // prepare from the PR git diff, independent of round prose) prevents a
+  // transform-touching PR from silently opting out via transform="none".
   if (verdict === 'merge-ready' && !fidelityAxesMalformed) {
     if (transformError === null && transform === null) {
       errors.push(
         'merge-ready requires assertions.json transform ("none" | "extract-repack" | "full-differential-oracle")',
       );
     }
-    const reportTransform = extractMethodologyTransform(readableReportText);
-    if (!reportTransform.present) {
-      errors.push(
-        'report.md Methodology must include a **Transform.** line declaring none | extract-repack | full-differential-oracle matching assertions.json transform',
-      );
-    } else if (reportTransform.conflicting) {
-      errors.push(
-        'report.md Methodology contains conflicting **Transform.** declarations',
-      );
-    } else if (
-      !['none', 'extract-repack', 'full-differential-oracle'].includes(
-        reportTransform.normalized,
-      )
-    ) {
-      errors.push(
-        `report.md **Transform.** declares unknown transform ${JSON.stringify(reportTransform.raw)}: expected none | extract-repack | full-differential-oracle`,
-      );
-    } else if (transform !== null && reportTransform.normalized !== transform) {
-      errors.push(
-        `report.md **Transform.** declares "${reportTransform.normalized}" but assertions.json declares transform="${transform}"`,
-      );
+    if (readableReportText !== null) {
+      const reportTransform = extractMethodologyTransform(readableReportText);
+      if (!reportTransform.present) {
+        errors.push(
+          'report.md Methodology must include a **Transform.** line declaring none | extract-repack | full-differential-oracle matching assertions.json transform',
+        );
+      } else if (reportTransform.conflicting) {
+        errors.push(
+          'report.md Methodology contains conflicting **Transform.** declarations',
+        );
+      } else if (
+        !['none', 'extract-repack', 'full-differential-oracle'].includes(
+          reportTransform.normalized,
+        )
+      ) {
+        errors.push(
+          `report.md **Transform.** declares unknown transform ${JSON.stringify(reportTransform.raw)}: expected none | extract-repack | full-differential-oracle`,
+        );
+      } else if (
+        transform !== null &&
+        reportTransform.normalized !== transform
+      ) {
+        errors.push(
+          `report.md **Transform.** declares "${reportTransform.normalized}" but assertions.json declares transform="${transform}"`,
+        );
+      }
     }
     if (transform === 'none') {
+      if (
+        Array.isArray(fidelityTriggerPaths) &&
+        fidelityTriggerPaths.length > 0
+      ) {
+        errors.push(
+          `host --context recorded extract-repack / image-derivation diff paths (${fidelityTriggerPaths.join(', ')}): merge-ready cannot opt out with transform="none" — run five-axis fidelity measurement with transform="extract-repack" or "full-differential-oracle"`,
+        );
+      }
       if (Array.isArray(fidelityAxes) && fidelityAxes.length > 0) {
         errors.push(
           'assertions.json declares transform="none", but also carries non-empty fidelityAxes',
         );
-      } else if (reportClaimsFidelityTransform(readableReportText)) {
+      } else if (
+        readableReportText !== null &&
+        reportClaimsFidelityTransform(readableReportText)
+      ) {
         warnings.push(
           'assertions.json declares transform="none", but report.md prose mentions extract-repack or image-derivation tooling: confirm no transform occurred or set transform="extract-repack" with five-axis fidelityAxes',
         );
@@ -7591,15 +7740,16 @@ export function checkArtifacts({
   }
 
   // Both transform protocols (`extract-repack` and `full-differential-oracle`)
-  // prove image fidelity, so neither label may waive the five-axis measurements
-  // or head binding (`measuredAt` / `fidelityAxesHead` matching verified head).
+  // prove image fidelity, so neither label may waive the five-axis measurements,
+  // head binding (`measuredAt` / `fidelityAxesHead` matching verified head),
+  // or independent probe artifact binding (`fidelity-probe.json` / `--fidelity-probe`).
   if (
     verdict === 'merge-ready' &&
     !fidelityAxesMalformed &&
     fidelityAxesEntriesValid &&
     (transform === 'extract-repack' || transform === 'full-differential-oracle')
   ) {
-    const reportLeadText = readableReportText
+    const reportLeadText = (readableReportText ?? '')
       .split('\n')
       .filter((line) => line.trim() !== '')
       .slice(0, 10)
@@ -7676,6 +7826,202 @@ export function checkArtifacts({
           errors.push(
             `assertions.json fidelityAxes axis ${JSON.stringify(axis)} is bound to ${trimmedHead}, which does not match verified head ${bindingHead}`,
           );
+        }
+      }
+    }
+
+    // R8-1: Bind every declared axis in fidelityAxes to an independently
+    // measured fidelity-probe.json record (from --fidelity-probe or
+    // fidelity-probe.json produced by verify-pr-fidelity-probe.mjs). Shape-only
+    // declarations without a verified measurement record fail closed and name
+    // the exact failing axis.
+    const rawProbe =
+      fidelityProbeText !== null
+        ? fidelityProbeText
+        : typeof files.fidelityProbe === 'string'
+          ? files.fidelityProbe
+          : null;
+    if (rawProbe === null || rawProbe.trim() === '') {
+      if (!unreadableKeys.has('fidelityProbe')) {
+        errors.push(
+          `merge-ready on a ${transform} round requires a verified fidelity-probe.json measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out fidelity-probe.json`,
+        );
+      }
+    } else {
+      let parsedProbe = null;
+      try {
+        parsedProbe = JSON.parse(rawProbe);
+      } catch {
+        errors.push('fidelity-probe.json is not valid JSON');
+      }
+      if (parsedProbe !== null) {
+        if (
+          !isPlainObject(parsedProbe) ||
+          parsedProbe.schema !== FIDELITY_PROBE_SCHEMA
+        ) {
+          errors.push(
+            `fidelity-probe.json schema must be ${JSON.stringify(FIDELITY_PROBE_SCHEMA)}`,
+          );
+        } else {
+          // Verify manifestSha256 over the canonical probe payload.
+          const canonicalPayload = {
+            schema: parsedProbe.schema,
+            headRefOid: parsedProbe.headRefOid,
+            uid: parsedProbe.uid,
+            sourceRealpath: parsedProbe.sourceRealpath,
+            targetRealpath: parsedProbe.targetRealpath,
+            axes: parsedProbe.axes,
+          };
+          const expectedManifestSha = createHash('sha256')
+            .update(JSON.stringify(canonicalPayload), 'utf8')
+            .digest('hex');
+          if (
+            typeof parsedProbe.manifestSha256 !== 'string' ||
+            parsedProbe.manifestSha256.toLowerCase() !== expectedManifestSha
+          ) {
+            errors.push(
+              'fidelity-probe.json manifestSha256 does not match its payload (probe record was edited or forged)',
+            );
+          }
+          if (
+            typeof parsedProbe.headRefOid !== 'string' ||
+            !/^[0-9a-f]{7,40}$/i.test(parsedProbe.headRefOid.trim())
+          ) {
+            errors.push(
+              `fidelity-probe.json headRefOid is invalid (${JSON.stringify(parsedProbe.headRefOid)})`,
+            );
+          } else if (
+            bindingHead !== null &&
+            !sameCommit(bindingHead, parsedProbe.headRefOid.trim())
+          ) {
+            errors.push(
+              `fidelity-probe.json headRefOid ${parsedProbe.headRefOid.trim()} does not match verified head ${bindingHead}`,
+            );
+          }
+          const srcPath =
+            typeof parsedProbe.sourceRealpath === 'string'
+              ? parsedProbe.sourceRealpath.trim()
+              : '';
+          const dstPath =
+            typeof parsedProbe.targetRealpath === 'string'
+              ? parsedProbe.targetRealpath.trim()
+              : '';
+          const normSrc = srcPath.replace(/[\\/]+$/, '');
+          const normDst = dstPath.replace(/[\\/]+$/, '');
+          if (
+            !normSrc ||
+            !normDst ||
+            normSrc === normDst ||
+            normDst.startsWith(`${normSrc}/`) ||
+            normDst.startsWith(`${normSrc}\\`) ||
+            normSrc.startsWith(`${normDst}/`) ||
+            normSrc.startsWith(`${normDst}\\`)
+          ) {
+            errors.push(
+              'fidelity-probe.json sourceRealpath and targetRealpath must be distinct non-overlapping directories (validating the extract directory against itself is refused)',
+            );
+          }
+          if (boundaryGateUid !== null && parsedProbe.uid !== boundaryGateUid) {
+            errors.push(
+              `fidelity-probe.json uid (${JSON.stringify(parsedProbe.uid)}) disagrees with boundary-gate.json uid (${boundaryGateUid})`,
+            );
+          }
+          const probeAxes = isPlainObject(parsedProbe.axes)
+            ? parsedProbe.axes
+            : null;
+          for (const axis of FIDELITY_AXES) {
+            const pAxis = probeAxes?.[axis];
+            if (!isPlainObject(pAxis)) {
+              errors.push(
+                `fidelity-probe.json is missing measurement binding for axis ${JSON.stringify(axis)}`,
+              );
+              continue;
+            }
+            if (pAxis.passed !== true) {
+              errors.push(
+                `fidelity-probe.json binding failed for axis ${JSON.stringify(axis)}: probe recorded passed=${JSON.stringify(pAxis.passed)}`,
+              );
+              continue;
+            }
+            if (pAxis.mismatches !== 0) {
+              errors.push(
+                `fidelity-probe.json binding failed for axis ${JSON.stringify(axis)}: probe recorded mismatches=${JSON.stringify(pAxis.mismatches)}`,
+              );
+              continue;
+            }
+            const declRow = declaredAxes.get(axis);
+            if (
+              declRow &&
+              Number.isSafeInteger(declRow.logicalBytes) &&
+              pAxis.logicalBytes !== declRow.logicalBytes
+            ) {
+              errors.push(
+                `fidelity-probe.json axis ${JSON.stringify(axis)} logicalBytes (${pAxis.logicalBytes}) disagrees with assertions.json fidelityAxes (${declRow.logicalBytes})`,
+              );
+            }
+            if (axis === 'file-type') {
+              if (
+                !Array.isArray(pAxis.nonRegularTypesObserved) ||
+                pAxis.nonRegularTypesObserved.length < 1
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "file-type": probe must observe at least one non-regular file type (e.g. symlink or fifo)',
+                );
+              }
+            } else if (axis === 'inode-topology') {
+              if (
+                !Number.isSafeInteger(pAxis.hardlinkGroupsExpected) ||
+                pAxis.hardlinkGroupsExpected < 1 ||
+                pAxis.hardlinkGroupsPreserved !== pAxis.hardlinkGroupsExpected
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "inode-topology": probe must preserve at least one hardlink group',
+                );
+              }
+            } else if (axis === 'metadata') {
+              if (parsedProbe.uid === 0 || boundaryGateUid === 0) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": probe ran as uid=0 (root), which cannot certify non-root ownership and permission preservation',
+                );
+              }
+            } else if (axis === 'content') {
+              if (
+                !Number.isSafeInteger(pAxis.filesChecked) ||
+                pAxis.filesChecked < 1 ||
+                typeof pAxis.sha256Before !== 'string' ||
+                typeof pAxis.sha256After !== 'string' ||
+                !/^[0-9a-f]{64}$/i.test(pAxis.sha256Before) ||
+                !/^[0-9a-f]{64}$/i.test(pAxis.sha256After) ||
+                pAxis.sha256Before.toLowerCase() !==
+                  pAxis.sha256After.toLowerCase()
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "content": probe must verify matching 64-hex content manifests across >=1 regular file',
+                );
+              }
+            } else if (axis === 'sparse-layout') {
+              if (
+                !Number.isSafeInteger(pAxis.sparseFilesChecked) ||
+                pAxis.sparseFilesChecked < 1 ||
+                !Number.isSafeInteger(pAxis.allocatedBytes) ||
+                !Number.isSafeInteger(pAxis.logicalBytes) ||
+                pAxis.allocatedBytes <= 0 ||
+                pAxis.allocatedBytes >= pAxis.logicalBytes
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "sparse-layout": probe must measure real sparse allocation (0 < allocatedBytes < logicalBytes)',
+                );
+              } else if (
+                declRow &&
+                Number.isSafeInteger(declRow.sparseBytes) &&
+                pAxis.allocatedBytes !== declRow.sparseBytes
+              ) {
+                errors.push(
+                  `fidelity-probe.json axis "sparse-layout" allocatedBytes (${pAxis.allocatedBytes}) disagrees with assertions.json sparseBytes (${declRow.sparseBytes})`,
+                );
+              }
+            }
+          }
         }
       }
     }
@@ -7772,6 +8118,8 @@ function main(argv) {
   let requireGuard = false;
   let reviewThreadsPath = null;
   let reviewThreadsSha = null;
+  let fidelityProbePath = null;
+  let fidelityProbeSha = null;
   let publishLane = false;
   const positional = [];
   for (let index = 0; index < argv.length; index++) {
@@ -7867,6 +8215,26 @@ function main(argv) {
         );
         return 2;
       }
+    } else if (arg === '--fidelity-probe') {
+      fidelityProbePath = argv[++index];
+      if (
+        !fidelityProbePath ||
+        !fidelityProbePath.trim() ||
+        fidelityProbePath.trim().startsWith('-')
+      ) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe requires a host fidelity-probe.json path\n\n${HELP}`,
+        );
+        return 2;
+      }
+    } else if (arg === '--fidelity-probe-sha256') {
+      fidelityProbeSha = argv[++index];
+      if (!fidelityProbeSha || !/^[0-9a-f]{64}$/.test(fidelityProbeSha)) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe-sha256 requires the 64-hex digest fidelity-probe printed\n\n${HELP}`,
+        );
+        return 2;
+      }
     } else if (arg === '--publish-lane') {
       // The CI publish job's flag: honors the ci-lane gate record the job
       // writes itself. An argv claim, not an authenticated identity — a
@@ -7906,6 +8274,12 @@ function main(argv) {
   if (reviewThreadsSha && !reviewThreadsPath) {
     process.stderr.write(
       `verify-pr check: --review-threads-sha256 binds a --review-threads snapshot; pass --review-threads too\n\n${HELP}`,
+    );
+    return 2;
+  }
+  if (fidelityProbeSha && !fidelityProbePath) {
+    process.stderr.write(
+      `verify-pr check: --fidelity-probe-sha256 binds a --fidelity-probe file; pass --fidelity-probe too\n\n${HELP}`,
     );
     return 2;
   }
@@ -8156,6 +8530,7 @@ function main(argv) {
     comment: readIfExists(join(canonicalDir, 'comment.md')),
     boundary: readIfExists(join(canonicalDir, 'boundary.json')),
     boundaryGate: readIfExists(join(canonicalDir, 'boundary-gate.json')),
+    fidelityProbe: readIfExists(join(canonicalDir, 'fidelity-probe.json')),
   };
   // An unreadable artifact is a refusal, not an absent one: a damaged
   // mutations.json must not silently drop its coverage check.
@@ -8167,6 +8542,7 @@ function main(argv) {
     comment: 'comment.md',
     boundary: 'boundary.json',
     boundaryGate: 'boundary-gate.json',
+    fidelityProbe: 'fidelity-probe.json',
   };
   const unreadableErrors = [];
   const unreadableKeys = new Set();
@@ -8750,6 +9126,114 @@ function main(argv) {
     );
   }
 
+  let fidelityProbeText = null;
+  let fidelityProbeWarning = null;
+  const fidelityProbeErrors = [];
+  if (fidelityProbePath) {
+    const plantedProbePath = join(canonicalDir, 'fidelity-probe.json');
+    try {
+      lstatSync(plantedProbePath);
+      fidelityProbeErrors.push(
+        'fidelity-probe.json must not reside inside the PR-writable artifact directory when host --fidelity-probe is provided',
+      );
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        fidelityProbeErrors.push(
+          `could not verify absence of planted fidelity-probe.json (${error?.code ?? 'error'})`,
+        );
+      }
+    }
+    let realProbe;
+    try {
+      realProbe = realPath(fidelityProbePath);
+    } catch {
+      realProbe = resolve(fidelityProbePath);
+    }
+    const probeDerivedRoots = deriveTrustRoots();
+    if (probeDerivedRoots.error) {
+      process.stderr.write(`verify-pr check: ${probeDerivedRoots.error}\n`);
+      return 1;
+    }
+    const probeMatchedRoot =
+      probeDerivedRoots.roots.find((root) => isFilesystemRoot(root)) ??
+      probeDerivedRoots.roots.find((root) => withinRoot(root, realProbe)) ??
+      null;
+    const probeInsideByPath = probeMatchedRoot !== null;
+    let probeIsAlias = false;
+    let probeLinks = 0;
+    if (!probeInsideByPath) {
+      try {
+        const probeStat = statSync(realProbe);
+        if (probeStat.isFile()) {
+          probeLinks = probeStat.nlink;
+          probeIsAlias = probeStat.nlink !== 1;
+        }
+      } catch {
+        // Missing/unreadable probe is refused below.
+      }
+    }
+    if (probeInsideByPath || probeIsAlias) {
+      let reason;
+      if (probeIsAlias) {
+        reason = `--fidelity-probe ${fidelityProbePath} is a hard link (${probeLinks} names); copy the probe into host-held storage instead of linking it`;
+      } else if (isFilesystemRoot(probeMatchedRoot)) {
+        reason = `--fidelity-probe ${fidelityProbePath} cannot be trusted under root-level trust root '${probeMatchedRoot}'`;
+      } else {
+        reason = `--fidelity-probe must not point inside the PR-writable worktree (${fidelityProbePath}): pass a host-held probe record outside the artifact tree`;
+      }
+      process.stderr.write(`verify-pr check: ${reason}\n`);
+      return 1;
+    }
+    const rawProbeFile = readIfExists(fidelityProbePath);
+    if (rawProbeFile === null || rawProbeFile === UNREADABLE) {
+      process.stderr.write(
+        `verify-pr check: --fidelity-probe ${fidelityProbePath} is missing or unreadable (symlinks, directories, FIFOs, and oversized files are refused)\n`,
+      );
+      return 1;
+    }
+    if (fidelityProbeSha) {
+      const actualProbeSha = createHash('sha256')
+        .update(rawProbeFile, 'utf8')
+        .digest('hex');
+      if (actualProbeSha !== fidelityProbeSha) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe ${fidelityProbePath} does not match --fidelity-probe-sha256\n`,
+        );
+        return 1;
+      }
+    } else {
+      fidelityProbeWarning = `--fidelity-probe ${fidelityProbePath} has no --fidelity-probe-sha256 binding; pass the digest fidelity-probe printed to bind its bytes`;
+    }
+    fidelityProbeText = rawProbeFile;
+  }
+
+  let prCommitOids = null;
+  let fidelityTriggerPaths = null;
+  if (isPlainObject(trustedSnapshot)) {
+    const oids = new Set();
+    if (Array.isArray(trustedSnapshot.commits)) {
+      for (const c of trustedSnapshot.commits) {
+        const oid =
+          typeof c === 'string'
+            ? c.trim()
+            : isPlainObject(c) && typeof c.oid === 'string'
+              ? c.oid.trim()
+              : '';
+        if (/^[0-9a-f]{7,40}$/i.test(oid)) oids.add(oid.toLowerCase());
+      }
+    }
+    if (oids.size > 0) {
+      if (expectedHead) oids.add(expectedHead.toLowerCase());
+      prCommitOids = [...oids];
+    }
+    if (Array.isArray(trustedSnapshot.fidelityTriggerPaths)) {
+      const validPaths = trustedSnapshot.fidelityTriggerPaths.filter(
+        (p) => typeof p === 'string' && p.trim() !== '',
+      );
+      if (validPaths.length > 0) fidelityTriggerPaths = validPaths;
+    }
+  }
+
   // The CI entry path is defined by $QWEN_VERIFY_CONTEXT; there the publish
   // job owns the declaration, so an absent boundary.json is a warning for
   // the round's own pre-finish self-check, not an error it cannot clear.
@@ -8772,6 +9256,9 @@ function main(argv) {
     reviewThreadsText,
     expectedReviewSha256,
     hasHostContext: Boolean(contextPath),
+    prCommitOids,
+    fidelityTriggerPaths,
+    fidelityProbeText,
   });
   let executionMode = null;
   try {
@@ -8887,7 +9374,9 @@ function main(argv) {
   }
   result.errors.push(...guardErrors);
   result.errors.push(...reviewThreadsErrors);
+  result.errors.push(...fidelityProbeErrors);
   result.errors.unshift(...unreadableErrors);
+  if (fidelityProbeWarning) result.warnings.unshift(fidelityProbeWarning);
   if (reviewThreadsWarning) result.warnings.unshift(reviewThreadsWarning);
   if (guardWarning) result.warnings.unshift(guardWarning);
   if (executionRecordWarning) result.warnings.unshift(executionRecordWarning);

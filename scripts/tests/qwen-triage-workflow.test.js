@@ -2307,9 +2307,9 @@ describe('qwen-triage verify workflow', () => {
     );
     // R2-5 & R8-2: resolved maintainer threads tied to a standing
     // CHANGES_REQUESTED review, carrying a non-opening blocking reply, or
-    // followed by a maintainer re-assertion are treated as open blocking items.
+    // followed by ANY later maintainer reply are structurally treated as open.
     expect(flat).toContain(
-      "A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review, appears after the thread's opening comment, or is followed by a later maintainer reply re-asserting that the defect still reproduces is treated as an **open** blocking item",
+      "A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review, appears after the thread's opening comment, or is followed by ANY later maintainer reply is structurally treated as an **open** blocking item",
     );
     expect(flat).toContain(
       'a finding the previous-finding table already carries keeps that row instead of a second one here',
@@ -9186,7 +9186,73 @@ describe('qwen-triage verify publish fidelity', () => {
     expect(fetchFail.body).toContain('could not run on its artifacts');
     expect(fetchFail.body).not.toContain('fail the consistency check');
 
-    // 3. Covered + cited blocking item passes merge-ready cleanly.
+    // 3. U1 (M8b): when fetch fails AND the round has ANOTHER error (even one
+    //    spoofing `reviewSha256=null` in its message text, or a missing
+    //    Transform declaration), the exact-prefix awk guard must classify it
+    //    as `refused` rather than masking the round's own defect as `error`.
+    const mixedFetchFail = runCase({
+      graphqlBody: '',
+      graphqlExit: 1,
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(mixedFetchFail.body).not.toContain('merge-ready (agent verdict)');
+    expect(mixedFetchFail.body).toContain('fail the consistency check');
+    expect(mixedFetchFail.body).not.toContain('could not run on its artifacts');
+
+    // 4. U1 (M8a): execute the exact workflow awk classification snippet
+    //    directly under `set -euo pipefail` against >128KB of mixed error lines
+    //    (which triggers SIGPIPE 141 inversion on `! grep | grep -vq`) and
+    //    against a spoofed substring line, asserting both return `refused`.
+    const awkMatch = readFileSync(
+      '.github/workflows/qwen-triage.yml',
+      'utf8',
+    ).match(/awk 'BEGIN \{[^']+\}' "\$check_log"/);
+    expect(awkMatch).not.toBeNull();
+    const awkDir = mkdtempSync(join(tmpdir(), 'qwen-triage-awk-'));
+    try {
+      const hugeMixed = join(awkDir, 'huge-mixed.log');
+      const spoofed = join(awkDir, 'spoofed.log');
+      const pureNull = join(awkDir, 'pure-null.log');
+      const pad = 'x'.repeat(200);
+      writeFileSync(
+        hugeMixed,
+        `  error merge-ready is not allowed when host --context recorded reviewSha256=null\n${`  error unrelated artifact defect ${pad}\n`.repeat(800)}`,
+      );
+      writeFileSync(
+        spoofed,
+        '  error assertions.json fidelityAxesHead="reviewSha256=null" is invalid\n',
+      );
+      writeFileSync(
+        pureNull,
+        '  error merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed)\n',
+      );
+      const evalAwk = (logFile) =>
+        spawnSync(
+          'bash',
+          [
+            '-euo',
+            'pipefail',
+            '-c',
+            `check_log=$1; if ${awkMatch[0]}; then printf error; else printf refused; fi`,
+            '--',
+            logFile,
+          ],
+          { encoding: 'utf8' },
+        );
+      expect(evalAwk(pureNull).stdout).toBe('error');
+      expect(evalAwk(hugeMixed).stdout).toBe('refused');
+      expect(evalAwk(spoofed).stdout).toBe('refused');
+    } finally {
+      rmSync(awkDir, { recursive: true, force: true });
+    }
+
+    // 5. Covered + cited blocking item passes merge-ready cleanly.
     const covered = runCase({
       graphqlBody: makeReviewPages(),
       report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,

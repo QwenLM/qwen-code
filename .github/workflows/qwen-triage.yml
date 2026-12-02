@@ -7028,7 +7028,7 @@ jobs:
                 echo "::warning::publish-verify review-state helper failed; refusing merge-ready fail-closed." >&2
                 head -n 8 "$pub_ctx_dir/fetch.err" 2>/dev/null | cut -c1-300 >&2 || true
                 printf '{"repo":"%s","pr":%s,"headRefOid":"%s","reviewSha256":null}\n' "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID" > "$pub_ctx_dir/pr.json"
-                sha256sum "$pub_ctx_dir/pr.json" | awk '{print $1}' > "$pub_ctx_dir/pr.sha256"
+                (sha256sum "$pub_ctx_dir/pr.json" 2>/dev/null || shasum -a 256 "$pub_ctx_dir/pr.json") | awk '{print $1}' > "$pub_ctx_dir/pr.sha256"
               fi
               pub_ctx_sha="$(cat "$pub_ctx_dir/pr.sha256" 2>/dev/null || true)"
               if [[ "$pub_ctx_sha" =~ ^[0-9a-f]{64}$ ]]; then

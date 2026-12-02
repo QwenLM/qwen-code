@@ -363,6 +363,61 @@ export function detectMandatoryEscalations(
   return hits;
 }
 
+const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
+  /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe)\./i;
+const FIDELITY_TRIGGER_GIT_ERE =
+  '(^|[^A-Za-z0-9_])(debugfs|rdump|mkfs\\.[a-z0-9]+|mke2fs|e2fsprogs|unsquashfs|mksquashfs|genext2fs|extract[-_]repack|repack[-_]rootfs)([^A-Za-z0-9_]|$)';
+const FIDELITY_TRIGGER_DIFF_RE =
+  /\b(?:debugfs|rdump|mkfs\.[a-z0-9]+|mke2fs|e2fsprogs|unsquashfs|mksquashfs|genext2fs|extract[-_]repack|repack[-_]rootfs)\b/i;
+
+/**
+ * Host-side diff detector for extract-repack / image-derivation transforms.
+ * Accepts either a unified diff string or an array of `-G` matched paths from
+ * the trusted PR git diff (never from the round's own report) so a
+ * `merge-ready` round cannot silently opt out of five-axis fidelity checks
+ * by omitting transform mentions from its prose.
+ */
+export function detectFidelityTriggerPaths(changedPaths, diffOrMatched = '') {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return [];
+  const prodPaths = changedPaths
+    .map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter((p) => p !== '' && !FIDELITY_TRIGGER_NON_PROD_PATH_RE.test(p));
+  if (prodPaths.length === 0) return [];
+  const prodSet = new Set(prodPaths);
+  if (Array.isArray(diffOrMatched)) {
+    return [
+      ...new Set(
+        diffOrMatched
+          .map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, ''))
+          .filter((p) => prodSet.has(p)),
+      ),
+    ].sort();
+  }
+  if (typeof diffOrMatched !== 'string' || !diffOrMatched) return [];
+  const triggered = new Set();
+  let currentPath = null;
+  for (const line of diffOrMatched.split('\n')) {
+    if (line.startsWith('+++ b/')) {
+      const p = line.slice(6).replace(/\\/g, '/').replace(/^\.\//, '');
+      currentPath = prodSet.has(p) ? p : null;
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      currentPath = null;
+      continue;
+    }
+    if (
+      currentPath !== null &&
+      line.startsWith('+') &&
+      !line.startsWith('+++') &&
+      FIDELITY_TRIGGER_DIFF_RE.test(line)
+    ) {
+      triggered.add(currentPath);
+    }
+  }
+  return [...triggered].sort();
+}
+
 /**
  * Classifies a round into `(prTrust, executionClass)` per §4.1–§4.4.
  * Fails closed to `hardware-isolated` on external/fork/unknown identity,
@@ -2168,6 +2223,7 @@ function main(argv) {
   let changedPaths = null;
   let executablePaths = [];
   let specialModePaths = [];
+  let fidelityTriggerPaths = [];
   if (diffRes.status === 0) {
     const parsedDiff = parseRawDiffEntries(diffRes.stdout);
     changedPaths = parsedDiff.changedPaths;
@@ -2176,6 +2232,32 @@ function main(argv) {
     for (const rel of parsedDiff.extensionlessLivePaths) {
       if (hasExecutableMagic(join(root, rel))) {
         executablePaths.push(rel);
+      }
+    }
+    const prodCandidates = changedPaths.filter(
+      (p) => !FIDELITY_TRIGGER_NON_PROD_PATH_RE.test(p),
+    );
+    if (prodCandidates.length > 0) {
+      const contentDiff = runGitRoot([
+        'diff',
+        '-i',
+        '-G',
+        FIDELITY_TRIGGER_GIT_ERE,
+        '--name-only',
+        '--no-renames',
+        '--no-ext-diff',
+        '-z',
+        `${context.base}..${context.head}`,
+      ]);
+      if (contentDiff.status === 0) {
+        const matchedPaths = contentDiff.stdout
+          .toString('utf8')
+          .split('\0')
+          .filter(Boolean);
+        fidelityTriggerPaths = detectFidelityTriggerPaths(
+          prodCandidates,
+          matchedPaths,
+        );
       }
     }
   }
@@ -2220,6 +2302,7 @@ function main(argv) {
       repo: slug,
       trustClassification,
       reviewSha256,
+      ...(fidelityTriggerPaths.length > 0 ? { fidelityTriggerPaths } : {}),
       ...(executionApproval ? { executionApproval } : {}),
     },
     null,
