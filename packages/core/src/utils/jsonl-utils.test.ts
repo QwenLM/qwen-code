@@ -384,6 +384,16 @@ describe('_recoverObjectsFromLine', () => {
     expect(_recoverObjectsFromLine(line)).toEqual([suffixRecord]);
   });
 
+  it('salvages complete suffix record when torn prefix has 70+ non-consecutive brace candidates', () => {
+    const suffixRecord = { uuid: 'a2', parentUuid: 'a1', type: 'assistant' };
+    const lineA = '{"torn":"' + '{a'.repeat(70) + JSON.stringify(suffixRecord);
+    expect(_recoverObjectsFromLine(lineA)).toEqual([suffixRecord]);
+
+    const lineQuoted =
+      '{"torn":"' + '{"a'.repeat(70) + JSON.stringify(suffixRecord);
+    expect(_recoverObjectsFromLine(lineQuoted)).toEqual([suffixRecord]);
+  });
+
   it('salvages suffix record when prefix ends in backslash before candidate brace', () => {
     const line =
       '{"type":"user","content":"path C:\\\\{"type":"custom_title","customTitle":"B"}';

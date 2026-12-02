@@ -872,14 +872,31 @@ describe('agent-transcript', () => {
     });
 
     it('recovers last UUID when the trailing line has a torn prefix and complete suffix record', () => {
-      write([], { initialUserPrompt: 'initial prompt' });
-      const tornLine =
-        '\n{"backgroundTurn":{"taskId":"task-1","sess{"uuid":"salvaged-uuid-123","type":"system","messageId":"m1"}';
+      const records = write([], { initialUserPrompt: 'initial prompt' });
+      const tornLine = `\n{"backgroundTurn":{"taskId":"task-1","sess{"uuid":"salvaged-uuid-123","parentUuid":"${records[0].uuid}","type":"system","messageId":"m1"}`;
       fs.appendFileSync(jsonlPath, tornLine);
 
       expect(readLastTranscriptRecordUuidSync(jsonlPath)).toBe(
         'salvaged-uuid-123',
       );
+    });
+
+    it('skips salvaged suffix record when its parentUuid only appears inside a torn prefix', () => {
+      const records = write([], { initialUserPrompt: 'initial prompt' });
+      const tornLine =
+        '\n{"uuid":"u2","content":"torn mid-str{"uuid":"a2","parentUuid":"u2","type":"assistant","messageId":"m2"}';
+      fs.appendFileSync(jsonlPath, tornLine);
+
+      expect(readLastTranscriptRecordUuidSync(jsonlPath)).toBe(records[0].uuid);
+    });
+
+    it('keeps complete glued record when its parentUuid is absent', () => {
+      write([], { initialUserPrompt: 'initial prompt' });
+      const gluedLine =
+        '\n{"uuid":"c1","type":"user"}{"uuid":"b1","parentUuid":"missing","type":"assistant"}';
+      fs.appendFileSync(jsonlPath, gluedLine);
+
+      expect(readLastTranscriptRecordUuidSync(jsonlPath)).toBe('b1');
     });
 
     it('skips salvaged suffix record when its parentUuid is not in the file', () => {

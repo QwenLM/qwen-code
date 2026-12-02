@@ -2840,13 +2840,29 @@ export class SessionService {
 
         // Walk physical lines bottom-up; on each line walk recovered records
         // bottom-up too, so a `}{`-glued tail returns the *latest* record.
+        let needsLargerWindow = false;
         for (let i = lines.length - 1; i >= 0; i--) {
           const trimmed = lines[i].trim();
           if (!trimmed) continue;
-          const records = jsonl.parseLineTolerant<ChatRecord>(
+          const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
             trimmed,
             filePath,
           );
+          let records = parsed.records;
+          if ((parsed.salvagedCount ?? 0) > 0) {
+            const { knownUuids, hasPriorRecords } =
+              jsonl.collectTranscriptKnownUuids(lines, i, filePath);
+            const filtered = jsonl.filterTranscriptSalvageRecords(
+              parsed,
+              knownUuids,
+              hasPriorRecords,
+            );
+            if (readStart > 0 && filtered.length < parsed.records.length) {
+              needsLargerWindow = true;
+              break;
+            }
+            records = filtered;
+          }
           for (let j = records.length - 1; j >= 0; j--) {
             const record = records[j];
             if (record.uuid && isTranscriptConversationRecord(record)) {
@@ -2855,6 +2871,7 @@ export class SessionService {
           }
         }
 
+        if (needsLargerWindow) continue;
         if (readStart === 0) return null;
       }
     } catch {
