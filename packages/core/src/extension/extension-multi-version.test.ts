@@ -745,6 +745,11 @@ describe('single-store multi-version extensions', () => {
     expect(
       store.getWorkspaceExtensionId(await store.readSnapshot(), 'foo', wsC),
     ).toBeUndefined();
+    // The rejection is only honest if wsC's own view also has no foo: the
+    // extension list, catalog, and scope APIs read the same selection.
+    expect(
+      mgrC.getLoadedExtensions().filter((ext) => ext.name === 'foo'),
+    ).toEqual([]);
 
     // Install global primary v1: catalog snapshot agrees with getLoadedExtensions(),
     // and getExtensionScopes() matches getExtensionScope() for workspace slots.
@@ -764,6 +769,21 @@ describe('single-store multi-version extensions', () => {
     expect(catalogA.extensions.map((ext) => ext.id)).toEqual([concurrentA.id]);
     const catalogC = await mgrC.refreshCatalogSnapshot();
     expect(catalogC.extensions.map((ext) => ext.id)).toEqual([primary.id]);
+
+    // A selected slot whose artifact disappeared yields nothing for that
+    // name: the global primary must not silently replace the version wsC
+    // explicitly chose.
+    const selectedC = await installWorkspaceVersion(mgrC, wsC, {
+      type: 'local',
+      source: srcV2,
+    });
+    await mgrC.refreshCache();
+    expect(mgrC.getLoadedExtensions().map((ext) => ext.id)).toEqual([
+      selectedC.id,
+    ]);
+    await fs.rm(selectedC.path, { recursive: true, force: true });
+    await mgrC.refreshCache();
+    expect(mgrC.getLoadedExtensions()).toEqual([]);
   });
 
   it('clears workspace-scoped sensitive keychain settings on versioned uninstall without touching other workspaces', async () => {

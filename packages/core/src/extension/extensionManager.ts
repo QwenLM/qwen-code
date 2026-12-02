@@ -2093,22 +2093,31 @@ export class ExtensionManager {
     const byName = new Map<string, Extension>();
     for (const extension of extensions) {
       const key = extension.name.toLowerCase();
-      const existing = byName.get(key);
-      if (!existing) {
-        byName.set(key, extension);
-        continue;
-      }
       if (snapshot) {
+        // The snapshot names exactly one artifact per workspace and name.
+        // Never seed a name from an arbitrary slot: another workspace's
+        // version, or this workspace's selected slot whose artifact is
+        // missing, must stay invisible rather than surface as this
+        // workspace's extension and be mutated through it.
         const selectedId = this.extensionStore.getWorkspaceExtensionId(
           snapshot,
           extension.name,
           this.workspaceDir,
         );
-        if (selectedId === extension.id || selectedId === existing.id) {
-          if (selectedId === extension.id) byName.set(key, extension);
+        if (selectedId !== undefined) {
+          if (extension.id === selectedId) byName.set(key, extension);
           continue;
         }
-      } else if (extension.isActive !== existing.isActive) {
+        if (extension.versionSlot) continue;
+        if (!byName.has(key)) byName.set(key, extension);
+        continue;
+      }
+      const existing = byName.get(key);
+      if (!existing) {
+        byName.set(key, extension);
+        continue;
+      }
+      if (extension.isActive !== existing.isActive) {
         if (extension.isActive) byName.set(key, extension);
         continue;
       }
