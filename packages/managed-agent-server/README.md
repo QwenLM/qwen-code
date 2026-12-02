@@ -843,8 +843,22 @@ exceeds `qwen.managed-agent.harness-pull.claim-deadline` (120 seconds by
 default), counted from the later of its acceptance and the Session's demand.
 Lifecycle operations, side queries and client-files registration still select
 a member, so they are unavailable in pull-only mode until later P5 slices move
-them onto claims and the holder channel; package preparation stays
-unavailable.
+them onto claims and the holder channel.
+
+Package preparation, inspection and preview need object storage
+(`qwen.managed-agent.object-storage.enabled`) in pull-only mode; without it
+they are reported unsupported. Java stages the input in the tool publication
+bucket under `extension-preparation/`, and any Harness that advertises
+`managed-package-preparation-link/1` with a free preparation slot takes the
+job through its poll, reading the input and writing the archive through
+signed links, so a custom `ToolPublicationObjectStore` must implement
+`presign`. Each Harness needs direct egress to that bucket's endpoint, without
+an HTTP proxy. Java deletes both objects when the call ends;
+add an expiry lifecycle rule on `extension-preparation/`, for example one day,
+for what a crash leaves. A job that no such poller receives within the claim
+deadline fails with `package_preparation_unavailable`. See the
+[English design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.md)
+and [Chinese design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.zh-CN.md).
 
 With work pull enabled, two Micrometer gauges report the demand waiting for a
 claim, so a deployment can scale on it: `managed.harness.claim.demand` counts

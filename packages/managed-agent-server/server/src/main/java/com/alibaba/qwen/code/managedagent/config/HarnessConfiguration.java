@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -30,6 +31,7 @@ import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -58,7 +60,8 @@ public class HarnessConfiguration {
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords,
+            JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
+            @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}") String claimDeadline,
             @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
             @Value("${qwen.managed-agent.harness-pull.first-placement.enabled:false}") boolean firstPlacement,
             @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest,
@@ -114,6 +117,10 @@ public class HarnessConfiguration {
                 }
                 // Whatever the flag says now, a Session a poller holds is reached only through its poll.
                 pooled.useHolderChannel(requests);
+                ToolPublicationObjectStore store = pool.getInstances().isEmpty() ? objects.getIfAvailable() : null;
+                if (store != null) {
+                    pooled.usePackagePreparationLinks(store, DurationStyle.detectAndParse(claimDeadline).toMillis());
+                }
                 return new SdkHarnessBoundary(pooled);
             } catch (RuntimeException error) {
                 discovery.close();
