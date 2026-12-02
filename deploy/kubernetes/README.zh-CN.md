@@ -3,7 +3,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 这个实验性 Helm chart 在同一应用 Pod 内安装签名认证的 Managed Agent API 和两个私有
-Hosted Harness 池成员，并为 MySQL 8.4 配置持久卷。提供镜像和模型配置后，一条 Helm 命令即可安装
+纯 Pull 模式 Hosted Harness，并为 MySQL 8.4 配置持久卷。提供镜像和模型配置后，一条 Helm 命令即可安装
 整套服务。默认支持文本 Session；可选配置增加可信单节点 Workspace 文件、前台
 Shell 和 Managed WebShell 网关。K2 CSI provisioning 仍是独立部署。
 
@@ -117,10 +117,17 @@ Runtime credential key ID 固定为 `kubernetes-v1`；存在保留的 binding �
 MySQL 初始化时授予应用用户数据库权限，以及 Flyway 启动探针所需的
 `performance_schema.user_variables_by_thread` SELECT 权限。
 
-ClusterIP Service 仅在 8080 暴露签名认证的公开 API。Harness 池成员 `harness`
-和 `harness-b` 分别使用回环端口 4170 和 4172，私有 Session Store 使用回环端口
-8081。`runtime.enabled` 为 true 时，Runtime Broker 共用同一个内部 origin：每个 Harness 都获得 `QWEN_MANAGED_RUNTIME_BROKER_URL=http://127.0.0.1:8081`，不再暴露独立的 Broker 监听器。`runtime.enabled` 为 false 时，Harness 不获得 Broker URL 或 token，继续支持纯文本 Session。控制面按记录的 owner 路由会话，SQL wake dispatch 使会话在干净挂起后释放
-placement。Pod 的就绪状态覆盖全部容器，Harness 重启时可能暂时从 Service 摘除 API
+ClusterIP Service 仅在 8080 暴露签名认证的公开 API。Harness `harness`
+和 `harness-b` 分别监听回环端口 4170 和 4172，私有 Session Store 使用回环端口
+8081。`runtime.enabled` 为 true 时，Runtime Broker 共用同一个内部 origin：每个 Harness 都获得 `QWEN_MANAGED_RUNTIME_BROKER_URL=http://127.0.0.1:8081`，不再暴露独立的 Broker 监听器。`runtime.enabled` 为 false 时，Harness 不获得 Broker URL 或 token，继续支持纯文本 Session。
+
+Harness 池没有静态成员。work pull、first placement 和 event ingest 均已开启，每个
+Harness 通过 `QWEN_MANAGED_HARNESS_WORK_URL=http://127.0.0.1:8081` 轮询同一个内部
+origin 来认领 Session。此后控制面只通过 holder 自己的轮询访问已认领的 Session，
+SQL wake dispatch 使会话在干净挂起后释放 placement。服务端的 readiness 组包含
+`harnessContract`，因此只有在某个 Harness 轮询过之后 Pod 才会就绪。没有 Harness
+认领的 Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable`
+失败。此模式下打包准备不可用。Pod 的就绪状态覆盖全部容器，Harness 重启时可能暂时从 Service 摘除 API
 端点。不启用无认证公开监听、LoadBalancer 或 Ingress。远程客户端
 使用独立配置的 TLS ingress 或可信网关，并保留 API 签名；tenant 和 actor header
 本身不能认证调用者。
@@ -228,7 +235,7 @@ smoke 需要 Node.js 22 或更新版本。它验证无签名请求被拒绝、�
 输出 Session 和 Turn ID。它会使用已配置账号真实调用 provider。失败时报告 Session
 ID，保留 Session 供检查，不重放结果不确定的输入。可使用
 `kubectl -n qwen-managed-agent logs deployment/managed-agent -c server` 或
-`-c harness`、`-c harness-b` 查看相应的池成员日志。默认超时 120 秒，可用
+`-c harness`、`-c harness-b` 查看两个 Harness 的日志。默认超时 120 秒，可用
 `--timeout-ms` 调整。
 
 验证空闲持久化时，第一次为 smoke 增加 `--keep-session`。记录输出的 Session ID，
@@ -255,8 +262,13 @@ Session smoke。应用固定单副本并使用 Recreate，升级存在停机时�
 
 从 Harness 仍使用独立 Broker URL `http://127.0.0.1:4182` 的版本升级时，必须同时升级 chart 以及匹配的服务端和 Harness 镜像。新模板会把该值替换为共享的 Session Store origin `http://127.0.0.1:8081`。回滚到使用独立监听器的版本时，也必须同时恢复旧 chart 与配套镜像，包括旧的 4182 URL；不要把共享监听器的 Harness 配置与旧的独立监听器服务端混用。
 
-会话进入池后，其 writer 凭据绑定成员与 epoch。若回退到使用非池连接器的版本，
-在接受写入前一并恢复配套的升级前数据库和应用备份。
+从配置了静态池成员的版本升级会切换到纯 Pull 模式。Recreate 会同时停止两个
+Harness，它们的 writer lease 在 60 秒内过期。旧成员持有的 Session 会在下一次调用时
+记录认领需求，lease 过期后由新的 Harness 认领。之后的升级走同样的路径：认领预留
+在 30 秒内过期，已记录的需求在重启后保留。Harness 认领 Session 后，其 writer 凭据
+绑定该 Harness 的实例 ID 和 placement epoch。纯 Pull 版本的缺陷通过向前修复解决。
+若回退到配置静态成员或使用非池连接器的版本，在接受写入前一并恢复配套的升级前
+数据库和应用备份。
 
 不要使用 `--atomic`，也不要自动回滚改变 schema 的升级。Flyway 在 readiness 前执行
 migration，旧 binary 不保证接受新 schema。请向前修复，或在接受写入前恢复匹配的
@@ -290,4 +302,7 @@ ACK、节点故障、CSI、物理退役与生产验收仍是独立门槛。可�
 [简体中文](../../docs/design/2026-10-25-managed-agent-kubernetes-tools.zh-CN.md)。
 Harness 池设计见
 [English](../../docs/design/2026-11-26-managed-agent-helm-harness-pool.md) |
-[简体中文](../../docs/design/2026-11-26-managed-agent-helm-harness-pool.zh-CN.md)。
+[简体中文](../../docs/design/2026-11-26-managed-agent-helm-harness-pool.zh-CN.md)；
+纯 Pull 模式见
+[English](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md) |
+[简体中文](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)。

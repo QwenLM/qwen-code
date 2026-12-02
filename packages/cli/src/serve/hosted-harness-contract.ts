@@ -97,9 +97,16 @@ export function createHostedHarnessContract(
             // and reaches the Sessions a poller claimed through its poll,
             // asking it to push their Turns' events (events/push). With
             // first placement it also takes claims of Sessions never created,
-            // whose create then arrives through its poll.
+            // whose create then arrives through its poll. It also prepares
+            // packages any poller may take, moving their bytes through
+            // signed object storage links.
             ...(workPull
-              ? ['work-pull/1', 'holder-channel/1', 'first-placement/1']
+              ? [
+                  'work-pull/1',
+                  'holder-channel/1',
+                  'first-placement/1',
+                  'managed-package-preparation-link/1',
+                ]
               : []),
           ]),
       'hosted_approval_resume_v1',

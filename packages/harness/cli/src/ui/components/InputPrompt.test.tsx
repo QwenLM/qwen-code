@@ -28,6 +28,7 @@ import {
 } from './shared/text-buffer.js';
 import {
   runLogger,
+  ExecutionLifecycleService,
   coreEvents,
   preparePastedImage,
   type Config,
@@ -39,6 +40,7 @@ import {
   type SlashCommand,
 } from '../commands/types.js';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { Text } from 'ink';
 import {
   useShellHistory,
@@ -248,7 +250,7 @@ describe('InputPrompt', () => {
   let mockReverseSearchCompletion: UseReverseSearchCompletionReturn;
   let mockBuffer: TextBuffer;
   let mockCommandContext: CommandContext;
-  let mockVimHandleInput: ReturnType<typeof vi.fn>;
+  let mockVimHandleInput: ReturnType<typeof vi.fn<Procedure>>;
 
   const GlobalEscapeHandler = ({ onEscape }: { onEscape: () => void }) => {
     useKeypress(
@@ -2208,7 +2210,7 @@ describe('InputPrompt', () => {
   describe('send-now (Ctrl+Enter)', () => {
     // Kitty / CSI u encoding of Ctrl+Enter.
     const CTRL_ENTER = '\x1b[13;5u';
-    let sendQueuedNow: ReturnType<typeof vi.fn>;
+    let sendQueuedNow: ReturnType<typeof vi.fn<Procedure>>;
 
     const renderSendNow = async (
       uiState: Record<string, unknown> = {},
@@ -4574,6 +4576,75 @@ describe('InputPrompt', () => {
         expect(props.setShellModeActive).toHaveBeenCalledWith(false);
       });
       unmount();
+    });
+
+    it('rewinds on double Escape when the only registered shell is already inactive', async () => {
+      props.streamingState = StreamingState.Idle;
+      props.shellModeActive = false;
+      props.onDoubleEscapeEmpty = vi.fn();
+      const pid = 715030;
+      const kill = vi.fn();
+      ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process',
+        taskKind: 'bash',
+        sessionId: props.config.getSessionId(),
+        isActive: () => false,
+        kill,
+        completionBehavior: 'silent',
+      });
+      ExecutionLifecycleService.background(pid);
+      const globalEscape = vi.fn();
+      const { stdin, unmount } = await renderWithProviders(
+        <>
+          <GlobalEscapeHandler onEscape={globalEscape} />
+          <TestInputPrompt {...props} />
+        </>,
+      );
+      try {
+        await act(async () => {
+          stdin.write('\x1B\x1B');
+          vi.advanceTimersByTime(100);
+        });
+        expect(props.onDoubleEscapeEmpty).toHaveBeenCalledOnce();
+        expect(globalEscape).not.toHaveBeenCalled();
+        expect(kill).not.toHaveBeenCalled();
+      } finally {
+        unmount();
+        await ExecutionLifecycleService.kill(pid);
+      }
+    });
+
+    it('routes a focused idle Escape to stop the current session background shell', async () => {
+      props.shellModeActive = false;
+      props.streamingState = StreamingState.Idle;
+      const kill = vi.fn();
+      const pid = 715031;
+      ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process', taskKind: 'bash',
+        sessionId: props.config.getSessionId(), kill, completionBehavior: 'silent',
+      });
+      ExecutionLifecycleService.background(pid);
+      const stop = () => {
+        for (const id of ExecutionLifecycleService.backgroundShellIdsForSession(props.config.getSessionId())) {
+          void ExecutionLifecycleService.stopShellForUser(id);
+        }
+      };
+      const { stdin, unmount } = await renderWithProviders(
+        <>
+          <GlobalEscapeHandler onEscape={stop} />
+          <TestInputPrompt {...props} />
+        </>,
+      );
+      try {
+        await act(async () => {
+          stdin.write('\x1B');
+          vi.advanceTimersByTime(100);
+        });
+        await waitFor(() => expect(kill).toHaveBeenCalledExactlyOnceWith('user_shell_stop'));
+      } finally {
+        unmount();
+        await ExecutionLifecycleService.kill(pid);
+      }
     });
 
     it('should still propagate ESC to global cancellation when ghost text is showing (responding)', async () => {

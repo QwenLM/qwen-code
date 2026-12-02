@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.daemon.DaemonTransportException;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
@@ -28,6 +29,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
@@ -1417,6 +1419,72 @@ class HarnessPoolConnectorTest {
             assertThat(pool.supportsClientFiles(session)).isFalse();
             verify(leaf, never()).supportsClientFiles(any(SessionRecord.class));
         }
+    }
+
+    @Test
+    void pullOnlyPreparesPackagesOnlyThroughLinksAPollerAdvertises() {
+        var requests = mock(HarnessRequestStore.class);
+        var pool = new HarnessPoolConnector(settings(), placementStore(),
+                () -> new HarnessDiscovery.Snapshot(List.of(), true), ignored -> leaf(), null, null, ignored -> {
+                    throw new AssertionError("pull-only mode has no member to connect");
+                });
+        try (pool) {
+            pool.useHolderChannel(requests);
+            pool.enableWorkPull(true);
+            pool.enableFirstPlacement();
+            pool.enablePullOnly();
+            String boot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1",
+                    "managed-package-preparation-link/1"), true);
+            // Without object storage there are no links, so nothing can prepare.
+            assertThat(pool.supportsPackagePreparation()).isFalse();
+            assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1])))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            failure -> assertThat(failure.getCode()).isEqualTo("package_preparation_unavailable"));
+
+            pool.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class), 1);
+            assertThat(pool.supportsPackagePreparation()).isTrue();
+            // The item goes to the shared queue; no poller takes it here, so it fails as unavailable.
+            assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1])))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            failure -> assertThat(failure.getStatus()).isEqualTo(503));
+            verify(requests).enqueueUnaddressed(eq("tenant"), anyString(), any(), anyLong());
+        }
+        assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
+                new ByteArrayInputStream(new byte[1])))
+                .isInstanceOf(ManagedAgentException.class);
+        verify(requests, times(1)).enqueueUnaddressed(anyString(), anyString(), any(), anyLong());
+    }
+
+    @Test
+    void pullOnlyWithoutTheLinkFeatureDoesNotPrepareEvenWithLinks() {
+        try (var pool = pullOnly(placementStore())) {
+            pool.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class), 1);
+            String boot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1"), true);
+            assertThat(pool.supportsPackagePreparation()).isFalse();
+        }
+    }
+
+    @Test
+    void unclaimedDemandAgeDelegatesOnlyInPullOnlyModeWhileOpen() {
+        var placements = placementStore();
+        when(placements.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(4_200L);
+        try (var pushPool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(endpoint("a", 8081)), true),
+                ignored -> leaf(), null, null, ignored -> client("a"))) {
+            assertThat(pushPool.unclaimedDemandAgeMillis("tenant", "session")).isNull();
+            verify(placements, never()).unclaimedDemandAgeMillis(anyString(), anyString());
+        }
+        var pullPool = pullOnly(placements);
+        try (pullPool) {
+            assertThat(pullPool.unclaimedDemandAgeMillis("tenant", "session")).isEqualTo(4_200L);
+            verify(placements).unclaimedDemandAgeMillis("tenant", "session");
+        }
+        assertThat(pullPool.unclaimedDemandAgeMillis("tenant", "session")).isNull();
+        verify(placements, times(1)).unclaimedDemandAgeMillis("tenant", "session");
     }
 
     private static HarnessPoolConnector pullOnly(JdbcHarnessPlacementStore placements) {

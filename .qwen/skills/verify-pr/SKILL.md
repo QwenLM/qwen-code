@@ -103,9 +103,10 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   sibling modules required by the base worktree, or copy the repository and
   pass a separate `-Dmaven.repo.local` to the base side. Install HEAD's
   required siblings again before any further HEAD measurement.
-  This is JDK 21 only, with no database. MariaDB/MySQL failsafe integration
+  This is JDK 21 only, with no database. MySQL 8.4 failsafe integration
   tests and the hosted harness need a database and a bundled `dist/cli.js`;
-  leave them under _Not covered_. The Java 11/17 matrix stays on
+  leave them under _Not covered_ (see `references/database.md` for local
+  isolated database runs). The Java 11/17 matrix stays on
   `sdk-java.yml`.
   If the diff touches `packages/sdk-java/` or `packages/managed-agent-server/`
   and `QWEN_VERIFY_JAVA` is unset,
@@ -149,7 +150,7 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   ships no `zstd` binary, which silently changes how `actions/cache`
   identifies an entry. Facts established this way are deterministic, like a
   build result — they need no A/B.
-- **Time budget ≈ 110 minutes** of agent time (hard 120-minute kill; install
+- **Time budget ≈ 250 minutes** of agent time (hard 260-minute kill; install
   and build happen before your clock starts and do not eat it). Pick scope
   first (below); when time runs out, ship the report with what ran.
   This budget is large on purpose. It is enough to bisect a threshold
@@ -1484,7 +1485,7 @@ Use the same uploader as CI, from the trusted checkout:
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
   --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
-  <evidence-file> ...
+  <evidence-file.png> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,
@@ -1833,7 +1834,10 @@ central claim the verdict is `inconclusive`, never `merge-ready`. Instance:
 MySQL or process-recovery behaviour, so a claim about SQL, transactions,
 locking, writer leases or recovery is not tested by the H2 battery; its real
 runtime is the `mysql-integration`, `hosted-harness-mysql`,
-`hosted-harness-gates` and `o4-mysql-gates` profiles.
+`hosted-harness-gates`, `o4-mysql-gates` and
+`event-transport-multi-node-gates` profiles. Packaged failover arms belong to
+`hosted-failover-e2e`. Read `references/database.md` for the isolated database
+verification recipe.
 
 **Name every triggered suite the round cannot run.** The round's environment
 carries a subset of the repository's toolchains, services and platforms. A
@@ -2977,6 +2981,38 @@ or contract version too.
   run, and how to drive the WebView through CDP. Check the Android workflow's
   trigger filters even for web-shell-only changes; report _lane never ran_
   when untriggered, and name any Android behaviour left _Not covered_.
+- **Database-backed PRs** (SQL, transactions, locking, leases, schema
+  validation or migrations, crash recovery — including
+  `packages/managed-agent-server/` on MySQL 8.4): read
+  [the database verification recipe](references/database.md) before scoping.
+  The CI `node:22-bookworm` verify container ships no database service, so
+  real-engine claims go under _Not covered_ there (and `inconclusive` when
+  central). Locally, before running a host-created seed/sidecar/battery
+  topology, register the round under `--execution host` or `--execution vm`
+  using the full prepare invocation in _Local invocation_ (supplying `--round`,
+  `--context-out`, `--trust-pr-head` or `--approval ... --state-root ...`, plus
+  `--attestation` for `vm`, and a `--reason` naming the seed container and its
+  mirror-egress network alongside the sidecar image, battery image, and
+  `--internal` DB network) — a round already registered under the `container`
+  recipe must **not** declare `mode:"container"` for a host-created battery
+  (re-run prepare with `--execution host|vm` and tear down the old round
+  container/proxy first per step 5, keeping prepare's validated `boundary.json`
+  untouched). Inside that approved round, have the host operator start clean
+  vendor database sidecars on a dedicated per-arm `--internal` network while
+  seeding PR build caches inside a disposable seed container on its dedicated
+  mirror-egress network and running PR tests copied into a separate
+  credential-free battery container attached to the `--internal` network (or
+  run a private local server process inside an approved `vm`/`waived` boundary)
+  with a fresh database per arm and separate instances for server-global state
+  such as multi-fork InnoDB deadlock counters. Under the container-battery
+  topology, PR build code runs in the disposable seed container on its
+  mirror-egress network and PR tests run in the disposable battery container on
+  the `--internal` DB network rather than directly on the host; `--internal`
+  blocks off-subnet `FORWARD` egress for the battery (note it does not filter
+  packets aimed at the host bridge gateway `INPUT`, so keep host services and
+  any model proxy off that bridge while the battery runs); record prepare's
+  approved execution mode alongside the seed container/network, sidecar image,
+  and `--internal` network in `**Boundary.**`.
 - **Java-centred PRs** (`packages/sdk-java/` or
   `packages/managed-agent-server/`) in the CI lane: JDK 21 and Maven are
   provisioned for these diffs, gated on `QWEN_VERIFY_JAVA=1` (see

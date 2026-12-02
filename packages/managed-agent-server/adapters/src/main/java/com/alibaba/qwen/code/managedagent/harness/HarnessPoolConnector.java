@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.HostedHarnessGenerationException;
 import com.alibaba.qwen.code.daemon.HostedHarnessPlacement;
 import com.alibaba.qwen.code.daemon.MutationOutcomeUnknownException;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
@@ -84,6 +85,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile QwenHostedHarnessConnector sessionProfiles;
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private volatile Runnable demandListener = () -> {};
+    private volatile LinkedPackagePreparation linkedPreparation;
 
     private record Owner(String instanceId, String bootId) {
     }
@@ -453,6 +455,19 @@ public class HarnessPoolConnector implements HarnessConnector {
         requests = store;
     }
 
+    /**
+     * In pull-only mode, prepares packages through any capable poller, with their bytes in object storage. An item
+     * that no poller receives within {@code unclaimedMillis} fails as unavailable.
+     */
+    public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
+        HarnessRequestStore store = requests;
+        if (store == null) {
+            throw new IllegalStateException("Linked package preparation requires the holder channel");
+        }
+        linkedPreparation = new LinkedPackagePreparation(store, objects, waits, () -> demandListener.run(),
+                unclaimedMillis);
+    }
+
     /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
     private Member channel(Placement placement) {
         HarnessRequestStore store = requests;
@@ -569,6 +584,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean pullOnly() {
         return pullOnly;
+    }
+
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        return !closed && pullOnly ? placements.unclaimedDemandAgeMillis(tenant, session) : null;
     }
 
     /**
@@ -854,7 +874,19 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsPackagePreparation() { return feature(HarnessFeature.PACKAGE_PREPARATION); }
+    public boolean supportsPackagePreparation() {
+        // With no member, only a poller can prepare, from object storage it reaches through signed links.
+        return pullOnly ? linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK)
+                : feature(HarnessFeature.PACKAGE_PREPARATION);
+    }
+
+    private LinkedPackagePreparation linkedPreparation() {
+        LinkedPackagePreparation linked = linkedPreparation;
+        if (closed || linked == null || !supportsPackagePreparation()) {
+            throw new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.");
+        }
+        return linked;
+    }
 
     private Member packagePreparationMember() {
         List<Member> candidates = accepting;
@@ -870,17 +902,20 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.preparePackage(metadata, source);
+        return pullOnly ? linkedPreparation().prepare(metadata, source)
+                : packagePreparationMember().connector.preparePackage(metadata, source);
     }
 
     @Override
     public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.inspectPackage(metadata, source);
+        return pullOnly ? linkedPreparation().inspect(metadata, source)
+                : packagePreparationMember().connector.inspectPackage(metadata, source);
     }
 
     @Override
     public Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.previewPackage(metadata, source);
+        return pullOnly ? linkedPreparation().preview(metadata, source)
+                : packagePreparationMember().connector.previewPackage(metadata, source);
     }
 
     @Override

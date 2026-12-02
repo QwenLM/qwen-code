@@ -157,6 +157,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return call(() -> delegate.unclaimedDemandAgeMillis(tenantId, sessionId));
+    }
+
+    @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
     }
