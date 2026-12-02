@@ -3646,20 +3646,29 @@ describe('PR 21 — auth device-flow events', () => {
         },
       } satisfies DaemonEvent;
       expect(asKnownDaemonEvent(event)).toBe(event);
+      const reducedMixed = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        event,
+      );
+      expect(reducedMixed.lastFollowupSuggestion?.suggestions).toEqual(['ok']);
 
-      // A non-array list is treated the same way.
-      expect(
-        asKnownDaemonEvent({
-          v: 1,
-          type: 'followup_suggestion',
-          data: {
-            sessionId: 's-1',
-            suggestion: 'Run the build?',
-            promptId: 'p',
-            suggestions: 'Run the build?',
-          },
-        }),
-      ).toBeDefined();
+      // A non-array list is treated the same way and sanitized out by the reducer.
+      const bareStringEvent = {
+        v: 1,
+        type: 'followup_suggestion',
+        data: {
+          sessionId: 's-1',
+          suggestion: 'Run the build?',
+          promptId: 'p',
+          suggestions: 'Run the build?',
+        },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(bareStringEvent)).toBeDefined();
+      const reducedBare = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        bareStringEvent,
+      );
+      expect(reducedBare.lastFollowupSuggestion?.suggestions).toBeUndefined();
 
       // But an empty suggestion with no usable list is still protocol garbage.
       expect(

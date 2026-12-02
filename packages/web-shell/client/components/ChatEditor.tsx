@@ -31,9 +31,6 @@ import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import { EXECUTION_APPROVAL_MODES } from '../utils/planMode';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
-function followupKey(text: string): string {
-  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
-}
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonSessionGroupPresetColor,
@@ -257,6 +254,10 @@ const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
 const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
+
+function followupKey(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
 
 interface ChatEditorProps {
   onSubmit: (

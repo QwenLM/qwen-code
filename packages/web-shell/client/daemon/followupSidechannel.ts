@@ -68,16 +68,26 @@ export function clearSidechannelFollowupGhost(sessionId: string): void {
 }
 
 export function clearSidechannelFollowupSuggestion(sessionId?: string): void {
+  let changed = false;
   if (sessionId === undefined) {
-    suggestionsBySession.clear();
-    rankedByTurn.clear();
+    if (suggestionsBySession.size > 0) {
+      suggestionsBySession.clear();
+      changed = true;
+    }
+    if (rankedByTurn.size > 0) {
+      rankedByTurn.clear();
+      changed = true;
+    }
   } else {
-    suggestionsBySession.delete(sessionId);
+    if (suggestionsBySession.delete(sessionId)) changed = true;
     for (const [key, suggestion] of rankedByTurn) {
-      if (suggestion.sessionId === sessionId) rankedByTurn.delete(key);
+      if (suggestion.sessionId === sessionId) {
+        rankedByTurn.delete(key);
+        changed = true;
+      }
     }
   }
-  notifySidechannelFollowupListeners();
+  if (changed) notifySidechannelFollowupListeners();
 }
 
 function notifySidechannelFollowupListeners(): void {
@@ -103,7 +113,9 @@ export function parseSidechannelFollowupSuggestion(
   // `suggestion` is empty when the daemon pushed a chip list only, so an event
   // carries a hint when either the ghost text or the list is non-empty.
   const suggestions = Array.isArray(list)
-    ? list.filter((item): item is string => typeof item === 'string' && !!item)
+    ? list
+        .filter((item): item is string => typeof item === 'string' && !!item)
+        .slice(0, 3)
     : [];
   if (
     typeof sessionId !== 'string' ||

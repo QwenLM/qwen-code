@@ -1399,9 +1399,21 @@
   border-color: var(--chat-editor-text-dimmed, #666);
 }
 
+.followupChip:focus-visible {
+  outline: 2px solid var(--chat-editor-accent-color, #4a9eff);
+  outline-offset: 2px;
+}
+
 .followupChip:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .followupChip {
+    min-height: 36px;
+    padding: 6px 14px;
+  }
 }
 
 .followupChipText {

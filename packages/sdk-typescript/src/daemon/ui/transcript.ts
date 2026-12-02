@@ -2828,7 +2828,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

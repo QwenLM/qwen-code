@@ -23743,12 +23743,26 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
+      const [text, images, files, commit, metadata] = args;
+      const commitAndClear = commit
+        ? () => {
+            clearFollowup();
+            commit();
+          }
+        : undefined;
+      const forwardedArgs: Parameters<typeof handleEditorSubmit> = [
+        text,
+        images,
+        files,
+        commitAndClear,
+        metadata,
+      ];
       const accepted =
         !collaborationAvailable ||
-        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(args[0]))
-          ? handleEditorSubmit(...args)
-          : submitAgentChat(...args);
-      if (accepted) clearFollowup();
+        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
+          ? handleEditorSubmit(...forwardedArgs)
+          : submitAgentChat(...forwardedArgs);
+      if (accepted !== false) clearFollowup();
       return accepted;
     },
     [

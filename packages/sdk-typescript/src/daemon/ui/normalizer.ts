@@ -706,7 +706,7 @@ function normalizeFollowupSuggestion(
       type: 'followup.suggestion',
       sessionId,
       suggestion: suggestion ?? '',
-      ...(suggestions ? { suggestions } : {}),
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
       promptId,
       ...(daemonPromptId ? { daemonPromptId } : {}),
     },

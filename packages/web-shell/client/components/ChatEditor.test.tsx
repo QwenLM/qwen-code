@@ -195,7 +195,7 @@ const composerCoreState = vi.hoisted(() => ({
   setShellMode: vi.fn(),
   toggleShellMode: vi.fn(),
   submitText: vi.fn(),
-  selectFollowupChip: vi.fn((): boolean => true),
+  selectFollowupChip: vi.fn(),
   submitPreparing: false,
   submitBlocked: false,
   onFileUploadRequest: undefined as
@@ -446,7 +446,7 @@ afterEach(() => {
   composerCoreState.setShellMode.mockReset();
   composerCoreState.toggleShellMode.mockReset();
   composerCoreState.submitText.mockReset();
-  composerCoreState.selectFollowupChip.mockReset().mockReturnValue(true);
+  composerCoreState.selectFollowupChip.mockReset();
   composerCoreState.submitPreparing = false;
   composerCoreState.submitBlocked = false;
   composerCoreState.shellMode = false;

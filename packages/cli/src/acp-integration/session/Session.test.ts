@@ -71303,7 +71303,7 @@ describe('Session', () => {
       expect(generateMock).toHaveBeenCalledOnce();
     });
 
-    it('emits a chips-only event when the chip generation is filtered', async () => {
+    it('does not emit an event when chip generation returns no options', async () => {
       (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
         enableFollowupSuggestions: true,
         followupSuggestionCount: 2,

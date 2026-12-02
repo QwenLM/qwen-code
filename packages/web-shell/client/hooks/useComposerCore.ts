@@ -1036,7 +1036,7 @@ export interface EditorHandle extends WebShellComposerApi {
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
    * once the host admits the prompt, unless the draft changed since the click.
    */
-  selectFollowupChip(text: string, commitAccepted: () => void): boolean;
+  selectFollowupChip(text: string, commitAccepted: () => void): void;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1679,9 +1679,8 @@ export interface UseComposerCoreReturn {
    * Submit a follow-up chip's text through the host, with no attachments.
    * `commitAccepted` runs once the host admits the prompt, and only when the
    * user has not edited the draft since the click; the draft itself survives.
-   * Returns the host's acceptance (`false` means it kept the draft untouched).
    */
-  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -5473,8 +5472,8 @@ export function useComposerCore(
   );
 
   const selectFollowupChip = useCallback(
-    (text: string, commitAccepted: () => void) => {
-      if (submitGuardsBlock()) return false;
+    (text: string, commitAccepted: () => void): void => {
+      if (submitGuardsBlock()) return;
       // Only the touch/textarea backend needs the mobile mirror: it never has
       // an EditorView, so reading `viewRef` alone would let a chip clicked
       // after the user typed commit the stale suggestion. The CodeMirror path
@@ -5484,12 +5483,21 @@ export function useComposerCore(
           ? mobileTextRef.current
           : viewRef.current?.state.doc.toString();
       const draftAtSubmit = readDraft();
+      let recordedHistory = false;
+      const recordHistory = () => {
+        if (recordedHistory) return;
+        recordedHistory = true;
+        historyActionsRef.current.push(text);
+      };
       const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+        recordHistory();
         const currentDraft = readDraft();
         if (currentDraft !== undefined && currentDraft !== draftAtSubmit) return;
         commitAccepted();
       });
-      return accepted !== false;
+      if (accepted !== false) {
+        recordHistory();
+      }
     },
     [isTouchComposer, submitGuardsBlock],
   );

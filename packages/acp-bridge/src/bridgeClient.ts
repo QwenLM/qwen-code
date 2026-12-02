@@ -3256,12 +3256,14 @@ export class BridgeClient implements Client {
       const rawSuggestions = params['suggestions'];
       const daemonPromptId = params['daemonPromptId'];
       const suggestions = Array.isArray(rawSuggestions)
-        ? rawSuggestions.filter(
-            (s): s is string =>
-              typeof s === 'string' &&
-              s.length > 0 &&
-              s.length <= MAX_SUGGESTION_LENGTH,
-          )
+        ? rawSuggestions
+            .filter(
+              (s): s is string =>
+                typeof s === 'string' &&
+                s.length > 0 &&
+                s.length <= MAX_SUGGESTION_LENGTH,
+            )
+            .slice(0, 3)
         : [];
       const hasSuggestion = typeof suggestion === 'string' && !!suggestion;
       if (

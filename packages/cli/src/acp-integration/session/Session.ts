@@ -7352,13 +7352,32 @@ export class Session implements SessionContext {
         // Only an explicit false opts out. Merged settings omit schema defaults.
         const enableCacheSharing =
           this.settings.merged.ui?.enableCacheSharing !== false;
+        // Re-read the live settings snapshot so changes persisted via the
+        // Web Shell settings panel (`requiresRestart: false`) take effect on
+        // the next turn without restarting the session. Fall back to the
+        // startup snapshot when the live snapshot omits the key or fails.
+        let rawSuggestionCount =
+          this.settings.merged.ui?.followupSuggestionCount;
+        try {
+          const projectRoot = this.config.storage?.getProjectRoot?.();
+          if (projectRoot) {
+            const liveSettings = readSettingsSnapshot(projectRoot, {
+              environment: process.env,
+              workspaceTrusted: this.config.isTrustedFolder(),
+            });
+            if (liveSettings.merged.ui?.followupSuggestionCount !== undefined) {
+              rawSuggestionCount =
+                liveSettings.merged.ui.followupSuggestionCount;
+            }
+          }
+        } catch {
+          // Best-effort live reload; keep startup snapshot on disk errors.
+        }
         // Clamp before deciding which face to generate: the schema permits
         // fractional / out-of-range values, and the generator clamps too, so
         // an unclamped `> 1` check here would request chips the generator then
         // reduces to a single hint — one wasted generation and no chips.
-        const suggestionCount = clampSuggestionCount(
-          this.settings.merged.ui?.followupSuggestionCount,
-        );
+        const suggestionCount = clampSuggestionCount(rawSuggestionCount);
         // Both faces are alternatives for the same answer, so a turn produces
         // exactly one of them: chips replace ghost text when the client opted
         // in (`ui.followupSuggestionCount > 1`), which keeps the two from

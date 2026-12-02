@@ -87,7 +87,7 @@ recent messages and original request.
 Your job is to predict {count} questions or requests THEY would naturally type
 next -- not what you think they should do.
 
-Write each one as the user's own input: a question (e.g. "哪些保单的交费状态不是交费有效？")
+Write each one as the user's own input: a question (e.g. "哪些测试还没通过？")
 or an imperative request (e.g. "run the tests"). Match the user's language and tone.
 
 Requirements:
@@ -452,9 +452,7 @@ async function generateViaBaseLlm(
       if (typeof parsed.suggestion === 'string') return [parsed.suggestion];
     }
   } catch {
-    // The single-suggestion prompt allows plain text. A prose reply to the
-    // multi prompt is not a chip, same as the forked path.
-    if (count > 1) return [];
+    // The single-suggestion prompt allows plain text.
   }
   return [text];
 }
@@ -463,12 +461,14 @@ async function generateViaBaseLlm(
  * Reads either `{suggestion}` or `{suggestions: [...]}` from a parsed model
  * result. Non-JSON multi responses arrive as one raw string.
  */
-function extractSuggestionStrings(parsed: Record<string, unknown>): string[] {
-  const list = parsed['suggestions'];
+function extractSuggestionStrings(parsed: unknown): string[] {
+  if (!parsed || typeof parsed !== 'object') return [];
+  const record = parsed as Record<string, unknown>;
+  const list = record['suggestions'];
   if (Array.isArray(list)) {
     return list.filter((item): item is string => typeof item === 'string');
   }
-  const single = parsed['suggestion'];
+  const single = record['suggestion'];
   if (typeof single === 'string') return [single];
   return [];
 }
@@ -476,8 +476,9 @@ function extractSuggestionStrings(parsed: Record<string, unknown>): string[] {
 /**
  * De-duplicates and filters generated options for a multi-suggestion request.
  * Each option becomes a clickable chip and may be sent verbatim, so the strict
- * single-line ghost-text filter is relaxed to what breaks a chip or a prompt:
- * nothing meaningful, unsafe control characters, or obvious model meta text.
+ * single-line ghost-text filter is relaxed only for word-count bounds while
+ * still rejecting non-prompts, slash commands (which must never auto-execute),
+ * control/bidi format characters, markdown syntax, and model meta text.
  */
 function filterSuggestions(raw: readonly string[], count: number): string[] {
   const seen = new Set<string>();
@@ -485,13 +486,16 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
   for (const item of raw) {
     const text = stripSuggestionFormatting(item.trim());
     if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
-    // eslint-disable-next-line no-control-regex
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) continue;
+    // Reject C0/C1 control characters and Unicode format/bidi characters
+    // (e.g. U+202E, U+2066, U+200B, U+FEFF) that can spoof chip labels.
+    if (/[\p{Cc}\p{Cf}]/u.test(text)) continue;
+    // Require at least one letter so bare punctuation/numbers ("...", "42")
+    // never become clickable chips.
+    if (!/\p{L}/u.test(text)) continue;
     const lower = text.toLowerCase();
     if (/nothing to suggest|no suggestion|stay silent/.test(lower)) continue;
-    // The multi prompt forbids markdown; `getFilterReason` still rejects any
-    // that survives the strip, so a chip never sends raw markup.
-    if (/\*\*|`/.test(text)) continue;
+    // The multi prompt forbids markdown; reject any markup that survives strip.
+    if (/\*\*|`|^(?:#{1,6}\s|>\s)|^_.*_$/.test(text)) continue;
     if (getMultiFilterReason(text)) continue;
     const key = text.normalize('NFC').replace(/\s+/g, ' ');
     if (seen.has(key)) continue;
@@ -503,17 +507,15 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
 }
 
 /**
- * Chip options are sent verbatim, so they face the single-hint filter plus the
- * multi prompt's look-alike constraints: an `X:` label prefix (an explanation or
- * answer, not a prompt) and evaluative/AI-voice prose. Word-count bounds are
- * skipped — a short CJK question is a fine chip.
+ * Chip options are sent verbatim on a single click, so they face the
+ * single-hint filter (minus word-count bounds so short CJK questions stay
+ * eligible) plus slash-command and label-prefix guards.
  */
 function getMultiFilterReason(text: string): string | null {
-  const reason = getFilterReason(text);
-  if (reason && reason !== 'too_few_words' && reason !== 'too_many_words') {
-    return reason;
-  }
-  if (/^[^\s:：]{1,20}[:：]\s/.test(text)) return 'prefixed_label';
+  if (text.startsWith('/')) return 'slash_command';
+  const reason = getFilterReason(text, { skipWordCountBounds: true });
+  if (reason) return reason;
+  if (/^[^\n:：]{1,24}[:：]\s*\S/.test(text)) return 'prefixed_label';
   return null;
 }
 
@@ -636,7 +638,10 @@ function countSegmentedWords(text: string): number | null {
 /**
  * Returns the filter reason if the suggestion should be suppressed, or null if it passes.
  */
-export function getFilterReason(suggestion: string): string | null {
+export function getFilterReason(
+  suggestion: string,
+  options?: { skipWordCountBounds?: boolean },
+): string | null {
   const lower = suggestion.toLowerCase();
   const wordCount = suggestion.trim().split(/\s+/).length;
 
@@ -690,25 +695,27 @@ export function getFilterReason(suggestion: string): string | null {
     /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
       suggestion,
     );
-  if (hasSpacelessScript && !hasCJK && wordCount < 2) {
-    if (suggestion.startsWith('/')) return null; // slash commands ok
-    if (suggestion.length < 2) return 'too_few_words';
-    const words = countSegmentedWords(suggestion);
-    // Without a segmenter, fall back to a character bound sized for these
-    // scripts' multi-character words.
-    if (words === null ? suggestion.length > 60 : words > 12) {
-      return 'too_many_words';
-    }
-  } else if (!hasCJK) {
-    if (wordCount < 2) {
+  if (!options?.skipWordCountBounds) {
+    if (hasSpacelessScript && !hasCJK && wordCount < 2) {
       if (suggestion.startsWith('/')) return null; // slash commands ok
-      if (!ALLOWED_SINGLE_WORDS.has(lower)) return 'too_few_words';
+      if (suggestion.length < 2) return 'too_few_words';
+      const words = countSegmentedWords(suggestion);
+      // Without a segmenter, fall back to a character bound sized for these
+      // scripts' multi-character words.
+      if (words === null ? suggestion.length > 60 : words > 12) {
+        return 'too_many_words';
+      }
+    } else if (!hasCJK) {
+      if (wordCount < 2) {
+        if (suggestion.startsWith('/')) return null; // slash commands ok
+        if (!ALLOWED_SINGLE_WORDS.has(lower)) return 'too_few_words';
+      }
+      if (wordCount > 12) return 'too_many_words';
+    } else {
+      // For CJK: filter if too short (< 2 chars) or too long (> 30 chars)
+      if (suggestion.length < 2) return 'too_few_words';
+      if (suggestion.length > 30) return 'too_many_words';
     }
-    if (wordCount > 12) return 'too_many_words';
-  } else {
-    // For CJK: filter if too short (< 2 chars) or too long (> 30 chars)
-    if (suggestion.length < 2) return 'too_few_words';
-    if (suggestion.length > 30) return 'too_many_words';
   }
   if (suggestion.length >= 100) return 'too_long';
   if (hasSentenceBoundary(suggestion)) return 'multiple_sentences';

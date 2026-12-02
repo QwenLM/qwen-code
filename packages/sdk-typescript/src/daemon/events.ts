@@ -2324,16 +2324,29 @@ export function reduceDaemonSessionEvent(
         mcpRestartRefusedCount: base.mcpRestartRefusedCount + 1,
         lastMcpRestartRefused: mergeOriginator(event.data, event),
       };
-    case 'followup_suggestion':
+    case 'followup_suggestion': {
       // Daemon assist push: latest suggestion replaces any prior one
       // for this session. Best-effort UX hint — non-terminal,
       // doesn't touch `alive` / `pendingPermissions`. Clients
       // self-invalidate on next sendPrompt (no wire round-trip), so
       // we don't emit "cleared" events on prompt boundaries.
+      // Sanitize `suggestions` here so a malformed list on an otherwise valid
+      // single-hint frame never leaks non-string entries into reducer state.
+      const rawSuggestions = (event.data as { suggestions?: unknown })
+        .suggestions;
+      const sanitizedSuggestions = Array.isArray(rawSuggestions)
+        ? rawSuggestions.filter((item): item is string => isNonEmptyString(item))
+        : [];
+      const sanitizedData: DaemonFollowupSuggestionData = {
+        ...event.data,
+        suggestions:
+          sanitizedSuggestions.length > 0 ? sanitizedSuggestions : undefined,
+      };
       return {
         ...base,
-        lastFollowupSuggestion: event.data,
+        lastFollowupSuggestion: sanitizedData,
       };
+    }
     case 'turn_complete':
       return {
         ...base,

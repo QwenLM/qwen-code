@@ -889,7 +889,20 @@ describe('generatePromptSuggestion with count > 1', () => {
 
   it('does not offer markdown that survives the strip as a chip', async () => {
     mockRunSideQuery.mockResolvedValue({
-      suggestions: ['use `npm test`', '1. run the tests'],
+      suggestions: [
+        'use `npm test`',
+        '### Run the tests',
+        '> run the tests',
+        '_run the tests_',
+        '...',
+        '42',
+        '/clear',
+        'thanks',
+        "I'll be happy to help you check all the remaining files right now",
+        '结论：运行测试',
+        'deploy \u202etac',
+        '1. run the tests',
+      ],
     });
 
     const result = await run({ count: 3 });

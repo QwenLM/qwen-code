@@ -5956,6 +5956,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.enableFollowupSuggestions': '啟用後續建議',
   'settings.description.ui.enableFollowupSuggestions':
     '任務完成後顯示上下文相關的後續建議。按 Tab 或右方向鍵插入，按 Enter 接受並提交。',
+  'settings.label.ui.followupSuggestionCount': '後續建議條數',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在輸入框上方顯示可點擊列表。',
   'settings.label.ui.compactMode': '緊湊模式',
   'settings.description.ui.compactMode':
     '已退役：緊湊檢視在 TUI 和 Web Shell 中都始終開啟。保留此鍵是為了讓既有設定檔案不再出現告警。',
