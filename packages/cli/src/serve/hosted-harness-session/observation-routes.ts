@@ -318,10 +318,12 @@ export function registerHostedObservationRoutes({
       if (cursor >= session.managed.authority.committedSequence) return;
       busy = true;
       try {
-        for (const event of session.managed.authority.readEvents({
-          afterSequence: cursor,
-          limit: 256,
-        })) {
+        for (const event of await session.managed.authority.readCommittedEvents(
+          {
+            afterSequence: cursor,
+            limit: 256,
+          },
+        )) {
           const envelope = await eventEnvelope(session, event);
           if (res.destroyed || res.writableEnded) return;
           const writable = res.write(
@@ -495,7 +497,7 @@ export function registerHostedObservationRoutes({
     void (async () => {
       try {
         const events: unknown[] = [];
-        const page = session.managed.authority.readEvents({
+        const page = await session.managed.authority.readCommittedEvents({
           afterSequence: cursor,
           limit,
         });

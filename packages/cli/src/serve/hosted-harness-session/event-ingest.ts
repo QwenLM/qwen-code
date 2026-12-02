@@ -63,7 +63,7 @@ export function startHostedEventIngest(options: {
   const batch = async (): Promise<{ events: unknown[]; through: number }> => {
     const events: unknown[] = [];
     let through = cursor;
-    for (const event of authority.readEvents({
+    for (const event of await authority.readCommittedEvents({
       afterSequence: cursor,
       limit: MAX_EVENTS,
     })) {
