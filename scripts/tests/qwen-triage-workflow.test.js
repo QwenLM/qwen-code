@@ -12805,7 +12805,9 @@ describe('qwen-triage pnpm store producer', () => {
         const start = installStep.run.indexOf('jdk_downloaded=false\n');
         const end = installStep.run.includes('if "$jdk_downloaded" \\\n')
           ? installStep.run.indexOf('if "$jdk_downloaded" \\\n', start)
-          : installStep.run.indexOf('"$jdk_downloaded" || exit 1\n', start);
+          : installStep.run.includes('[ "$jdk_downloaded" = true ]\n')
+            ? installStep.run.indexOf('[ "$jdk_downloaded" = true ]\n', start)
+            : installStep.run.indexOf('"$jdk_downloaded" || exit 1\n', start);
         expect(start).toBeGreaterThanOrEqual(0);
         expect(end).toBeGreaterThan(start);
         const script = installStep.run
@@ -12842,6 +12844,81 @@ describe('qwen-triage pnpm store producer', () => {
         expect(requests.length).toBeGreaterThanOrEqual(2);
         expect(requests[0]).toBeNull();
         expect(requests).toContain('bytes=131072-');
+        expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to a full download when a hop answers a ranged request with 200', async () => {
+    // A hop that ignores Range answers 200 with the whole body; curl reports
+    // 33 ("server does not seem to support byte ranges") and resume can never
+    // make progress. The loop has to drop the partial and restart from zero,
+    // which is what the `curl --retry` it replaced did — otherwise all four
+    // attempts replay the same failure and the toolchain is lost.
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    let requests = [];
+    const payload = Buffer.alloc(256 * 1024, 7);
+    const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
+      // No accept-ranges, no 206: every request gets the full body.
+      response.writeHead(200, { 'content-length': payload.length });
+      response.end(payload);
+    });
+    const temp = mkdtempSync(join(tmpdir(), 'qwen-jdk-range-'));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      for (const installStep of [producerStep, verifyStep]) {
+        requests = [];
+        // A leftover partial makes the first attempt send Range: bytes=N-.
+        writeFileSync(join(temp, 'jdk.tar.gz'), Buffer.alloc(128 * 1024, 1));
+        const marker = '[ "$jdk_downloaded" = true ]\n';
+        const start = installStep.run.indexOf('jdk_downloaded=false\n');
+        expect(start).toBeGreaterThanOrEqual(0);
+        const end = installStep.run.indexOf(marker, start);
+        expect(end).toBeGreaterThan(start);
+        const script = installStep.run
+          .slice(start, end)
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n' + marker);
+        await new Promise((resolve, reject) => {
+          const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
+            env: {
+              ...process.env,
+              work: temp,
+              temurin_url: `http://127.0.0.1:${port}/jdk.tar.gz`,
+              PATH: '/usr/bin:/bin',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('error', reject);
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`JDK download failed (${code}): ${stderr}`));
+          });
+        });
+        // The first attempt resumed the planted partial; the retry started from
+        // zero, so it carried no Range and the file is the full payload.
+        expect(requests[0]).toBe('bytes=131072-');
+        expect(requests[1]).toBeNull();
         expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
       }
     } finally {

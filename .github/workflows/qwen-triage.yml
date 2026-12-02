@@ -3827,15 +3827,24 @@ jobs:
           if timeout -k 5 300 bash -c '
             jdk_downloaded=false
             for attempt in 1 2 3 4; do
-              if curl -fsSL --max-time 120 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url"; then
+              rc=0
+              curl -fsSL --max-time 120 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" || rc=$?
+              if [ "$rc" -eq 0 ]; then
                 jdk_downloaded=true
                 break
+              fi
+              # 33: a hop answered the ranged request with 200, which resume can never
+              # make progress against. Drop the partial so the next attempt starts from
+              # zero — what the --retry this loop replaced did — instead of replaying the
+              # same failure four times.
+              if [ "$rc" -eq 33 ]; then
+                rm -f -- "$work/jdk.tar.gz"
               fi
               if [ "$attempt" -lt 4 ]; then
                 sleep 2
               fi
             done
-            "$jdk_downloaded" || exit 1
+            [ "$jdk_downloaded" = true ]
           ' \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
             && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
