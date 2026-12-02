@@ -792,6 +792,54 @@ describe('downgradeRejectedReasoningItems', () => {
     ).toEqual([items[4]]);
   });
 
+  it("drops every parallel output's media follow-up when the unit drop removes them", () => {
+    // One reasoning item heads a parallel call group; each removed output owns
+    // a separate follow-up now, so the flag must survive across siblings.
+    const media = (data: string) =>
+      Object.freeze({
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '(attached media from previous tool call)',
+          },
+          { type: 'input_image', image_url: `data:image/png;base64,${data}` },
+        ],
+      }) as unknown as ResponsesApiInputItem;
+    const items = Object.freeze([
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'one',
+      }),
+      media('AAA'),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'two',
+      }),
+      media('BBB'),
+      userItem('next'),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 0, maxLength: 64 }),
+    ).toEqual([items[7]]);
+  });
+
   it('keeps tool media when its call group survived', () => {
     const mediaFollowUp = Object.freeze({
       type: 'message',

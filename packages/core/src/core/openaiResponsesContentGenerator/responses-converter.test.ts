@@ -1339,6 +1339,92 @@ describe('convertGeminiContentsToResponsesInput', () => {
     ]);
   });
 
+  it('moves a disclosure once when consecutive media parts follow it', () => {
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: 'Two shots:' }, [
+          { text: disclosure },
+          png(),
+          { inlineData: { mimeType: 'image/png', data: 'ZGVm' } },
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        'Two shots:\n[Attached image media in following user message]\n[Attached image media in following user message]',
+      ),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inText(disclosure),
+        inImage(PNG_URL),
+        inImage('data:image/png;base64,ZGVm'),
+      ]),
+    ]);
+  });
+
+  it('keeps a disclosure that is the whole tool output exactly once', () => {
+    // The cut only matches a disclosure appended after other text. When the
+    // disclosure IS the output, moving it would duplicate it into the media
+    // message; leave it in the output instead.
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: '' }, [
+          { text: disclosure },
+          png(),
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        `${disclosure}\n[Attached image media in following user message]`,
+      ),
+      mediaFollowUp(inImage(PNG_URL)),
+    ]);
+  });
+
+  it('emits one media follow-up per tool output for parallel calls', () => {
+    const image = (data: string) => ({
+      inlineData: { mimeType: 'image/png', data },
+    });
+    expect(
+      inputOf(
+        content(
+          'model',
+          fnCall('read_file', { path: 'a' }, 'call_a'),
+          fnCall('read_file', { path: 'b' }, 'call_b'),
+        ),
+        content(
+          'user',
+          {
+            functionResponse: {
+              id: 'call_a',
+              name: 'read_file',
+              response: { output: 'A' },
+              parts: [image('AAA')],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call_b',
+              name: 'read_file',
+              response: { output: 'B' },
+              parts: [image('BBB')],
+            },
+          },
+        ),
+      ),
+    ).toEqual([
+      callItem('call_a', 'read_file', { path: 'a' }),
+      callItem('call_b', 'read_file', { path: 'b' }),
+      outItem('call_a', 'A\n[Attached image media in following user message]'),
+      mediaFollowUp(inImage('data:image/png;base64,AAA')),
+      outItem('call_b', 'B\n[Attached image media in following user message]'),
+      mediaFollowUp(inImage('data:image/png;base64,BBB')),
+    ]);
+  });
+
   describe('Omni audio, video, fileData, modalities, and tool promotion', () => {
     const ALL_MOD = { image: true, audio: true, video: true };
     const inline = (mimeType: string, data: string): Part => ({
@@ -2127,6 +2213,58 @@ describe('cleanOrphanedFunctionCalls', () => {
       paired,
     ]);
     expect(items).toEqual([msgItem('user', 'hi'), ...pairB(), paired]);
+  });
+
+  it("drops only the removed output's media when parallel outputs differ", () => {
+    // Each output owns its follow-up, so trimming one call must not take the
+    // sibling's media with it (or keep re-sending the removed call's media).
+    const image = (data: string) => ({
+      inlineData: { mimeType: 'image/png', data },
+    });
+    const converted = convertGeminiContentsToResponsesInput({
+      model: 'gpt-5',
+      contents: [
+        content(
+          'model',
+          fnCall('read_file', { path: 'a' }, 'call_a'),
+          fnCall('read_file', { path: 'b' }, 'call_b'),
+        ),
+        content(
+          'user',
+          {
+            functionResponse: {
+              id: 'call_a',
+              name: 'read_file',
+              response: { output: 'A' },
+              parts: [image('AAA')],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call_b',
+              name: 'read_file',
+              response: { output: 'B' },
+              parts: [image('BBB')],
+            },
+          },
+        ),
+      ],
+    }).input;
+    const withoutCall =
+      (callId: string) => (item: (typeof converted)[number]) =>
+        !(item.type === 'function_call' && item.call_id === callId);
+
+    const keptB = JSON.stringify(
+      cleanOrphanedFunctionCalls(converted.filter(withoutCall('call_a'))),
+    );
+    expect(keptB).not.toContain('AAA');
+    expect(keptB).toContain('BBB');
+
+    const keptA = JSON.stringify(
+      cleanOrphanedFunctionCalls(converted.filter(withoutCall('call_b'))),
+    );
+    expect(keptA).toContain('AAA');
+    expect(keptA).not.toContain('BBB');
   });
 });
 

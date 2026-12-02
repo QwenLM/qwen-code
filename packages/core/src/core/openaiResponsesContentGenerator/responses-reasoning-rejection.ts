@@ -16,9 +16,9 @@ const debugLogger = createDebugLogger('RESPONSES_REASONING_REJECTION');
 const TOOL_MEDIA_CAPTION = '(attached media from previous tool call)';
 
 /**
- * True for the user message the converter flushes after a turn's tool outputs
- * to carry tool-returned media: a content array whose first part is the
- * caption. Detected positionally, the same way the converter emits it.
+ * True for the user message the converter flushes directly after a tool
+ * output to carry that call's returned media: a content array whose first part
+ * is the caption. Detected positionally, the same way the converter emits it.
  */
 export function isToolMediaFollowUp(
   item: ResponsesApiInputItem | undefined,
@@ -264,7 +264,7 @@ export function downgradeRejectedReasoningItems(
   // reasoning item with its call group, not with a neighbouring reasoning.
   const unitDroppedOriginals = new Set<ResponsesApiInputItem>();
   let droppedUnits = 0;
-  let justDroppedUnit = false;
+  let justDroppedOutput = false;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (
@@ -276,17 +276,21 @@ export function downgradeRejectedReasoningItems(
       droppedCallIds.has(`${item.type}:${item.call_id}`)
     ) {
       changed = true;
+      // The output's own media follow-up is the next item, so flag it here:
+      // a unit with parallel calls drops several outputs, and each one owns a
+      // separate follow-up now.
+      justDroppedOutput = true;
       continue;
     }
     // A tool-media follow-up message captions media from a call the unit drop
     // just removed; keeping it would retry a user message advertising an
     // attachment whose tool call is nowhere in the request.
-    if (justDroppedUnit && isToolMediaFollowUp(item)) {
+    if (justDroppedOutput && isToolMediaFollowUp(item)) {
       changed = true;
-      justDroppedUnit = false;
+      justDroppedOutput = false;
       continue;
     }
-    justDroppedUnit = false;
+    justDroppedOutput = false;
     if (!isReasoningItem(item) || !exceedsMax(item, maxLength)) {
       rewritten.push(item);
       continue;
@@ -307,7 +311,7 @@ export function downgradeRejectedReasoningItems(
       }
       i += unitCalls.length;
       droppedUnits++;
-      justDroppedUnit = true;
+      justDroppedOutput = true;
     }
     // A signature-only item has nothing human-readable to preserve; keeping
     // it as an empty assistant message would add a blank turn.

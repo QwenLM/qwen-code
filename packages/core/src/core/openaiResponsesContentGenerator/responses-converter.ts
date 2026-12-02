@@ -959,11 +959,6 @@ export function convertGeminiContentsToResponsesInput(
     // so relative ordering within the turn is preserved.
     let pendingContentParts: ResponsesApiContentPart[] = [];
     let pendingMessage: ResponsesMessageMetadata | undefined;
-    // Media attached to tool results (functionResponse.parts) is staged here
-    // and flushed as one follow-up user message after all tool outputs in this
-    // turn, so tool-returned images aren't silently dropped. Mirrors the Chat
-    // converter's split-tool-media follow-up.
-    const pendingToolMediaParts: ResponsesApiContentPart[] = [];
     const flushPendingMessage = () => {
       if (pendingContentParts.length === 0) return;
       const content: string | ResponsesApiContentPart[] =
@@ -995,12 +990,19 @@ export function convertGeminiContentsToResponsesInput(
         part.partMetadata?.[REATTACH_BOUNDARY_METADATA] === true &&
         !cacheBoundary
       ) {
+        // The boundary marks the end of the stable prefix. Promoted tool-media
+        // follow-ups are request-shaped like this catalog part (compaction can
+        // slim them), so a breakpoint must not land on one that precedes it.
+        let anchorIndex = items.length - 1;
+        while (anchorIndex >= 0 && isToolMediaFollowUp(items[anchorIndex])) {
+          anchorIndex--;
+        }
         cacheBoundary = pendingContentParts.length
           ? {
               itemIndex: items.length,
               contentIndex: pendingContentParts.length - 1,
             }
-          : { itemIndex: items.length - 1 };
+          : { itemIndex: anchorIndex };
       }
 
       if ('thought' in part && part.thought) {
@@ -1127,6 +1129,12 @@ export function convertGeminiContentsToResponsesInput(
         // string-only custom tool output still require promotion.
         const inlineToolImages: ResponsesApiContentPart[] = [];
         const promotedMediaNotes: string[] = [];
+        // Media attached to this tool result is flushed as a follow-up user
+        // message directly after its output item. Keeping one follow-up per
+        // output (rather than one per turn shared by parallel calls) is what
+        // lets orphan-call cleanup pair an output with the media it owned:
+        // dropped and kept siblings must not take each other's media.
+        const pendingToolMediaParts: ResponsesApiContentPart[] = [];
         // An omni media-degradation disclosure is emitted immediately before
         // its media part. When that media is promoted, the disclosure moves
         // with it so the model can still attribute it (omni/disclosure.ts D8),
@@ -1151,12 +1159,21 @@ export function convertGeminiContentsToResponsesInput(
           }
           if (lastText !== undefined && isDisclosureText(lastText)) {
             // The disclosure is the last text part, so its appended line is
-            // the output's tail; cut it and re-attach it to the media.
+            // the output's tail; cut it and re-attach it to the media. Move
+            // it at most once: consecutive media parts after one disclosure
+            // must not each claim it (the Chat converter guards the same
+            // way), and a cut that does not match means the disclosure is
+            // not solely ours to move -- leaving it in the output keeps it
+            // exactly once instead of duplicating it into both items.
             const suffix = `\n${lastText}`;
             if (output.endsWith(suffix)) {
               output = output.slice(0, -suffix.length);
+              pendingToolMediaParts.push({
+                type: 'input_text',
+                text: lastText,
+              });
             }
-            pendingToolMediaParts.push({ type: 'input_text', text: lastText });
+            lastText = undefined;
           }
           pendingToolMediaParts.push(mediaPart);
           if (mediaPart.type === 'input_image') {
@@ -1272,6 +1289,22 @@ export function convertGeminiContentsToResponsesInput(
             output,
           });
         }
+        if (pendingToolMediaParts.length > 0) {
+          // Directly after its own output item, so a turn with parallel tool
+          // calls emits one caption per output and the model can still pair
+          // each image with the call that returned it.
+          items.push({
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '(attached media from previous tool call)',
+              },
+              ...pendingToolMediaParts,
+            ],
+          } as ResponsesApiMessageItem);
+        }
       }
 
       if ('inlineData' in part && part.inlineData && role === 'user') {
@@ -1329,21 +1362,6 @@ export function convertGeminiContentsToResponsesInput(
       }
     }
     flushPendingMessage();
-    if (pendingToolMediaParts.length > 0) {
-      // Emitted after all function_call_output items in this turn so tool
-      // outputs stay grouped; the model still sees tool-returned images.
-      items.push({
-        type: 'message',
-        role: 'user',
-        content: [
-          {
-            type: 'input_text',
-            text: '(attached media from previous tool call)',
-          },
-          ...pendingToolMediaParts,
-        ],
-      } as ResponsesApiMessageItem);
-    }
   }
 
   return { instructions, input: items, cacheBoundary };
@@ -1415,10 +1433,10 @@ export function cleanOrphanedFunctionCalls(
       }
       continue;
     }
-    // The converter flushes promoted tool media as one follow-up user message
-    // directly after the turn's outputs; a follow-up adjacent to a dropped
-    // output must go with it, or every later request re-sends media that
-    // belongs to a call the model can no longer see.
+    // The converter flushes each output's promoted tool media as its own
+    // follow-up user message directly after that output; a follow-up adjacent
+    // to a dropped output must go with it, or every later request re-sends
+    // media that belongs to a call the model can no longer see.
     if (droppedOutput && isToolMediaFollowUp(item)) {
       droppedOutput = false;
       continue;

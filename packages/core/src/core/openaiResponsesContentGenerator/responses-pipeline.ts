@@ -56,6 +56,7 @@ import {
   withoutDashScopeSourceConfig,
 } from '../dashscope-source-config.js';
 import {
+  resolveResponsesBaseUrl,
   resolveResponsesWireDialect,
   type ResponsesWireDialect,
 } from './responses-dialect.js';
@@ -719,9 +720,11 @@ export class ResponsesPipeline {
     apiRequest: ResponsesApiRequest,
     signal?: AbortSignal,
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
-    // The dialect is resolved from this same baseUrl, so the wire shaping and
-    // the request target cannot diverge (issue #18731).
-    const baseUrl = normalizeOpenAiWireBaseUrl(this.config.baseUrl);
+    // Share the dialect's baseUrl resolution so an unset baseUrl with a
+    // configured DashScope proxy routes to that proxy, keeping the wire
+    // shaping and the request target aligned (issue #18731).
+    const effectiveBaseUrl = resolveResponsesBaseUrl(this.config.baseUrl);
+    const baseUrl = normalizeOpenAiWireBaseUrl(effectiveBaseUrl);
     const url = `${baseUrl}/v1/responses`;
 
     const version = this.cliConfig.getCliVersion() || 'unknown';
@@ -789,7 +792,7 @@ export class ResponsesPipeline {
       method: 'POST',
       headers: withDashScopeSourceConfig(
         headers,
-        this.config.baseUrl,
+        effectiveBaseUrl,
         this.cliConfig.getChannel?.(),
       ),
       body,

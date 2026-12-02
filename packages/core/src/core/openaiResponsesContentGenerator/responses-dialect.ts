@@ -5,6 +5,7 @@
  */
 
 import { AuthType } from '../../utils/auth-type.js';
+import { getDashscopeProxyBaseUrl } from '../openaiContentGenerator/constants.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
 
 export type ResponsesWireDialectName = 'openai' | 'dashscope';
@@ -103,25 +104,36 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
 });
 
 /**
+ * Resolve the effective Responses endpoint baseUrl. An unset/empty `baseUrl`
+ * with `DASHSCOPE_PROXY_BASE_URL` configured routes to that proxy, so the wire
+ * dialect (DashScope shaping) and the request target stay aligned — sending
+ * DashScope-shaped payloads to the default OpenAI endpoint would be rejected.
+ * Without the proxy env, an unset baseUrl keeps the OpenAI default.
+ */
+export function resolveResponsesBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) {
+    return getDashscopeProxyBaseUrl();
+  }
+  return baseUrl;
+}
+
+/**
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`
  * (honoring `DASHSCOPE_PROXY_BASE_URL` via `isDashScopeProvider()`).
  *
- * Unset/empty `baseUrl` always resolves to strict `OPENAI_RESPONSES_DIALECT`
- * (unlike Chat Completions' `isDashScopeProvider()`, which treats an omitted
- * `baseUrl` as DashScope): this wire's request is still posted to
- * `DEFAULT_OPENAI_BASE_URL`, so the dialect must follow the endpoint that is
- * actually dialled. Proxy-routed traffic announces itself through an explicit
- * proxy `baseUrl`.
+ * An unset/empty `baseUrl` still honors the proxy environment, matching Chat
+ * Completions' provider selection.
  */
 export function resolveResponsesWireDialect(
   baseUrl?: string,
 ): ResponsesWireDialect {
-  if (!baseUrl) {
+  const effectiveBaseUrl = resolveResponsesBaseUrl(baseUrl);
+  if (!effectiveBaseUrl) {
     return OPENAI_RESPONSES_DIALECT;
   }
   return isDashScopeProvider({
     authType: AuthType.USE_OPENAI_RESPONSES,
-    baseUrl,
+    baseUrl: effectiveBaseUrl,
   })
     ? DASHSCOPE_RESPONSES_DIALECT
     : OPENAI_RESPONSES_DIALECT;

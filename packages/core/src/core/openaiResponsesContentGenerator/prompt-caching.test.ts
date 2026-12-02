@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { ResponsesApiRequest, ResponsesApiInputItem } from './types.js';
@@ -231,8 +231,10 @@ describe('Responses stable prefix caching', () => {
       converted.cacheBoundary,
     );
     // Promotion is the default, so the tool output carries only the pointer
-    // and the image arrives in its own trailing user message.
-    expect(result.input.at(-1)).toEqual({
+    // and the image arrives in the follow-up message directly after it. The
+    // request-only memory catalog remains the trailing volatile part.
+    const mediaItem = result.input.at(-2);
+    expect(mediaItem).toEqual({
       type: 'message',
       role: 'user',
       content: [
@@ -246,6 +248,11 @@ describe('Responses stable prefix caching', () => {
         },
       ],
     });
+    expect(result.input.at(-3)).toMatchObject({
+      type: 'function_call_output',
+      call_id: 'img',
+    });
+    expect(JSON.stringify(result.input.at(-1))).toContain('memory catalog');
     expect(result.input[1]).toEqual(converted.input[1]);
     expect(breakpoints(result).at(-1)?.itemIndex).toBe(3);
   });
@@ -277,6 +284,17 @@ describe('Responses stable prefix caching', () => {
     );
     expect(breakpoints(result)).toHaveLength(2);
     expect(result.prompt_cache_options).toEqual({ mode: 'implicit' });
+  });
+
+  it('does not treat an unset baseUrl as official OpenAI when a DashScope proxy is configured', () => {
+    // The streaming wire dials the proxy env for an unset baseUrl, so the
+    // prompt-cache opt-in gate must judge that endpoint, not api.openai.com.
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const { request, result } = prepare([userText('hello'), ...toolTurn('a')], {
+      baseUrl: undefined,
+    });
+    expect(result).toBe(request);
+    vi.unstubAllEnvs();
   });
 
   it('honors proxy opt-in through existing request options without changing the TTL', () => {

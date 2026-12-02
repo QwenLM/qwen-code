@@ -438,35 +438,36 @@ describe('ResponsesPipeline', () => {
           ],
         }) as GenerateContentParameters;
 
-      // An unset baseUrl is dialled onto api.openai.com, so it must get the
-      // strict dialect: plaintext reasoning degrades instead of replaying.
+      // An unset baseUrl is dialled onto the configured proxy, so the POST
+      // and the DashScope dialect (plaintext reasoning replayed) must agree.
       const body = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${proxy}/responses`);
+      expect(body.input).toContainEqual(
+        expect.objectContaining({ type: 'reasoning' }),
+      );
+
+      // Without the proxy env the same unset baseUrl stays on the OpenAI
+      // default and gets the strict shape: plaintext reasoning degrades.
+      delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      fetchMock.mockClear();
+      const openAiBody = await sendBody(
         pipe({ baseUrl: undefined }),
         plaintextReasoningRequest(),
       );
       expect(fetchMock.mock.calls[0]![0]).toBe(
         'https://api.openai.com/v1/responses',
       );
-      // OpenAI rejects plaintext reasoning, so it degrades to an assistant
-      // message instead.
-      expect(body.input.some((item) => item.type === 'reasoning')).toBe(false);
-      expect(body.input).toContainEqual({
+      expect(openAiBody.input.some((item) => item.type === 'reasoning')).toBe(
+        false,
+      );
+      expect(openAiBody.input).toContainEqual({
         type: 'message',
         role: 'assistant',
         content: 'summary of the thought',
       });
-
-      // An explicit DashScope proxy baseUrl is what announces proxy routing:
-      // the POST goes to it and the body gets the DashScope shape.
-      fetchMock.mockClear();
-      const proxyBody = await sendBody(
-        pipe({ baseUrl: proxy }),
-        plaintextReasoningRequest(),
-      );
-      expect(fetchMock.mock.calls[0]![0]).toBe(`${proxy}/responses`);
-      expect(proxyBody.input).toContainEqual(
-        expect.objectContaining({ type: 'reasoning' }),
-      );
     } finally {
       if (original === undefined)
         delete process.env['DASHSCOPE_PROXY_BASE_URL'];
@@ -693,7 +694,7 @@ describe('ResponsesPipeline', () => {
     );
   });
 
-  it('keeps an unset baseUrl on the OpenAI endpoint and strict dialect under a DashScope proxy env', async () => {
+  it('routes an unset baseUrl to DASHSCOPE_PROXY_BASE_URL and keeps the DashScope dialect aligned with the endpoint', async () => {
     vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
     const body = await sendBody(
       pipe({
@@ -710,9 +711,32 @@ describe('ResponsesPipeline', () => {
         ],
       },
     );
-    // The proxy env alone does not move the request off the OpenAI default;
-    // proxy-routed traffic announces itself through an explicit baseUrl, and
-    // the payload shape follows whatever endpoint is actually dialled.
+    // The request target follows the proxy env, not the OpenAI default.
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://proxy.example/v1/responses',
+    );
+    // The payload is shaped with the DashScope dialect (input_video retained),
+    // matching the proxy endpoint rather than the strict OpenAI descriptor.
+    expect(JSON.stringify(body.input)).toContain('input_video');
+  });
+
+  it('keeps the OpenAI default endpoint and dialect when no proxy env is configured', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', undefined);
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
     expect(fetchMock.mock.calls[0]![0]).toBe(
       'https://api.openai.com/v1/responses',
     );

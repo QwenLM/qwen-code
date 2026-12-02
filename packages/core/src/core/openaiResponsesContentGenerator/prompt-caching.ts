@@ -7,6 +7,7 @@
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import { supportsExplicitOpenAIPromptCaching } from '../openaiContentGenerator/prefix-caching.js';
 import { normalizeOpenAiWireBaseUrl } from '../openaiContentGenerator/constants.js';
+import { resolveResponsesBaseUrl } from './responses-dialect.js';
 import type { ResponsesApiRequest } from './types.js';
 
 /** End of the stable prefix, before request-only memory or image reattachment. */
@@ -34,8 +35,8 @@ export function applyResponsesPromptCaching(
   }
   // A compatible proxy must opt in; its model name alone is not a capability.
   const official =
-    new URL(normalizeOpenAiWireBaseUrl(config.baseUrl)).hostname ===
-    'api.openai.com';
+    new URL(normalizeOpenAiWireBaseUrl(resolveResponsesBaseUrl(config.baseUrl)))
+      .hostname === 'api.openai.com';
   if (!official && config.enableCacheControl !== true && !options) {
     return request;
   }
