@@ -65,6 +65,27 @@ import { TriangleAlertIcon, XIcon } from 'lucide-react';
 // cost boundary, not something the operator should have to think about.
 const REFRESH_INTERVAL_MS = 5000;
 
+// Issue codes every report re-derives, including `detail=summary` (the daemon's
+// `pushRuntimeIssues` plus its daemon-level checks). A fresher summary therefore
+// replaces these rollup rows outright rather than being merged into them:
+// matching by message duplicates counter-bearing issues ("2 permission
+// request(s)…" beside "1 …"), and matching by code+section collapses the
+// per-workspace rows, whose only distinction lives in the message. Codes absent
+// here are full-only (`pushFullIssues`) or unknown to this client, and are kept.
+const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
+  'session_capacity_high',
+  'total_session_capacity_high',
+  'connection_capacity_high',
+  'pending_permissions',
+  'acp_channel_down',
+  'rate_limit_hits',
+  'channel_worker_exited',
+  'channel_worker_partial_connect',
+  'channel_restore_failed',
+  'daemon_log_degraded',
+  'daemon_memory_pressure',
+]);
+
 // The dashboard splits into tabs once it carries live charts: monitoring
 // (charts you watch), configuration (static cards you glance at), and
 // diagnostics (sessions/workspace you open when something is wrong) are
@@ -1351,9 +1372,9 @@ function DaemonStatusDialogInner({
   // either recovery made it stale or the localized OverloadDiagnosticsCard
   // already accounts for it directly above (R2-13). When the fresher summary
   // report (`overloadReport !== rollupReport`) reports live non-overload issues
-  // (e.g. `acp_channel_down`, `pending_permissions`), union them into
-  // `displayedIssues` while preserving full-only issues from `rollupReport`
-  // so recovery never produces a false OK all-clear (R4-1).
+  // (e.g. `acp_channel_down`, `pending_permissions`), take its rows in place of
+  // the rollup's re-derived ones while preserving full-only issues from
+  // `rollupReport` so recovery never produces a false OK all-clear (R4-1/R6-3).
   const baseDisplayedIssues =
     hadStaleOverloadIssue || showOverloadCard
       ? rollupReport.issues.filter(
@@ -1364,19 +1385,14 @@ function DaemonStatusDialogInner({
     if (overloadReport === rollupReport || overloadReport.issues.length === 0) {
       return baseDisplayedIssues;
     }
-    const merged = [...baseDisplayedIssues];
-    const seen = new Set(
-      merged.map((i) => `${i.code}\0${i.severity}\0${i.message}`),
-    );
-    for (const issue of overloadReport.issues) {
-      if (issue.code === 'system_overloaded') continue;
-      const key = `${issue.code}\0${issue.severity}\0${issue.message}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(issue);
-      }
-    }
-    return merged;
+    return [
+      ...baseDisplayedIssues.filter(
+        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
+      ),
+      ...overloadReport.issues.filter(
+        (issue) => issue.code !== 'system_overloaded',
+      ),
+    ];
   })();
   // Combine full-report status with live overload/hint transitions and any
   // live issues reported by the fresher summary so the toolbar badge never

@@ -225,7 +225,7 @@ describe('DaemonMetricsRing', () => {
       1_200,
     );
     // Visible immediately in the open window before sealing.
-    expect(ring.slowRoutesSnapshot()).toEqual([
+    expect(ring.slowRoutesSnapshot({ nowMs: 1_200 })).toEqual([
       {
         route: 'GET /workspaces/:workspace/autofix-pr/watches',
         count: 2,
@@ -258,7 +258,7 @@ describe('DaemonMetricsRing', () => {
       'GET /workspaces/:workspace/autofix-pr/watches',
       11_000,
     );
-    expect(ring.slowRoutesSnapshot()).toEqual([
+    expect(ring.slowRoutesSnapshot({ nowMs: 11_000 })).toEqual([
       {
         route: 'GET /workspaces/:workspace/sessions',
         count: 2,
@@ -278,8 +278,8 @@ describe('DaemonMetricsRing', () => {
     ]);
 
     // Double-call idempotency: repeated reads return identical results.
-    const snap1 = ring.slowRoutesSnapshot();
-    const snap2 = ring.slowRoutesSnapshot();
+    const snap1 = ring.slowRoutesSnapshot({ nowMs: 11_000 });
+    const snap2 = ring.slowRoutesSnapshot({ nowMs: 11_000 });
     expect(snap1).toEqual(snap2);
 
     // Pin 12-window retention from BOTH below and above: the 1500 ms peak was
@@ -289,12 +289,43 @@ describe('DaemonMetricsRing', () => {
     for (let i = 0; i < 11; i++) {
       ring.sample(15_000 + i * 5_000, GAUGES);
     }
-    expect(ring.slowRoutesSnapshot().map((r) => r.route)).toEqual([
+    expect(
+      ring.slowRoutesSnapshot({ nowMs: 65_000 }).map((r) => r.route),
+    ).toEqual([
       'GET /workspaces/:workspace/sessions',
       'GET /workspaces/:workspace/autofix-pr/watches',
     ]);
     ring.sample(15_000 + 11 * 5_000, GAUGES);
-    expect(ring.slowRoutesSnapshot()).toEqual([]);
+    expect(ring.slowRoutesSnapshot({ nowMs: 70_000 })).toEqual([]);
+  });
+
+  it('expires slow routes by elapsed wall-clock time across a sampling gap, including the open window (R6-5)', () => {
+    // A host that sleeps for ten minutes seals only one more bucket, so
+    // bucket-count retention (12) alone still holds the pre-gap window and
+    // would report pre-sleep traffic as a "last ~60 s" hotspot.
+    const ring = new DaemonMetricsRing({ capacity: 20 });
+    ring.recordRequest(800, 200, 'GET /pre-sleep', 1_000);
+    ring.sample(5_000, GAUGES);
+    ring.sample(605_000, GAUGES);
+    expect(ring.slowRoutesSnapshot({ nowMs: 605_000 })).toEqual([]);
+
+    // Same expiry with no seal at all after the gap: the open window is bounded
+    // by elapsed time too.
+    const openRing = new DaemonMetricsRing({ capacity: 20 });
+    openRing.recordRequest(800, 200, 'GET /pre-sleep', 1_000);
+    expect(openRing.slowRoutesSnapshot({ nowMs: 601_000 })).toEqual([]);
+
+    // Boundary from both sides, then a fresh route beside an expired one.
+    const boundaryRing = new DaemonMetricsRing({ capacity: 20 });
+    boundaryRing.recordRequest(800, 200, 'GET /at-horizon', 1_000);
+    expect(
+      boundaryRing.slowRoutesSnapshot({ nowMs: 61_000 }).map((r) => r.route),
+    ).toEqual(['GET /at-horizon']);
+    expect(boundaryRing.slowRoutesSnapshot({ nowMs: 61_001 })).toEqual([]);
+    boundaryRing.recordRequest(900, 200, 'GET /fresh', 61_001);
+    expect(
+      boundaryRing.slowRoutesSnapshot({ nowMs: 61_001 }).map((r) => r.route),
+    ).toEqual(['GET /fresh']);
   });
 
   it('keeps active routes above 155 templates and enforces the 256-route cap with peak-preserving eviction', () => {
@@ -309,7 +340,7 @@ describe('DaemonMetricsRing', () => {
     broadRing.recordRequest(400, 200, 'GET /route/active-a', 3_000);
     broadRing.recordRequest(400, 200, 'GET /route/active-a', 3_001);
     const activeA = broadRing
-      .slowRoutesSnapshot({ minMaxMs: 0, limit: 300 })
+      .slowRoutesSnapshot({ minMaxMs: 0, limit: 300, nowMs: 3_001 })
       .find((r) => r.route === 'GET /route/active-a');
     expect(activeA?.count).toBe(202);
 
@@ -325,7 +356,11 @@ describe('DaemonMetricsRing', () => {
       );
     }
     ring.recordRequest(5_000, 200, 'GET /late-slow-hotspot', 2_000);
-    const fastCapAll = ring.slowRoutesSnapshot({ minMaxMs: 0, limit: 300 });
+    const fastCapAll = ring.slowRoutesSnapshot({
+      minMaxMs: 0,
+      limit: 300,
+      nowMs: 2_000,
+    });
     expect(fastCapAll).toHaveLength(MAX_ROUTES_PER_WINDOW);
     expect(fastCapAll[0]?.route).toBe('GET /late-slow-hotspot');
     // Index 255 had duration 1ms (smallest peak, inserted last) -> evicted, while index 0 (256ms) stays.
@@ -353,6 +388,7 @@ describe('DaemonMetricsRing', () => {
     const slowCapAll = allSlowRing.slowRoutesSnapshot({
       minMaxMs: 0,
       limit: 300,
+      nowMs: 2_001,
     });
     expect(slowCapAll).toHaveLength(MAX_ROUTES_PER_WINDOW);
     expect(slowCapAll[0]?.route).toBe('GET /worst-stall');

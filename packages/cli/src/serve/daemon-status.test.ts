@@ -1222,6 +1222,40 @@ describe('buildDaemonStatusResponse', () => {
     ).toHaveLength(0);
   });
 
+  it('stamps generatedAt at observation time, before full diagnostics resolve (R6-4)', async () => {
+    // A client arbitrating between summary and full by `generatedAt` must not
+    // see a slow full report outrank a newer summary: the load reading is taken
+    // before the await, so the stamp has to be taken there too.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const options = makeOptions({
+      loadAdmissionSnapshot: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.2,
+        eventLoopLagP99Ms: 5,
+        sampledAtMs: 1_000,
+      },
+    });
+    options.workspace = {
+      ...options.workspace,
+      getWorkspaceMcpStatus: async () => {
+        await gate;
+        return okStatus({ servers: [] });
+      },
+    } as unknown as DaemonWorkspaceService;
+
+    const pending = buildDaemonStatusResponse('full', options);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const releasedAt = Date.now();
+    release();
+    const full = await pending;
+    expect(Date.parse(full.generatedAt)).toBeLessThan(releasedAt);
+  });
+
   it('omits the load admission section when no monitor is wired', async () => {
     const response = await buildDaemonStatusResponse('summary', makeOptions());
 
@@ -1670,7 +1704,7 @@ describe('buildDaemonStatusResponse', () => {
     const response = await buildDaemonStatusResponse('summary', {
       ...makeOptions({}),
       getMetricsSeries: () => ring.snapshot(),
-      getSlowRoutes: () => ring.slowRoutesSnapshot(),
+      getSlowRoutes: () => ring.slowRoutesSnapshot({ nowMs: 10_000 }),
     });
     expect(response.runtime.metrics?.slowRoutes).toEqual([
       {

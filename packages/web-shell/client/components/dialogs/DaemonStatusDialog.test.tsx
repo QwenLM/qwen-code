@@ -2927,4 +2927,127 @@ describe('DaemonStatusDialog', () => {
     expect(container.textContent).toContain('Sampling…');
     expect(container.textContent).not.toContain('Healthy (0.00');
   });
+
+  it('replaces counter-bearing rollup issues with the fresher summary copy and keeps per-workspace rows (R6-3)', () => {
+    // The summary re-derives every runtime issue, so a changed counter must
+    // replace the rollup row rather than render beside it.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+          {
+            code: 'workspace_status_unavailable',
+            severity: 'warning',
+            section: 'mcp',
+            message: 'mcp status is unavailable.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+    expect(container.textContent).not.toContain(
+      '2 permission request(s) are pending.',
+    );
+    // Full-only diagnostics survive the replacement.
+    expect(container.textContent).toContain('mcp status is unavailable.');
+
+    // Per-workspace rows share BOTH code and section — only the message tells
+    // them apart — so an identity-keyed merge must not collapse them.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:25:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /b is exited.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain(
+      'Channel worker for workspace /a is exited.',
+    );
+    expect(container.textContent).toContain(
+      'Channel worker for workspace /b is exited.',
+    );
+  });
 });

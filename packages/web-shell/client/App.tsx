@@ -27679,9 +27679,13 @@ export function App({
 
           {portalRoot
             ? createPortal(
+                // No `role="status"`: this region is always mounted, so claiming
+                // the status role would make it a second match for every
+                // page-wide `getByRole('status')` query. `aria-live` +
+                // `aria-atomic` announce identically without the role.
                 <span
-                  role="status"
                   aria-live="polite"
+                  aria-atomic="true"
                   className={styles.srOnly}
                   data-web-shell-overload-status
                 >

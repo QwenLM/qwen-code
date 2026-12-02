@@ -147,8 +147,20 @@ export interface DaemonMetricsRingOptions {
 // past the cap.
 const MAX_SAMPLES_PER_WINDOW = 4096;
 
+/** Host sampler cadence the recent-route retention policy is sized against. */
+const RECENT_ROUTE_SAMPLE_MS = 5_000;
+
 /** Recent bucket count aggregated for slow-route diagnostics (~60 s at 5 s). */
 const RECENT_ROUTE_WINDOW_BUCKETS = 12;
+
+/**
+ * Wall-clock horizon for the same window. Bucket count alone is not a time
+ * bound: when the host sampler stalls (machine sleep, event-loop stall) no
+ * buckets are sealed, so pre-gap traffic would still be reported as a "last
+ * ~60 s" hotspot minutes later and mis-attribute an observation-gap warning.
+ */
+const RECENT_ROUTE_WINDOW_MS =
+  RECENT_ROUTE_WINDOW_BUCKETS * RECENT_ROUTE_SAMPLE_MS;
 
 /** Cap on distinct route templates tracked per 5 s window (above daemon route cardinality). */
 export const MAX_ROUTES_PER_WINDOW = 256;
@@ -403,17 +415,23 @@ export class DaemonMetricsRing {
   /**
    * Top slow normalized routes observed over the recent rolling window (~60 s)
    * plus the current open window. Only routes whose peak request latency meets
-   * `minMaxMs` (default 250 ms) are included, sorted slowest first.
+   * `minMaxMs` (default 250 ms) are included, sorted slowest first. Retention is
+   * bounded by both bucket count and elapsed wall-clock time against `nowMs`.
    */
   slowRoutesSnapshot(options?: {
     minMaxMs?: number;
     limit?: number;
+    nowMs?: number;
   }): DaemonSlowRouteSummary[] {
     const minMaxMs = options?.minMaxMs ?? DEFAULT_SLOW_ROUTE_MIN_MS;
     const limit = Math.max(1, options?.limit ?? DEFAULT_SLOW_ROUTE_LIMIT);
+    const nowMs = options?.nowMs ?? Date.now();
     const merged = new Map<string, RouteWindowAccumulator>();
     const addWindow = (win: Map<string, RouteWindowAccumulator>) => {
       for (const [route, stats] of win) {
+        // Applies to the open window too, so a request recorded before a long
+        // gap expires even if no seal has happened since.
+        if (nowMs - stats.lastSeenAtMs > RECENT_ROUTE_WINDOW_MS) continue;
         const cur = merged.get(route);
         if (!cur) {
           merged.set(route, { ...stats });

@@ -923,6 +923,11 @@ export async function buildDaemonStatusResponse(
       : undefined;
   const totalAdmissionSnapshot = input.getTotalSessionAdmissionSnapshot?.();
   const loadAdmissionSnapshot = input.getLoadAdmissionSnapshot?.();
+  // Stamp the observation, not the response: `detail=full` awaits workspace
+  // diagnostics below, and a client arbitrating between a summary and a full
+  // report by `generatedAt` would otherwise let a slow full report carrying an
+  // older healthy load reading outrank a newer summary that observed overload.
+  const generatedAt = new Date().toISOString();
   const issues: DaemonStatusIssue[] = [];
   let full: FullDaemonStatus | undefined;
 
@@ -1011,7 +1016,7 @@ export async function buildDaemonStatusResponse(
   return {
     v: 1,
     detail,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     status: rollupStatus(issues),
     issues,
     daemon: {

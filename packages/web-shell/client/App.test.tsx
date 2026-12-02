@@ -68748,8 +68748,12 @@ describe('overload pause guards in App', () => {
       '[data-web-shell-overload-status]',
     );
     expect(idleLiveRegion).not.toBeNull();
-    expect(idleLiveRegion!.getAttribute('role')).toBe('status');
+    // R6-1: an always-mounted region must NOT claim the status role, or every
+    // page-wide `getByRole('status')` (e.g. the model-settings e2e notice) gets a
+    // second match and Playwright throws a strict-mode violation.
+    expect(idleLiveRegion!.getAttribute('role')).toBeNull();
     expect(idleLiveRegion!.getAttribute('aria-live')).toBe('polite');
+    expect(idleLiveRegion!.getAttribute('aria-atomic')).toBe('true');
     expect(idleLiveRegion!.textContent).toBe('');
     expect(idleLiveRegion!.closest('[data-sidebar-shell]')).toBeNull();
     // Portaled outside `container` so pre-existing global `container.querySelector('[role="status"]')`
