@@ -52,56 +52,63 @@ final class AgentTurnExecution {
         this.packs = packs;
     }
 
-    List<DispatchTarget> findDispatchable(long now, int limit) {
+    long databaseNow() {
+        return storeRows.lifecycleDatabaseTime();
+    }
+
+    List<DispatchTarget> findDispatchable(int limit) {
         // Workflow/Runtime parks have separate settlement paths. A due
         // Harness park enters only the coordinator's read-only observation
         // branch; cancellation still uses the normal dispatch lane.
         return jdbc.query(
-                "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (dispatch_lease_until IS NULL OR dispatch_lease_until < ? OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS NULL OR retry_after <= ? OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR error_code IS NULL OR error_code NOT IN ('" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "', '" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "')) AND (status = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id AND w.session_id = ma_turn.session_id AND w.state <> 'READY')) ORDER BY gmt_modified ASC LIMIT ?",
+                "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (dispatch_lease_until IS NULL OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR error_code IS NULL OR error_code NOT IN ('" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "', '" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "')) AND (status = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id AND w.session_id = ma_turn.session_id AND w.state <> 'READY')) ORDER BY gmt_modified ASC LIMIT ?",
                 (result, row) -> new DispatchTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
-                        result.getString("turn_id")), now, now, limit);
+                        result.getString("turn_id")), limit);
     }
 
-    List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
+    List<DispatchTarget> findRuntimeRecoveryParked(int limit) {
         // D7-2: a Turn whose parked Runtime execution still cannot be proved
         // either way waits for its recheck, never for a dispatch. A cancel
         // is not scanned here: the normal sweep owns that lane.
         return jdbc.query(
                 "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING') AND error_code = '"
                         + AgentStateStore.RUNTIME_RECOVERY_BLOCKED
-                        + "' AND (dispatch_lease_until IS NULL OR dispatch_lease_until < ?) AND (retry_after IS NULL OR retry_after <= ?) ORDER BY retry_after ASC, gmt_modified ASC LIMIT ?",
+                        + "' AND (dispatch_lease_until IS NULL OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW
+                        + ") AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW
+                        + ") ORDER BY retry_after ASC, gmt_modified ASC LIMIT ?",
                 (result, row) -> new DispatchTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
-                        result.getString("turn_id")), now, now, limit);
+                        result.getString("turn_id")), limit);
     }
 
     Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        long now = clock.millis();
         int updated = jdbc.update("UPDATE ma_turn SET"
-                        + " dispatch_owner = ?, dispatch_lease_until = ?,"
+                        + " dispatch_owner = ?, dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " error_code = CASE WHEN error_code = ? THEN NULL ELSE error_code END,"
                         + " gmt_modified = ?, version = version + 1 WHERE"
                         + " tenant_id = ? AND session_id = ? AND turn_id = ?"
                         + " AND status IN ('ACCEPTED', 'RUNNING',"
                         + " 'CANCELLING') AND (dispatch_lease_until IS NULL"
-                        + " OR dispatch_lease_until < ? OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS"
-                        + " NULL OR retry_after <= ? OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR NOT EXISTS"
+                        + " OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS"
+                        + " NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR NOT EXISTS"
                         + " (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id"
                         + " AND w.session_id = ma_turn.session_id AND w.state <> 'READY'))",
-                owner, now + leaseDuration.toMillis(), AgentStateStore.HARNESS_ACTION_PARKED,
-                now, tenantId, sessionId, turnId, now, now);
+                owner, leaseDuration.toMillis(), AgentStateStore.HARNESS_ACTION_PARKED,
+                clock.millis(), tenantId, sessionId, turnId);
         return updated == 0 ? Optional.empty()
                 : storeRows.findTurn(tenantId, sessionId, turnId);
     }
 
     boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        long now = clock.millis();
-        return jdbc.update("UPDATE ma_turn SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", dispatch_lease_until = ?, version = version + 1 WHERE tenant_id = ? AND session_id = ? AND turn_id = ? AND dispatch_owner = ? AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND dispatch_lease_until >= ?",
-                now + leaseDuration.toMillis(), tenantId, sessionId, turnId,
-                owner, now) == 1;
+        return jdbc.update("UPDATE ma_turn SET gmt_modified = " + ManagedSchemaTime.SQL_NOW
+                        + ", dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?, version = version + 1"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ? AND dispatch_owner = ?"
+                        + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
+                        + " AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW,
+                leaseDuration.toMillis(), tenantId, sessionId, turnId, owner) == 1;
     }
 
     void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
@@ -115,21 +122,20 @@ final class AgentTurnExecution {
 
     boolean markTurnRecoveryBlocked(String tenantId, String sessionId,
             String turnId, String owner, String errorCode, String errorMessage) {
-        long now = clock.millis();
-        Long retryAfter = AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(errorCode)
-                ? now + 15_000L : null;
+        String retryAfter = AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(errorCode)
+                ? ManagedSchemaTime.SQL_NOW + " + 15000" : "NULL";
         // A sampled Harness block can lift. Retain the unsettled outcome
         // and back off its read-only recheck without consuming retry budget.
         return jdbc.update("UPDATE ma_turn SET error_code = ?,"
-                        + " error_message = ?, retry_after = ?, dispatch_owner = NULL,"
+                        + " error_message = ?, retry_after = " + retryAfter + ", dispatch_owner = NULL,"
                         + " dispatch_lease_until = NULL, gmt_modified = ?,"
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
-                        + " dispatch_owner = ? AND dispatch_lease_until >= ?"
+                        + " dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
                         + " AND status IN ('ACCEPTED', 'RUNNING',"
                         + " 'CANCELLING') AND (? <> ? OR status <> 'CANCELLING')",
-                errorCode, errorMessage, retryAfter, now, tenantId, sessionId, turnId,
-                owner, now, errorCode, AgentStateStore.HARNESS_RECOVERY_BLOCKED) == 1;
+                errorCode, errorMessage, clock.millis(), tenantId, sessionId, turnId,
+                owner, errorCode, AgentStateStore.HARNESS_RECOVERY_BLOCKED) == 1;
     }
 
     boolean markTurnFailureRecovery(String tenantId, String sessionId, String turnId, String owner, String message) {
@@ -141,21 +147,21 @@ final class AgentTurnExecution {
         return jdbc.update("UPDATE ma_turn SET error_code = ?, error_message = ?,"
                         + " gmt_modified = ?, version = version + 1 WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND dispatch_owner = ?"
-                        + " AND dispatch_lease_until >= ? AND is_submission_attempted = TRUE"
-                        + " AND status IN ('ACCEPTED', 'RUNNING')",
+                        + " AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND is_submission_attempted = TRUE AND status IN ('ACCEPTED', 'RUNNING')",
                 AgentStateStore.RUNTIME_RECOVERY_BLOCKED, diagnostic, now,
-                tenantId, sessionId, turnId, owner, now) == 1;
+                tenantId, sessionId, turnId, owner) == 1;
     }
 
     boolean requestRecoveryRecheck(String tenantId, String sessionId, String turnId) {
         storeRows.requireSessionForUpdate(tenantId, sessionId);
         long now = clock.millis();
-        return jdbc.update("UPDATE ma_turn SET retry_after = ?, gmt_modified = ?,"
+        return jdbc.update("UPDATE ma_turn SET retry_after = " + ManagedSchemaTime.SQL_NOW + ", gmt_modified = ?,"
                         + " version = version + 1 WHERE tenant_id = ? AND session_id = ?"
-                        + " AND turn_id = ? AND (retry_after IS NULL OR retry_after > ?)"
+                        + " AND turn_id = ? AND (retry_after IS NULL OR retry_after > " + ManagedSchemaTime.SQL_NOW + ")"
                         + " AND (status = 'CANCELLING' OR status IN ('ACCEPTED', 'RUNNING')"
                         + " AND error_code = ?)",
-                now, now, tenantId, sessionId, turnId, now,
+                now, tenantId, sessionId, turnId,
                 AgentStateStore.RUNTIME_RECOVERY_BLOCKED) == 1
                 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND (status = 'CANCELLING'"
@@ -166,39 +172,38 @@ final class AgentTurnExecution {
 
     boolean parkTurnForRuntimeRecovery(String tenantId,
             String sessionId, String turnId, String owner, String message,
-            long retryAfter) {
-        long now = clock.millis();
+            long recheckDelayMillis) {
         // D7-2: the park keeps the Turn active so its input stays unsettled.
         // Only a proven cancel may settle it; the recheck drives that cancel.
         return jdbc.update("UPDATE ma_turn SET error_code = ?,"
-                        + " error_message = ?, retry_after = ?,"
+                        + " error_message = ?, retry_after = " + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " dispatch_owner = NULL, dispatch_lease_until = NULL,"
                         + " gmt_modified = ?, version = version + 1 WHERE"
                         + " tenant_id = ? AND session_id = ? AND turn_id = ? AND"
-                        + " dispatch_owner = ? AND dispatch_lease_until >= ? AND"
-                        + " status IN ('ACCEPTED', 'RUNNING')",
-                AgentStateStore.RUNTIME_RECOVERY_BLOCKED, message, retryAfter,
-                now, tenantId, sessionId, turnId, owner, now) == 1;
+                        + " dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND status IN ('ACCEPTED', 'RUNNING')",
+                AgentStateStore.RUNTIME_RECOVERY_BLOCKED, message, recheckDelayMillis,
+                clock.millis(), tenantId, sessionId, turnId, owner) == 1;
     }
 
-    void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryAfter) {
-        scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryAfter,
+    void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryDelayMillis) {
+        scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis,
                 false);
     }
 
     void scheduleTurnRetry(String tenantId, String sessionId,
-            String turnId, String owner, long retryAfter,
+            String turnId, String owner, long retryDelayMillis,
             boolean budgetExempt) {
         jdbc.update("UPDATE ma_turn SET retry_count = retry_count"
                         + " + 1, consecutive_failures = consecutive_failures"
                         + " + 1, budget_exempt_failures ="
-                        + " budget_exempt_failures + ?, retry_after = ?,"
+                        + " budget_exempt_failures + ?, retry_after = " + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " dispatch_owner = NULL, dispatch_lease_until ="
                         + " NULL, gmt_modified = ?, version = version + 1 WHERE"
                         + " tenant_id = ? AND session_id = ? AND turn_id = ?"
                         + " AND dispatch_owner = ? AND status IN ('ACCEPTED',"
                         + " 'RUNNING', 'CANCELLING')",
-                budgetExempt ? 1 : 0, retryAfter, clock.millis(), tenantId,
+                budgetExempt ? 1 : 0, retryDelayMillis, clock.millis(), tenantId,
                 sessionId, turnId, owner);
     }
 
@@ -207,10 +212,8 @@ final class AgentTurnExecution {
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         long now = clock.millis();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now
-                || !AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())) {
+        if (!AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
+                || !storeRows.holdsTurnLease(turn, owner)) {
             return false;
         }
         if (harnessBootId.equals(session.harnessBootId())) {
@@ -235,12 +238,10 @@ final class AgentTurnExecution {
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         long now = clock.millis();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now
-                || !AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
+        if (!AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
                 || !turn.submissionAttempted()
-                || turn.harnessEventEpoch() == null) {
+                || turn.harnessEventEpoch() == null
+                || !storeRows.holdsTurnLease(turn, owner)) {
             return false;
         }
         if (harnessBootId.equals(session.harnessBootId())) {
@@ -266,8 +267,8 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ? AND harness_event_epoch IS NULL",
-                now, tenantId, sessionId, turnId, owner, now);
+                        + " >= " + ManagedSchemaTime.SQL_NOW + " AND harness_event_epoch IS NULL",
+                now, tenantId, sessionId, turnId, owner);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
@@ -288,10 +289,10 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ? AND is_submission_attempted = TRUE AND"
+                        + " >= " + ManagedSchemaTime.SQL_NOW + " AND is_submission_attempted = TRUE AND"
                         + " harness_event_epoch IS NULL AND status IN"
                         + " ('ACCEPTED','RUNNING','CANCELLING')",
-                now, tenantId, sessionId, turnId, owner, now);
+                now, tenantId, sessionId, turnId, owner);
         return updated == 1;
     }
 
@@ -317,9 +318,9 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ?",
+                        + " >= " + ManagedSchemaTime.SQL_NOW,
                 eventEpoch, lastEventId, now, tenantId, sessionId, turnId,
-                owner, now);
+                owner);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
@@ -346,10 +347,8 @@ final class AgentTurnExecution {
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         long now = clock.millis();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now
-                || !AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())) {
+        if (!AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
+                || !storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
         if (eventEpoch.equals(turn.harnessEventEpoch())
@@ -378,10 +377,10 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ? AND (harness_event_epoch = ? OR"
+                        + " >= " + ManagedSchemaTime.SQL_NOW + " AND (harness_event_epoch = ? OR"
                         + " (harness_event_epoch IS NULL AND ? IS NULL))",
                 eventEpoch, lastEventId, now, tenantId, sessionId, turnId,
-                owner, now, expectedTurnEventEpoch, expectedTurnEventEpoch);
+                owner, expectedTurnEventEpoch, expectedTurnEventEpoch);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
@@ -405,10 +404,8 @@ final class AgentTurnExecution {
         var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId);
         TurnRecord turn = locked.turn();
         long now = clock.millis();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now
-                || !AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())) {
+        if (!AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
+                || !storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
         if (harnessBootId.isBlank() || eventEpoch.isBlank()) {
@@ -481,9 +478,7 @@ final class AgentTurnExecution {
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         long now = clock.millis();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now) {
+        if (!storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
         if (!eventEpoch.equals(turn.harnessEventEpoch())) {
@@ -574,9 +569,7 @@ final class AgentTurnExecution {
         var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId);
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < clock.millis()) {
+        if (!storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
         if (!eventEpoch.equals(turn.harnessEventEpoch())) {
@@ -642,9 +635,9 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ?",
+                        + " >= " + ManagedSchemaTime.SQL_NOW,
                 eventEpoch, lastSourceId, now, tenantId, sessionId, turnId,
-                owner, now);
+                owner);
     }
 
     int completeHarnessTurn(String tenantId, String sessionId,
@@ -660,10 +653,10 @@ final class AgentTurnExecution {
                         + " version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= ?",
+                        + " >= " + ManagedSchemaTime.SQL_NOW,
                 eventEpoch, lastSourceId, terminal.terminalStatus(),
                 terminal.errorCode(), terminal.errorMessage(), now, now,
-                tenantId, sessionId, turnId, owner, now);
+                tenantId, sessionId, turnId, owner);
     }
 
     boolean cancelUnadmittedTurn(String tenantId, String sessionId, String turnId, String owner) {
@@ -725,9 +718,9 @@ final class AgentTurnExecution {
                         + " dispatch_lease_until = NULL, version ="
                         + " version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
-                        + " dispatch_owner = ? AND dispatch_lease_until >= ?"
+                        + " dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
                         + " AND is_submission_attempted = FALSE",
-                now, now, tenantId, sessionId, turnId, owner, now);
+                now, now, tenantId, sessionId, turnId, owner);
         if (updated != 1) {
             return;
         }
@@ -784,9 +777,8 @@ final class AgentTurnExecution {
                         + " turn_id = ? AND dispatch_owner = ? AND status IN"
                         + (allowCancelling ? " ('ACCEPTED', 'RUNNING', 'CANCELLING') AND"
                                 : " ('ACCEPTED', 'RUNNING') AND")
-                        + " dispatch_lease_until >= ?",
-                code, message, now, now, tenantId, sessionId, turnId, owner,
-                now);
+                        + " dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW,
+                code, message, now, now, tenantId, sessionId, turnId, owner);
         if (updated != 1) {
             return false;
         }
