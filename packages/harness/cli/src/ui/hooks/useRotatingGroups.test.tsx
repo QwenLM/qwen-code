@@ -62,6 +62,15 @@ describe('useRotatingGroups', () => {
     vi.restoreAllMocks();
   });
 
+  it('starts at index 0', async () => {
+    const { lastFrame, waitUntilReady, unmount } = await render(
+      <TestComponent groupCount={3} />,
+    );
+    await waitUntilReady();
+    expect(readIndex(lastFrame())).toBe(0);
+    unmount();
+  });
+
   it('advances the index after each interval and wraps around', async () => {
     const { lastFrame, waitUntilReady, unmount } = await render(
       <TestComponent groupCount={3} />,

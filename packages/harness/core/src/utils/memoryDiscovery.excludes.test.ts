@@ -129,6 +129,21 @@ describe('filterExcludedMemoryPaths', () => {
     expect(result).toBe(basePaths);
   });
 
+  it('should return paths unchanged when exclude patterns is empty array', () => {
+    const result = filterExcludedMemoryPaths(basePaths, []);
+    expect(result).toBe(basePaths);
+  });
+
+  it('should never filter global paths even with broad patterns', () => {
+    const result = filterExcludedMemoryPaths(basePaths, ['**/*.md']);
+    expect(result.global).toEqual(basePaths.global);
+  });
+
+  it('should never filter plugin paths even with broad patterns', () => {
+    const result = filterExcludedMemoryPaths(basePaths, ['**/*.md']);
+    expect(result.plugin).toEqual(basePaths.plugin);
+  });
+
   it('should filter matching project paths by exact path', () => {
     const result = filterExcludedMemoryPaths(basePaths, [
       '/app/packages/sub1/AGENTS.md',

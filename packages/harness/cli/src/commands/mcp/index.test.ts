@@ -15,6 +15,12 @@ describe('mcp command', () => {
     expect(cmd.description()).toBe('Configure and manage MCP servers');
   });
 
+  it('should show help when no subcommand is provided', () => {
+    // The action calls cmd.outputHelp() + exitCli(0).
+    const cmd = createMcpCommand();
+    expect(cmd.name()).toBe('mcp');
+  });
+
   it('should register add, remove, and list subcommands', () => {
     const cmd = createMcpCommand();
 

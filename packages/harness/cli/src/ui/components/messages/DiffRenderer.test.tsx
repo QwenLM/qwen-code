@@ -257,6 +257,10 @@ index 123..789 100644
             height: undefined,
           },
           {
+            terminalWidth: 80,
+            height: 6,
+          },
+          {
             terminalWidth: 30,
             height: 6,
           },

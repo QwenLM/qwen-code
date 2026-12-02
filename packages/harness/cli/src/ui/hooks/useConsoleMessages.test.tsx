@@ -195,6 +195,16 @@ describe('useErrorCount', () => {
     expect(result.current.errorCount).toBe(0);
   });
 
+  it('should increment error count when an error is logged', async () => {
+    const { result } = await renderErrorCountHook();
+    act(() => {
+      // @ts-expect-error - internal testing helper
+      coreEvents._trigger('console-log', { type: 'error', content: 'error' });
+      vi.runAllTimers();
+    });
+    expect(result.current.errorCount).toBe(1);
+  });
+
   it('should not increment error count for non-error logs', async () => {
     const { result } = await renderErrorCountHook();
     act(() => {

@@ -257,6 +257,13 @@ describe('resolveBusinessIdentity', () => {
     expect(resolveBusinessIdentity()).toEqual({ product: 'cli', type: 't' });
   });
 
+  it('非 SDK 宿主的自定义业务类型不改变 cli 产品', () => {
+    clearAll();
+    process.env[ENV_BUSINESS_PRODUCT] = 'p';
+    process.env[ENV_BUSINESS_TYPE] = 't';
+    expect(resolveBusinessIdentity()).toEqual({ product: 'cli', type: 't' });
+  });
+
   it('reads ENV_BUSINESS_SUB_TASK into root business info', async () => {
     clearAll();
     process.env[ENV_BUSINESS_SUB_TASK] = 'code-review-summary';

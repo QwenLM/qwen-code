@@ -107,6 +107,24 @@ describe('VimModeContext', () => {
     unmount();
   });
 
+  it('clears the session override when persisted vimMode changes', async () => {
+    const loadedSettings = loadedSettingsWith();
+    const { result, unmount, waitUntilReady } =
+      await renderVimModeHook(loadedSettings);
+
+    await expect(toggle(result)).resolves.toBe(true);
+    expect(result.current.vimEnabled).toBe(true);
+
+    await act(async () => {
+      loadedSettings.setValue(SettingScope.User, 'general.vimMode', false);
+    });
+    await waitUntilReady();
+
+    expect(result.current.vimEnabled).toBe(false);
+
+    unmount();
+  });
+
   it('clears the session override when a scope change does not change merged vimMode', async () => {
     const loadedSettings = loadedSettingsWith({
       local: { general: { vimMode: false } },

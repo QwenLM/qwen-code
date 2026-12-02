@@ -66,6 +66,10 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('parseVersionFromFilename', () => {
+  it('should parse version from standard filename', () => {
+    expect(parseVersionFromFilename('test-cli-0.2.0')).toBe('0.2.0');
+  });
+
   it('should parse version from .exe filename', () => {
     expect(parseVersionFromFilename('test-cli-1.0.0.exe')).toBe('1.0.0');
   });
@@ -78,6 +82,10 @@ describe('parseVersionFromFilename', () => {
 
   it('should return null for non-matching filename', () => {
     expect(parseVersionFromFilename('other-binary-0.1.0')).toBeNull();
+  });
+
+  it('should return null for bare binary name', () => {
+    expect(parseVersionFromFilename('test-cli')).toBeNull();
   });
 
   it('should handle pre-release version', () => {

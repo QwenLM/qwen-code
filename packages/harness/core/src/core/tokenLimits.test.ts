@@ -19,6 +19,10 @@ describe('tokenLimit', () => {
     expect(tokenLimit(undefined)).toBe(DEFAULT_TOKEN_LIMIT);
   });
 
+  it('should return the default token limit if no model is provided', () => {
+    expect(tokenLimit(undefined)).toBe(DEFAULT_TOKEN_LIMIT);
+  });
+
   it('should have the correct default token limit value', () => {
     expect(DEFAULT_TOKEN_LIMIT).toBe(1_048_576);
   });

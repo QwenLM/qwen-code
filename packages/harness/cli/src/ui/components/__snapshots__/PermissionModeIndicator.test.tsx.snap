@@ -25,6 +25,11 @@ exports[`PermissionModeIndicator > renders correctly for default mode with plan 
 "
 `;
 
+exports[`PermissionModeIndicator > renders correctly for plan mode 1`] = `
+"Default Shift+Tab to Accept Edits
+"
+`;
+
 exports[`PermissionModeIndicator > shows why cycling is unavailable and updates after this session is trusted 1`] = `
 "Default Trust the project folder to change modes
 "

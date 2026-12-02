@@ -176,6 +176,11 @@ describe('query purpose protocol mapping', () => {
       purpose: 'hook_prompt',
       policyPurpose: 'hook_prompt',
     },
+    {
+      input: {},
+      purpose: 'main',
+      policyPurpose: 'main',
+    },
   ])(
     'maps $input to the original SDK purpose',
     ({ input, purpose, policyPurpose }) => {

@@ -42,6 +42,18 @@ describe('useTabbedNavigation', () => {
     // (tabs:next, tabs:previous) which call goToNextTab/goToPrevTab.
     // We test the underlying navigation functions directly.
 
+    it('moves to next tab via goToNextTab', async () => {
+      const { result } = await renderHook(() =>
+        useTabbedNavigation({ tabCount: 3 }),
+      );
+
+      act(() => {
+        result.current.goToNextTab();
+      });
+
+      expect(result.current.currentIndex).toBe(1);
+    });
+
     it('moves to previous tab via goToPrevTab', async () => {
       const { result } = await renderHook(() =>
         useTabbedNavigation({

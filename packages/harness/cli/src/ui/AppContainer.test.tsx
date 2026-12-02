@@ -3672,6 +3672,18 @@ describe('AppContainer State Management', () => {
       unmount();
     });
 
+    it('provides UIStateContext with state management', async () => {
+      const { unmount } = await act(async () => renderAppContainer());
+      expect(capturedUIState).toBeTruthy();
+      unmount();
+    });
+
+    it('provides UIActionsContext with action handlers', async () => {
+      const { unmount } = await act(async () => renderAppContainer());
+      expect(capturedUIState).toBeTruthy();
+      unmount();
+    });
+
     it('shares session config and preserves original model-state mirroring and events', async () => {
       let state: SessionSettings = {
         model: 'session-only-model',

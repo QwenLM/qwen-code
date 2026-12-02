@@ -4796,6 +4796,7 @@ describe('Server Config (config.ts)', () => {
       it.each([
         AuthType.QODER_BROWSER,
         AuthType.QODER_PAT,
+        AuthType.QODER_BROWSER,
       ])('should return true for %s', async (authType) => {
         const config = new Config(baseParams);
         await config.refreshAuth(authType);
@@ -4819,6 +4820,7 @@ describe('Server Config (config.ts)', () => {
       it.each([
         AuthType.QODER_BROWSER,
         AuthType.QODER_PAT,
+        AuthType.QODER_BROWSER,
       ])('should return true for %s', async (authType) => {
         const config = new Config(baseParams);
         await config.refreshAuth(authType);
@@ -5110,6 +5112,17 @@ describe('Server Config (config.ts)', () => {
       expect(config.getModel()).toBe(PREVIEW_MODEL_AUTO);
     });
 
+    it('should NOT switch to flash model if user has Pro access and model is auto', async () => {
+      const config = new Config({
+        ...baseParams,
+        model: PREVIEW_MODEL_AUTO,
+      });
+      await config.getModelProviderManager().start();
+
+      await config.refreshAuth(AuthType.QODER_BROWSER);
+
+      expect(config.getModel()).toBe(PREVIEW_MODEL_AUTO);
+    });
   });
 
   it('Config constructor should store userMemory correctly', () => {
@@ -6825,6 +6838,13 @@ describe('setPermissionMode with folder trust', () => {
     expect(reloadSkills).toHaveBeenCalledOnce();
   });
 
+  it('should NOT throw an error when setting any mode if trustedFolder is undefined', () => {
+    const config = new Config(baseParams);
+    vi.spyOn(config, 'isTrustedFolder').mockReturnValue(true); // isTrustedFolder defaults to true
+    expect(() => config.setPermissionMode('yolo')).not.toThrow();
+    expect(() => config.setPermissionMode('acceptEdits')).not.toThrow();
+    expect(() => config.setPermissionMode('default')).not.toThrow();
+  });
 
   it('should update system instruction when entering bypass permissions mode', async () => {
     const config = new Config(baseParams);

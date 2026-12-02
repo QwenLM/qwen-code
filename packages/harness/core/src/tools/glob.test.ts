@@ -172,6 +172,16 @@ describe('GlobTool', () => {
       expect(result.llmContent).not.toContain('fileA.txt');
     }, 30000);
 
+    it('should find only matching case (pattern: *.TXT)', async () => {
+      const params: GlobToolParams = {
+        pattern: '*.TXT',
+      };
+      const invocation = globTool.build(params);
+      const result = await invocation.execute(abortSignal);
+      // Ripgrep is case-sensitive, so *.TXT only matches FileB.TXT
+      expect(result.llmContent).toContain('FileB.TXT');
+    }, 30000);
+
     it('should find files using a pattern that includes a subdirectory', async () => {
       const params: GlobToolParams = { pattern: '**/sub/*.md' };
       const invocation = globTool.build(params);

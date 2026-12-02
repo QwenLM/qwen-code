@@ -116,6 +116,24 @@ exports[`AskUserDialog > excludes an unconfirmed single-select draft from Review
 "
 `;
 
+exports[`AskUserDialog > hides progress header for single question 1`] = `
+" Asking User
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Which authentication method should we use?
+
+ ❯ 1. OAuth 2.0
+      Industry standard, supports SSO
+   2. JWT tokens
+      Stateless, good for APIs
+   3. Type something.
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   4. Chat about this
+
+ ↑↓ navigate · Enter select · Esc cancel
+"
+`;
+
 exports[`AskUserDialog > keeps a single-select draft unchecked across tabs until Enter confirms it 1`] = `
 " Asking User ·  ☐ Auth  >  ☐ Second  >  Submit
 ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -317,6 +335,24 @@ exports[`AskUserDialog > shows Review tab in progress header for multiple questi
    4. Chat about this
 
  Tab/←→ navigate · Enter select · Esc cancel
+"
+`;
+
+exports[`AskUserDialog > shows keyboard hints 1`] = `
+" Asking User
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Which authentication method should we use?
+
+ ❯ 1. OAuth 2.0
+      Industry standard, supports SSO
+   2. JWT tokens
+      Stateless, good for APIs
+   3. Type something.
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   4. Chat about this
+
+ ↑↓ navigate · Enter select · Esc cancel
 "
 `;
 

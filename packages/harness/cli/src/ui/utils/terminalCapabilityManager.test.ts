@@ -202,6 +202,22 @@ describe('TerminalCapabilityManager', () => {
   });
 
   describe('modifyOtherKeys detection', () => {
+    it('should detect modifyOtherKeys support (level 2)', async () => {
+      const manager = TerminalCapabilityManager.getInstance();
+      const promise = manager.detectCapabilities();
+
+      // Simulate modifyOtherKeys level 2 response: \x1b[>4;2m
+      stdin.emit('data', Buffer.from('\x1b[>4;2m'));
+      // Complete detection with DA1
+      stdin.emit('data', Buffer.from('\x1b[?62c'));
+
+      await promise;
+
+      manager.enableSupportedModes();
+
+      expect(enableModifyOtherKeys).toHaveBeenCalled();
+    });
+
     it('should not enable modifyOtherKeys for level 0', async () => {
       const manager = TerminalCapabilityManager.getInstance();
       const promise = manager.detectCapabilities();

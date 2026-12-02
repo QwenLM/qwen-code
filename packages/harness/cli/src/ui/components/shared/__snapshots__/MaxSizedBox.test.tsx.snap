@@ -57,6 +57,12 @@ Line 1
 "
 `;
 
+exports[`<MaxSizedBox /> > shows plural "lines" when more than one line is hidden 1`] = `
+"... first 2 lines hidden (Ctrl+O to show) ...
+Line 1
+"
+`;
+
 exports[`<MaxSizedBox /> > shows singular "line" when exactly one line is hidden 1`] = `
 "... first 1 line hidden (Ctrl+O to show) ...
 Line 1
