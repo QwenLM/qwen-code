@@ -6246,6 +6246,38 @@ export function WebShellSidebar({
     [autofixPrCtx, resolveSessionWorkspaceScope, sessionActionItems, t],
   );
 
+  const standaloneDeleteReady =
+    connection.status === 'connected' &&
+    Boolean(connection.clientId) &&
+    !connection.error &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp;
+  const getSessionDeleteState = useCallback(
+    (
+      session: DaemonSessionSummary,
+      isCurrent: boolean,
+      isCurrentStandalone: boolean,
+      busy: boolean,
+    ) => {
+      const notReady = isCurrentStandalone && !standaloneDeleteReady;
+      const standaloneRunning =
+        isCurrentStandalone && currentSessionRunning === true;
+      const blocked =
+        sessionBlocksDelete(session, isCurrent) || standaloneRunning;
+      return {
+        deleteDisabled: busy || notReady || blocked,
+        deleteDisabledTitle: notReady
+          ? t('sidebar.currentStandaloneNotReady')
+          : isCurrent && (standaloneRunning || hasLiveWork(session))
+            ? t('sidebar.currentDeleteDisabled')
+            : blocked
+              ? t('sidebar.deleteRunningDisabled')
+              : undefined,
+      };
+    },
+    [currentSessionRunning, standaloneDeleteReady, t],
+  );
+
   const renderSessionRow = useCallback(
     (
       session: DaemonSessionSummary,
@@ -6671,24 +6703,12 @@ export function WebShellSidebar({
       const showDelete = standalone
         ? sessionActionItems.has('delete')
         : canShowDeleteSession(session);
-      const currentStandaloneNotReady = Boolean(
-        standalone?.active &&
-          (connection.status !== 'connected' ||
-            !connection.clientId ||
-            connection.error ||
-            connection.loadingTranscript ||
-            connection.catchingUp),
+      const { deleteDisabled, deleteDisabledTitle } = getSessionDeleteState(
+        session,
+        isCurrent,
+        Boolean(standalone?.active),
+        busy,
       );
-      const deleteBlocked =
-        sessionBlocksDelete(session, isCurrent) || currentStandaloneRunning;
-      const deleteDisabled = busy || currentStandaloneNotReady || deleteBlocked;
-      const deleteDisabledTitle = currentStandaloneNotReady
-        ? t('sidebar.currentStandaloneNotReady')
-        : isCurrent && running
-          ? t('sidebar.currentDeleteDisabled')
-          : deleteBlocked
-            ? t('sidebar.deleteRunningDisabled')
-            : undefined;
       const showGroup = !standalone && canOrganizeSession(session, 'group');
       // Archived sessions cannot load into a split pane (they leave an empty
       // pane), so the sidebar withholds the split action for them.
@@ -7323,10 +7343,6 @@ export function WebShellSidebar({
       bulkWorking,
       canArchiveSession,
       busySessionIds,
-      connection.catchingUp,
-      connection.clientId,
-      connection.loadingTranscript,
-      connection.status,
       canDeleteSession,
       currentSessionRunning,
       canShowDeleteSession,
@@ -7345,6 +7361,7 @@ export function WebShellSidebar({
       getActiveExportScope,
       getIdentityForSession,
       getSessionWorkspaceCwd,
+      getSessionDeleteState,
       handleArchive,
       handleBindPrFromMenu,
       handleDeleteSession,
@@ -8840,7 +8857,7 @@ export function WebShellSidebar({
       }
     } else {
       const isCurrent = standalone
-        ? standalone.active
+        ? session.sessionId === connection.sessionId
         : isCurrentSession(session);
       const running = hasLiveWork(session);
       const showPin = !standalone && canOrganizeSession(session, 'pin');
@@ -8863,16 +8880,12 @@ export function WebShellSidebar({
       const showDelete = standalone
         ? sessionActionItems.has('delete')
         : canShowDeleteSession(session);
-      const currentStandalone = Boolean(standalone?.active);
-      const deleteBlocked = sessionBlocksDelete(session, isCurrent);
-      const deleteDisabled = busy || currentStandalone || deleteBlocked;
-      const deleteDisabledTitle = currentStandalone
-        ? t('sidebar.currentStandaloneDeleteDisabled')
-        : isCurrent && running
-          ? t('sidebar.currentDeleteDisabled')
-          : deleteBlocked
-            ? t('sidebar.deleteRunningDisabled')
-            : undefined;
+      const { deleteDisabled, deleteDisabledTitle } = getSessionDeleteState(
+        session,
+        isCurrent,
+        Boolean(standalone && isCurrent),
+        busy,
+      );
       showGroup = !standalone && canOrganizeSession(session, 'group');
       const showSplit =
         !standalone &&

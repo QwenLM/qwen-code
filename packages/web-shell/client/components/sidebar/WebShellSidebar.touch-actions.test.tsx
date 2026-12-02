@@ -138,6 +138,7 @@ function renderSidebar(
             onNewSession={() => false}
             onLoadSession={loadSession}
             onError={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             {...props}
           />
         </WebShellPortalRootContext.Provider>
@@ -604,6 +605,87 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet.textContent).toContain('No workspace');
     expect(sheet.textContent).not.toContain('sidebar.standaloneWorkspaceLabel');
     expect(sheet.textContent).not.toContain('/private/standalone/standalone-1');
+  });
+
+  it('enables deleting the current standalone session on touch only when ready and idle', async () => {
+    setTouchMedia(true);
+    const standaloneCapabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'standalone_sessions_v1'],
+      workspaceCwd: '/tmp/project',
+    };
+    const session = makeSession('standalone-current', {
+      displayName: 'Current standalone session',
+      workspaceCwd: '/private/standalone/standalone-current',
+      context: { kind: 'standalone' },
+    });
+    const originalConnection = { ...connection };
+    connection.capabilities = standaloneCapabilities;
+    workspace.capabilities = standaloneCapabilities;
+    connection.sessionId = session.sessionId;
+    connection.sessionContext = { kind: 'standalone' };
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session],
+    });
+    const props = {
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+      currentSessionRunning: false,
+    };
+
+    Object.assign(connection, { clientId: 'attached-client' });
+    try {
+      renderSidebar(props);
+      await flushSidebar();
+      const moreButton = await vi.waitFor(() => {
+        const row = Array.from(
+          container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+        ).find((element) =>
+          element.textContent?.includes(session.displayName!),
+        );
+        const button = row?.querySelector<HTMLButtonElement>(
+          'button[aria-label="More actions"]',
+        );
+        expect(button).toBeDefined();
+        return button!;
+      });
+      await act(async () => click(moreButton));
+
+      const sheet = portalRoot.querySelector(
+        '[data-web-shell-session-action-sheet]',
+      )!;
+      const deleteButton = Array.from(
+        sheet.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent?.startsWith('Delete'))!;
+      expect(deleteButton.disabled).toBe(false);
+      expect(sheet.textContent).not.toContain(
+        'sidebar.currentStandaloneDeleteDisabled',
+      );
+
+      renderSidebar({ ...props, currentSessionRunning: true });
+      expect(deleteButton.disabled).toBe(true);
+      expect(deleteButton.textContent).toContain(
+        'The current session is running',
+      );
+
+      connection.loadingTranscript = true;
+      renderSidebar(props);
+      expect(deleteButton.disabled).toBe(true);
+      expect(deleteButton.textContent).toContain(
+        'This conversation is not ready yet',
+      );
+
+      connection.loadingTranscript = false;
+      connection.sessionId = 'other-current';
+      renderSidebar({ ...props, currentSessionRunning: true });
+      expect(deleteButton.disabled).toBe(false);
+    } finally {
+      Object.assign(connection, originalConnection, {
+        clientId: undefined,
+        sessionContext: undefined,
+      });
+      workspace.client.listStandaloneSessionsPage.mockReset();
+    }
   });
 
   it('swallows the long-press release click on a portaled sheet button and restores focus on Escape', async () => {
