@@ -6,10 +6,7 @@
 
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import {
-  isApiHistoryCompressionCandidate,
-  isCompletedLocalSlashCommandInput,
-} from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { isCompletedLocalSlashCommandInput } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import {
   REFERENCED_FILES_HEADER,
@@ -82,7 +79,7 @@ function userTextOf(parts: Part[]): string {
   return textOf([...parts.slice(0, start), ...parts.slice(end + 1)]);
 }
 
-// What the model read of a tool's answer: its output, or its error.
+// Extract the error or output text from the recorded tool response.
 function answer(
   response: Record<string, unknown> | undefined,
   failed: boolean,
@@ -96,10 +93,10 @@ function answer(
 }
 
 /**
- * The main conversation's rows, oldest first: one per record the model's
- * history is built from, a tool result read as the user message that carries
- * it. A read keeps the newest rows that fit one message to the Mod, or with
- * `after` the oldest after that row; each string is cut to 8192 characters.
+ * The main conversation's recorded rows, oldest first, with tool results as
+ * user rows. A read keeps the newest rows that fit one message to the Mod.
+ * With `after`, it keeps the oldest after that row. Each string is cut to
+ * 8192 characters.
  */
 export function transcriptRows(
   records: readonly ChatRecord[],
@@ -113,8 +110,6 @@ export function transcriptRows(
       if (record.subtype === 'slash_command') {
         if (isCompletedLocalSlashCommandInput(previous, record)) rows.pop();
         if (previous?.type === 'user') previous = undefined;
-      } else if (isApiHistoryCompressionCandidate(record)) {
-        previous = undefined;
       }
       continue;
     }

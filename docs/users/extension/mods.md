@@ -665,13 +665,18 @@ export function register(on) {
 - A row is `{role, text, toolUses}`. `text` joins the message's text, without
   thinking. A user row keeps typed `@file` references and omits the attachment
   text Qwen reads from them. `toolUses` lists an assistant message's tool calls as
-  `{tool_use_id, tool, input}`, adding `text` (what the model read) and
-  `isError: true` once the transcript holds the result. A tool result reads as a
-  `user` row with `toolResults`, each `{tool_use_id, text, isError}`. Tool names
-  are the model-facing names recorded in the transcript. A deferred tool can
+  `{tool_use_id, tool, input}`, adding `text` from the recorded tool response and
+  `isError: true` for a failure once the transcript holds the result. A tool
+  result reads as a `user` row with `toolResults`, each
+  `{tool_use_id, text, isError}`. Tool names are the model-facing names recorded
+  in the transcript. A deferred tool can
   appear as `tool_call` in the transcript while its hook sees the resolved name.
   `input` contains the recorded arguments. For `structured_output`, the record
   contains a redacted placeholder.
+- Result text may differ from what the model received. When a recorded tool
+  response contains both an error and output, the Mod reads the error text.
+  A terminal `structured_output` result can be recorded without another model
+  request.
 - `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
   row with that `uuid`, oldest first. A read naming either adds `uuid` to each
   row. With neither, the newest 4096 rows.

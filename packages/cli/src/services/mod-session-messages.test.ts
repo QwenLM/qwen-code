@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   MOD_MAX_BYTES,
@@ -213,6 +214,73 @@ describe('transcriptRows', () => {
       ]);
     },
   );
+
+  it('omits an ACP /compress command that writes a compression record before its result', () => {
+    const promptId = '00000000-0000-4000-8000-000000000001';
+    const answerId = '00000000-0000-4000-8000-000000000002';
+    const commandId = '00000000-0000-4000-8000-000000000003';
+    const compressionId = '00000000-0000-4000-8000-000000000004';
+    const resultId = '00000000-0000-4000-8000-000000000005';
+    const records: ChatRecord[] = [
+      {
+        ...record(promptId, 'user', [{ text: 'What does the note say?' }]),
+        parentUuid: null,
+      },
+      {
+        ...record(answerId, 'assistant', [
+          { text: 'The picnic starts at noon.' },
+        ]),
+        parentUuid: promptId,
+      },
+      {
+        ...record(commandId, 'user', [{ text: '/compress' }]),
+        parentUuid: answerId,
+      },
+      {
+        ...record(compressionId, 'system', undefined, 'chat_compression'),
+        parentUuid: commandId,
+        systemPayload: {
+          info: {
+            originalTokenCount: 100,
+            newTokenCount: 20,
+            compressionStatus: CompressionStatus.COMPRESSED,
+          },
+          compressedHistory: [
+            {
+              role: 'model',
+              parts: [{ text: 'Summary of the conversation.' }],
+            },
+          ],
+        },
+      },
+      {
+        ...record(resultId, 'system', undefined, 'slash_command'),
+        parentUuid: compressionId,
+        systemPayload: {
+          phase: 'result',
+          rawCommand: '/compress',
+          outputHistoryItems: [
+            { type: 'assistant', text: 'Context compressed (100 -> 20).' },
+          ],
+        },
+      },
+    ];
+
+    expect(transcriptRows(records, { last: 2 })).toEqual([
+      {
+        role: 'user',
+        text: 'What does the note say?',
+        toolUses: [],
+        uuid: promptId,
+      },
+      {
+        role: 'assistant',
+        text: 'The picnic starts at noon.',
+        toolUses: [],
+        uuid: answerId,
+      },
+    ]);
+  });
 
   it('keeps the outer Code Mode result and omits internal tool results', () => {
     const records = [
