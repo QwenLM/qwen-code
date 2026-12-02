@@ -1820,13 +1820,11 @@ export class SessionService {
 
     let lease: SessionWriterLease;
     try {
-      lease = await SessionWriterLease.acquire({
-        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-        sessionId: candidate.sessionId,
-        transcriptPath: candidate.sourceTranscriptPath,
+      // A maintenance lease fences the UUID without requiring a clean append
+      // boundary in the source JSONL. The move independently checks file identity.
+      lease = await this.acquireSessionMaintenanceLease(candidate.sessionId, {
         processKind: 'interactive',
         reclaimPolicy: 'never',
-        takeoverPolicy: 'never',
       });
     } catch (error) {
       return {
@@ -2138,8 +2136,9 @@ export class SessionService {
       return undefined;
     }
     if (
-      this.reconstructHistory(records as unknown as ChatRecord[]).messages
-        .length === 0
+      !this.reconstructHistory(records as unknown as ChatRecord[]).messages.some(
+        (record) => record.type !== 'system',
+      )
     )
       return undefined;
     return { recordedCwd: first['cwd'], records };
