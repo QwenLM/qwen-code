@@ -3779,6 +3779,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.pill.shells': (v) => `${v?.['count'] ?? 0} طرفيات`,
   'tasks.pill.workflow': (v) => `${v?.['count'] ?? 0} سير عمل`,
   'tasks.pill.workflows': (v) => `${v?.['count'] ?? 0} تدفقات عمل`,
+  'tasks.hover.memory': (v) => `الذاكرة ${v?.['size'] ?? ''}`,
+  'tasks.hover.outputJustNow': (v) => `المخرجات ${v?.['size'] ?? ''} (الآن)`,
+  'tasks.hover.outputAgo': (v) =>
+    `المخرجات ${v?.['size'] ?? ''} (قبل ${v?.['age'] ?? ''})`,
+  'tasks.hover.outputSize': (v) => `المخرجات ${v?.['size'] ?? ''}`,
   'tasks.detail.startedAt': 'بدأ في',
   'tasks.detail.endedAt': 'انتهى في',
   'tasks.detail.totalDuration': 'المدة الإجمالية',

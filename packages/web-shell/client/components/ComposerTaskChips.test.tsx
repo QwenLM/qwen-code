@@ -3,6 +3,7 @@ import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  DaemonSessionShellTaskRuntime,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
@@ -1087,5 +1088,512 @@ describe('ComposerTaskChips', () => {
     render([task], { onSelectTask, isTaskOpen });
     expect(onSelectTask).toHaveBeenCalledTimes(2);
     expect(chips()[0].getAttribute('aria-expanded')).toBe('false');
+  });
+
+  describe('shell hover metrics tooltip', () => {
+    const tooltipContent = () =>
+      document.querySelector<HTMLElement>('[data-testid="shell-task-tooltip"]');
+    const tooltipCommand = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="shell-task-tooltip-command"]',
+      );
+    const tooltipMeta = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="shell-task-tooltip-meta"]',
+      );
+
+    function hoverEnter(target: HTMLElement) {
+      const event = new MouseEvent('pointermove', { bubbles: true });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      target.dispatchEvent(event);
+    }
+
+    function hoverLeave(target: HTMLElement) {
+      const event = new MouseEvent('pointerout', {
+        bubbles: true,
+        relatedTarget: document.body,
+      });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      target.dispatchEvent(event);
+    }
+
+    async function hoverAndProbe(target: HTMLElement) {
+      act(() => hoverEnter(target));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('replaces the native title on a single shell chip while keeping it on non-shell chips', () => {
+      render([workflow('wf-1'), shell('shell-1')]);
+
+      expect(chips()[0].getAttribute('title')).toBe('run wf-1');
+      expect(chips()[1].hasAttribute('title')).toBe(false);
+    });
+
+    it('shows command and live elapsed time on hover, then silently adds memory and output activity', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      const nowMs = Date.now();
+      const task = {
+        ...shell('shell-1'),
+        command: 'npm run build -- --watch',
+        startTime: nowMs - 10_000,
+        runtimeMs: 10_000,
+      };
+      const onReadShellRuntime = vi
+        .fn<(taskId: string) => Promise<DaemonSessionShellTaskRuntime | null>>()
+        .mockResolvedValue({
+          memoryBytes: 342 * 1024 * 1024,
+          outputBytes: Math.round(12.4 * 1024),
+          outputModifiedAt: nowMs - 4_000,
+        });
+
+      render([task], { onReadShellRuntime });
+      const chip = chips()[0];
+
+      act(() => hoverEnter(chip));
+      expect(tooltipContent()).toBeNull();
+
+      // Opens after the 300ms tooltip delay with command + elapsed immediately.
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipCommand()?.textContent).toBe('npm run build -- --watch');
+      expect(tooltipMeta()?.textContent).toBe('Running 10s');
+      expect(onReadShellRuntime).not.toHaveBeenCalled();
+
+      // Debounced runtime probe fires 150ms after open and silently enriches.
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(onReadShellRuntime).toHaveBeenCalledExactlyOnceWith('shell-1');
+      expect(
+        document.querySelectorAll('[data-testid="shell-task-tooltip-command"]'),
+      ).toHaveLength(1);
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'npm run build -- --watch · Running 10s · Memory 342 MB · Output 12.4 KB (4s ago)',
+      );
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 10s·Memory 342 MB·Output 12.4 KB (4s ago)',
+      );
+
+      // Elapsed time and output age both tick live while hovered.
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 12s·Memory 342 MB·Output 12.4 KB (6s ago)',
+      );
+
+      act(() => hoverLeave(chip));
+      expect(tooltipContent()).toBeNull();
+    });
+
+    it('cancels the debounced probe when leaving before 150ms', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      const onReadShellRuntime = vi.fn().mockResolvedValue({
+        memoryBytes: 64 * 1024 * 1024,
+      });
+
+      render([shell('shell-1')], { onReadShellRuntime });
+      const chip = chips()[0];
+
+      act(() => hoverEnter(chip));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipContent()).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+        hoverLeave(chip);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+
+      expect(onReadShellRuntime).not.toHaveBeenCalled();
+    });
+
+    it('caches runtime for 5s and refreshes stale-while-revalidate after expiry', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      const nowMs = Date.now();
+      const task = {
+        ...shell('shell-1'),
+        startTime: nowMs - 5_000,
+        runtimeMs: 5_000,
+      };
+      const onReadShellRuntime = vi
+        .fn<(taskId: string) => Promise<DaemonSessionShellTaskRuntime | null>>()
+        .mockResolvedValueOnce({
+          memoryBytes: 128 * 1024 * 1024,
+          outputBytes: 0,
+        })
+        .mockResolvedValueOnce({
+          memoryBytes: 256 * 1024 * 1024,
+          outputBytes: 2048,
+          outputModifiedAt: nowMs + 7_000,
+        });
+
+      render([task], { onReadShellRuntime });
+      const chip = chips()[0];
+
+      // First hover samples runtime.
+      await hoverAndProbe(chip);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 5s·Memory 128 MB·No output yet',
+      );
+      act(() => hoverLeave(chip));
+
+      // Re-hovering within 5s serves the cached values immediately with no new call.
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+        hoverEnter(chip);
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 7s·Memory 128 MB·No output yet',
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(1);
+      act(() => hoverLeave(chip));
+
+      // After 5s TTL, re-hovering shows prior values while revalidating, then updates.
+      act(() => {
+        vi.advanceTimersByTime(4_000);
+        hoverEnter(chip);
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipMeta()?.textContent).toContain('Memory 128 MB');
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(2);
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 12s·Memory 256 MB·Output 2.0 KB (just now)',
+      );
+    });
+
+    it('deduplicates overlapping in-flight probes for the same shell task', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      let resolveProbe!: (value: DaemonSessionShellTaskRuntime | null) => void;
+      const onReadShellRuntime = vi.fn(
+        () =>
+          new Promise<DaemonSessionShellTaskRuntime | null>((resolve) => {
+            resolveProbe = resolve;
+          }),
+      );
+
+      render([shell('shell-1')], { onReadShellRuntime });
+      const chip = chips()[0];
+
+      await hoverAndProbe(chip);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(1);
+
+      // Leave and re-enter while the first probe is still in flight.
+      act(() => hoverLeave(chip));
+      await hoverAndProbe(chip);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveProbe({ memoryBytes: 512 * 1024 * 1024, outputBytes: 512 });
+        await Promise.resolve();
+      });
+      expect(tooltipMeta()?.textContent).toContain('Memory 512 MB');
+      expect(tooltipMeta()?.textContent).toContain('Output 512 B');
+    });
+
+    it('degrades silently on failed probes, null runtimes, outputError, or missing reader', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      const nowMs = Date.now();
+      const runningShell = {
+        ...shell('shell-err'),
+        startTime: nowMs - 8_000,
+        runtimeMs: 8_000,
+      };
+      const failingReader = vi
+        .fn()
+        .mockRejectedValue(new Error('probe failed'));
+
+      render([runningShell], { onReadShellRuntime: failingReader });
+      await hoverAndProbe(chips()[0]);
+      expect(failingReader).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toBe('Running 8s');
+
+      // Failed probe is damped for the TTL window.
+      act(() => hoverLeave(chips()[0]));
+      await hoverAndProbe(chips()[0]);
+      expect(failingReader).toHaveBeenCalledTimes(1);
+      act(() => hoverLeave(chips()[0]));
+
+      // Runtime with outputError but valid memory shows memory and omits output error.
+      const partialReader = vi.fn().mockResolvedValue({
+        memoryBytes: 80 * 1024 * 1024,
+        outputError: 'EACCES',
+      });
+      render([runningShell], { onReadShellRuntime: partialReader });
+      await hoverAndProbe(chips()[0]);
+      expect(partialReader).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toBe('Running 9s·Memory 80.0 MB');
+      act(() => hoverLeave(chips()[0]));
+
+      // Null runtime omits memory and output silently.
+      const nullReader = vi.fn().mockResolvedValue(null);
+      render([runningShell], { onReadShellRuntime: nullReader });
+      await hoverAndProbe(chips()[0]);
+      expect(nullReader).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toBe('Running 9s');
+      act(() => hoverLeave(chips()[0]));
+
+      // Synchronous throw from the reader is caught and damped cleanly.
+      const throwingReader = vi.fn(() => {
+        throw new Error('sync boom');
+      });
+      render([runningShell], { onReadShellRuntime: throwingReader });
+      await hoverAndProbe(chips()[0]);
+      expect(throwingReader).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toBe('Running 10s');
+      act(() => hoverLeave(chips()[0]));
+
+      // Missing reader still shows command and elapsed cleanly.
+      render([runningShell]);
+      act(() => hoverEnter(chips()[0]));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipCommand()?.textContent).toBe('npm run dev');
+      expect(tooltipMeta()?.textContent).toBe('Running 10s');
+    });
+
+    it('clears cache and discards stale in-flight responses when onReadShellRuntime changes (session switch)', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      let resolveOld!: (value: DaemonSessionShellTaskRuntime | null) => void;
+      let resolveNew!: (value: DaemonSessionShellTaskRuntime | null) => void;
+      const oldReader = vi.fn(
+        () =>
+          new Promise<DaemonSessionShellTaskRuntime | null>((resolve) => {
+            resolveOld = resolve;
+          }),
+      );
+      const newReader = vi.fn(
+        () =>
+          new Promise<DaemonSessionShellTaskRuntime | null>((resolve) => {
+            resolveNew = resolve;
+          }),
+      );
+
+      const task = shell('shell-shared');
+      render([task], { onReadShellRuntime: oldReader });
+      await hoverAndProbe(chips()[0]);
+      expect(oldReader).toHaveBeenCalledTimes(1);
+
+      // Session switches before oldReader resolves; new session starts its own probe.
+      render([task], { onReadShellRuntime: newReader });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(newReader).toHaveBeenCalledTimes(1);
+
+      // Late resolution from the old session must neither overwrite cache nor
+      // clear the new session's in-flight dedup guard.
+      await act(async () => {
+        resolveOld({ memoryBytes: 999 * 1024 * 1024 });
+        await Promise.resolve();
+      });
+      expect(tooltipMeta()?.textContent).not.toContain('999 MB');
+
+      act(() => hoverLeave(chips()[0]));
+      await hoverAndProbe(chips()[0]);
+      expect(newReader).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveNew({ memoryBytes: 64 * 1024 * 1024 });
+        await Promise.resolve();
+      });
+      expect(tooltipMeta()?.textContent).toContain('Memory 64.0 MB');
+      expect(tooltipMeta()?.textContent).not.toContain('999 MB');
+    });
+
+    it('prunes cached runtime when a shell task finishes', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:10.000Z'));
+      const onReadShellRuntime = vi
+        .fn<(taskId: string) => Promise<DaemonSessionShellTaskRuntime | null>>()
+        .mockResolvedValueOnce({ memoryBytes: 120 * 1024 * 1024 })
+        .mockResolvedValueOnce({ memoryBytes: 240 * 1024 * 1024 });
+
+      const task = shell('shell-reused');
+      render([task], { onReadShellRuntime });
+      await hoverAndProbe(chips()[0]);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(1);
+      expect(tooltipMeta()?.textContent).toContain('Memory 120 MB');
+      act(() => hoverLeave(chips()[0]));
+
+      // Task finishes, then a new running shell appears within 5s.
+      render([{ ...task, status: 'completed' }], { onReadShellRuntime });
+      render([task], { onReadShellRuntime });
+      await hoverAndProbe(chips()[0]);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(2);
+      expect(tooltipMeta()?.textContent).toContain('Memory 240 MB');
+    });
+
+    it('probes only the hovered row in an expanded multi-shell list and suppresses auto-open on initial list focus', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:20.000Z'));
+      const nowMs = Date.now();
+      const first = {
+        ...shell('shell-1'),
+        command: 'vite --port 5173',
+        startTime: nowMs - 20_000,
+        runtimeMs: 20_000,
+      };
+      const second = {
+        ...shell('shell-2'),
+        command: 'vitest --watch',
+        startTime: nowMs - 45_000,
+        runtimeMs: 45_000,
+      };
+      const onReadShellRuntime = vi
+        .fn<(taskId: string) => Promise<DaemonSessionShellTaskRuntime | null>>()
+        .mockImplementation(async (taskId) =>
+          taskId === 'shell-2'
+            ? {
+                memoryBytes: 420 * 1024 * 1024,
+                outputBytes: 4096,
+                outputModifiedAt: nowMs - 12_000,
+              }
+            : { memoryBytes: 90 * 1024 * 1024 },
+        );
+
+      render([first, second], { onReadShellRuntime });
+      // Multi-shell chip itself does not open a tooltip on hover.
+      act(() => hoverEnter(chips()[0]));
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(tooltipContent()).toBeNull();
+      expect(onReadShellRuntime).not.toHaveBeenCalled();
+
+      // Expanding the list focuses row 0 without auto-popping a tooltip or probing.
+      act(() => chips()[0].click());
+      const rows = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="composer-task-open"]',
+        ),
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0].querySelector('span[title]')).toBeNull();
+      expect(tooltipContent()).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+        await Promise.resolve();
+      });
+      expect(onReadShellRuntime).not.toHaveBeenCalled();
+
+      // Hovering only the second row probes only shell-2.
+      await hoverAndProbe(rows[1]);
+      expect(onReadShellRuntime).toHaveBeenCalledExactlyOnceWith('shell-2');
+      expect(tooltipCommand()?.textContent).toBe('vitest --watch');
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 45s·Memory 420 MB·Output 4.0 KB (12s ago)',
+      );
+
+      // Moving hover to row 0 switches cleanly without row 1's close clearing row 0.
+      act(() => hoverLeave(rows[1]));
+      await hoverAndProbe(rows[0]);
+      expect(onReadShellRuntime).toHaveBeenCalledTimes(2);
+      expect(onReadShellRuntime).toHaveBeenLastCalledWith('shell-1');
+      expect(tooltipCommand()?.textContent).toBe('vite --port 5173');
+      expect(tooltipMeta()?.textContent).toBe(
+        'Running 21s·Memory 90.0 MB·No output yet',
+      );
+    });
+
+    it('truncates oversized commands and formats localized zh-CN and ar hover metrics', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-02T10:00:30.000Z'));
+      const nowMs = Date.now();
+      const longCommand = `bash -c "${'a'.repeat(700)}"`;
+      const task = {
+        ...shell('shell-zh'),
+        command: longCommand,
+        startTime: nowMs - 65_000,
+        runtimeMs: 65_000,
+      };
+      const onReadShellRuntime = vi.fn().mockResolvedValue({
+        memoryBytes: 256 * 1024 * 1024,
+        outputBytes: 10 * 1024,
+        outputModifiedAt: nowMs - 5_000,
+      });
+
+      act(() => {
+        root.render(
+          <I18nProvider language="zh-CN">
+            <ComposerTaskChips
+              tasks={[task]}
+              includeAgents
+              onSelectTask={vi.fn()}
+              onReadShellRuntime={onReadShellRuntime}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      await hoverAndProbe(chips()[0]);
+      const renderedCommand = tooltipCommand()?.textContent ?? '';
+      expect(renderedCommand.length).toBeLessThanOrEqual(601);
+      expect(renderedCommand.endsWith('…')).toBe(true);
+      expect(tooltipMeta()?.textContent).toBe(
+        '运行中 1m 5s·内存 256 MB·输出 10.0 KB（5s前）',
+      );
+      act(() => hoverLeave(chips()[0]));
+
+      act(() => {
+        root.render(
+          <I18nProvider language="ar">
+            <ComposerTaskChips
+              tasks={[task]}
+              includeAgents
+              onSelectTask={vi.fn()}
+              onReadShellRuntime={onReadShellRuntime}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      act(() => hoverEnter(chips()[0]));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(tooltipMeta()?.textContent).toBe(
+        'قيد التشغيل 1m 5s·الذاكرة 256 MB·المخرجات 10.0 KB (قبل 5s)',
+      );
+    });
   });
 });

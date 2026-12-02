@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 // keys. Each rule below carries an explicit `direction: ltr`; dropping it
 // reopens the corresponding RTL defect with no other test signal.
 const LTR_CODE_SURFACES: Array<[string, string]> = [
+  ['./ComposerTaskChips.module.css', '.shellTooltipCommand'],
   ['./WaitingMinigame.module.css', '.cells'],
   ['./messages/UserShellMessage.module.css', '.output'],
   ['./messages/UserShellMessage.module.css', '.command'],
