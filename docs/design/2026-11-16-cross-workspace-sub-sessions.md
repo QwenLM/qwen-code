@@ -396,9 +396,9 @@ pass or the caller's turn is cancelled, the chip keeps showing the target
 until its turn settles or the observation limit expires. A `first-turn`
 record brings no completion notification, and listing never refuses a
 launch. These records do not count toward the 20 active sends. Past 20
-running `first-turn` records, additional launches run unlisted. Settled
-records of either kind are dropped, oldest first, once a caller has more
-than 20.
+running `first-turn` records, additional launches run unlisted. When a
+caller has more than 20 records, the daemon drops the earliest-started
+records among those already settled.
 
 ## Files
 
