@@ -13,7 +13,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { ManagedCsiMount } from './managed-csi-mount.js';
 import { parseManagedCsiFileBoot } from './managed-csi-file-envelope.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
@@ -47,8 +47,11 @@ import {
   MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
 } from './managed-extension-profile.js';
 import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
+import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 
 const boot = Object.freeze({
@@ -198,6 +201,61 @@ describe('Managed Runtime attestation worker', () => {
     }
     expect(start).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps background Shell and monitor disabled for SSH extension workers',
+    async () => {
+      const directory = await mkdtemp(
+        path.join(tmpdir(), 'qwen-ssh-extensions-'),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(workspace);
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'cache'),
+        },
+      };
+      const sshRuntime = {
+        verifyStorage: vi.fn().mockResolvedValue(undefined),
+        register: vi.fn(),
+      } as unknown as ManagedSshRuntime;
+      const worker = await startManagedRuntimeAttestationWorker(
+        contextBoot,
+        undefined,
+        undefined,
+        false,
+        sshRuntime,
+      );
+      try {
+        for (const route of [
+          MANAGED_SHELL_WORKER_ROUTE,
+          MANAGED_MONITOR_WORKER_ROUTE,
+        ]) {
+          const response = await fetch(worker.ready.url + route.path, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${contextBoot.token}`,
+              'cache-control': 'no-store',
+              'x-qwen-managed-lease-id': contextBoot.leaseId,
+              'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+            },
+          });
+          expect(response.status).toBe(501);
+          expect(await response.json()).toEqual({
+            code: 'managed_runtime_profile_unsupported',
+          });
+        }
+      } finally {
+        await worker.close();
+      }
+    },
+  );
 
   it('reads one bounded closed boot payload from stdin', async () => {
     const serialized = JSON.stringify(boot);
@@ -458,18 +516,36 @@ describe('Managed Runtime attestation worker', () => {
     expect(listeners()).toBe(before);
   });
 
-  function spawnWorker(): ReturnType<typeof spawn> {
+  function spawnWorker(containerBootPath?: string): ReturnType<typeof spawn> {
     const cliEntry = fileURLToPath(new URL('../cli.ts', import.meta.url));
     const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx/esm', cliEntry, 'managed-runtime-worker'],
-      {
-        cwd: packageRoot,
-        env: { ...process.env, NO_COLOR: '1' },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
+    const args = ['--import', 'tsx/esm'];
+    if (containerBootPath !== undefined) {
+      // The container ports are fixed in production. Give the child two
+      // loopback ports of its own so other workers on the CI host can coexist.
+      const loopback = `
+        import { Server } from 'node:http';
+        const listen = Server.prototype.listen;
+        Server.prototype.listen = function (port, host, ...rest) {
+          return (port === 43190 || port === 43191) && host === '0.0.0.0'
+            ? listen.call(this, 0, '127.0.0.1', ...rest)
+            : listen.call(this, ...arguments);
+        };
+      `;
+      args.push(
+        '--import',
+        `data:text/javascript,${encodeURIComponent(loopback)}`,
+      );
+    }
+    args.push(cliEntry, 'managed-runtime-worker');
+    if (containerBootPath !== undefined) {
+      args.push('--container-boot', containerBootPath);
+    }
+    const child = spawn(process.execPath, args, {
+      cwd: packageRoot,
+      env: { ...process.env, NO_COLOR: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     onTestFinished(() => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
@@ -515,42 +591,63 @@ describe('Managed Runtime attestation worker', () => {
   it.each([
     'workspace',
     ...(process.platform === 'darwin' || process.platform === 'linux'
-      ? ['extensions']
+      ? ['extensions', 'external extensions']
       : []),
   ])(
     'registers the Shell publisher in the native %s worker and requires an active Session',
     async (profile) => {
-      const directory = await mkdtemp(path.join(tmpdir(), 'qwen-publisher-'));
+      const directory = await realpath(
+        await mkdtemp(path.join(tmpdir(), 'qwen-publisher-')),
+      );
       onTestFinished(() => rm(directory, { recursive: true, force: true }));
       const workspace = path.join(directory, 'workspace');
-      await mkdir(workspace);
+      await mkdir(workspace, { mode: 0o700 });
+      const external = profile === 'external extensions';
+      const linuxCgroup =
+        profile === 'extensions' && process.platform === 'linux';
       const contextBoot: ManagedContextBoot = {
         ...contextFixtures.boot,
         mountRoot: workspace,
         capabilityDigest:
-          profile === 'extensions'
-            ? process.platform === 'linux'
+          profile !== 'workspace'
+            ? linuxCgroup
               ? MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST
               : MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
             : WORKSPACE_CAPABILITY_DIGEST,
-        ...(profile === 'extensions'
+        ...(profile !== 'workspace'
           ? {
               managedExtensions: {
                 enabled: true,
-                mode:
-                  process.platform === 'linux'
-                    ? 'linux-cgroup'
-                    : 'developer-process-group',
+                mode: linuxCgroup ? 'linux-cgroup' : 'developer-process-group',
                 cacheDirectory: path.join(directory, 'private-cache'),
-                ...(process.platform === 'linux'
-                  ? { cgroupRoot: directory }
-                  : {}),
+                ...(linuxCgroup ? { cgroupRoot: directory } : {}),
               },
             }
           : {}),
       };
-      const child = spawnWorker();
-      child.stdin?.end(JSON.stringify(contextBoot));
+      let containerBootPath: string | undefined;
+      if (external) {
+        const externalBoot: ManagedExternalContextBoot = {
+          ...contextBoot,
+          storageId: contextBoot.workspaceId,
+          storage: {
+            kind: 'ephemeral',
+            mountRoot: workspace,
+            workspaceId: contextBoot.workspaceId,
+            registrationRevision: 1,
+            provisionRequestId: contextBoot.provisionRequestId,
+            runtimeIncarnation: contextBoot.runtimeIncarnation,
+          },
+        };
+        containerBootPath = path.join(directory, 'boot.json');
+        await writeFile(containerBootPath, JSON.stringify(externalBoot), {
+          mode: 0o600,
+        });
+      }
+      const child = spawnWorker(containerBootPath);
+      child.stdin?.end(
+        containerBootPath ? undefined : JSON.stringify(contextBoot),
+      );
       const ready = await waitForReady(child);
       const response = await fetch(
         ready.url + MANAGED_SHELL_PUBLISHER_ROUTE.path,

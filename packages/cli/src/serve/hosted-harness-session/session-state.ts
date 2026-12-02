@@ -64,6 +64,7 @@ import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
+import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
   placement?: HostedHarnessPlacement;
@@ -105,7 +106,18 @@ export interface HostedSession {
   clientId: string;
   cwd: string;
   streams: Set<() => void>;
-  active?: { promptId: string; digest: string; abort: AbortController };
+  /** Event-ingest pushers by prompt; each also stops through `streams`. */
+  eventIngests?: Map<string, HostedEventIngest>;
+  /**
+   * `settling` is set once the Turn's result exists, and resolves when the
+   * run releases the Session.
+   */
+  active?: {
+    promptId: string;
+    digest: string;
+    abort: AbortController;
+    settling?: Promise<void>;
+  };
   deadlineTimer?: NodeJS.Timeout;
   admissions: Map<string, { digest: string; lastEventId: number }>;
   blocked: boolean;
@@ -256,6 +268,7 @@ export interface HostedHarnessSessionOptions {
   suspendRetryCap?: number;
   suspendReconcileMs?: number;
   coldOpenLimit?: number;
+  maxSessions?: number;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
 }

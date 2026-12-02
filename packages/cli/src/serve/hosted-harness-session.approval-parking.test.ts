@@ -67,6 +67,7 @@ describe('idle suspension', () => {
     deadlineMs?: number,
     toolProfile = 'hosted-workspace-files/1',
     definition: Record<string, unknown> = {},
+    promptFields: Record<string, unknown> = {},
   ): Promise<string> {
     const created = await headers(supertest(server).post('/session'))
       .send({
@@ -87,6 +88,7 @@ describe('idle suspension', () => {
         promptId: PROMPT_ID,
         payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
         ...(deadlineMs === undefined ? {} : { deadlineMs }),
+        ...promptFields,
       })
       .expect(202);
     return clientId;
@@ -1251,6 +1253,55 @@ describe('idle suspension', () => {
 
   // Stage 1 pre-check (#18149): image-only Prompts may park only if a
   // cold-recovered Turn still hands the model its original image.
+  it('posts the park marker of an ingested Turn between the seal and the placement release', async () => {
+    state.wakeDispatch = true;
+    state.actionParking = true;
+    state.suspensionPlacementRelease = true;
+    state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
+    mockApprovalTurn();
+    try {
+      const server = await app(true, 'pod-a', true, { idleSuspendMs: 150 });
+      const clientId = await promptApproval(
+        server,
+        undefined,
+        30_000,
+        'hosted-workspace-files/1',
+        {
+          managedSessionStore: { ...store(), writerToken: 'a'.repeat(32) },
+          harnessPlacement: {
+            instanceId: 'pod-a',
+            bootId: BOOT_ID,
+            placementEpoch: 1,
+          },
+        },
+        { eventDelivery: { mode: 'ingest', turnId: 'turn_ingest' } },
+      );
+      await vi.waitFor(
+        async () => {
+          expect((await statusOf(server, clientId)).status).toBe(404);
+        },
+        { timeout: 5000 },
+      );
+
+      expect(state.ownershipTransitions).toEqual([
+        'quiesce',
+        'seal',
+        'ingest:parked',
+        'release',
+      ]);
+      expect(state.ingestRequests[0]).toMatchObject({
+        turnId: 'turn_ingest',
+        promptId: PROMPT_ID,
+      });
+      expect(state.ingestRequests.at(-1)).toMatchObject({ end: 'parked' });
+    } finally {
+      state.wakeDispatch = false;
+      state.actionParking = false;
+      state.suspensionPlacementRelease = false;
+      state.approvalSelections.clear();
+    }
+  });
+
   it('resumes a parked approval with the original image still in its history', async () => {
     state.wakeDispatch = true;
     state.actionParking = true;
@@ -2132,9 +2183,11 @@ describe('idle suspension', () => {
     },
   } as const;
 
+  const shellApprovalTimeoutMs = 60_000;
+
   async function promptPublicShellApproval(
     server: Server,
-    approvalTimeoutMs = 60_000,
+    approvalTimeoutMs = shellApprovalTimeoutMs,
     definition: Record<string, unknown> = {},
     session: Record<string, unknown> = publicShellSession,
   ): Promise<string> {
@@ -2193,7 +2246,6 @@ describe('idle suspension', () => {
   async function interruptApproval(
     interruption: 'park' | 'Harness death',
     session: Record<string, unknown>,
-    approvalTimeoutMs = 60_000,
   ): Promise<Server> {
     const parks = interruption === 'park';
     state.wakeDispatch = parks;
@@ -2212,11 +2264,11 @@ describe('idle suspension', () => {
         true,
         undefined,
         true,
-        parks ? { idleSuspendMs: 150 } : undefined,
+        parks ? { idleSuspendMs: 500 } : undefined,
       );
       const clientId = await promptPublicShellApproval(
         original,
-        approvalTimeoutMs,
+        shellApprovalTimeoutMs,
         {},
         session,
       );
@@ -2261,7 +2313,6 @@ describe('idle suspension', () => {
     session: Record<string, unknown>,
     outcome: 'allow' | 'deny' | 'expiry' | 'mode change' = 'allow',
   ): Promise<{ resumedClient: string; requestId: string }> {
-    if (outcome === 'expiry') await sleep(2_000);
     if (outcome === 'mode change')
       state.approvalSelections.set(SESSION_ID, { mode: 'yolo', revision: 1 });
     const loaded = await headers(
@@ -2362,11 +2413,13 @@ describe('idle suspension', () => {
       const shellLane = lane === 'Shell';
       const session = shellSessions[version][lane];
       const mocks = await mockPublicShellApproval(false, shellLane);
+      const now = Date.now;
+      const expiryClock =
+        outcome === 'expiry' ? vi.spyOn(Date, 'now') : undefined;
       try {
-        const server = await interruptApproval(
-          interruption,
-          session,
-          outcome === 'expiry' ? 1_500 : 60_000,
+        const server = await interruptApproval(interruption, session);
+        expiryClock?.mockImplementation(
+          () => now() + shellApprovalTimeoutMs + 1,
         );
         const { resumedClient, requestId } = await decideAfterLoad(
           server,
@@ -2412,6 +2465,7 @@ describe('idle suspension', () => {
         if (interruption === 'park')
           await awaitResumedSuspension(server, resumedClient);
       } finally {
+        expiryClock?.mockRestore();
         mocks.saved.mockRestore();
         state.wakeDispatch = false;
         state.actionParking = false;

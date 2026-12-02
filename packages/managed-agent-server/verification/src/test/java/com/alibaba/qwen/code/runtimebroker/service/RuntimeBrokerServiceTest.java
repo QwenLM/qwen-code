@@ -98,6 +98,22 @@ class RuntimeBrokerServiceTest {
             "capability", "session");
 
     @Test
+    void readsSharedPlacementBeforeAcquireWithoutWarmingAWorker() {
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
+            assertNull(join(fixture.service.findBindingForHarnessSession("tenant", "reader")));
+            assertEquals(0, fixture.provisioner.calls.get());
+
+            RuntimeBindingRecord binding = join(fixture.service.warm("owner"));
+            assertEquals(binding.getBindingId(),
+                    join(fixture.service.findBindingForHarnessSession("tenant", "reader")).getBindingId());
+            assertEquals("runtime_session_conflict",
+                    failure(fixture.service.findBindingForHarnessSession("other", "reader")).getCode());
+            assertEquals(1, fixture.provisioner.calls.get());
+            assertEquals(0, fixture.transport.acquireCalls.get());
+        }
+    }
+
+    @Test
     void cleanupBeforeAcquireTombstonesTheOriginalOwnerWithoutAcquiringALease() {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeBindingRecord binding = join(fixture.service.warm("harness-a"));

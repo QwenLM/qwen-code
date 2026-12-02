@@ -39,7 +39,7 @@ import {
   getSettingsSchema,
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
   deleteNestedPropertySafe,
   setNestedPropertySafe,
@@ -928,7 +928,12 @@ export class LoadedSettings {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        saveSettings(this.forScope(scope), undefined, undefined, {
+        const replacePath = writes.some(
+          (write) => write.scope === scope && write.key === 'model.preferences',
+        )
+          ? ['model', 'preferences']
+          : undefined;
+        saveSettings(this.forScope(scope), undefined, replacePath, {
           throwOnWriteFailure: true,
         });
       } catch (err) {
@@ -970,7 +975,7 @@ export class LoadedSettings {
         if (scope !== SettingScope.Workspace) {
           parseExecutionSandboxSettings(parsed.tools?.executionSandbox);
         }
-        const resolved = resolveEnvVarsInObject(
+        const resolved = resolveEnvVarsInObjectWithHooks(
           parsed as Settings,
           getHomeEnvFallbackVars((message) => debugLogger.warn(message)),
         );
@@ -1597,22 +1602,22 @@ function readSettingsLayers(
     ? spawnedEnvironmentView(snapshotOf.environment)
     : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
   const resolveOptions = { processEnvFallback: !snapshot };
-  systemSettings = resolveEnvVarsInObject(
+  systemSettings = resolveEnvVarsInObjectWithHooks(
     systemResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  systemDefaultSettings = resolveEnvVarsInObject(
+  systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
     systemDefaultsResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  userSettings = resolveEnvVarsInObject(
+  userSettings = resolveEnvVarsInObjectWithHooks(
     userResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  workspaceSettings = resolveEnvVarsInObject(
+  workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,

@@ -72,6 +72,7 @@ public class ManagedAgentProperties
     private final Memory memory = new Memory();
     private final ToolPublication toolPublication = new ToolPublication();
     private final SessionResources sessionResources = new SessionResources();
+    private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
     private final Extensions extensions = new Extensions();
@@ -417,6 +418,18 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Hosted Workspace Shell requires Workspace files"
                     + " and default or auto-edit approval mode");
         }
+        // External foreground Shell (#15512 slice C) is its own switch on top
+        // of external files: it never enables the local Shell surface, and it
+        // cannot run under yolo because every command must reach approval.
+        if (harness.isExternalWorkspaceShellEnabled()
+                && (!isExternalWorkspaceFilesConfigured()
+                        || !toolPublication.isEnabled()
+                        || mode == null
+                        || !Set.of("default", "auto-edit").contains(mode.toLowerCase(Locale.ROOT)))) {
+            throw new IllegalStateException("External Workspace Shell requires configured"
+                    + " external-workspace files, tool publication, and default or auto-edit"
+                    + " approval mode");
+        }
         if (harness.isWorkspaceFilesEnabled()
                 && (!harness.isEnabled()
                         || !sessionStore.isEnabled()
@@ -442,11 +455,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Bound-Session isolation must be session or workspace");
         }
         if ("workspace".equals(boundSessionIsolation)
+                && !ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
                 && (!RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                         || !runtimeBroker.isDurableLocalProcess()
                         || runtimeBroker.isChildWorkspacesEnabled())) {
-            throw new IllegalStateException("Workspace-isolated bound Sessions require a durable"
-                    + " local-process Broker and cannot combine with child Workspaces");
+            throw new IllegalStateException("Workspace-isolated bound Sessions require a"
+                    + " durable local-process or external-workspace Broker and cannot"
+                    + " combine with child Workspaces");
         }
         // Under Session isolation, which SSH-bound Sessions always use, a
         // create warm would start one worker per unused Session and
@@ -551,6 +566,23 @@ public class ManagedAgentProperties
         } catch (IllegalStateException | IllegalArgumentException invalid) {
             return false;
         }
+    }
+
+    /**
+     * Static configuration eligibility for the external foreground-Shell
+     * profile (#15512 slice C): its own switch, external files already
+     * eligible, durable tool publication, and an approval mode that can
+     * actually ask. Never a readiness or worker-proof verdict.
+     */
+    public boolean isExternalWorkspaceShellConfigured() {
+        if (!harness.isExternalWorkspaceShellEnabled()
+                || !toolPublication.isEnabled()
+                || !isExternalWorkspaceFilesConfigured()) {
+            return false;
+        }
+        return harness.getApprovalMode() != null
+                && Set.of("default", "auto-edit")
+                        .contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
     }
 
     public void validateRuntimeProvider() {
@@ -692,6 +724,7 @@ public class ManagedAgentProperties
         private boolean enabled;
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
+        private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private String baseUrl = "http://127.0.0.1:4170";
         private String token = "";
@@ -850,6 +883,16 @@ public class ManagedAgentProperties
 
     @Getter
     @Setter
+    public static class SessionResourceGc {
+        private boolean enabled;
+        private boolean workerEnabled = true;
+        private String endpoints = "";
+        private String topic = "";
+        private String consumerGroup = "";
+    }
+
+    @Getter
+    @Setter
     public static class ObjectStorage {
         private boolean enabled;
     }
@@ -961,9 +1004,6 @@ public class ManagedAgentProperties
         private boolean enabled;
         private final Retention retention = new Retention();
         private final McpParking mcpParking = new McpParking();
-        private String host = "127.0.0.1";
-        private int port = 4182;
-        private boolean allowNonLoopback;
         private String token = "";
         private Map<String, String> providerOptions = Map.of();
         private String provisioner = RuntimeProviderKinds.LOCAL_PROCESS;

@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
+  fstatSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -478,4 +480,19 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
       'ENOENT',
     );
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'opens a POSIX FIFO non-blockingly when nonBlocking is true so callers can inspect fstatSync',
+    () => {
+      const dir = makeTempDir();
+      const fifoPath = join(dir, 'planted.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+      const fd = openSyncNoFollow(fifoPath, { nonBlocking: true });
+      try {
+        expect(fstatSync(fd).isFIFO()).toBe(true);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  );
 });

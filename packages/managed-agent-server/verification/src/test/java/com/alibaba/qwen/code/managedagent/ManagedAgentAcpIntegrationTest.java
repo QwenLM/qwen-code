@@ -1,0 +1,316 @@
+package com.alibaba.qwen.code.managedagent;
+
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1",
+        "spring.datasource.url=jdbc:h2:mem:managed-acp;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "spring.datasource.username=sa",
+        "spring.datasource.password=",
+        "qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
+        "qwen.managed-agent.harness.enabled=false",
+        "qwen.managed-agent.runtime-broker.enabled=false",
+        "qwen.managed-agent.events.poll-interval=10ms"
+})
+class ManagedAgentAcpIntegrationTest {
+    private static final String TENANT = "acp-tenant";
+    private static final String ACTOR = "acp-actor";
+    private static final String SESSION = "s1";
+    private static final String TURN = "turn-1";
+    private static final String ACTION = "tool_approval_example";
+    private static final String PROMPT = """
+            {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
+             "sessionId":"s1","prompt":[{"type":"text","text":"Run the example"}]}}
+            """;
+    private final HttpClient http = HttpClient.newHttpClient();
+    private final List<PublicEvent> events = new CopyOnWriteArrayList<>();
+    @LocalServerPort private int port;
+    @Autowired private ObjectMapper json;
+    @MockitoBean private ManagedAgentService sessions;
+    @MockitoBean private ManagedActionService actions;
+
+    @BeforeEach
+    void stubApplicationBoundary() {
+        var record = mock(SessionRecord.class);
+        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(record);
+        when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
+                isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", "."))))
+                .thenReturn(new CommandAdmission(SESSION, null, "active", false));
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            events.add(event(1, TURN, "item.output_text.delta", "message-1", Map.of("text", "Before"), false));
+            events.add(event(2, null, "action.updated", null, Map.of("actionId", ACTION, "state", "requested"), false));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+                .thenAnswer(invocation -> {
+                    long after = invocation.getArgument(3);
+                    var data = events.stream().filter(event -> event.sequence() > after).toList();
+                    return new PublicList<>("list", data, false, null);
+                });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"allow", "deny"})
+    void toolPermissionUsesAnIndependentRpcAndCompletesTheSameTurn(String option) throws Exception {
+        stubApproval();
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq(option))).thenAnswer(invocation -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "After"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Before");
+                var tool = next(output);
+                var approval = next(output);
+                assertThat(tool.at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                assertThat(approval.at("/params/toolCall/toolCallId")).isEqualTo(tool.at("/params/update/toolCallId"));
+                assertThat(approval.path("id").isTextual()).isTrue();
+                assertThat(approval.at("/params/toolCall/content/0/content/text").asText()).isEqualTo("Example input");
+                String reply = """
+                        {"jsonrpc":"2.0","id":%s,"result":{"outcome":{"outcome":"selected","optionId":"%s"}}}
+                        """.formatted(approval.path("id"), option);
+                post(connection, SESSION, reply, 202);
+                post(connection, SESSION, reply, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("After");
+                JsonNode terminal = next(output);
+                assertThat(terminal.path("id").asInt()).isEqualTo(3);
+                assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+        verify(sessions, times(1)).submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION),
+                eq(List.of(new InputBlock("input_text", "Run the example"))));
+        verify(actions, times(1)).respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq(option));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancelsTheBoundTurnWhileWaitingForApproval(boolean replyToApproval) throws Exception {
+        stubApproval();
+        when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(invocation -> {
+            events.add(event(3, TURN, "turn.cancelled", null, Map.of(), true));
+            return new CommandAdmission(SESSION, TURN, "cancelled", false);
+        });
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                next(output);
+                next(output);
+                var approval = next(output);
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                String cancellation = replyToApproval
+                        ? """
+                          {"jsonrpc":"2.0","id":%s,"result":{"outcome":{"outcome":"cancelled"}}}
+                          """.formatted(approval.path("id"))
+                        : "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}";
+                post(connection, SESSION, cancellation, 202);
+                JsonNode terminal = next(output);
+                assertThat(terminal.path("id").asInt()).isEqualTo(3);
+                assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("cancelled");
+            }
+        } finally {
+            close(connection);
+        }
+        verify(actions, never()).respond(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), any(), anyString(), anyString());
+    }
+
+    @Test
+    void loadsEveryPageBeforeReplyOnConnectionStreamAndScopesConnectionToActor() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        var user = item("input-1", "input_text", "Historic question", 1);
+        var agent = item("output-1", "output_text", "Historic answer", 2);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(user), true, "page-2", 2));
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "page-2", 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(agent), false, null, 2));
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            var foreign = request(connection, null, "other-actor").DELETE().build();
+            assertThat(http.send(foreign, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(404);
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/params/update/content/text").asText()).isEqualTo("Historic question");
+            assertThat(next(control).at("/params/update/content/text").asText()).isEqualTo("Historic answer");
+            assertThat(next(control).path("id").asInt()).isEqualTo(2);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                assertThat(output).isNotNull();
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void transcriptRetractionClosesTheStreamWithoutCancellingTheAdmittedTurn() throws Exception {
+        stubApproval();
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                next(output);
+                next(output);
+                assertThat(next(output).path("method").asText()).isEqualTo("session/request_permission");
+                events.add(event(3, null, "stream.reconciled", null, Map.of(), false));
+                assertThatThrownBy(() -> next(output)).hasRootCauseMessage("ACP stream ended before the next frame.");
+            }
+        } finally {
+            close(connection);
+        }
+        verify(sessions, never()).cancelTurn(anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    private void stubApproval() throws IOException {
+        when(actions.get(TENANT, ACTOR, SESSION, ACTION, true)).thenReturn(json.readTree("""
+                {"turnId":"turn-1","state":"requested","kind":"permission","functionCallId":"call-1",
+                 "toolName":"run_shell_command","inputRevision":1,"policyRevision":"policy-1",
+                 "inputPreview":{"text":"Example input","truncated":false,"byteLength":13},
+                 "options":[{"id":"allow","label":"Allow"},{"id":"deny","label":"Deny"}]}
+                """));
+    }
+
+    private static PublicEvent event(long sequence, String turnId, String type, String itemId,
+            Map<String, Object> data, boolean terminal) {
+        return new PublicEvent(1, 1, sequence, "event-" + sequence, SESSION, turnId, itemId, null,
+                type, sequence, data, terminal);
+    }
+
+    private static PublicItem item(String id, String type, String text, long sequence) {
+        return new PublicItem(id, "item", SESSION, TURN, "message", "user", 1, "completed",
+                List.of(new PublicContentPart("part", type, text, sequence, sequence)), Map.of(),
+                sequence, sequence, sequence, sequence);
+    }
+
+    private HttpRequest.Builder request(String connection, String session, String actor) {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/acp"))
+                .timeout(Duration.ofSeconds(12)).header("X-Qwen-Tenant-Id", TENANT).header("X-Qwen-Actor-Id", actor);
+        if (connection != null) {
+            builder.header("Acp-Connection-Id", connection);
+        }
+        if (session != null) {
+            builder.header("Acp-Session-Id", session);
+        }
+        return builder;
+    }
+
+    private HttpResponse<String> post(String connection, String session, String body, int expected) throws Exception {
+        var response = http.send(request(connection, session, ACTOR).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(expected);
+        return response;
+    }
+
+    private String initialize() throws Exception {
+        var response = post(null, null,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}", 200);
+        assertThat(json.readTree(response.body()).at("/result/protocolVersion").asInt()).isEqualTo(1);
+        return response.headers().firstValue("Acp-Connection-Id").orElseThrow();
+    }
+
+    private BufferedReader stream(String connection, String session) throws Exception {
+        var response = http.send(request(connection, session, ACTOR).header("Accept", "text/event-stream").GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() != 200) {
+            response.body().close();
+        }
+        assertThat(response.statusCode()).isEqualTo(200);
+        return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+    }
+
+    private void create(String connection, BufferedReader control) throws Exception {
+        post(connection, null, """
+                {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/workspaces/ws","mcpServers":[]}}
+                """, 202);
+        assertThat(next(control).at("/result/sessionId").asText()).isEqualTo(SESSION);
+    }
+
+    private void close(String connection) throws Exception {
+        var response = http.send(request(connection, null, ACTOR).DELETE().build(), HttpResponse.BodyHandlers.discarding());
+        assertThat(response.statusCode()).isIn(202, 404);
+    }
+
+    private JsonNode next(BufferedReader stream) throws Exception {
+        try (var reader = Executors.newVirtualThreadPerTaskExecutor()) {
+            var future = reader.submit(() -> {
+                String line;
+                while ((line = stream.readLine()) != null) {
+                    if (line.startsWith("data: ")) {
+                        return json.readTree(line.substring(6));
+                    }
+                }
+                throw new IOException("ACP stream ended before the next frame.");
+            });
+            try {
+                return future.get(6, TimeUnit.SECONDS);
+            } finally {
+                future.cancel(true);
+            }
+        }
+    }
+}
