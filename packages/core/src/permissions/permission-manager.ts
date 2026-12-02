@@ -29,6 +29,7 @@ import {
 import {
   getShellConfiguration,
   normalizeMonitorCommand,
+  stripShellWrapper,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -112,12 +113,14 @@ interface HeredocBodyEntry {
 interface PartitionedBashHeredocs {
   outerChunks: string[];
   bodies: HeredocBodyEntry[];
+  postHeredocOuterEntries: HeredocBodyEntry[];
   lastHeredocChunkIndex: number;
 }
 
 interface CommandRulePartition {
   outerCommands: string[];
   heredocBodies: HeredocBodyEntry[];
+  postHeredocOuterEntries: HeredocBodyEntry[];
   /** True when the strict allowlist partitioner separated quoted heredocs. */
   hasHeredoc: boolean;
 }
@@ -125,17 +128,498 @@ interface CommandRulePartition {
 interface OuterCwdState {
   baseCwd: string;
   cwds: Set<string>;
+  activeCwds: Set<string>;
   cwdUnknown: boolean;
 }
 
-const MAX_TRACKED_POSSIBLE_CWDS = 16;
+const MAX_TRACKED_POSSIBLE_CWDS = 32;
+const MAX_PROJECTED_VIRTUAL_OPS = 8192;
+const MAX_OUTER_WRAPPER_UNWRAP_DEPTH = 4;
+const MAX_HEREDOC_ANALYSIS_CACHE_ENTRIES = 2;
 const SYNTHETIC_DYNAMIC_CD = 'cd "$__QWEN_DYNAMIC_CD__"';
 
+interface HeredocAnalysisCacheEntry {
+  partition: CommandRulePartition;
+  restrictiveSegments?: string[];
+  bodyVirtualOpsByBaselineCwd: Map<string, ShellOperation[]>;
+}
+
+const OUTER_CWD_OPAQUE_SHELLS = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'ksh',
+  'dash',
+  'ash',
+  'mksh',
+  'fish',
+  'csh',
+  'tcsh',
+]);
+
+const OUTER_WRAPPER_LAUNCHERS = new Set([
+  'command',
+  'builtin',
+  'time',
+  'nohup',
+  'nice',
+  'timeout',
+  'stdbuf',
+  'setsid',
+  'sudo',
+  'doas',
+  'ionice',
+  'taskset',
+  'flock',
+  'unshare',
+  'prlimit',
+  'chrt',
+  'setarch',
+  'bwrap',
+  'xargs',
+  'strace',
+  'ltrace',
+  'script',
+  'nsenter',
+]);
+
+const ENV_SAFE_FLAGS = new Set(['-i', '--ignore-environment', '-0', '--null']);
+
+interface OuterWordToken {
+  unquoted: string;
+  isEnvAssignment: boolean;
+}
+
+function isDollarQuoteStart(
+  text: string,
+  idx: number,
+  quote: "'" | '"',
+): boolean {
+  if (text[idx] !== '$' || text[idx + 1] !== quote) return false;
+  let k = idx;
+  let dollars = 0;
+  while (k >= 0 && text[k] === '$') {
+    dollars++;
+    k--;
+  }
+  let slashes = 0;
+  while (k >= 0 && text[k] === '\\') {
+    slashes++;
+    k--;
+  }
+  if (slashes % 2 === 1) {
+    dollars--;
+  }
+  return dollars % 2 === 1;
+}
+
+function isAnsiCQuoteStart(text: string, idx: number): boolean {
+  return isDollarQuoteStart(text, idx, "'");
+}
+
+function tokenizeOuterSegmentWords(segment: string): OuterWordToken[] {
+  const words: OuterWordToken[] = [];
+  let pos = 0;
+  while (pos < segment.length) {
+    while (
+      pos < segment.length &&
+      (segment[pos] === ' ' || segment[pos] === '\t')
+    ) {
+      pos++;
+    }
+    if (pos >= segment.length) break;
+
+    const redirMatch = /^(?:\d+)?(?:<<<|<<-?|>>|>&|<&|<>|>\||&>>|&>|[<>])/.exec(
+      segment.slice(pos),
+    );
+    if (redirMatch) {
+      const op = redirMatch[0];
+      pos += op.length;
+      while (
+        pos < segment.length &&
+        (segment[pos] === ' ' || segment[pos] === '\t')
+      ) {
+        pos++;
+      }
+      if ((op.endsWith('>&') || op.endsWith('<&')) && segment[pos] === '-') {
+        pos++;
+        continue;
+      }
+      let q: "'" | '"' | "$'" | null = null;
+      while (pos < segment.length) {
+        const c = segment[pos]!;
+        if (q) {
+          if (q === "$'") {
+            if (c === '\\' && pos + 1 < segment.length) {
+              pos += 2;
+              continue;
+            }
+            if (c === "'") q = null;
+            pos++;
+          } else if (c === q) {
+            q = null;
+            pos++;
+          } else if (q === '"' && c === '\\' && pos + 1 < segment.length) {
+            pos += 2;
+          } else {
+            pos++;
+          }
+        } else if (isAnsiCQuoteStart(segment, pos)) {
+          q = "$'";
+          pos += 2;
+        } else if (c === '\\' && pos + 1 < segment.length) {
+          pos += 2;
+        } else if (c === "'" || c === '"') {
+          q = c;
+          pos++;
+        } else if (' \t<>&'.includes(c)) {
+          break;
+        } else {
+          pos++;
+        }
+      }
+      continue;
+    }
+
+    const wordStart = pos;
+    let unquoted = '';
+    let unquotedEqPos = -1;
+    let sawQuoteOrEscapeBeforeEq = false;
+    let q: "'" | '"' | "$'" | null = null;
+    while (pos < segment.length) {
+      const c = segment[pos]!;
+      if (q) {
+        if (q === "$'") {
+          if (c === '\\' && pos + 1 < segment.length) {
+            unquoted += segment[pos + 1]!;
+            pos += 2;
+            continue;
+          }
+          if (c === "'") {
+            q = null;
+          } else {
+            unquoted += c;
+          }
+          pos++;
+        } else if (c === q) {
+          q = null;
+          pos++;
+        } else if (q === '"' && c === '\\' && pos + 1 < segment.length) {
+          unquoted += segment[pos + 1]!;
+          pos += 2;
+        } else {
+          unquoted += c;
+          pos++;
+        }
+      } else if (isAnsiCQuoteStart(segment, pos)) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = "$'";
+        pos += 2;
+      } else if (isDollarQuoteStart(segment, pos, '"')) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = '"';
+        pos += 2;
+      } else if (c === '\\' && pos + 1 < segment.length) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        unquoted += segment[pos + 1]!;
+        pos += 2;
+      } else if (c === "'" || c === '"') {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = c;
+        pos++;
+      } else if (' \t<>&'.includes(c)) {
+        break;
+      } else {
+        if (c === '=' && unquotedEqPos === -1) {
+          unquotedEqPos = unquoted.length;
+        }
+        unquoted += c;
+        pos++;
+      }
+    }
+    if (pos === wordStart) break;
+    const isEnvAssignment =
+      !sawQuoteOrEscapeBeforeEq &&
+      unquotedEqPos > 0 &&
+      /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?$/.test(
+        unquoted.slice(0, unquotedEqPos),
+      );
+    words.push({ unquoted, isEnvAssignment });
+  }
+  return words;
+}
+
+function countShellOptionOperands(flag: string): number {
+  let count = 0;
+  for (let i = 1; i < flag.length; i++) {
+    if (flag[i] === 'o' || flag[i] === 'O') count++;
+  }
+  return count;
+}
+
+function findShellCommandPayload(
+  words: readonly OuterWordToken[],
+  shellIdx: number,
+): { opaque: boolean; unwrappedCommand?: string } {
+  let sawRcFile = false;
+  for (let i = shellIdx + 1; i < words.length; i++) {
+    const w = words[i]!.unquoted;
+    if (w === '--' || w === '-') break;
+    if (w === '--rcfile' || w === '--init-file') {
+      sawRcFile = true;
+      i++;
+      continue;
+    }
+    if (w.startsWith('--rcfile=') || w.startsWith('--init-file=')) {
+      sawRcFile = true;
+      continue;
+    }
+    if (w === '--command' || /^-[A-Za-z]*c[A-Za-z]*$/.test(w)) {
+      // Skip option operands consumed by every `o`/`O` in the same flag
+      // cluster (`-co`, `-oc`, `-cO`, `-coo`), then skip any subsequent shell
+      // flags (including `-lo pipefail`) and `--` / `-` before the payload.
+      let p = i + 1;
+      if (w !== '--command') {
+        p += countShellOptionOperands(w);
+      }
+      while (p < words.length) {
+        const next = words[p]!.unquoted;
+        if (next === '--' || next === '-') {
+          p++;
+          break;
+        }
+        if (/^[+-][A-Za-z]+$/.test(next)) {
+          p += 1 + countShellOptionOperands(next);
+          continue;
+        }
+        break;
+      }
+      return {
+        opaque: true,
+        unwrappedCommand: p < words.length ? words[p]!.unquoted : undefined,
+      };
+    }
+    if (/^[+-][A-Za-z]+$/.test(w)) {
+      i += countShellOptionOperands(w);
+      continue;
+    }
+    if (w.startsWith('-') || w.startsWith('+')) {
+      continue;
+    }
+    // First non-flag positional argument is a script path (`bash script.sh -c`),
+    // so subsequent `-c` flags belong to the script, not to the shell.
+    break;
+  }
+  return sawRcFile ? { opaque: true } : { opaque: false };
+}
+
+function analyzeOuterWrapper(segment: string): {
+  opaque: boolean;
+  unwrappedCommand?: string;
+} {
+  const words = tokenizeOuterSegmentWords(segment);
+  let idx = 0;
+  while (idx < words.length && words[idx]!.isEnvAssignment) {
+    idx++;
+  }
+  if (idx >= words.length) return { opaque: false };
+
+  const base0 = words[idx]!.unquoted.split('/').pop();
+  if (!base0) return { opaque: false };
+
+  if (
+    base0 === 'eval' ||
+    base0 === 'chroot' ||
+    base0 === 'source' ||
+    base0 === '.'
+  ) {
+    return { opaque: true };
+  }
+
+  if (base0 === 'exec') {
+    let i = idx + 1;
+    while (i < words.length) {
+      const w = words[i]!.unquoted;
+      if (w === '--') {
+        i++;
+        break;
+      }
+      if (/^-[cl]*a$/.test(w)) {
+        i += 2;
+        continue;
+      }
+      if (w.startsWith('-')) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (i < words.length) {
+      const execBase = words[i]!.unquoted.split('/').pop();
+      if (execBase && OUTER_CWD_OPAQUE_SHELLS.has(execBase)) {
+        const shellInfo = findShellCommandPayload(words, i);
+        if (shellInfo.opaque) return shellInfo;
+      }
+    }
+    return { opaque: true };
+  }
+
+  if (OUTER_CWD_OPAQUE_SHELLS.has(base0)) {
+    return findShellCommandPayload(words, idx);
+  }
+
+  if (base0 === 'env') {
+    // Fail closed on any `env` flag outside the tiny harmless allowlist
+    // (`-i`, `--ignore-environment`, `-0`, `--null`), or on any nested
+    // wrapper/shell in the remaining tokens — immune to GNU getopt short-flag
+    // clusters (`-iu`, `-iC`), `--ch`/`--sp` abbreviations, `env -`, and
+    // arbitrarily deep launcher chains.
+    let i = idx + 1;
+    let sawOptionEnd = false;
+    while (i < words.length) {
+      const w = words[i]!.unquoted;
+      if (!sawOptionEnd && w === '--') {
+        sawOptionEnd = true;
+        i++;
+        continue;
+      }
+      if (!sawOptionEnd && w.startsWith('-')) {
+        if (!ENV_SAFE_FLAGS.has(w)) {
+          return { opaque: true };
+        }
+        i++;
+        continue;
+      }
+      // GNU `env` treats every argument containing `=` (including quoted
+      // `'FOO=1'`, `1=2`, and `FOO+=1`) as an environment assignment.
+      if (w.includes('=')) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (i >= words.length) return { opaque: false };
+    const nextBase = words[i]!.unquoted.split('/').pop();
+    if (!nextBase) return { opaque: false };
+    if (OUTER_CWD_OPAQUE_SHELLS.has(nextBase)) {
+      return findShellCommandPayload(words, i);
+    }
+    if (
+      nextBase === 'env' ||
+      nextBase === 'eval' ||
+      nextBase === 'exec' ||
+      nextBase === 'chroot' ||
+      nextBase === 'source' ||
+      nextBase === '.' ||
+      nextBase === 'cd' ||
+      nextBase === 'pushd' ||
+      nextBase === 'popd' ||
+      OUTER_WRAPPER_LAUNCHERS.has(nextBase)
+    ) {
+      return { opaque: true };
+    }
+    return { opaque: false };
+  }
+
+  if (OUTER_WRAPPER_LAUNCHERS.has(base0)) {
+    // Structural fail-closed scan over all tokens after a launcher: avoids
+    // fragile per-tool getopt flag gaps AND cannot be prematurely short-
+    // circuited by an option operand or lockfile path named `cat` / `git`.
+    // Only Bash-level dispatchers (`time`, `command`, `builtin`) can invoke
+    // shell builtins (`cd`, `pushd`, `popd`), preventing false positives on
+    // `nice grep cd`.
+    const canInvokeShellBuiltin =
+      base0 === 'time' || base0 === 'command' || base0 === 'builtin';
+    let sawEnd = false;
+    for (let i = idx + 1; i < words.length; i++) {
+      const w = words[i]!.unquoted;
+      if (!sawEnd && w === '--') {
+        sawEnd = true;
+        continue;
+      }
+      if (!sawEnd && w.startsWith('-')) {
+        if (
+          (base0 === 'sudo' || base0 === 'doas') &&
+          (w.startsWith('--ch') || (!w.startsWith('--') && w.includes('D')))
+        ) {
+          return { opaque: true };
+        }
+        if (
+          (base0 === 'bwrap' || base0 === 'nsenter') &&
+          (w.startsWith('--ch') ||
+            (base0 === 'nsenter' &&
+              (w.startsWith('--w') ||
+                (!w.startsWith('--') && (w.includes('w') || w.includes('W'))))))
+        ) {
+          return { opaque: true };
+        }
+        if (base0 === 'script') {
+          if (/^--c[a-z]*$/.test(w)) {
+            return {
+              opaque: true,
+              unwrappedCommand:
+                i + 1 < words.length ? words[i + 1]!.unquoted : undefined,
+            };
+          }
+          const longCmdEq = /^--c[a-z]*=([\s\S]*)$/.exec(w);
+          if (longCmdEq) {
+            return {
+              opaque: true,
+              unwrappedCommand: longCmdEq[1]!,
+            };
+          }
+          const shortCmdMatch = /^-[A-Za-z]*?c([\s\S]*)$/.exec(w);
+          if (shortCmdMatch) {
+            const attached = shortCmdMatch[1]!;
+            return {
+              opaque: true,
+              unwrappedCommand:
+                attached.length > 0
+                  ? attached
+                  : i + 1 < words.length
+                    ? words[i + 1]!.unquoted
+                    : undefined,
+            };
+          }
+        }
+        continue;
+      }
+      const b = w.split('/').pop();
+      if (!b) continue;
+      if (OUTER_CWD_OPAQUE_SHELLS.has(b)) {
+        const shellInfo = findShellCommandPayload(words, i);
+        if (shellInfo.opaque) return shellInfo;
+      }
+      if (
+        b === 'env' ||
+        b === 'eval' ||
+        b === 'exec' ||
+        b === 'chroot' ||
+        (canInvokeShellBuiltin &&
+          !w.includes('/') &&
+          (b === 'cd' ||
+            b === 'pushd' ||
+            b === 'popd' ||
+            b === 'source' ||
+            b === '.')) ||
+        (OUTER_WRAPPER_LAUNCHERS.has(b) &&
+          b !== 'time' &&
+          b !== 'command' &&
+          b !== 'builtin')
+      ) {
+        return { opaque: true };
+      }
+    }
+    return { opaque: false };
+  }
+
+  return { opaque: false };
+}
+
 /**
- * Parse a `cd` command on an outer chunk already accepted by the strict
- * `partitionBashHeredocs` allowlist (free of `#`, `(`, `)`, `[`, `{`, `}`, `\`,
- * backticks, `!`, and non-plain `${...}`). Strips redirections (`cd . <<'A'`)
- * so `<<` never leaks into subsequent body analysis.
+ * Parse a `cd`, `pushd`, or `popd` command on an outer chunk (or a body
+ * segment). Strips redirections (`cd . <<'A'`) so `<<` never leaks into
+ * subsequent body analysis.
  */
 function parseStrictOuterCdSegment(
   segment: string,
@@ -144,12 +628,16 @@ function parseStrictOuterCdSegment(
   | { kind: 'static'; target: string }
   | { kind: 'dynamic' } {
   const rest = segment.trimStart();
-  const headMatch = /^cd(?:\s|$|[<>])/.exec(rest);
+  if (/^popd(?:\s|$|[<>])/.test(rest)) {
+    return { kind: 'dynamic' };
+  }
+  const headMatch = /^(cd|pushd)(?:\s|$|[<>])/.exec(rest);
   if (!headMatch) {
     return { kind: 'not-cd' };
   }
+  const isPushd = headMatch[1] === 'pushd';
 
-  let pos = 2;
+  let pos = headMatch[1]!.length;
   const args: string[] = [];
   let sawEndOfOptions = false;
   while (pos < rest.length) {
@@ -162,16 +650,41 @@ function parseStrictOuterCdSegment(
       rest.slice(pos),
     );
     if (redirMatch) {
-      pos += redirMatch[0].length;
+      const op = redirMatch[0];
+      pos += op.length;
       while (pos < rest.length && (rest[pos] === ' ' || rest[pos] === '\t')) {
         pos++;
       }
-      let q: "'" | '"' | null = null;
+      // In Bash, `>&-` and `<&-` close the fd at the single `-` token, so a
+      // following word attached directly (`2>&-.qwen`) is the next argument.
+      if ((op.endsWith('>&') || op.endsWith('<&')) && rest[pos] === '-') {
+        pos++;
+        continue;
+      }
+      let q: "'" | '"' | "$'" | null = null;
       while (pos < rest.length) {
         const c = rest[pos]!;
         if (q) {
-          if (c === q) q = null;
-          pos++;
+          if (q === "$'") {
+            if (c === '\\' && pos + 1 < rest.length) {
+              pos += 2;
+              continue;
+            }
+            if (c === "'") q = null;
+            pos++;
+          } else if (c === q) {
+            q = null;
+            pos++;
+          } else if (q === '"' && c === '\\' && pos + 1 < rest.length) {
+            pos += 2;
+          } else {
+            pos++;
+          }
+        } else if (isAnsiCQuoteStart(rest, pos)) {
+          q = "$'";
+          pos += 2;
+        } else if (c === '\\' && pos + 1 < rest.length) {
+          pos += 2;
         } else if (c === "'" || c === '"') {
           q = c;
           pos++;
@@ -194,7 +707,9 @@ function parseStrictOuterCdSegment(
         if (c === q) {
           q = null;
         } else {
-          if (q === '"' && c === '$') hasDynamicSyntax = true;
+          if (q === '"' && (c === '$' || c === '`' || c === '\\')) {
+            hasDynamicSyntax = true;
+          }
           unquoted += c;
         }
         pos++;
@@ -204,7 +719,16 @@ function parseStrictOuterCdSegment(
       } else if (' \t<>&'.includes(c)) {
         break;
       } else {
-        if (c === '$' || c === '*' || c === '?') hasDynamicSyntax = true;
+        if (
+          c === '$' ||
+          c === '*' ||
+          c === '?' ||
+          c === '`' ||
+          c === '[' ||
+          c === '\\'
+        ) {
+          hasDynamicSyntax = true;
+        }
         unquoted += c;
         pos++;
       }
@@ -215,7 +739,15 @@ function parseStrictOuterCdSegment(
       sawEndOfOptions = true;
       continue;
     }
-    if (!sawEndOfOptions && /^-[PLe@]+$/.test(unquoted)) {
+    if (isPushd) {
+      if (!sawEndOfOptions && unquoted === '-n') {
+        // `pushd -n` modifies the directory stack without changing cwd.
+        return { kind: 'not-cd' };
+      }
+      if (!sawEndOfOptions && /^[+-]\d+$/.test(unquoted)) {
+        return { kind: 'dynamic' };
+      }
+    } else if (!sawEndOfOptions && /^-[PLe@]+$/.test(unquoted)) {
       continue;
     }
     args.push(unquoted);
@@ -223,62 +755,204 @@ function parseStrictOuterCdSegment(
 
   if (args.length === 0) return { kind: 'dynamic' };
   const target = args[0]!;
-  if (target === '-' || target.startsWith('~') || !target) {
+  if (
+    target === '-' ||
+    target.startsWith('~') ||
+    !target ||
+    (isPushd && /^[+-]\d+$/.test(target))
+  ) {
     return { kind: 'dynamic' };
   }
   return { kind: 'static', target };
 }
 
+function addResolvedCwdToState(state: OuterCwdState, resolved: string): void {
+  if (state.cwds.has(resolved)) return;
+  if (state.cwds.size >= MAX_TRACKED_POSSIBLE_CWDS) {
+    state.cwdUnknown = true;
+    const iter = state.cwds.values();
+    iter.next();
+    const evict = iter.next().value;
+    if (evict !== undefined) state.cwds.delete(evict);
+  }
+  state.cwds.add(resolved);
+}
+
+function applyParsedCdToState(
+  state: OuterCwdState,
+  parsed:
+    | { kind: 'not-cd' }
+    | { kind: 'static'; target: string }
+    | { kind: 'dynamic' },
+  terminator: string | undefined,
+  inOrChain: boolean,
+  skipSubshellPipe: boolean,
+): void {
+  if (parsed.kind === 'not-cd') {
+    if (!skipSubshellPipe || terminator !== '&&') {
+      state.activeCwds = new Set(state.cwds);
+    }
+    return;
+  }
+  if (parsed.kind === 'dynamic') {
+    state.cwdUnknown = true;
+    state.activeCwds = new Set(state.cwds);
+    return;
+  }
+
+  // Resolve against active cwds along `&&` chains (linear N+1 instead of
+  // combinatorial 2^N), while preserving earlier active cwds when inside an
+  // `||` chain (`A || cd /tmp && cd .qwen`) and resetting to all monotonic
+  // cwds at `;` / `||` / `\n`.
+  const current = skipSubshellPipe ? [...state.activeCwds] : [...state.cwds];
+  const newest = current[current.length - 1] ?? state.baseCwd;
+  const middle = current.filter((c) => c !== state.baseCwd && c !== newest);
+  const bases =
+    newest === state.baseCwd
+      ? [state.baseCwd]
+      : [
+          ...middle,
+          ...(current.includes(state.baseCwd) ? [state.baseCwd] : []),
+          newest,
+        ];
+  const nextActive = new Set<string>();
+  for (const base of bases) {
+    const resolved = path.resolve(base, parsed.target);
+    addResolvedCwdToState(state, resolved);
+    nextActive.add(resolved);
+  }
+  if (skipSubshellPipe && terminator === '&&') {
+    if (inOrChain) {
+      for (const c of nextActive) {
+        if (state.activeCwds.has(c)) continue;
+        if (state.activeCwds.size >= MAX_TRACKED_POSSIBLE_CWDS) {
+          state.cwdUnknown = true;
+          state.activeCwds = new Set(state.cwds);
+          break;
+        }
+        state.activeCwds.add(c);
+      }
+    } else {
+      state.activeCwds = nextActive;
+    }
+  } else {
+    state.activeCwds = new Set(state.cwds);
+  }
+}
+
 /**
- * Monotonically union any static/dynamic `cd` targets found in a strict outer
- * chunk into `state`. Never erases the invocation cwd or earlier `cd` targets,
- * so failed, conditional, or piped `cd` segments cannot hide a protected path.
+ * Monotonically union any static/dynamic `cd`/`pushd`/`popd` targets (or shell
+ * wrappers carrying a `-c` command string / `env -C` / `eval` / `exec`) found
+ * in a strict outer chunk into `state`. Never erases the invocation cwd or
+ * earlier `cd` targets, so failed, conditional, or piped directory changes
+ * cannot hide a protected path.
  */
 function advanceStrictOuterCwdState(
   state: OuterCwdState,
   outerChunk: string,
+  depth = 0,
 ): void {
   if (!outerChunk.trim()) return;
+  // When `outerChunk` contains `\` (which `partitionBashHeredocs` only allows
+  // inside single quotes, e.g. `'a\'`), `splitCompoundCommandSegments` runs
+  // its dual escape-everywhere scan and can produce synthetic `|`/`&`
+  // terminators from quoted characters; do not skip `cd` or narrow activeCwds
+  // in that case.
+  const skipSubshellPipe = !outerChunk.includes('\\');
   let prevTerminator: string | undefined;
+  let inOrChain = false;
   for (const { command, terminator } of splitCompoundCommandSegments(
     outerChunk,
   )) {
     const prev = prevTerminator;
     prevTerminator = terminator;
-    if (
-      terminator === '&' ||
-      terminator === '|' ||
-      terminator === '|&' ||
-      prev === '|' ||
-      prev === '|&'
-    ) {
-      continue;
+    if (prev === '||') {
+      inOrChain = true;
+    } else if (prev === ';' || prev === '\n' || prev === '&') {
+      inOrChain = false;
     }
-    const parsed = parseStrictOuterCdSegment(command);
-    if (parsed.kind === 'not-cd') continue;
-    if (parsed.kind === 'dynamic') {
-      state.cwdUnknown = true;
-      continue;
-    }
-    // Resolve against every reachable cwd so a skipped or failed intermediate
-    // `cd` cannot hide an earlier directory; resolve `baseCwd` last so it is
-    // never evicted during the same step when hitting MAX_TRACKED_POSSIBLE_CWDS.
-    const bases = [
-      ...[...state.cwds].filter((c) => c !== state.baseCwd),
-      state.baseCwd,
-    ];
-    for (const base of bases) {
-      const resolved = path.resolve(base, parsed.target);
-      if (state.cwds.has(resolved)) continue;
-      if (state.cwds.size >= MAX_TRACKED_POSSIBLE_CWDS) {
-        state.cwdUnknown = true;
-        const iter = state.cwds.values();
-        iter.next();
-        const evict = iter.next().value;
-        if (evict !== undefined) state.cwds.delete(evict);
+    const trimmed = command.trim();
+
+    // Handle direct `cd` / `pushd` / `popd` (including `command cd`,
+    // `builtin cd`, `FOO=1 cd`, `</dev/null cd`) BEFORE `analyzeOuterWrapper`
+    // so `command cd .qwen` resolves to static `.qwen` (`deny`) rather than
+    // opaque `cwdUnknown` (`ask`). For pipeline-RHS `cd` (`true | cd X`),
+    // union into `activeCwds` without erasing the outer cwd so both normal
+    // pipelines and `shopt -s lastpipe` stay covered.
+    const inspected = inspectBodyCdSegment(command);
+    if (inspected.isCd && inspected.canonical) {
+      const isPipeRhs = prev === '|' || prev === '|&';
+      const isPipeLhsOrBg =
+        terminator === '&' || terminator === '|' || terminator === '|&';
+      if (skipSubshellPipe && isPipeLhsOrBg) {
+        state.activeCwds = new Set(state.cwds);
+        continue;
       }
-      state.cwds.add(resolved);
+      applyParsedCdToState(
+        state,
+        parseStrictOuterCdSegment(inspected.canonical),
+        terminator,
+        inOrChain || isPipeRhs,
+        skipSubshellPipe,
+      );
+      continue;
     }
+
+    // Wrappers (`bash -c`, `env -C`, `timeout ... bash -c`, `eval`, `exec`)
+    // change the cwd of the heredoc-consuming subprocess itself, even inside a
+    // pipeline (`true | bash -c ...`, `cat <<'EOF' | env -C ...`) or background
+    // (`... & wait`), so inspect them BEFORE skipping subshell pipes.
+    const wrapperInfo = analyzeOuterWrapper(trimmed);
+    if (wrapperInfo.opaque) {
+      state.cwdUnknown = true;
+      if (
+        wrapperInfo.unwrappedCommand &&
+        depth < MAX_OUTER_WRAPPER_UNWRAP_DEPTH
+      ) {
+        advanceStrictOuterCwdState(
+          state,
+          wrapperInfo.unwrappedCommand,
+          depth + 1,
+        );
+      }
+      if (!skipSubshellPipe || terminator !== '&&') {
+        state.activeCwds = new Set(state.cwds);
+      }
+      continue;
+    }
+    const unwrapped = stripShellWrapper(trimmed);
+    if (unwrapped !== trimmed) {
+      state.cwdUnknown = true;
+      if (depth < MAX_OUTER_WRAPPER_UNWRAP_DEPTH) {
+        advanceStrictOuterCwdState(state, unwrapped, depth + 1);
+      }
+      if (!skipSubshellPipe || terminator !== '&&') {
+        state.activeCwds = new Set(state.cwds);
+      }
+      continue;
+    }
+
+    if (
+      skipSubshellPipe &&
+      (terminator === '&' ||
+        terminator === '|' ||
+        terminator === '|&' ||
+        prev === '|' ||
+        prev === '|&')
+    ) {
+      if (terminator !== '&&') {
+        state.activeCwds = new Set(state.cwds);
+      }
+      continue;
+    }
+
+    applyParsedCdToState(
+      state,
+      parseStrictOuterCdSegment(command),
+      terminator,
+      inOrChain,
+      skipSubshellPipe,
+    );
   }
 }
 
@@ -391,17 +1065,629 @@ function consumeHeredocBodies(
   return pos;
 }
 
-function collectVirtualOpCwds(
-  baselineCwd: string,
-  heredocBodies: readonly HeredocBodyEntry[],
-): string[] {
-  const cwds = new Set<string>([baselineCwd]);
-  for (const entry of heredocBodies) {
-    for (const c of entry.cwds) {
-      cwds.add(c);
+const BODY_CWD_HINT_RE =
+  /\b(?:cd|pushd|popd|bash|sh|zsh|ksh|dash|ash|mksh|fish|csh|tcsh|env|eval|exec|chroot|source|timeout|nice|nohup|stdbuf|setsid|sudo|doas|ionice|taskset|command|builtin|time|flock|unshare|prlimit|chrt|setarch|bwrap|xargs|strace|ltrace|script|nsenter)\b|(?:^|[\s;&|(]|[<>]&-)\.(?=[\s<>&])/;
+
+function mightContainBodyCwdOrWrapper(text: string): boolean {
+  if (BODY_CWD_HINT_RE.test(text)) return true;
+  if (text.includes("'") || text.includes('"') || text.includes('\\')) {
+    return BODY_CWD_HINT_RE.test(text.replace(/['"\\$]/g, ''));
+  }
+  return false;
+}
+
+function neutralizeHeredocOp(text: string): string {
+  // Neutralize standard `<<`, 4+ `<` runs (`<<<<<DELIM`), and escaped
+  // `\<<<DELIM` (which `getHeredocDelimiters` parses as `\<` + `<<DELIM`)
+  // while leaving unescaped `<<<` here-strings untouched.
+  return text.includes('<<')
+    ? text.replace(/(?:<{4,}|\\<<<|(?<!<)<<(?!<))[ \t]*/g, ' __')
+    : text;
+}
+
+function dedupeShellOps(ops: readonly ShellOperation[]): ShellOperation[] {
+  if (ops.length <= 1) return [...ops];
+  const seen = new Set<string>();
+  const unique: ShellOperation[] = [];
+  for (const op of ops) {
+    const key = `${op.virtualTool}\0${op.filePath ?? ''}\0${op.domain ?? ''}\0${op.cwdUnknown ? 1 : 0}\0${op.pathMayDependOnCwd ? 1 : 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(op);
+  }
+  return unique;
+}
+
+function buildProbeCwd(cwds: readonly string[], cmd: string): string | null {
+  let maxDepth = 0;
+  for (const c of cwds) {
+    let depth = 0;
+    for (let i = 0; i < c.length; i++) {
+      if (c[i] === '/' || c[i] === '\\') depth++;
+    }
+    if (depth > maxDepth) maxDepth = depth;
+  }
+  let dotDotCount = 0;
+  if (cmd.includes('..')) {
+    let idx = 0;
+    while ((idx = cmd.indexOf('..', idx)) !== -1) {
+      dotDotCount++;
+      idx += 2;
+      if (dotDotCount > 512) return null;
     }
   }
-  return [...cwds];
+  const probeDepth = maxDepth + dotDotCount + 2;
+  return `/__qwen_cwd_probe__${'/x'.repeat(probeDepth)}`;
+}
+
+function extractOpsAcrossCwds(
+  cmd: string,
+  baselineCwd: string,
+  cwds: readonly string[],
+): ShellOperation[] {
+  const baseOps = extractShellOperationsAcrossCommand(cmd, baselineCwd);
+  if (
+    cwds.length <= 1 ||
+    baseOps.length === 0 ||
+    !baseOps.some((op) => op.filePath !== undefined)
+  ) {
+    return baseOps;
+  }
+  // Probe once at a dynamically deep sentinel cwd (`maxCwdDepth + dotDotCount + 2`)
+  // so no relative `../` path can clip to `/` unless it clips identically for
+  // EVERY candidate cwd. When `probeOps` aligns 1:1 with `baseOps`, deduplicate
+  // unique `(virtualTool, rel)` pairs before projecting across `cwds` in O(2)
+  // shell walks instead of O(cwds.length) full re-parses.
+  const probeCwd = cwds.length > 2 ? buildProbeCwd(cwds, cmd) : null;
+  if (probeCwd) {
+    const probeOps = extractShellOperationsAcrossCommand(cmd, probeCwd);
+    if (
+      probeOps.length === baseOps.length &&
+      probeOps.every(
+        (op, idx) =>
+          op.virtualTool === baseOps[idx]!.virtualTool &&
+          op.domain === baseOps[idx]!.domain &&
+          op.cwdUnknown === baseOps[idx]!.cwdUnknown &&
+          op.pathMayDependOnCwd === baseOps[idx]!.pathMayDependOnCwd,
+      )
+    ) {
+      const uniqueRelative: Array<{ baseOp: ShellOperation; rel: string }> = [];
+      const seenRel = new Set<string>();
+      for (let i = 0; i < baseOps.length; i++) {
+        const baseOp = baseOps[i]!;
+        const bp = baseOp.filePath;
+        const pp = probeOps[i]!.filePath;
+        if (bp !== undefined && pp !== undefined && bp !== pp) {
+          const rel = path.relative(probeCwd, pp);
+          const relKey = `${baseOp.virtualTool}\0${rel}\0${baseOp.cwdUnknown ? 1 : 0}\0${baseOp.pathMayDependOnCwd ? 1 : 0}`;
+          if (!seenRel.has(relKey)) {
+            seenRel.add(relKey);
+            uniqueRelative.push({ baseOp, rel });
+          }
+        }
+      }
+      if (uniqueRelative.length === 0) {
+        return dedupeShellOps(baseOps);
+      }
+      const ops: ShellOperation[] = [];
+      for (const op of baseOps) {
+        ops.push(op);
+      }
+      const extraCwds = cwds.filter((c) => c !== baselineCwd);
+      if (
+        uniqueRelative.length * extraCwds.length >
+        MAX_PROJECTED_VIRTUAL_OPS
+      ) {
+        // Project the newest cwd when unique op count is bounded (so explicit
+        // deny rules still fire at the final directory), and always emit a
+        // per-tool fail-closed `cwdUnknown + pathMayDependOnCwd` marker for
+        // remaining candidate cwds to prevent event-loop stalls.
+        const newestCwd =
+          uniqueRelative.length <= 2048
+            ? extraCwds[extraCwds.length - 1]
+            : undefined;
+        const seenTools = new Set<string>();
+        for (const { baseOp, rel } of uniqueRelative) {
+          if (newestCwd !== undefined) {
+            ops.push({
+              ...baseOp,
+              filePath: path.resolve(newestCwd, rel),
+            });
+          }
+          if (!seenTools.has(baseOp.virtualTool)) {
+            seenTools.add(baseOp.virtualTool);
+            ops.push({
+              ...baseOp,
+              cwdUnknown: true,
+              pathMayDependOnCwd: true,
+            });
+          }
+        }
+        return dedupeShellOps(ops);
+      }
+      for (const opCwd of extraCwds) {
+        for (const { baseOp, rel } of uniqueRelative) {
+          ops.push({
+            ...baseOp,
+            filePath: path.resolve(opCwd, rel),
+          });
+        }
+      }
+      return dedupeShellOps(ops);
+    }
+  }
+  const ops: ShellOperation[] = [];
+  for (const op of baseOps) {
+    ops.push(op);
+  }
+  const extraCwds = cwds.filter((c) => c !== baselineCwd);
+  const uniqueBaseOps = dedupeShellOps(baseOps);
+  if (
+    extraCwds.length > 1 &&
+    (uniqueBaseOps.length * extraCwds.length > MAX_PROJECTED_VIRTUAL_OPS ||
+      cmd.length * extraCwds.length > 256 * 1024)
+  ) {
+    const newestCwd =
+      uniqueBaseOps.length <= 2048
+        ? extraCwds[extraCwds.length - 1]
+        : undefined;
+    if (newestCwd !== undefined) {
+      for (const op of extractShellOperationsAcrossCommand(cmd, newestCwd)) {
+        ops.push(op);
+      }
+    }
+    const seenTools = new Set<string>();
+    for (const baseOp of uniqueBaseOps) {
+      if (baseOp.filePath === undefined || seenTools.has(baseOp.virtualTool)) {
+        continue;
+      }
+      seenTools.add(baseOp.virtualTool);
+      ops.push({
+        ...baseOp,
+        cwdUnknown: true,
+        pathMayDependOnCwd: true,
+      });
+    }
+    return dedupeShellOps(ops);
+  }
+  for (const opCwd of extraCwds) {
+    for (const op of extractShellOperationsAcrossCommand(cmd, opCwd)) {
+      ops.push(op);
+    }
+  }
+  return dedupeShellOps(ops);
+}
+
+function stripOuterGrouping(seg: string): string {
+  let s = seg.trim();
+  while (s.length > 0) {
+    const prev = s;
+    s = s
+      .replace(/^[({]\s*/, '')
+      .replace(/^(?:then|else|do)\s+/, '')
+      .replace(/;?\s*[)}]$/, '')
+      .trim();
+    if (s === prev) break;
+  }
+  return s;
+}
+
+function inspectBodyCdSegment(seg: string): {
+  isCd: boolean;
+  canonical?: string;
+  redirectionReplacement?: string | null;
+  unrecognizedByShellSemantics?: boolean;
+} {
+  const inner = stripOuterGrouping(seg);
+  let unrecognizedByShellSemantics = inner !== seg.trim();
+  let pos = 0;
+  while (pos < inner.length) {
+    while (pos < inner.length && (inner[pos] === ' ' || inner[pos] === '\t')) {
+      pos++;
+    }
+    if (pos >= inner.length) break;
+
+    const redirMatch = /^(?:\d+)?(?:<<<|<<-?|>>|>&|<&|<>|>\||&>>|&>|[<>])/.exec(
+      inner.slice(pos),
+    );
+    if (redirMatch) {
+      unrecognizedByShellSemantics = true;
+      const op = redirMatch[0];
+      pos += op.length;
+      while (
+        pos < inner.length &&
+        (inner[pos] === ' ' || inner[pos] === '\t')
+      ) {
+        pos++;
+      }
+      if ((op.endsWith('>&') || op.endsWith('<&')) && inner[pos] === '-') {
+        pos++;
+        continue;
+      }
+      let q: "'" | '"' | "$'" | null = null;
+      while (pos < inner.length) {
+        const c = inner[pos]!;
+        if (q) {
+          if (q === "$'") {
+            if (c === '\\' && pos + 1 < inner.length) {
+              pos += 2;
+              continue;
+            }
+            if (c === "'") q = null;
+            pos++;
+          } else if (c === q) {
+            q = null;
+            pos++;
+          } else if (q === '"' && c === '\\' && pos + 1 < inner.length) {
+            pos += 2;
+          } else {
+            pos++;
+          }
+        } else if (isAnsiCQuoteStart(inner, pos)) {
+          q = "$'";
+          pos += 2;
+        } else if (c === '\\' && pos + 1 < inner.length) {
+          pos += 2;
+        } else if (c === "'" || c === '"') {
+          q = c;
+          pos++;
+        } else if (' \t<>&'.includes(c)) {
+          break;
+        } else {
+          pos++;
+        }
+      }
+      continue;
+    }
+
+    const headStart = pos;
+    let unquoted = '';
+    let unquotedEqPos = -1;
+    let sawQuoteOrEscapeBeforeEq = false;
+    let q: "'" | '"' | "$'" | null = null;
+    while (pos < inner.length) {
+      const c = inner[pos]!;
+      if (q) {
+        if (q === "$'") {
+          if (c === '\\' && pos + 1 < inner.length) {
+            unquoted += inner[pos + 1]!;
+            pos += 2;
+            continue;
+          }
+          if (c === "'") {
+            q = null;
+          } else {
+            unquoted += c;
+          }
+        } else if (c === q) {
+          q = null;
+        } else if (q === '"' && c === '\\' && pos + 1 < inner.length) {
+          unquoted += inner[pos + 1]!;
+          pos += 2;
+          continue;
+        } else {
+          unquoted += c;
+        }
+        pos++;
+      } else if (isAnsiCQuoteStart(inner, pos)) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = "$'";
+        pos += 2;
+      } else if (isDollarQuoteStart(inner, pos, '"')) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = '"';
+        pos += 2;
+      } else if (c === '\\' && pos + 1 < inner.length) {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        unquoted += inner[pos + 1]!;
+        pos += 2;
+      } else if (c === "'" || c === '"') {
+        if (unquotedEqPos === -1) sawQuoteOrEscapeBeforeEq = true;
+        q = c;
+        pos++;
+      } else if (' \t<>&'.includes(c)) {
+        break;
+      } else {
+        if (c === '=' && unquotedEqPos === -1) {
+          unquotedEqPos = unquoted.length;
+        }
+        unquoted += c;
+        pos++;
+      }
+    }
+    if (pos === headStart) break;
+    if (
+      !sawQuoteOrEscapeBeforeEq &&
+      unquotedEqPos > 0 &&
+      /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?$/.test(
+        unquoted.slice(0, unquotedEqPos),
+      )
+    ) {
+      unrecognizedByShellSemantics = true;
+      continue;
+    }
+    if (unquoted === 'command' || unquoted === 'builtin') {
+      unrecognizedByShellSemantics = true;
+      // Skip optional `-p` / `--` flags after `command`/`builtin`.
+      while (pos < inner.length) {
+        const saved = pos;
+        while (
+          pos < inner.length &&
+          (inner[pos] === ' ' || inner[pos] === '\t')
+        ) {
+          pos++;
+        }
+        const flagMatch = /^(?:-p|--)(?=\s|$)/.exec(inner.slice(pos));
+        if (!flagMatch) {
+          pos = saved;
+          break;
+        }
+        pos += flagMatch[0].length;
+        if (flagMatch[0] === '--') break;
+      }
+      continue;
+    }
+
+    if (unquoted === 'cd' || unquoted === 'pushd' || unquoted === 'popd') {
+      const tail = inner.slice(pos);
+      const hasRedirects = inner.includes('>') || inner.includes('<');
+      return {
+        isCd: true,
+        canonical: `${unquoted}${tail}`,
+        redirectionReplacement: hasRedirects
+          ? `${inner.slice(0, headStart)}true${tail}`
+          : null,
+        unrecognizedByShellSemantics:
+          unrecognizedByShellSemantics || sawQuoteOrEscapeBeforeEq,
+      };
+    }
+    return { isCd: false };
+  }
+  return { isCd: false };
+}
+
+/**
+ * Strip word-start `#` Bash comments across a multi-line script while
+ * preserving single/double/`$'...'` quotes (including legitimate multi-line
+ * quotes following an inline `# don't` comment).
+ */
+function stripBashComments(text: string): string {
+  if (!text.includes('#')) return text;
+  let out = '';
+  let segStart = 0;
+  let inSingle = false;
+  let inAnsiC = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inAnsiC) {
+      if (ch === '\\' && i + 1 < text.length) {
+        i++;
+      } else if (ch === "'") {
+        inAnsiC = false;
+      }
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (inDouble) {
+      if (ch === '\\' && i + 1 < text.length) {
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+    } else if (ch === '\\' && i + 1 < text.length) {
+      i++;
+    } else if (isAnsiCQuoteStart(text, i)) {
+      inAnsiC = true;
+      i++;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === '#' && (i === 0 || ' \t\n;&|()'.includes(text[i - 1]!))) {
+      out += text.slice(segStart, i);
+      while (i < text.length && text[i] !== '\n') {
+        i++;
+      }
+      segStart = i;
+    }
+  }
+  if (segStart === 0) return text;
+  return out + text.slice(segStart);
+}
+
+function closeUnbalancedLineQuote(line: string): string {
+  let inSingle = false;
+  let inAnsiC = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inAnsiC) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i++;
+      } else if (ch === "'") {
+        inAnsiC = false;
+      }
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (inDouble) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+    } else if (ch === '\\' && i + 1 < line.length) {
+      i++;
+    } else if (isAnsiCQuoteStart(line, i)) {
+      inAnsiC = true;
+      i++;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    }
+  }
+  if (inSingle) return `${line}'`;
+  if (inAnsiC || inDouble) {
+    // Count trailing backslashes: an odd count would escape an immediately
+    // appended closing quote, so insert a space first (`\ "` / `\ '`).
+    let trailingSlashes = 0;
+    for (let j = line.length - 1; j >= 0 && line[j] === '\\'; j--) {
+      trailingSlashes++;
+    }
+    const quote = inAnsiC ? "'" : '"';
+    return trailingSlashes % 2 === 1 ? `${line} ${quote}` : `${line}${quote}`;
+  }
+  return line;
+}
+
+function hasUnquotedOpenParen(seg: string): boolean {
+  let inSingle = false;
+  let inAnsiC = false;
+  let inDouble = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
+    if (inAnsiC) {
+      if (ch === '\\' && i + 1 < seg.length) i++;
+      else if (ch === "'") inAnsiC = false;
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (inDouble) {
+      if (ch === '\\' && i + 1 < seg.length) i++;
+      else if ((ch === '$' && seg[i + 1] === '(') || ch === '`') return true;
+      else if (ch === '"') inDouble = false;
+    } else if (ch === '\\' && i + 1 < seg.length) {
+      i++;
+    } else if (isAnsiCQuoteStart(seg, i)) {
+      inAnsiC = true;
+      i++;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === '#' && (i === 0 || ' \t\n;&|()'.includes(seg[i - 1]!))) {
+      break;
+    } else if (ch === '(' || ch === '`') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function appendMonotonicBodyOps(
+  text: string,
+  baselineCwd: string,
+  effectiveCwds: readonly string[],
+  cwdUnknown: boolean,
+  ops: ShellOperation[],
+): void {
+  const scope = (t: string, unknown: boolean): string =>
+    unknown ? `${SYNTHETIC_DYNAMIC_CD}\n${t}` : t;
+
+  const bodyCwdState: OuterCwdState = {
+    baseCwd: baselineCwd,
+    cwds: new Set(effectiveCwds),
+    activeCwds: new Set(effectiveCwds),
+    cwdUnknown,
+  };
+  const postCdSegments: string[] = [];
+  let sawNonAndCdOrWrapper = false;
+  let sawAnyBodyCd = false;
+  let andChainBroken = false;
+  // Once any unquoted `(` or `"$(` appears, stay monotonically conservative
+  // for subsequent `cd`s rather than trying to parse nested Bash `case` /
+  // `$(...)` / `${...}` close-paren grammar.
+  let sawSubshellOrCmdSubst = false;
+  let prevTerminator: string | undefined;
+  let inOrChain = false;
+
+  for (const { command: seg, terminator } of splitCompoundCommandSegments(
+    text,
+  )) {
+    const prev = prevTerminator;
+    prevTerminator = terminator;
+    if (prev === '||') {
+      inOrChain = true;
+    } else if (prev === ';' || prev === '\n' || prev === '&') {
+      inOrChain = false;
+    }
+
+    if (!sawSubshellOrCmdSubst && hasUnquotedOpenParen(seg)) {
+      sawSubshellOrCmdSubst = true;
+    }
+    const inSubshellOrPipe =
+      prev === '|' || prev === '|&' || sawSubshellOrCmdSubst;
+
+    if (mightContainBodyCwdOrWrapper(seg)) {
+      const inspected = inspectBodyCdSegment(seg);
+      if (inspected.isCd && inspected.canonical) {
+        const isGroupedOrConditional =
+          inspected.unrecognizedByShellSemantics ||
+          terminator !== '&&' ||
+          inOrChain ||
+          inSubshellOrPipe;
+        sawAnyBodyCd = true;
+        if (isGroupedOrConditional) {
+          sawNonAndCdOrWrapper = true;
+        }
+        // Always apply the parsed `cd` so writes INSIDE `(...)` or `lastpipe`
+        // still see the new directory; passing `inOrChain || inSubshellOrPipe`
+        // unions into `activeCwds` (never erasing outer cwds) while staying
+        // bounded by `MAX_TRACKED_POSSIBLE_CWDS`.
+        applyParsedCdToState(
+          bodyCwdState,
+          parseStrictOuterCdSegment(inspected.canonical),
+          terminator,
+          inOrChain || inSubshellOrPipe,
+          true,
+        );
+        if (inspected.redirectionReplacement) {
+          sawNonAndCdOrWrapper = true;
+          postCdSegments.push(inspected.redirectionReplacement);
+        }
+        continue;
+      }
+      const prevSize = bodyCwdState.cwds.size;
+      const prevUnknown = bodyCwdState.cwdUnknown;
+      const strippedSeg = stripOuterGrouping(seg);
+      const wrapperInfo = analyzeOuterWrapper(strippedSeg);
+      advanceStrictOuterCwdState(bodyCwdState, strippedSeg);
+      if (wrapperInfo.unwrappedCommand) {
+        sawAnyBodyCd = true;
+        sawNonAndCdOrWrapper = true;
+        postCdSegments.push(wrapperInfo.unwrappedCommand);
+      } else if (
+        bodyCwdState.cwds.size !== prevSize ||
+        bodyCwdState.cwdUnknown !== prevUnknown
+      ) {
+        sawAnyBodyCd = true;
+        sawNonAndCdOrWrapper = true;
+      }
+    }
+    if (terminator && terminator !== '&&') {
+      bodyCwdState.activeCwds = new Set(bodyCwdState.cwds);
+    }
+    if (sawAnyBodyCd) {
+      if (andChainBroken) {
+        sawNonAndCdOrWrapper = true;
+      }
+      if (sawNonAndCdOrWrapper) {
+        postCdSegments.push(seg);
+      }
+      if (terminator && terminator !== '&&') {
+        andChainBroken = true;
+      }
+    }
+  }
+  if (sawNonAndCdOrWrapper && postCdSegments.length > 0) {
+    const joined = neutralizeHeredocOp(postCdSegments.join('\n'));
+    for (const op of extractOpsAcrossCwds(
+      scope(joined, bodyCwdState.cwdUnknown),
+      baselineCwd,
+      [...bodyCwdState.cwds],
+    )) {
+      ops.push(op);
+    }
+  }
 }
 
 function extractHeredocBodyVirtualOps(
@@ -410,31 +1696,122 @@ function extractHeredocBodyVirtualOps(
 ): ShellOperation[] {
   const ops: ShellOperation[] = [];
   for (const { cwds, cwdUnknown, body } of entries) {
-    const uncommented = body
-      .split('\n')
-      .filter((l) => !l.trimStart().startsWith('#'))
-      .join('\n');
-    const hasCommentLines = uncommented !== body && uncommented.trim() !== '';
-    const effectiveCwds = new Set<string>([baselineCwd, ...cwds]);
+    const commentStripped = stripBashComments(body);
+    const hasComments =
+      commentStripped !== body && commentStripped.trim() !== '';
+    const effectiveCwds = [...new Set<string>([baselineCwd, ...cwds])];
+    const scope = (text: string, unknown: boolean): string =>
+      unknown ? `${SYNTHETIC_DYNAMIC_CD}\n${text}` : text;
 
-    for (const effectiveCwd of effectiveCwds) {
-      for (const op of extractShellOperationsAcrossCommand(
-        cwdUnknown ? `${SYNTHETIC_DYNAMIC_CD}\n${body}` : body,
-        effectiveCwd,
+    for (const op of extractOpsAcrossCwds(
+      scope(body, cwdUnknown),
+      baselineCwd,
+      effectiveCwds,
+    )) {
+      ops.push(op);
+    }
+    if (hasComments) {
+      for (const op of extractOpsAcrossCwds(
+        scope(commentStripped, cwdUnknown),
+        baselineCwd,
+        effectiveCwds,
       )) {
         ops.push(op);
       }
-      if (hasCommentLines) {
-        for (const op of extractShellOperationsAcrossCommand(
-          cwdUnknown ? `${SYNTHETIC_DYNAMIC_CD}\n${uncommented}` : uncommented,
-          effectiveCwd,
+    }
+
+    // `extractShellOperationsAcrossCommand` runs `stripHeredocBodies`, which
+    // treats an unquoted `<<` (such as `$(( 1 << 2 ))`, `<<<<<DELIM`, `\<<<`,
+    // or a nested heredoc) as a heredoc opener and drops every subsequent line.
+    // Re-walk the raw `body` (so `#` inside `"$(echo "a #")"` is never lost to
+    // `stripBashComments`) AND `commentStripped` when comments exist.
+    if (body.includes('<<')) {
+      const rawNoHeredocOp = neutralizeHeredocOp(body);
+      if (rawNoHeredocOp !== body) {
+        for (const op of extractOpsAcrossCwds(
+          scope(rawNoHeredocOp, cwdUnknown),
+          baselineCwd,
+          effectiveCwds,
         )) {
           ops.push(op);
         }
       }
+      if (hasComments && commentStripped.includes('<<')) {
+        const strippedNoHeredocOp = neutralizeHeredocOp(commentStripped);
+        if (
+          strippedNoHeredocOp !== commentStripped &&
+          strippedNoHeredocOp !== rawNoHeredocOp
+        ) {
+          for (const op of extractOpsAcrossCwds(
+            scope(strippedNoHeredocOp, cwdUnknown),
+            baselineCwd,
+            effectiveCwds,
+          )) {
+            ops.push(op);
+          }
+        }
+      }
+    }
+
+    const baseBody = hasComments ? commentStripped : body;
+
+    // `walkCompoundCommand` updates `effectiveCwd` non-monotonically when a
+    // body contains `cd /nonexistent || echo {} > settings.json`, `{ cd ...; }`,
+    // `'cd' ...`, `c""d ...`, or `</dev/null cd ...`, masking an outer or
+    // earlier `cd`. Run on raw `body` (preserving `#` inside `"$(echo "a #")"`)
+    // AND on `commentStripped` when comments exist.
+    if (mightContainBodyCwdOrWrapper(body)) {
+      appendMonotonicBodyOps(body, baselineCwd, effectiveCwds, cwdUnknown, ops);
+    }
+    if (hasComments && mightContainBodyCwdOrWrapper(commentStripped)) {
+      appendMonotonicBodyOps(
+        commentStripped,
+        baselineCwd,
+        effectiveCwds,
+        cwdUnknown,
+        ops,
+      );
+    }
+
+    // If a genuinely unclosed quote (not an inline `#` comment, already
+    // stripped above) still swallowed newlines in `splitCompoundCommand`,
+    // close any unbalanced quote per line and re-walk the recovered text as
+    // ONE batch so both correctness and O(1) performance hold on 10k-line prose.
+    const bodySegments = splitCompoundCommand(baseBody);
+    if (bodySegments.some((seg) => seg.includes('\n'))) {
+      const batchLines: string[] = [];
+      for (const seg of bodySegments) {
+        if (seg.includes('\n')) {
+          for (const line of seg.split('\n')) {
+            if (!line.trim()) continue;
+            batchLines.push(closeUnbalancedLineQuote(line));
+          }
+        } else {
+          batchLines.push(seg);
+        }
+      }
+      if (batchLines.length > 0) {
+        const recovered = neutralizeHeredocOp(batchLines.join('\n'));
+        for (const op of extractOpsAcrossCwds(
+          scope(recovered, cwdUnknown),
+          baselineCwd,
+          effectiveCwds,
+        )) {
+          ops.push(op);
+        }
+        if (mightContainBodyCwdOrWrapper(recovered)) {
+          appendMonotonicBodyOps(
+            recovered,
+            baselineCwd,
+            effectiveCwds,
+            cwdUnknown,
+            ops,
+          );
+        }
+      }
     }
   }
-  return ops;
+  return dedupeShellOps(ops);
 }
 
 /**
@@ -442,27 +1819,38 @@ function extractHeredocBodyVirtualOps(
  * lines of any closed quoted heredocs.
  *
  * Strictly allowlist-based and fail-closed: only parses straightforward outer
- * shell syntax (plain single/double quotes, plain `${VAR}`, standard quoted or
- * backslash-escaped identifier heredoc delimiters) and returns `null` on any
- * unquoted heredoc or complex outer construct (`\r`, `\`, `#`, `!`, `(`, `)`,
- * `[`, `{`, `}`, backticks, `$'...'`/`$"..."`, `"$[...]"`, non-plain `${...}`,
- * or unclosed quotes / heredocs) so callers fall back to conservative
+ * shell syntax (plain single/double quotes, plain `${VAR}`, word-start `#`
+ * comments, pure CRLF line endings, and standard quoted or backslash-escaped
+ * identifier heredoc delimiters) and returns `null` on any unquoted heredoc or
+ * complex outer construct (mixed LF/CRLF or bare `\r`, `\`, mid-word `#`, `!`,
+ * `(`, `)`, `[`, `{`, `}`, backticks, `$'...'`/`$"..."`, `"$[...]"`, non-plain
+ * `${...}`, or unclosed quotes / heredocs) so callers fall back to conservative
  * splitting without ever diverging from Bash or hiding a top-level command.
  */
 function partitionBashHeredocs(
   command: string,
   baseCwd: string,
 ): PartitionedBashHeredocs | null {
-  if (
-    !command.includes('<<') ||
-    !command.includes('\n') ||
-    command.includes('\r')
-  ) {
+  if (!command.includes('<<') || !command.includes('\n')) {
     return null;
+  }
+  let normalized = command;
+  if (command.includes('\r')) {
+    // Only normalize pure CRLF inputs (every `\n` preceded by `\r`, no bare
+    // `\r`). Mixed LF/CRLF can disagree with POSIX Bash delimiter matching
+    // (`DELIM\r` does not close `<<'DELIM'`), so mixed inputs fail closed.
+    if (/(?:^|[^\r])\n/.test(command)) {
+      return null;
+    }
+    normalized = command.replaceAll('\r\n', '\n');
+    if (normalized.includes('\r')) {
+      return null;
+    }
   }
 
   const outerParts: string[] = [];
   const bodies: HeredocBodyEntry[] = [];
+  const postHeredocOuterEntries: HeredocBodyEntry[] = [];
   const pending: Array<{
     delimiter: string;
     stripTabs: boolean;
@@ -471,17 +1859,20 @@ function partitionBashHeredocs(
   const cwdState: OuterCwdState = {
     baseCwd,
     cwds: new Set([baseCwd]),
+    activeCwds: new Set([baseCwd]),
     cwdUnknown: false,
   };
 
-  let outerStart = 0;
+  let outerBuf = '';
+  let segStart = 0;
   let lastHeredocChunkIndex = -1;
+  let noMoreHeredocs = false;
   let inSingle = false;
   let inDouble = false;
 
   let i = 0;
-  while (i < command.length) {
-    const ch = command[i]!;
+  while (i < normalized.length) {
+    const ch = normalized[i]!;
 
     if (inSingle) {
       if (ch === "'") {
@@ -501,16 +1892,16 @@ function partitionBashHeredocs(
         return null;
       }
       if (ch === '$') {
-        const next = command[i + 1];
+        const next = normalized[i + 1];
         if (next === '(' || next === '[') {
           return null;
         }
         if (next === '{') {
           let p = i + 2;
-          while (p < command.length && /[A-Za-z0-9_]/.test(command[p]!)) {
+          while (p < normalized.length && /[A-Za-z0-9_]/.test(normalized[p]!)) {
             p++;
           }
-          if (p === i + 2 || command[p] !== '}') {
+          if (p === i + 2 || normalized[p] !== '}') {
             return null;
           }
           i = p + 1;
@@ -531,30 +1922,45 @@ function partitionBashHeredocs(
       i++;
       continue;
     }
+    if (ch === '#') {
+      if (i === 0 || ' \t\n;&|'.includes(normalized[i - 1]!)) {
+        outerBuf += normalized.slice(segStart, i);
+        while (i < normalized.length && normalized[i] !== '\n') {
+          i++;
+        }
+        segStart = i;
+        continue;
+      }
+      return null;
+    }
     if (
       ch === '\\' ||
       ch === '`' ||
-      ch === '#' ||
       ch === '!' ||
       ch === '(' ||
       ch === ')' ||
       ch === '[' ||
-      ch === '{' ||
-      ch === '}'
+      (!noMoreHeredocs && (ch === '{' || ch === '}'))
     ) {
       return null;
     }
     if (ch === '$') {
-      const next = command[i + 1];
+      const next = normalized[i + 1];
+      if (next === '$') {
+        // Pair `$$` (shell PID) so `$$'\'` is parsed as `$$` + plain `'...'`,
+        // not an ANSI-C `$'...'` opener.
+        i += 2;
+        continue;
+      }
       if (next === "'" || next === '"') {
         return null;
       }
       if (next === '{') {
         let p = i + 2;
-        while (p < command.length && /[A-Za-z0-9_]/.test(command[p]!)) {
+        while (p < normalized.length && /[A-Za-z0-9_]/.test(normalized[p]!)) {
           p++;
         }
-        if (p === i + 2 || command[p] !== '}') {
+        if (p === i + 2 || normalized[p] !== '}') {
           return null;
         }
         i = p + 1;
@@ -567,11 +1973,19 @@ function partitionBashHeredocs(
     if (ch === '\n') {
       if (pending.length > 0) {
         lastHeredocChunkIndex = outerParts.length;
-        const chunk = command.slice(outerStart, i);
+        const chunk = outerBuf + normalized.slice(segStart, i);
+        outerBuf = '';
         outerParts.push(chunk);
+        if (bodies.length > 0 && chunk.trim()) {
+          postHeredocOuterEntries.push({
+            cwds: [...cwdState.cwds],
+            cwdUnknown: cwdState.cwdUnknown,
+            body: chunk,
+          });
+        }
         advanceStrictOuterCwdState(cwdState, chunk);
         const nextPos = consumeHeredocBodies(
-          command,
+          normalized,
           i + 1,
           pending,
           bodies,
@@ -579,22 +1993,25 @@ function partitionBashHeredocs(
         );
         if (nextPos === null) return null;
         i = nextPos;
-        outerStart = i;
+        segStart = i;
+        if (!normalized.includes('<<', i)) {
+          noMoreHeredocs = true;
+        }
         continue;
       }
       i++;
       continue;
     }
 
-    if (ch === '<' && command[i + 1] === '<') {
-      if (command[i + 2] === '<') {
-        if (command[i + 3] === '<') {
+    if (ch === '<' && normalized[i + 1] === '<') {
+      if (normalized[i + 2] === '<') {
+        if (normalized[i + 3] === '<') {
           return null;
         }
         i += 3;
         continue;
       }
-      const parsed = parseHeredocDelimiter(command, i + 2);
+      const parsed = parseHeredocDelimiter(normalized, i + 2);
       if (!parsed) {
         return null;
       }
@@ -613,47 +2030,102 @@ function partitionBashHeredocs(
     return null;
   }
 
-  if (outerStart < command.length) {
-    outerParts.push(command.slice(outerStart));
+  if (segStart < normalized.length || outerBuf.length > 0) {
+    const tail = outerBuf + normalized.slice(segStart);
+    if (tail.length > 0) {
+      outerParts.push(tail);
+      if (tail.trim()) {
+        postHeredocOuterEntries.push({
+          cwds: [...cwdState.cwds],
+          cwdUnknown: cwdState.cwdUnknown,
+          body: tail,
+        });
+      }
+    }
   }
 
   return {
     outerChunks: outerParts,
     bodies,
+    postHeredocOuterEntries,
     lastHeredocChunkIndex,
   };
 }
 
-// Strictly positive allowlist of commands permitted ahead of a heredoc on the
-// fast path: only pure non-state-mutating builtins (`cd`, `echo`, `pwd`,
-// `true`, `false`) and external processes (which run in a child process and
-// cannot mutate parent Bash aliases, options, traps, or variables). Any other
-// command preceding a heredoc falls back to the conservative splitter.
-const SAFE_PRECEDING_HEREDOC_COMMANDS = new Set([
-  'cd',
-  'mkdir',
-  'rm',
-  'cp',
-  'mv',
-  'touch',
-  'chmod',
-  'echo',
-  'cat',
-  'tee',
-  'ls',
-  'pwd',
-  'true',
-  'false',
-  'git',
-  'node',
-  'npm',
-  'npx',
-  'pnpm',
-  'yarn',
-  'python',
-  'python3',
-  'bash',
-  'sh',
+// Finite set of Bash builtins and reserved words that can mutate parent shell
+// state (aliases, options, traps, variables, shell functions, or dispatch
+// another builtin) or alter control flow ahead of a heredoc. Ordinary external
+// processes (which run in a child process and cannot mutate parent Bash state)
+// and pure/tracked builtins (`cd`, `pushd`, `popd`, `echo`, `pwd`, `true`,
+// `false`) stay on the heredoc fast path.
+const UNSAFE_PRECEDING_HEREDOC_BUILTINS = new Set([
+  'alias',
+  'unalias',
+  'eval',
+  'exec',
+  'source',
+  'builtin',
+  'command',
+  'enable',
+  'shopt',
+  'set',
+  'unset',
+  'export',
+  'declare',
+  'typeset',
+  'local',
+  'readonly',
+  'trap',
+  'read',
+  'mapfile',
+  'readarray',
+  'printf',
+  'getopts',
+  'let',
+  'shift',
+  'hash',
+  'bind',
+  'complete',
+  'compgen',
+  'compopt',
+  'fc',
+  'history',
+  'umask',
+  'ulimit',
+  'function',
+  'time',
+  'coproc',
+  'if',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'for',
+  'while',
+  'until',
+  'do',
+  'done',
+  'case',
+  'esac',
+  'select',
+  'in',
+  'return',
+  'exit',
+  'break',
+  'continue',
+  'logout',
+  'suspend',
+  'bg',
+  'fg',
+  'jobs',
+  'wait',
+  'disown',
+  'caller',
+  'help',
+  'type',
+  'times',
+  'dirs',
+  'test',
 ]);
 
 const SAFE_PRECEDING_COMMAND_HEAD = /^([A-Za-z_][A-Za-z0-9_.-]*)(?:\s|<<|$)/;
@@ -663,7 +2135,7 @@ function isSafeCommandBeforeHeredoc(cmd: string): boolean {
   if (!match) {
     return false;
   }
-  return SAFE_PRECEDING_HEREDOC_COMMANDS.has(match[1]!);
+  return !UNSAFE_PRECEDING_HEREDOC_BUILTINS.has(match[1]!);
 }
 
 function partitionCommandForRules(
@@ -700,6 +2172,7 @@ function partitionCommandForRules(
         return {
           outerCommands,
           heredocBodies: partitioned.bodies,
+          postHeredocOuterEntries: partitioned.postHeredocOuterEntries,
           hasHeredoc: true,
         };
       }
@@ -708,6 +2181,7 @@ function partitionCommandForRules(
   return {
     outerCommands: splitCommandForRules(command, toolName),
     heredocBodies: [],
+    postHeredocOuterEntries: [],
     hasHeredoc: false,
   };
 }
@@ -730,9 +2204,10 @@ function collectRestrictiveHeredocSegments(
   const seen = new Set<string>();
   const segments: string[] = [];
   const enqueue = (seg: string): void => {
-    if (seen.has(seg)) return;
-    seen.add(seg);
-    segments.push(seg);
+    const trimmed = seg.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    segments.push(trimmed);
   };
 
   for (const seg of splitCommandForRules(command, toolName)) {
@@ -741,6 +2216,14 @@ function collectRestrictiveHeredocSegments(
   for (const { body } of bodies) {
     for (const seg of splitCompoundCommand(body)) {
       enqueue(seg);
+    }
+    if (body.includes('#')) {
+      const stripped = stripBashComments(body);
+      if (stripped !== body) {
+        for (const seg of splitCompoundCommand(stripped)) {
+          enqueue(seg);
+        }
+      }
     }
   }
 
@@ -929,6 +2412,13 @@ export class PermissionManager {
   };
 
   /**
+   * Bounded FIFO cache of pure heredoc partition / virtual-op / restrictive-
+   * segment analyses shared across `hasRelevantRules`, `evaluate`,
+   * `findMatchingDenyRule`, and `hasMatchingAskRule` for the same command.
+   */
+  private heredocAnalysisCache = new Map<string, HeredocAnalysisCacheEntry>();
+
+  /**
    * Allow rules temporarily removed while the user is in AUTO mode.
    * Populated by `stripDangerousRulesForAutoMode` (called from
    * `Config.setApprovalMode` on AUTO entry) and drained by
@@ -1102,8 +2592,8 @@ export class PermissionManager {
     let bashDecision: PermissionDecision;
     if (command !== undefined) {
       const baseCwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
-      const { outerCommands, heredocBodies, hasHeredoc } =
-        partitionCommandForRules(command, toolName, baseCwd);
+      const analysis = this.getHeredocAnalysis(command, toolName, baseCwd);
+      const { outerCommands, hasHeredoc } = analysis.partition;
       if (outerCommands.length > 1) {
         bashDecision = await this.evaluateCompoundCommand(
           ctx,
@@ -1141,7 +2631,7 @@ export class PermissionManager {
             : undefined;
         const bodyDecision = this.evaluateHeredocBodiesRestrictive(
           command,
-          heredocBodies,
+          analysis,
           ctx,
           pathCtx,
         );
@@ -1411,9 +2901,86 @@ export class PermissionManager {
     return false;
   }
 
+  private getHeredocAnalysis(
+    command: string,
+    toolName: string,
+    baseCwd: string,
+  ): HeredocAnalysisCacheEntry {
+    const shell =
+      toolName === 'run_shell_command' ? getShellConfiguration().shell : '';
+    const cacheKey = `${shell}\0${toolName}\0${baseCwd}\0${command}`;
+    const cached = this.heredocAnalysisCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const partition = partitionCommandForRules(command, toolName, baseCwd);
+    const entry: HeredocAnalysisCacheEntry = {
+      partition,
+      bodyVirtualOpsByBaselineCwd: new Map(),
+    };
+    if (partition.hasHeredoc) {
+      if (
+        this.heredocAnalysisCache.size >= MAX_HEREDOC_ANALYSIS_CACHE_ENTRIES
+      ) {
+        const oldest = this.heredocAnalysisCache.keys().next().value;
+        if (oldest !== undefined) {
+          this.heredocAnalysisCache.delete(oldest);
+        }
+      }
+      this.heredocAnalysisCache.set(cacheKey, entry);
+    }
+    return entry;
+  }
+
+  private getHeredocBodyVirtualOps(
+    analysis: HeredocAnalysisCacheEntry,
+    baselineCwd: string,
+  ): ShellOperation[] {
+    let ops = analysis.bodyVirtualOpsByBaselineCwd.get(baselineCwd);
+    if (!ops) {
+      const entries =
+        analysis.partition.postHeredocOuterEntries.length > 0
+          ? [
+              ...analysis.partition.heredocBodies,
+              ...analysis.partition.postHeredocOuterEntries,
+            ]
+          : analysis.partition.heredocBodies;
+      ops = extractHeredocBodyVirtualOps(entries, baselineCwd);
+      analysis.bodyVirtualOpsByBaselineCwd.set(baselineCwd, ops);
+    }
+    return ops;
+  }
+
+  private getHeredocRestrictiveSegments(
+    analysis: HeredocAnalysisCacheEntry,
+    command: string,
+    toolName: string,
+  ): readonly string[] {
+    if (!analysis.restrictiveSegments) {
+      analysis.restrictiveSegments = collectRestrictiveHeredocSegments(
+        command,
+        toolName,
+        analysis.partition.heredocBodies,
+      );
+    }
+    return analysis.restrictiveSegments;
+  }
+
+  private hasDirectRulesForTool(
+    rules: readonly PermissionRule[],
+    ctx: PermissionCheckContext,
+  ): boolean {
+    return rules.some(
+      (rule) =>
+        !rule.invalid &&
+        (toolMatchesRuleToolName(rule.toolName, ctx.toolName) ||
+          (ctx.toolAliases?.includes(rule.toolName) ?? false)),
+    );
+  }
+
   private evaluateHeredocBodiesRestrictive(
     command: string,
-    heredocBodies: readonly HeredocBodyEntry[],
+    analysis: HeredocAnalysisCacheEntry,
     ctx: PermissionCheckContext,
     pathCtx: PathMatchContext | undefined,
   ): 'deny' | 'ask' | 'default' {
@@ -1423,20 +2990,17 @@ export class PermissionManager {
       return 'default';
     }
 
+    const combinedRules = [...denyRules, ...askRules];
     const checkVirtualOps =
       SHELL_TOOL_NAMES.has(ctx.toolName) &&
-      this.hasVirtualOpRules([...denyRules, ...askRules]);
+      this.hasVirtualOpRules(combinedRules);
     const baselineCwd = pathCtx?.cwd ?? process.cwd();
-    const virtualOpCwds = checkVirtualOps
-      ? collectVirtualOpCwds(baselineCwd, heredocBodies)
-      : [];
-    const anyCwdUnknown = heredocBodies.some((entry) => entry.cwdUnknown);
 
     let worst: 'deny' | 'ask' | 'default' = 'default';
 
     if (checkVirtualOps) {
       const bodyOpsDecision = this.evaluateShellVirtualOps(
-        extractHeredocBodyVirtualOps(heredocBodies, baselineCwd),
+        this.getHeredocBodyVirtualOps(analysis, baselineCwd),
         pathCtx,
       );
       if (bodyOpsDecision === 'deny') {
@@ -1447,10 +3011,14 @@ export class PermissionManager {
       }
     }
 
-    for (const subCmd of collectRestrictiveHeredocSegments(
+    if (!this.hasDirectRulesForTool(combinedRules, ctx)) {
+      return worst;
+    }
+
+    for (const subCmd of this.getHeredocRestrictiveSegments(
+      analysis,
       command,
       ctx.toolName,
-      heredocBodies,
     )) {
       const matches = this.createRuleMatcher(
         { ...ctx, command: subCmd },
@@ -1466,23 +3034,6 @@ export class PermissionManager {
           if (matches(rule, true)) {
             worst = 'ask';
             break;
-          }
-        }
-      }
-      if (checkVirtualOps) {
-        const scopedSubCmd = anyCwdUnknown
-          ? `${SYNTHETIC_DYNAMIC_CD}\n${subCmd}`
-          : subCmd;
-        for (const opCwd of virtualOpCwds) {
-          const subOpsDecision = this.evaluateShellVirtualOps(
-            extractShellOperationsAcrossCommand(scopedSubCmd, opCwd),
-            pathCtx,
-          );
-          if (subOpsDecision === 'deny') {
-            return 'deny';
-          }
-          if (subOpsDecision === 'ask') {
-            worst = 'ask';
           }
         }
       }
@@ -1953,8 +3504,8 @@ export class PermissionManager {
     // nested compounds and per-segment virtual ops are covered.
     if (SHELL_TOOL_NAMES.has(toolName) && command !== undefined) {
       const baseCwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
-      const { outerCommands, heredocBodies, hasHeredoc } =
-        partitionCommandForRules(command, toolName, baseCwd);
+      const analysis = this.getHeredocAnalysis(command, toolName, baseCwd);
+      const { outerCommands, hasHeredoc } = analysis.partition;
       if (hasHeredoc) {
         for (const subCmd of outerCommands) {
           const rule = this.findMatchingDenyRule({ ...ctx, command: subCmd });
@@ -1963,12 +3514,9 @@ export class PermissionManager {
           }
         }
         const baselineCwd = pathCtx?.cwd ?? process.cwd();
-        const virtualOpCwds = checkVirtualOps
-          ? collectVirtualOpCwds(baselineCwd, heredocBodies)
-          : [];
         if (checkVirtualOps) {
           const rule = this.findMatchingDenyRuleForVirtualOps(
-            extractHeredocBodyVirtualOps(heredocBodies, baselineCwd),
+            this.getHeredocBodyVirtualOps(analysis, baselineCwd),
             denyRules,
             pathCtx,
           );
@@ -1976,29 +3524,19 @@ export class PermissionManager {
             return rule;
           }
         }
-        for (const subCmd of collectRestrictiveHeredocSegments(
-          command,
-          toolName,
-          heredocBodies,
-        )) {
-          const matches = this.createRuleMatcher(
-            { ...ctx, command: subCmd },
-            pathCtx,
-          );
-          for (const rule of denyRules) {
-            if (matches(rule, true)) {
-              return rule.raw;
-            }
-          }
-          if (checkVirtualOps) {
-            for (const opCwd of virtualOpCwds) {
-              const rule = this.findMatchingDenyRuleForVirtualOps(
-                extractShellOperationsAcrossCommand(subCmd, opCwd),
-                denyRules,
-                pathCtx,
-              );
-              if (rule) {
-                return rule;
+        if (this.hasDirectRulesForTool(denyRules, ctx)) {
+          for (const subCmd of this.getHeredocRestrictiveSegments(
+            analysis,
+            command,
+            toolName,
+          )) {
+            const matches = this.createRuleMatcher(
+              { ...ctx, command: subCmd },
+              pathCtx,
+            );
+            for (const rule of denyRules) {
+              if (matches(rule, true)) {
+                return rule.raw;
               }
             }
           }
@@ -2171,8 +3709,8 @@ export class PermissionManager {
 
     if (SHELL_TOOL_NAMES.has(ctx.toolName) && command !== undefined) {
       const baseCwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
-      const { outerCommands, heredocBodies, hasHeredoc } =
-        partitionCommandForRules(command, toolName, baseCwd);
+      const analysis = this.getHeredocAnalysis(command, toolName, baseCwd);
+      const { outerCommands, hasHeredoc } = analysis.partition;
       if (hasHeredoc) {
         if (
           outerCommands.some((subCmd) =>
@@ -2186,7 +3724,7 @@ export class PermissionManager {
         }
         return this.heredocBodiesMatchRestrictiveRules(
           command,
-          heredocBodies,
+          analysis,
           ctx,
           pathCtx,
           restrictiveRules,
@@ -2261,8 +3799,8 @@ export class PermissionManager {
 
     if (SHELL_TOOL_NAMES.has(ctx.toolName) && command !== undefined) {
       const baseCwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
-      const { outerCommands, heredocBodies, hasHeredoc } =
-        partitionCommandForRules(command, toolName, baseCwd);
+      const analysis = this.getHeredocAnalysis(command, toolName, baseCwd);
+      const { outerCommands, hasHeredoc } = analysis.partition;
       if (hasHeredoc) {
         if (
           outerCommands.some((subCmd) =>
@@ -2273,7 +3811,7 @@ export class PermissionManager {
         }
         return this.heredocBodiesMatchRestrictiveRules(
           command,
-          heredocBodies,
+          analysis,
           ctx,
           pathCtx,
           askRules,
@@ -2342,7 +3880,7 @@ export class PermissionManager {
 
   private heredocBodiesMatchRestrictiveRules(
     command: string,
-    heredocBodies: readonly HeredocBodyEntry[],
+    analysis: HeredocAnalysisCacheEntry,
     ctx: PermissionCheckContext,
     pathCtx: PathMatchContext | undefined,
     rules: readonly PermissionRule[],
@@ -2350,15 +3888,11 @@ export class PermissionManager {
   ): boolean {
     const checkVirtualOps = this.hasVirtualOpRules(rules);
     const baselineCwd = pathCtx?.cwd ?? process.cwd();
-    const virtualOpCwds = checkVirtualOps
-      ? collectVirtualOpCwds(baselineCwd, heredocBodies)
-      : [];
-    const anyCwdUnknown = heredocBodies.some((entry) => entry.cwdUnknown);
 
     if (checkVirtualOps) {
       if (
         this.virtualOpsMatchRules(
-          extractHeredocBodyVirtualOps(heredocBodies, baselineCwd),
+          this.getHeredocBodyVirtualOps(analysis, baselineCwd),
           pathCtx,
           rules,
           cwdUnknownCheck,
@@ -2368,10 +3902,14 @@ export class PermissionManager {
       }
     }
 
-    for (const subCmd of collectRestrictiveHeredocSegments(
+    if (!this.hasDirectRulesForTool(rules, ctx)) {
+      return false;
+    }
+
+    for (const subCmd of this.getHeredocRestrictiveSegments(
+      analysis,
       command,
       ctx.toolName,
-      heredocBodies,
     )) {
       const matches = this.createRuleMatcher(
         { ...ctx, command: subCmd },
@@ -2379,23 +3917,6 @@ export class PermissionManager {
       );
       if (rules.some((rule) => matches(rule, true))) {
         return true;
-      }
-      if (checkVirtualOps) {
-        const scopedSubCmd = anyCwdUnknown
-          ? `${SYNTHETIC_DYNAMIC_CD}\n${subCmd}`
-          : subCmd;
-        if (
-          virtualOpCwds.some((opCwd) =>
-            this.virtualOpsMatchRules(
-              extractShellOperationsAcrossCommand(scopedSubCmd, opCwd),
-              pathCtx,
-              rules,
-              cwdUnknownCheck,
-            ),
-          )
-        ) {
-          return true;
-        }
       }
     }
 
