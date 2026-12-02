@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
@@ -63,6 +64,20 @@ export class ManagedSessionProjectionLimitError extends Error {
   }
 }
 
+const BYTES_PER_MIB = 1024 * 1024;
+const DEFAULT_MESSAGE_BODY_CACHE_MIB = 256;
+
+export function resolveManagedMessageBodyCacheBytes(
+  value: string | undefined,
+): number {
+  const bytes =
+    parsePositiveIntegerEnv(value, DEFAULT_MESSAGE_BODY_CACHE_MIB) *
+    BYTES_PER_MIB;
+  return Number.isSafeInteger(bytes)
+    ? bytes
+    : DEFAULT_MESSAGE_BODY_CACHE_MIB * BYTES_PER_MIB;
+}
+
 /**
  * Charged bytes (bodies plus a fixed per-entry overhead) of the verified
  * message bodies that the projections of one process keep.
@@ -73,7 +88,10 @@ export class ManagedSessionProjectionLimitError extends Error {
  * found to exceed the bound on its own only uses free room (see
  * `ManagedMessageBodyCache`).
  */
-export const MANAGED_MESSAGE_BODY_CACHE_BYTES = 64 * 1024 * 1024;
+export const MANAGED_MESSAGE_BODY_CACHE_BYTES =
+  resolveManagedMessageBodyCacheBytes(
+    process.env['QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB'],
+  );
 
 /**
  * What the cache charges each entry on top of its body: the key, the map entry,

@@ -25,6 +25,7 @@ import {
   ManagedSessionProjectionLimitError,
   projectManagedSessionTitleInfo,
   readManagedSessionRecords,
+  resolveManagedMessageBodyCacheBytes,
 } from './managed-session-message-projection.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
 import { ManagedSessionRecordSink } from './managed-session-record-sink.js';
@@ -2122,5 +2123,19 @@ describe('managed message body cache', () => {
     expect(others[0].read).toHaveBeenCalledTimes(1);
     expect(big.read).toHaveBeenCalledTimes(5);
     expect(cache.bytes).toBe(300);
+  });
+});
+
+describe('managed message body cache configuration', () => {
+  it.each([
+    [undefined, 256],
+    ['512', 512],
+    ['64', 64],
+    ['0', 256],
+    ['-1', 256],
+    ['1.5', 256],
+    ['9007199254740991', 256],
+  ])('uses a %s environment value for a %i MiB budget', (value, mib) => {
+    expect(resolveManagedMessageBodyCacheBytes(value)).toBe(mib * 1024 * 1024);
   });
 });

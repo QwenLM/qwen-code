@@ -9,6 +9,7 @@
 ## 设计
 
 - Live Harness 投影把连续的内联 `managed-message` 正文引用组成批次，每批最多 32 条。缓存命中留在进程内处理。Journal 顺序、分支检查点、上下文压缩记录和分块消息重组保留现有语义。
+- Harness 进程内的 Session 默认共享 256 MiB 消息正文缓存预算。部署时可在启动 Harness 前设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，单位为 MiB，接受正整数。
 - `POST /internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch` 接收一个 `workspaceId` 和有序的唯一 `resourceIds` 列表。Store 复用单读的凭证和有效 writer 校验，在一个阻止回收的读租约内批量读取指定范围的记录，逐项校验资源，再合并更新验证时间。响应按请求顺序返回，沿用现有资源字段及 Base64 字节。
 - 每批原始数据最多 2 MiB。该接口仅处理单条不超过 64 KiB 的内联 `managed-message` 资源。接口不可用或批次明确不受支持时，Harness 回退到单读。授权、资源缺失及完整性错误照常报错。Harness 逐项校验返回的身份、类型、schema、长度和哈希。
 - 使用 Druid 现有的 JMX 计数器采集等待次数、累计等待时间和取连接次数，分别报告连接等待、Turn 耗时和 Store HTTP 耗时。对照中的 writer 续租行为一致。
