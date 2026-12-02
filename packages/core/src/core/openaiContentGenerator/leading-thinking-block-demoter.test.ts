@@ -104,6 +104,17 @@ describe('LeadingThinkingBlockDemoter', () => {
     });
   });
 
+  it('releases a whitespace-only tail after a balanced block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>a</thinking>\n\n';
+
+    expect(demoter.parse(content, false)).toEqual([]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart(content)],
+      unclosed: false,
+    });
+  });
+
   it('flushes a resolved answer through the demotion rule', () => {
     const demoter = new LeadingThinkingBlockDemoter();
 

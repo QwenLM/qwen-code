@@ -41,8 +41,8 @@ rescanning the whole buffer on every delta:
 
 The parser keeps the raw buffer for a verbatim release and records each block
 body separately. A partial tag at the end is held until more bytes arrive; only
-the unresolved prefix is capped (128 bytes, mirroring the converter's
-quarantine cap). A confirmed opening tag is held until it closes or the stream
+an unresolved opening prefix before the first block is capped (128 bytes,
+mirroring the converter's quarantine cap). A confirmed opening tag is held until it closes or the stream
 ends, matching the converter's own candidate handling for production leaks.
 
 ## Release outcomes

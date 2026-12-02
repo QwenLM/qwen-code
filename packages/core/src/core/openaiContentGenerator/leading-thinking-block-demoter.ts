@@ -16,12 +16,12 @@ import {
 const debugLogger = createDebugLogger('LEADING_THINKING_BLOCK_DEMOTER');
 
 /**
- * Mirrors the converter's quarantine cap for an unresolved tag prefix. Keeping
- * the same threshold means a stream that only ever wrote `<think` followed by
- * whitespace releases on the schedule it always did instead of being held by
- * this detector. A confirmed opening tag is not capped: the converter already
- * holds those until the closing tag or stream end, because production leaks
- * are longer than the prefix cap (issue #6666).
+ * Mirrors the converter's quarantine cap for an unresolved opening prefix
+ * before the first block. Keeping the same threshold means a stream that only
+ * ever wrote `<think` followed by whitespace releases on the schedule it always
+ * did instead of being held by this detector. A confirmed opening tag is not
+ * capped: the converter already holds those until the closing tag or stream
+ * end, because production leaks are longer than the prefix cap (issue #6666).
  */
 export const MAX_TAG_PREFIX_LENGTH = 128;
 
