@@ -308,7 +308,9 @@ When `session_archive_idle_guard` is advertised, archive also accepts
 immediately before entering the close transition. Active, unknown, or
 unsupported work remains active and is returned in the batch `errors` array;
 a persisted session whose live child has already been reaped can still be
-archived.
+archived. When `session_delete_idle_guard` is advertised, delete accepts the
+same `requireIdle: true` guard and leaves active, unknown, or unsupported
+sessions untouched in `errors`.
 
 ### Context Usage (`session_context_usage` capability tag)
 

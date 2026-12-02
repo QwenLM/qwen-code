@@ -8133,10 +8133,17 @@ describe('multi-workspace session dispatch', () => {
       expect(await listedIds('active')).toEqual([deleteId, archiveId]);
       expect(await listedIds('archived')).toEqual([]);
 
+      const invalidDelete = await request(app)
+        .post('/workspaces/secondary-id/sessions/delete')
+        .set('Host', host())
+        .send({ sessionIds: [deleteId], requireIdle: 'yes' })
+        .expect(400);
+      expect(invalidDelete.body.code).toBe('invalid_request');
+
       const deleted = await request(app)
         .post('/workspaces/secondary-id/sessions/delete')
         .set('Host', host())
-        .send({ sessionIds: [deleteId] })
+        .send({ sessionIds: [deleteId], requireIdle: true })
         .expect(200);
       expect(deleted.body).toMatchObject({
         removed: [deleteId],

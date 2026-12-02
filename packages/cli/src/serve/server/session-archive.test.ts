@@ -2012,6 +2012,98 @@ describe('deleteDaemonSessions', () => {
     ).toBe(false);
   });
 
+  it('keeps a busy session intact when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440171';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionBusyError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: expect.stringContaining(sessionId) }],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('keeps a closing session intact instead of bypassing the delete idle guard', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440172';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closingError = new SessionNotFoundError(
+      sessionId,
+      'The session is already closing',
+      'session_closing',
+    );
+    const closeSession = vi.fn().mockRejectedValue(closingError);
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: closingError.message }],
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('deletes a reaped persisted session when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440173';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionNotFoundError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [sessionId],
+      notFound: [],
+      errors: [],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      false,
+    );
+  });
+
   it('removes a scheduled task bound to the deleted session', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440070';
     writeSessionFile(workspaceDir, sessionId, 'active');
