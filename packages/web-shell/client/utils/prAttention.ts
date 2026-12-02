@@ -302,9 +302,20 @@ export function ensurePrAttentionBaseline(
       const isBacklog =
         latest !== undefined &&
         Date.parse(latest.createdAt) <= firstSightCutoff(existing);
+      const advancesWatermark =
+        isBacklog &&
+        latest !== undefined &&
+        (!next.commentId ||
+          !next.commentCreatedAt ||
+          commentOrder(
+            latest.createdAt,
+            latest.id,
+            next.commentCreatedAt,
+            next.commentId,
+          ) > 0);
       next = {
         ...next,
-        ...(isBacklog && latest
+        ...(advancesWatermark && latest
           ? { commentId: latest.id, commentCreatedAt: latest.createdAt }
           : {}),
         commentBaselined: true,
@@ -403,22 +414,25 @@ export function derivePrAttention(
   );
   const latestComment = activity.latestComment;
   // When the first observation had no fresh comment read (`commentBaselined === false`),
-  // only comments created strictly after immutable `firstSightAt` alert; older
-  // comments are backlog and are absorbed when ensurePrAttentionBaseline runs.
+  // require both: strictly after `firstSightCutoff(ack)` (filters pre-view backlog)
+  // AND strictly newer than any explicitly acknowledged comment (so clicking clears it).
+  const newerThanAck =
+    !ack?.commentCreatedAt ||
+    !ack.commentId ||
+    (latestComment !== undefined &&
+      commentOrder(
+        latestComment.createdAt,
+        latestComment.id,
+        ack.commentCreatedAt,
+        ack.commentId,
+      ) > 0);
   const commentIsNew = Boolean(
     sessionId &&
       ack &&
       latestComment &&
-      (ack.commentBaselined === false
-        ? Date.parse(latestComment.createdAt) > firstSightCutoff(ack)
-        : !ack.commentCreatedAt ||
-          !ack.commentId ||
-          commentOrder(
-            latestComment.createdAt,
-            latestComment.id,
-            ack.commentCreatedAt,
-            ack.commentId,
-          ) > 0),
+      newerThanAck &&
+      (ack.commentBaselined !== false ||
+        Date.parse(latestComment.createdAt) > firstSightCutoff(ack)),
   );
   const failingChecks = activity.failingChecks ?? [];
   const failingChecksCount = Math.max(

@@ -7964,6 +7964,9 @@ async function runQwenServeImpl(
           let createPrWatchDeps:
             | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
             | undefined;
+          let releaseOwnedPrWatchSync:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatchSync
+            | undefined;
           let readHostedGithubChannels:
             | (() => ReadonlyArray<
                 import('./server/pr-watch-config.js').HostedGithubChannel
@@ -8007,6 +8010,7 @@ async function runQwenServeImpl(
               channels,
               (message) => daemonLog.warn(message),
             );
+            const previousWatchDir = prWatchDeps?.watch.watchDir;
             prWatchDeps = createPrWatchDeps({
               ...prWatchSources,
               subscription,
@@ -8016,19 +8020,32 @@ async function runQwenServeImpl(
               // them different locks for the same files.
               ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
             });
+            if (
+              previousWatchDir &&
+              previousWatchDir !== prWatchDeps.watch.watchDir
+            ) {
+              releaseOwnedPrWatchSync?.(previousWatchDir);
+            }
             return prWatchDeps;
           };
           void (async () => {
             try {
-              const [depsMod, webhookRuntime, settingsRuntime, configMod] =
-                await Promise.all([
-                  import('./server/pr-watch-deps.js'),
-                  loadChannelWebhookConfigRuntime(),
-                  loadSettingsRuntimeModules(),
-                  import('./server/pr-watch-config.js'),
-                ]);
+              const [
+                depsMod,
+                storeMod,
+                webhookRuntime,
+                settingsRuntime,
+                configMod,
+              ] = await Promise.all([
+                import('./server/pr-watch-deps.js'),
+                import('./server/pr-watch-store.js'),
+                loadChannelWebhookConfigRuntime(),
+                loadSettingsRuntimeModules(),
+                import('./server/pr-watch-config.js'),
+              ]);
               if (refreshGeneration !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
+              releaseOwnedPrWatchSync = storeMod.releaseOwnedPrWatchSync;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               const resolveChannelWatchHost =

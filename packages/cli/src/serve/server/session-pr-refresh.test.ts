@@ -2362,29 +2362,6 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
-    it('threads drainEnabled into the listing ownership claim (R2-5)', async () => {
-      await seedBinding();
-      await withWatchDir(async (watchDir) => {
-        fetchGitHubPullRequestsMock.mockResolvedValue({
-          kind: 'ok',
-          pullRequests: [pr(42, 'open')],
-        });
-        await refreshWorkspaceSessionPrStates(runtime, undefined, {
-          prWatch: {
-            watchDir,
-            locks: new PathMutexRegistry(),
-            allowedHosts,
-            drainEnabled: false,
-          },
-          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
-        });
-        const owner = JSON.parse(
-          await fsp.readFile(path.join(watchDir, 'owner.pid'), 'utf8'),
-        );
-        expect(owner.drainEnabled).toBe(false);
-      });
-    });
-
     it('preserves an existing watch file rather than replacing it', async () => {
       await seedBinding();
       const watchDir = await fsp.mkdtemp(
@@ -4867,5 +4844,89 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       perTickViews[0][perTickViews[0].length - 1] + 1,
     );
     handle?.dispose();
+  });
+
+  it('releases the previous watchDir owner when getPrWatchDeps switches directories and passes coveragePartial to observation ticks (R3-3 & R3-4)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 99);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(99, 'merged')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+        { state: 'draining', current: undefined },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-switch-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-switch-b-'),
+    );
+    // Seed an existing watch file in watchDirA for an unrelated PR #42:
+    // because registry coverage is partial (draining entry), an
+    // observation-only tick must NOT prune it.
+    const watchIdentity = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, watchIdentity, {
+      pr: watchIdentity,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        drainEnabled: false,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR',
+            headSha: 'a'.repeat(40),
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await sweepDone(trustedRuntime, 1);
+      // Flush microtasks so `finally { scheduleNext() }` arms tick 2's timer.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
+      // Coverage is partial -> watch file must be preserved (R3-3).
+      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+
+      // Switch watchDir to watchDirB -> next tick releases watchDirA/owner.pid (R3-4).
+      currentDir = watchDirB;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+      });
+      expect(existsSync(path.join(watchDirB, 'owner.pid'))).toBe(true);
+      expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(false);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
   });
 });

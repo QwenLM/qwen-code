@@ -665,24 +665,14 @@ export interface PrWatchOwnerRecord {
   procStart?: string | null;
   pidNs?: number | null;
   startedAt: string;
-  /**
-   * Whether the owner daemon has an active prompt-delivery subscription.
-   * Absent in legacy records and treated as `true` (pre-decoupling owners
-   * always had a non-empty subscription). A live `drainEnabled: false`
-   * observation-only holder may be preempted by a `drainEnabled: true` daemon.
-   */
-  drainEnabled?: boolean;
 }
 
-export function buildPrWatchOwnerRecord(
-  drainEnabled = true,
-): PrWatchOwnerRecord {
+export function buildPrWatchOwnerRecord(): PrWatchOwnerRecord {
   return {
     pid: process.pid,
     procStart: readPidfileProcessToken(process.pid),
     pidNs: readPidfileNamespaceId(),
     startedAt: new Date().toISOString(),
-    drainEnabled,
   };
 }
 
@@ -713,20 +703,11 @@ function parseOwnerRecord(value: unknown): PrWatchOwnerRecord | null {
   ) {
     return null;
   }
-  if (
-    record.drainEnabled !== undefined &&
-    typeof record.drainEnabled !== 'boolean'
-  ) {
-    return null;
-  }
   return {
     pid: record.pid,
     ...(record.procStart !== undefined ? { procStart: record.procStart } : {}),
     ...(record.pidNs !== undefined ? { pidNs: record.pidNs } : {}),
     startedAt: record.startedAt,
-    ...(record.drainEnabled !== undefined
-      ? { drainEnabled: record.drainEnabled }
-      : {}),
   };
 }
 
@@ -866,35 +847,20 @@ function checkDirectoryOwnership(
   return { ok: true };
 }
 
-export interface ClaimPrWatchOwnershipOptions {
-  /**
-   * True when the claiming daemon has an active prompt-delivery subscription
-   * (default `true`). A `drainEnabled: true` claim preempts a live
-   * `drainEnabled: false` observation-only owner so an unconfigured daemon
-   * cannot starve a configured daemon's transition observation and delivery.
-   */
-  drainEnabled?: boolean;
-}
-
 /**
  * Claim the watch directory's owner record, following the channel pidfile's
  * identity rules at a caller-chosen path. A provably dead local record is
- * swept; a live observation-only record (`drainEnabled: false`) is preempted
- * when a drain-enabled daemon claims ownership; a record this machine cannot
- * verify blocks the claim and is named on every attempt. Every blocked outcome
- * is logged through `log`, so a daemon that does not hold the record never
- * silently skips PR watch.
+ * swept; a record this machine cannot verify blocks the claim and is named on
+ * every attempt. Every blocked outcome is logged through `log`, so a daemon
+ * that does not hold the record never silently skips PR watch. Observation-only
+ * daemons use a workspace-scoped `pr-watch-ui/<hash>` directory instead of
+ * sharing `pr-watch/owner.pid` with drain-enabled daemons.
  */
 export function claimPrWatchOwnershipSync(
   watchDir: string,
   log: (message: string) => void = defaultLog,
-  options?: ClaimPrWatchOwnershipOptions,
 ): PrWatchClaimResult {
-  const result = attemptPrWatchClaimSync(
-    watchDir,
-    log,
-    options?.drainEnabled ?? true,
-  );
+  const result = attemptPrWatchClaimSync(watchDir, log);
   if (result.kind === 'blocked') {
     log(`not claiming PR watch: ${result.reason}`);
   }
@@ -904,7 +870,6 @@ export function claimPrWatchOwnershipSync(
 function attemptPrWatchClaimSync(
   watchDir: string,
   log: (message: string) => void,
-  drainEnabled: boolean,
 ): PrWatchClaimResult {
   try {
     mkdirSync(watchDir, { recursive: true, mode: 0o700 });
@@ -953,57 +918,22 @@ function attemptPrWatchClaimSync(
             };
           }
           if (existing && isSameProcess(existing.pid, existing.procStart)) {
-            const existingDrain = existing.drainEnabled ?? true;
             if (isOwnedByThisProcess(existing)) {
-              if (existingDrain === drainEnabled) {
-                return { kind: 'retained', record: existing };
-              }
-              const updated: PrWatchOwnerRecord = {
-                ...existing,
-                drainEnabled,
-              };
-              const tempOwnerPath = `${ownerPath}.${process.pid}.${randomUUID()}.tmp`;
-              try {
-                writeFileSync(tempOwnerPath, JSON.stringify(updated, null, 2), {
-                  encoding: 'utf-8',
-                  flag: 'wx',
-                  mode: 0o600,
-                });
-                renameSync(tempOwnerPath, ownerPath);
-              } catch (error) {
-                try {
-                  unlinkSync(tempOwnerPath);
-                } catch {
-                  // Best-effort cleanup of temp owner file.
-                }
-                return {
-                  kind: 'blocked',
-                  reason: `cannot update ${ownerPath}: ${String(error)}`,
-                };
-              }
-              return { kind: 'retained', record: updated };
+              return { kind: 'retained', record: existing };
             }
-            if (drainEnabled && !existingDrain) {
-              log(
-                `preempting observation-only PR watch owner pid ${existing.pid} for drain-enabled daemon`,
-              );
-              staleRecord = true;
-            } else {
-              return {
-                kind: 'blocked',
-                reason: `${ownerPath} is held by live pid ${existing.pid}`,
-              };
-            }
-          } else {
-            // A dead or invalid local record is transient. Build the replacement
-            // before sweeping it so a token-read failure leaves the old record in
-            // place for the next attempt.
-            staleRecord = true;
+            return {
+              kind: 'blocked',
+              reason: `${ownerPath} is held by live pid ${existing.pid}`,
+            };
           }
+          // A dead or invalid local record is transient. Build the replacement
+          // before sweeping it so a token-read failure leaves the old record in
+          // place for the next attempt.
+          staleRecord = true;
         }
         let record: PrWatchOwnerRecord;
         try {
-          record = buildPrWatchOwnerRecord(drainEnabled);
+          record = buildPrWatchOwnerRecord();
         } catch (error) {
           return {
             kind: 'blocked',

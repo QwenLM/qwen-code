@@ -1152,6 +1152,43 @@ describe('observeWorkspacePrBindings', () => {
     expect(comments).toHaveBeenCalledTimes(3);
   });
 
+  it('clears persisted reviewDecision when a subsequent view returns undefined (R3-10)', async () => {
+    const view = vi
+      .fn()
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          reviewDecision: 'changes_requested',
+        }),
+      )
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          reviewDecision: undefined,
+        }),
+      );
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T0) }),
+    );
+    const first = readPrWatchStateSync(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state.reviewDecision).toBe('changes_requested');
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T1) }),
+    );
+    const cleared = readPrWatchStateSync(dir, id);
+    expect(cleared.kind).toBe('state');
+    if (cleared.kind === 'state') {
+      expect(cleared.state.reviewDecision).toBeUndefined();
+    }
+  });
+
   it('skips a binding on a non-allowed host without any view call', async () => {
     const view = vi.fn(async (url: string) => okResult(url));
     const result = await observeWorkspacePrBindings(
@@ -1613,11 +1650,27 @@ describe('runPrWatchObservationTick', () => {
     });
     expect(readPrWatchStateSync(dir, id).kind).toBe('state');
 
-    // Tick 2b: complete scan with no bindings -> prunes unbound watch file
+    // Tick 2b: empty workspace list or incomplete registry coverage -> must NOT delete watch file (R3-3)
+    await runPrWatchObservationTick([], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+
     scanMock.mockImplementationOnce(async () => false);
     await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
       intervalMs: 300_000,
       sweepOffsets: offsets,
+      coveragePartial: true,
+    });
+    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+
+    // Tick 2c: complete scan with full coverage and no bindings -> prunes unbound watch file
+    scanMock.mockImplementationOnce(async () => false);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+      coveragePartial: false,
     });
     expect(readPrWatchStateSync(dir, id).kind).toBe('absent');
   });

@@ -2167,12 +2167,16 @@ describe('GitHub PR comment activity', () => {
       },
     });
     const args = mockExecFile.mock.calls[0]?.[1] as string[];
-    expect(args.slice(0, 4)).toEqual([
-      'api',
-      'graphql',
-      '--hostname',
-      'ghe.example.com:8443',
-    ]);
+    const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
+      | { env?: Record<string, string | undefined> }
+      | undefined;
+    // Port-bearing enterprise hosts use GH_HOST rather than `--hostname`
+    // because `gh api --hostname` rejects `host:port` (R3-2).
+    expect(args.slice(0, 2)).toEqual(['api', 'graphql']);
+    expect(args).not.toContain('--hostname');
+    expect(spawnOpts?.env?.['GH_HOST']).toBe('ghe.example.com:8443');
+    // Inherited process.env (e.g. PATH) must survive when `env` was omitted.
+    expect(spawnOpts?.env?.['PATH']).toBe(process.env['PATH']);
     // owner/repo must use raw `-f` (not typed `-F`), so numeric or boolean-like
     // repository names like `12345/true` are never coerced to Int/Boolean.
     const ownerIdx = args.indexOf('owner=Owner');
@@ -2184,6 +2188,20 @@ describe('GitHub PR comment activity', () => {
     expect(args[repoIdx - 1]).toBe('-f');
     expect(numberIdx).toBeGreaterThan(0);
     expect(args[numberIdx - 1]).toBe('-F');
+
+    // Bare enterprise host (no port) continues using `--hostname`.
+    mockGhSuccess(envelope([], []));
+    await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com/Owner/Repo/pull/42',
+      tmp.dir,
+    );
+    const bareArgs = mockExecFile.mock.calls[1]?.[1] as string[];
+    expect(bareArgs.slice(0, 4)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'ghe.example.com',
+    ]);
     // Pin bounded GraphQL page sizes so the query cannot regress to 100x100.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
     expect(queryArg).toContain('comments(last: 1)');

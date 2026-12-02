@@ -12,6 +12,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import { SessionPrBadge } from '../SessionPrBadge';
+import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { Button } from '../ui/button';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
@@ -450,6 +452,92 @@ describe('SessionDetailsTooltip', () => {
       ).not.toBeNull();
       expect(
         details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('baselines non-latest PRs on badge render so a comment before first tooltip open still alerts (R3-14)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prA = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const prB = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    try {
+      // Initial sidebar render displays SessionPrBadge without opening the tooltip.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge sessionId="r3-14-session" prs={[prA, prB]} />
+          </I18nProvider>,
+        ),
+      );
+
+      // PR A (non-latest) receives a new comment before the user ever opens the tooltip.
+      const prAWithComment = {
+        ...prA,
+        activity: {
+          ...prA.activity,
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          latestComment: {
+            id: 'IC_prA_new',
+            createdAt: '2026-12-01T10:04:00Z',
+            author: 'reviewer',
+          },
+        },
+      };
+
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'r3-14-session',
+                workspaceCwd: '/workspace',
+                prs: [prAWithComment, prB],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      const prALink = details.querySelector(
+        'a[href="https://github.com/QwenLM/qwen-code/pull/101"]',
+      );
+      expect(
+        prALink?.querySelector('[data-pr-signal="comment"]'),
       ).not.toBeNull();
     } finally {
       act(() => root.unmount());

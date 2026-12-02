@@ -17,7 +17,8 @@ export const MAX_SESSION_PR_URL_LENGTH = 2048;
 /** Issues kept per PR — mirrors the daemon sidecar's per-PR cap. */
 export const MAX_SESSION_PR_ISSUES = 10;
 
-const MAX_SESSION_PR_FAILING_CHECKS = 5;
+/** Failing check names kept per PR activity snapshot. */
+export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char
 // regexes).

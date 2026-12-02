@@ -267,8 +267,12 @@ export function SessionPrBadge({
   const latest =
     openable.length > 0 ? openable[openable.length - 1] : undefined;
   useEffect(() => {
-    if (latest) ensurePrAttentionBaseline(sessionId, latest);
-  }, [sessionId, latest]);
+    // Baseline every bound openable PR at list render time so non-latest PRs
+    // also detect later comments before the details popover is first opened.
+    for (const entry of openableSessionPrs(prs)) {
+      ensurePrAttentionBaseline(sessionId, entry);
+    }
+  }, [sessionId, prs]);
   if (!latest) return null;
   const multiple = openable.length > 1;
   const label = multiple

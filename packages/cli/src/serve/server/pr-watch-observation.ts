@@ -735,9 +735,9 @@ export interface PrWatchObservationTickDeps {
   locks: PathMutexRegistry;
   allowedHosts: ReadonlySet<string>;
   /**
-   * Whether this daemon also runs prompt drain (default `true`). Passed to
-   * ownership claim so an observation-only daemon (`false`) can be preempted
-   * by a drain-enabled daemon sharing the same HOME.
+   * Whether this daemon also runs prompt drain (default `true`). When `false`,
+   * observation runs in its workspace-scoped UI directory, skips transition
+   * recording/delivery, and prunes unbound watch files on complete scans.
    */
   drainEnabled?: boolean;
   /** Per-host subscription; see {@link PrWatchObservationDeps.eventsForHost}. */
@@ -772,6 +772,12 @@ export interface PrWatchObservationTickOptions {
   listedKeysByWorkspace?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Cross-tick failed-view streaks; see {@link PrWatchObservationDeps.viewFailures}. */
   viewFailures?: Map<string, PrWatchViewFailureStreak>;
+  /**
+   * True when the workspace registry has non-active (draining/transitioning)
+   * entries omitted from `workspaces`. Mirrors `pr-watch-drain`'s coverage
+   * guard so observation-only pruning never deletes another workspace's files.
+   */
+  coveragePartial?: boolean;
 }
 
 /**
@@ -790,9 +796,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log, {
-    drainEnabled: deps.drainEnabled,
-  });
+  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
     return { claimed: false, observed: 0 };
@@ -863,8 +867,12 @@ export async function runPrWatchObservationTick(
     observed += result.observed;
   }
   // Observation-only daemons never run `pr-watch-drain`, so prune unbound
-  // watch files here when every workspace scan was complete (`!anyPartial`).
-  if (deps.drainEnabled === false && !anyPartial) {
+  // watch files here only when coverage is complete (matching drain's guard:
+  // non-empty workspace list, no draining/transitioning entries, no partial
+  // binding scan).
+  const pruneBlocked =
+    anyPartial || options.coveragePartial === true || workspaces.length === 0;
+  if (deps.drainEnabled === false && !pruneBlocked) {
     try {
       for (const fileName of listPrWatchStateFilesSync(deps.watchDir)) {
         if (activeStateFiles.has(fileName)) continue;

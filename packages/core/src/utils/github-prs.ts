@@ -1158,13 +1158,20 @@ export async function fetchGitHubPullRequestCommentActivity(
   }
   const parsed = new URL(canonical);
   const match = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`. Use `GH_HOST` for port-bearing URLs and `--hostname`
+  // for bare hostnames.
+  const hasPort = parsed.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsed.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsed.host }
+    : env;
   try {
     const stdout = await runGh(
       [
         'api',
         'graphql',
-        '--hostname',
-        parsed.host,
+        ...hostArgs,
         '-f',
         `query=${GH_PR_COMMENT_ACTIVITY_QUERY}`,
         '-f',
@@ -1175,20 +1182,20 @@ export async function fetchGitHubPullRequestCommentActivity(
         `number=${Number(match[3])}`,
       ],
       cwd,
-      env,
+      childEnv,
     );
     return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
         kind: 'cli_unavailable',
-        ...fallbackBinaryField(ghEnv(env), cwd),
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
       };
     }
     return {
       kind: 'failed',
       message: ghErrorMessage(error, 'gh api graphql'),
-      ...fallbackBinaryField(ghEnv(env), cwd),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
 }

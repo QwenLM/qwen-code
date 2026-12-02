@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 /**
  * @license
  * Copyright 2026 Qwen Team
@@ -182,6 +184,16 @@ describe('prAttention', () => {
       acknowledgePrAttention('s1', updated);
       expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
       expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
+
+      // Invalidate the warm cache via a storage event to prove the fallback
+      // survives via the `storageBroken` latch rather than the warm cache (R3-6).
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'qwen.webShell.prAttentionAck.v1',
+        }),
+      );
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
+      expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -336,6 +348,61 @@ describe('prAttention', () => {
       expect(derivePrAttention('s1', recoveredPreView).hasNewComment).toBe(
         false,
       );
+
+      // While commentBaselined is still false, clicking to acknowledge a new
+      // post-view comment must still clear the indicator (R3-1).
+      const staleWithNew = pr({
+        activity: {
+          observedAt: '2026-12-01T12:02:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_after_view',
+            createdAt: '2026-12-01T12:01:00Z',
+            author: 'carol',
+          },
+        },
+      });
+      ensurePrAttentionBaseline('s2', staleFirst);
+      expect(derivePrAttention('s2', staleWithNew).hasNewComment).toBe(true);
+      acknowledgePrAttention('s2', staleWithNew);
+      expect(derivePrAttention('s2', staleWithNew).hasNewComment).toBe(false);
+
+      // If the acknowledged post-view comment is later deleted and recovery
+      // exposes an older pre-view comment, baselining must not regress the
+      // higher watermark (otherwise an intermediate comment at 12:00:30 would
+      // falsely re-alert).
+      const recoveredAfterDelete = pr({
+        activity: {
+          observedAt: '2026-12-01T12:05:00Z',
+          commentsObservedAt: '2026-12-01T12:05:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_older_backlog',
+            createdAt: '2026-12-01T11:30:00Z',
+            author: 'bob',
+          },
+        },
+      });
+      ensurePrAttentionBaseline('s2', recoveredAfterDelete);
+      const intermediateAfterBaseline = pr({
+        activity: {
+          observedAt: '2026-12-01T12:06:00Z',
+          commentsObservedAt: '2026-12-01T12:06:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_mid',
+            createdAt: '2026-12-01T12:00:30Z',
+            author: 'dave',
+          },
+        },
+      });
+      expect(
+        derivePrAttention('s2', intermediateAfterBaseline).hasNewComment,
+      ).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -514,4 +581,110 @@ describe('prAttention', () => {
       });
     },
   );
+
+  it('invalidates the warm cache on cross-tab storage events (R3-12)', async () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      resetPrAttentionAckForTests();
+      const base = pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', base);
+      await Promise.resolve();
+
+      const updated = pr({
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(true);
+
+      // Simulate another tab acknowledging the updated headSha in localStorage.
+      const key = canonicalPrAckKey('s1', updated.url)!;
+      const store = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      store[key] = { ...store[key], headSha: 'b'.repeat(40) };
+      backing.set('qwen.webShell.prAttentionAck.v1', JSON.stringify(store));
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'qwen.webShell.prAttentionAck.v1',
+        }),
+      );
+
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('breaks equal-second latestComment ties by comment id comparison (R3-13)', () => {
+    const base = pr({
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        latestComment: {
+          id: 'IC_b',
+          createdAt: '2026-12-01T10:00:00Z',
+          author: 'alice',
+        },
+      },
+    });
+    ensurePrAttentionBaseline('s1', base);
+
+    const sameSecondHigherId = pr({
+      activity: {
+        observedAt: '2026-12-01T10:00:01Z',
+        commentsObservedAt: '2026-12-01T10:00:01Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        latestComment: {
+          id: 'IC_c',
+          createdAt: '2026-12-01T10:00:00Z',
+          author: 'bob',
+        },
+      },
+    });
+    const sameSecondLowerId = pr({
+      activity: {
+        observedAt: '2026-12-01T10:00:01Z',
+        commentsObservedAt: '2026-12-01T10:00:01Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        latestComment: {
+          id: 'IC_a',
+          createdAt: '2026-12-01T10:00:00Z',
+          author: 'carol',
+        },
+      },
+    });
+
+    expect(derivePrAttention('s1', sameSecondHigherId).hasNewComment).toBe(
+      true,
+    );
+    expect(derivePrAttention('s1', sameSecondLowerId).hasNewComment).toBe(
+      false,
+    );
+    expect(derivePrAttention('s1', base).hasNewComment).toBe(false);
+  });
 });

@@ -15,6 +15,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import * as refreshModule from './server/session-pr-refresh.js';
+import { claimPrWatchOwnershipSync } from './server/pr-watch-store.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
@@ -652,6 +653,135 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       },
       { timeout: 15_000 },
     );
+  });
+
+  it('releases the previous pr-watch owner.pid when subscription drops to empty (R3-4)', async () => {
+    vi.unstubAllEnvs();
+    delete process.env['QWEN_SESSION_PR_WATCH_EVENTS'];
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-dir-switch-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        channels: {
+          github: {
+            type: 'github',
+            baseUrl: 'https://switch.fixture.example.com',
+            deliverToBoundSessions: true,
+            prWatchEvents: ['ci_failure'],
+          },
+        },
+      }),
+    );
+    const snapshot: ChannelWorkerSnapshot = {
+      enabled: true,
+      state: 'running',
+      pid: 1234,
+      channels: ['github'],
+    };
+    const worker = {
+      start: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      restart: vi.fn().mockResolvedValue(snapshot),
+      killAllSync: vi.fn(),
+      snapshot: vi.fn(() => snapshot),
+      enqueueWebhookTask: vi.fn(),
+      deliverChannelMessage: vi.fn(),
+    };
+    const factory = vi.fn((opts: CreateChannelWorkerSupervisorOptions) => {
+      worker.start.mockImplementation(async () => {
+        opts.onReady?.(worker.snapshot());
+      });
+      return worker;
+    });
+    let timerOptions:
+      | Parameters<typeof refreshModule.startSessionPrRefreshTimer>[0]
+      | undefined;
+    vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockImplementation(
+      (options) => {
+        timerOptions = options;
+        return {
+          dispose: vi.fn(),
+          stopWatch: vi.fn(async () => {}),
+          drainNow: vi.fn(async () => {}),
+        };
+      },
+    );
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        maxSessions: 1,
+        token: 'secret-token',
+        serveWebShell: false,
+        channelSelection: { mode: 'names', names: ['github'] },
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+        trustedWorkspace: true,
+        channelWorkerSupervisorFactory: factory,
+        channelServicePidfile: {
+          readServiceInfo: vi.fn(() => null),
+          writeServeServiceInfo: vi.fn(),
+          reserveServeServiceInfo: vi.fn(),
+          removeServiceInfo: vi.fn(),
+          removeServeServiceInfo: vi.fn(() => true),
+        },
+      },
+    );
+    await fetch(`${handle.url}/health`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    await expect(handle.runtimeReady).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(timerOptions).toBeDefined(), {
+      timeout: 15_000,
+    });
+
+    type WatchDeps = NonNullable<
+      ReturnType<
+        NonNullable<NonNullable<typeof timerOptions>['getPrWatchDeps']>
+      >
+    >;
+    let subscribed: WatchDeps | undefined;
+    await vi.waitFor(
+      () => {
+        subscribed = timerOptions?.getPrWatchDeps?.();
+        expect(subscribed?.drainEnabled).not.toBe(false);
+        expect(timerOptions?.getPrDrainDeps?.()).toBeDefined();
+      },
+      { timeout: 15_000 },
+    );
+    const subscribedDir = subscribed!.watchDir;
+    const claimed = claimPrWatchOwnershipSync(subscribedDir);
+    expect(claimed.kind).toBe('claimed');
+
+    // Empty subscription -> switches to workspace-scoped pr-watch-ui/<hash> and
+    // releases the previous pr-watch/owner.pid immediately.
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({ channels: { telegram: { type: 'telegram' } } }),
+    );
+    let uiOnly: WatchDeps | undefined;
+    await vi.waitFor(
+      () => {
+        uiOnly = timerOptions?.getPrWatchDeps?.();
+        expect(uiOnly?.watchDir).not.toBe(subscribedDir);
+      },
+      { timeout: 15_000 },
+    );
+    expect(fs.existsSync(path.join(subscribedDir, 'owner.pid'))).toBe(false);
+    expect(timerOptions?.getPrDrainDeps?.()).toBeUndefined();
   });
 
   it('installs prWatchDrainNow on the app and forwards to the timer', async () => {

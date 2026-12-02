@@ -45,6 +45,7 @@ import {
   prWatchFileKey,
   prWatchFilePath,
   readPrWatchStateSync,
+  releaseOwnedPrWatchSync,
   writePrWatchStateSync,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
@@ -140,8 +141,6 @@ export interface SessionPrRefreshOptions {
     events?: ReadonlySet<PrTransitionType>;
     /** Per-host subscription when the deprecated channel alias is in effect. */
     eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
-    /** Whether this daemon also runs prompt drain (passed to ownership claim). */
-    drainEnabled?: boolean;
     /** The language the listing write persists its summaries in. */
     language?: BoundPromptLanguage;
     log?: (message: string) => void;
@@ -252,11 +251,7 @@ async function recordListedPrStates(
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
-  if (
-    claimPrWatchOwnershipSync(prWatch.watchDir, log, {
-      drainEnabled: prWatch.drainEnabled,
-    }).kind === 'blocked'
-  ) {
+  if (claimPrWatchOwnershipSync(prWatch.watchDir, log).kind === 'blocked') {
     return keys;
   }
   // This advances the same baseline the observation's slow-view guard reads.
@@ -961,23 +956,26 @@ export function startSessionPrRefreshTimer(deps: {
       // interval would otherwise leave the observation no time and starve
       // every workspace's views. UI observation runs whenever `getPrWatchDeps`
       // provides deps (including when no prompt transition events are
-      // subscribed, in which case `drainEnabled` is false so a drain-enabled
-      // daemon sharing HOME can preempt ownership and no transitions are
-      // recorded or delivered). The workspace order rotates per tick so a
+      // subscribed, in which case `drainEnabled` is false, observation uses a
+      // workspace-scoped directory `serve/pr-watch-ui/<hash>`, and no
+      // transitions are recorded or delivered). The workspace order rotates per tick so a
       // persistent deadline overrun starves no workspace; the untrusted
       // primary is included for views only (its env resolver runs no gh in
       // the checkout).
       if (deps.observationEnabled !== false) {
         const watchDeps = deps.getPrWatchDeps?.();
         if (watchDeps) {
+          if (
+            activeWatchDir !== undefined &&
+            activeWatchDir !== watchDeps.watchDir
+          ) {
+            releaseOwnedPrWatchSync(activeWatchDir);
+          }
           activeWatchDir = watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
             allowedHosts: watchDeps.allowedHosts,
-            ...(watchDeps.drainEnabled !== undefined
-              ? { drainEnabled: watchDeps.drainEnabled }
-              : {}),
             eventsForHost: watchDeps.eventsForHost,
             ...(watchDeps.language ? { language: watchDeps.language } : {}),
             // Without this the seam's `log` is a declared-and-read field with
@@ -986,6 +984,14 @@ export function startSessionPrRefreshTimer(deps: {
             ...(watchDeps.log ? { log: watchDeps.log } : {}),
           };
           const watchWorkspaces = live.filter((r) => r.trusted || r.primary);
+          // `listAll()` omits every non-active entry, so a draining or
+          // transitioning workspace's bindings are unknown, not absent. Share
+          // the same coverage guard between observation-only pruning and drain.
+          const coveragePartial = deps.workspaceRegistry
+            .listAllEntries()
+            .some(
+              (entry) => entry.state !== 'active' || !entry.current?.runtime,
+            );
           const rotation = watchTickCount % Math.max(watchWorkspaces.length, 1);
           const ordered = [
             ...watchWorkspaces.slice(rotation),
@@ -999,6 +1005,7 @@ export function startSessionPrRefreshTimer(deps: {
               listedKeysByWorkspace,
               viewFailures: prWatchViewFailures,
               deadline: tickStart + intervalMs / 2,
+              coveragePartial,
             });
           } catch (error) {
             if (error instanceof DaemonDrainingError) return;
@@ -1022,14 +1029,6 @@ export function startSessionPrRefreshTimer(deps: {
           // is inert. Restores run off-tick inside the drain.
           const drainDeps = deps.getPrDrainDeps?.();
           if (drainDeps) {
-            // `listAll()` omits every non-active entry, so a draining or
-            // transitioning workspace's bindings are unknown, not absent.
-            // Tell the drain before it makes a complete-scan deletion.
-            const coveragePartial = deps.workspaceRegistry
-              .listAllEntries()
-              .some(
-                (entry) => entry.state !== 'active' || !entry.current?.runtime,
-              );
             try {
               await runPrWatchDrainTick(
                 ordered,

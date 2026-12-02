@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { isDaemonSessionPrInfo } from '../../src/daemon/session-pr.js';
+import {
+  MAX_SESSION_PR_FAILING_CHECKS,
+  isDaemonSessionPrInfo,
+} from '../../src/daemon/session-pr.js';
 
 describe('isDaemonSessionPrInfo', () => {
   const valid = {
@@ -122,7 +125,22 @@ describe('isDaemonSessionPrInfo', () => {
         ...valid,
         activity: {
           ...activity,
-          failingChecks: ['1', '2', '3', '4', '5', '6'],
+          failingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS },
+            (_, i) => `check-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          failingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS + 1 },
+            (_, i) => `check-${i + 1}`,
+          ),
         },
       }),
     ).toBe(false);

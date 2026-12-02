@@ -279,104 +279,11 @@ describe('pr-watch-store', () => {
     expect(third.kind).toBe('claimed');
   });
 
-  it('lets a drain-enabled daemon preempt a live observation-only owner while keeping drain-enabled owners mutually exclusive', async () => {
-    const sleeper = spawn(
-      process.execPath,
-      ['-e', 'setTimeout(() => {}, 30000)'],
-      {
-        stdio: 'ignore',
-      },
-    );
-    try {
-      const childPid = sleeper.pid!;
-      const childToken = readPidfileProcessToken(childPid);
-      const localRecord = buildPrWatchOwnerRecord(false);
-      // 1. Live observation-only (drainEnabled: false) owner held by another PID:
-      writeFileSync(
-        prWatchOwnerPath(dir),
-        JSON.stringify({
-          ...localRecord,
-          pid: childPid,
-          procStart: childToken,
-          drainEnabled: false,
-        }),
-      );
-      // Another observation-only daemon is blocked:
-      expect(
-        claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: false }).kind,
-      ).toBe('blocked');
-      // A drain-enabled daemon preempts the observation-only holder:
-      const log = vi.fn();
-      const preempted = claimPrWatchOwnershipSync(dir, log, {
-        drainEnabled: true,
-      });
-      expect(preempted.kind).toBe('claimed');
-      if (preempted.kind === 'claimed') {
-        expect(preempted.record.pid).toBe(process.pid);
-        expect(preempted.record.drainEnabled).toBe(true);
-      }
-      expect(log).toHaveBeenCalledWith(expect.stringContaining('preempting'));
-
-      // 2. Live drain-enabled owner (and legacy record without drainEnabled) remain mutually exclusive,
-      //    and an observation-only claimant cannot preempt a drain-enabled owner:
-      const { drainEnabled: _omit, ...legacyBase } = localRecord;
-      for (const existingField of [{ drainEnabled: true }, {}]) {
-        writeFileSync(
-          prWatchOwnerPath(dir),
-          JSON.stringify({
-            ...legacyBase,
-            pid: childPid,
-            procStart: childToken,
-            ...existingField,
-          }),
-        );
-        expect(
-          claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: true }).kind,
-        ).toBe('blocked');
-        expect(
-          claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: false })
-            .kind,
-        ).toBe('blocked');
-      }
-    } finally {
-      sleeper.kill('SIGTERM');
-    }
-  });
-
-  it('flips drainEnabled in place for the same process while preserving startedAt (R2-6)', () => {
-    const first = claimPrWatchOwnershipSync(dir, () => {}, {
-      drainEnabled: true,
+  it('rejects timestamps longer than 64 characters in parsePrWatchState', () => {
+    const overlong = minimalState({
+      observedAt: `2026-12-01T10:00:00Z${' '.repeat(50)}`,
     });
-    expect(first.kind).toBe('claimed');
-    if (first.kind !== 'claimed') return;
-    const originalStartedAt = first.record.startedAt;
-
-    const downgraded = claimPrWatchOwnershipSync(dir, () => {}, {
-      drainEnabled: false,
-    });
-    expect(downgraded.kind).toBe('retained');
-    if (downgraded.kind === 'retained') {
-      expect(downgraded.record.drainEnabled).toBe(false);
-      expect(downgraded.record.startedAt).toBe(originalStartedAt);
-    }
-    expect(
-      JSON.parse(readFileSync(prWatchOwnerPath(dir), 'utf8')).drainEnabled,
-    ).toBe(false);
-
-    const upgraded = claimPrWatchOwnershipSync(dir, () => {}, {
-      drainEnabled: true,
-    });
-    expect(upgraded.kind).toBe('retained');
-    if (upgraded.kind === 'retained') {
-      expect(upgraded.record.drainEnabled).toBe(true);
-      expect(upgraded.record.startedAt).toBe(originalStartedAt);
-    }
-    expect(
-      releasePrWatchOwnershipSync(
-        dir,
-        upgraded.kind === 'retained' ? upgraded.record : first.record,
-      ),
-    ).toBe(true);
+    expect(parsePrWatchState(overlong, identity)).toBeNull();
   });
 
   it('keeps an unverifiable owner record and names it on every attempt', () => {
