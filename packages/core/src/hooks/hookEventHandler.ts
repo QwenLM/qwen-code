@@ -10,6 +10,7 @@ import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
+import { HookRequestDeadline } from './hook-request-deadline.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import { formatCommandHook, HookEventName } from './types.js';
@@ -969,6 +970,7 @@ export class HookEventHandler {
     context?: HookEventContext,
     signal?: AbortSignal,
   ): Promise<AggregatedHookResult> {
+    const deadline = HookRequestDeadline.claim(eventName);
     if (this.managedDispatcher) {
       if (!this.managedDispatcher.hasHooksForEvent(eventName)) {
         return { success: true, allOutputs: [], errors: [], totalDuration: 0 };
@@ -1053,6 +1055,7 @@ export class HookEventHandler {
       const registryHookConfigs = plan?.hookConfigs || [];
       const sessionHookConfigs = sessionHooks.map((entry) => entry.config);
       const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
+      deadline?.watch(eventName, input, allHookConfigs, this.hookAggregator);
 
       if (allHookConfigs.length === 0) {
         return {
@@ -1131,6 +1134,7 @@ export class HookEventHandler {
         result: HookExecutionResult,
         index: number,
       ) => {
+        deadline?.record(index, result);
         const hookName = this.getHookName(config);
         debugLogger.debug(
           `Hook ${hookName} ended for event ${eventName}: ${result.success ? 'success' : 'failed'}`,

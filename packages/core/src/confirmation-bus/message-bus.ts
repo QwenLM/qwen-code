@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { MessageBusType, type Message } from './types.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { HookRequestDeadline } from '../hooks/hook-request-deadline.js';
 
 const debugLogger = createDebugLogger('TRUSTED_HOOKS');
 
@@ -93,6 +94,15 @@ export class MessageBus extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<TResponse> {
     const correlationId = randomUUID();
+    const message: Message = { ...request, correlationId } as TRequest;
+    const hookRequest =
+      message.type === MessageBusType.HOOK_EXECUTION_REQUEST &&
+      responseType === MessageBusType.HOOK_EXECUTION_RESPONSE
+        ? message
+        : undefined;
+    const deadline = hookRequest
+      ? new HookRequestDeadline(hookRequest.eventName)
+      : undefined;
 
     return new Promise<TResponse>((resolve, reject) => {
       // Check if already aborted
@@ -102,11 +112,31 @@ export class MessageBus extends EventEmitter {
       }
 
       const timeoutId = setTimeout(() => {
-        cleanup();
-        reject(new Error(`Request timed out waiting for ${responseType}`));
+        try {
+          if (hookRequest?.signal?.aborted) {
+            reject(new Error('Request aborted'));
+            return;
+          }
+          const output = deadline?.getTimeoutOutput?.();
+          if (output) {
+            resolve({
+              type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+              correlationId,
+              success: true,
+              output: { ...output },
+            } as TResponse);
+          } else {
+            reject(new Error(`Request timed out waiting for ${responseType}`));
+          }
+        } catch (error) {
+          reject(error);
+        } finally {
+          cleanup();
+        }
       }, timeoutMs);
 
       const cleanup = () => {
+        deadline?.close();
         clearTimeout(timeoutId);
         this.unsubscribe(responseType, responseHandler);
         if (signal) {
@@ -138,7 +168,11 @@ export class MessageBus extends EventEmitter {
       this.subscribe<TResponse>(responseType, responseHandler);
 
       // Publish the request with correlation ID
-      this.publish({ ...request, correlationId } as TRequest);
+      if (deadline) {
+        HookRequestDeadline.context.run(deadline, () => this.publish(message));
+      } else {
+        this.publish(message);
+      }
     });
   }
 }

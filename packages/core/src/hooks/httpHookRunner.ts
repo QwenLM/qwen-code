@@ -155,9 +155,10 @@ export class HttpHookRunner {
   ): Promise<HookExecutionResult> {
     const startTime = Date.now();
     const hookId = hookConfig.name || hookConfig.url;
+    const transportSignal = requestSignal ?? signal;
 
     // Check if already aborted
-    if (signal?.aborted) {
+    if (signal?.aborted || requestSignal?.aborted) {
       return {
         hookConfig,
         eventName,
@@ -191,6 +192,19 @@ export class HttpHookRunner {
       this.executedOnceHooks.add(onceKey);
     }
 
+    const cancelled = (): HookExecutionResult => {
+      debugLogger.warn(`HTTP hook ${hookId} was aborted (non-blocking)`);
+      return {
+        hookConfig,
+        eventName,
+        success: true,
+        outcome: 'cancelled',
+        error: new HookAbortError('HTTP hook execution aborted'),
+        output: { continue: true },
+        duration: Date.now() - startTime,
+      };
+    };
+
     try {
       // Interpolate URL with allowed env vars
       const url = interpolateUrl(
@@ -218,6 +232,8 @@ export class HttpHookRunner {
         parsed.hostname,
         this.allowPrivateNetworkHosts,
       );
+      // Before dispatch, either user cancellation or transport shutdown wins.
+      if (signal?.aborted || requestSignal?.aborted) return cancelled();
       if (!hostValidation.ok) {
         return {
           hookConfig,
@@ -248,14 +264,13 @@ export class HttpHookRunner {
         ? hookConfig.timeout * 1000
         : DEFAULT_HTTP_HOOK_TIMEOUT_SECONDS * 1000;
       const { signal: combinedSignal, cleanup } = combineAbortSignals(
-        [requestSignal ?? signal],
+        [transportSignal],
         { timeoutMs: timeout },
       );
 
       try {
         debugLogger.debug(`Executing HTTP hook: ${hookId} -> ${url}`);
 
-        signal?.throwIfAborted();
         combinedSignal.throwIfAborted();
         onRequestState?.('outcome_unknown');
         const response = await fetch(url, {
@@ -331,24 +346,26 @@ export class HttpHookRunner {
         const duration = Date.now() - startTime;
 
         if (
-          fetchError instanceof Error &&
-          (fetchError.name === 'AbortError' || combinedSignal.aborted)
+          combinedSignal.aborted ||
+          (fetchError instanceof Error && fetchError.name === 'AbortError')
         ) {
-          // Timeout or abort is a non-blocking error per Qwen Code spec.
-          const cancelled =
-            (requestSignal ?? signal)?.aborted === true ||
-            (signal?.aborted === true && !combinedSignal.aborted);
+          if (
+            transportSignal?.aborted &&
+            Object.is(combinedSignal.reason, transportSignal.reason)
+          ) {
+            return cancelled();
+          }
           debugLogger.warn(
-            `HTTP hook ${hookId} ${cancelled ? 'was aborted' : `timed out after ${timeout}ms`} (non-blocking)`,
+            `HTTP hook ${hookId} timed out after ${timeout}ms (non-blocking)`,
           );
           return {
             hookConfig,
             eventName,
             success: true,
-            outcome: cancelled ? 'cancelled' : 'timeout',
-            error: cancelled
-              ? new HookAbortError('HTTP hook execution aborted')
-              : new HookTimeoutError(`HTTP hook timed out after ${timeout}ms`),
+            outcome: 'timeout',
+            error: new HookTimeoutError(
+              `HTTP hook timed out after ${timeout}ms`,
+            ),
             output: { continue: true },
             duration,
           };

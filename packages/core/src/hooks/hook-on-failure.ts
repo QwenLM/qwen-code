@@ -43,11 +43,18 @@ export function onFailureNoEffectReason(
 export function blocksOnHookFailure(
   config: HookConfig,
   eventName: HookEventName,
+  input?: HookInput,
 ): boolean {
   return (
     'onFailure' in config &&
     config.onFailure === 'block' &&
-    onFailureNoEffectReason(config, eventName) === undefined
+    onFailureNoEffectReason(config, eventName) === undefined &&
+    !(
+      eventName === HookEventName.TodoCreated &&
+      input &&
+      'phase' in input &&
+      input.phase === HookPhase.PostWrite
+    )
   );
 }
 
@@ -58,11 +65,7 @@ export function blockOnFailure(
   const { hookConfig, eventName } = result;
   if (
     (result.outcome !== 'non_blocking_error' && result.outcome !== 'timeout') ||
-    !blocksOnHookFailure(hookConfig, eventName) ||
-    (eventName === HookEventName.TodoCreated &&
-      input &&
-      'phase' in input &&
-      input.phase === HookPhase.PostWrite)
+    !blocksOnHookFailure(hookConfig, eventName, input)
   ) {
     return result;
   }
@@ -72,8 +75,8 @@ export function blockOnFailure(
     : hookConfig.type === HookType.Http
       ? 'HTTP hook'
       : 'Command hook';
-  // Runner error messages can quote the command or URL, which settings may
-  // have resolved secrets into, so the reason never includes them.
+  // Runner errors can quote secrets from settings. Shell and child stderr
+  // are passed through to the model as the hook's diagnostic.
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
   const detail =
     result.stderr?.trim() ||

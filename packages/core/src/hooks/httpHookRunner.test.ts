@@ -141,7 +141,7 @@ describe('HttpHookRunner', () => {
         true,
         new AbortController().signal,
       );
-      abort.abort();
+      abort.abort('turn cancelled');
       expect(await pending).toMatchObject({
         outcome: 'cancelled',
         httpRequestState: 'not_started',
@@ -184,7 +184,7 @@ describe('HttpHookRunner', () => {
             shutdown.signal,
           );
           await dispatched;
-          caller.abort();
+          caller.abort('turn cancelled');
           expect(transport.aborted).toBe(false);
           if (completion === 'response') {
             stream.enqueue(new TextEncoder().encode('{"continue":false}'));
@@ -193,7 +193,7 @@ describe('HttpHookRunner', () => {
             stream.error(new TypeError('response disconnected'));
           } else if (completion === 'timeout') {
             await vi.advanceTimersByTimeAsync(1000);
-          } else shutdown.abort();
+          } else shutdown.abort({ kind: 'shutdown' });
           const result = await pending;
           expect(mockFetch).toHaveBeenCalledTimes(1);
           expect(result.httpRequestState).toBe(
@@ -202,6 +202,10 @@ describe('HttpHookRunner', () => {
           if (completion === 'response')
             expect(result.output).toMatchObject({ continue: false });
           if (completion === 'timeout') expect(result.outcome).toBe('timeout');
+          if (completion === 'shutdown')
+            expect(result.outcome).toBe('cancelled');
+          if (completion === 'body-loss')
+            expect(result.outcome).toBe('non_blocking_error');
         } finally {
           vi.useRealTimers();
         }
@@ -451,9 +455,13 @@ describe('HttpHookRunner', () => {
       expect(result.output).toEqual({ continue: true });
     });
 
-    it.each(['cancelled', 'timeout'] as const)(
-      'preserves %s when reading a native JSON response body',
-      async (outcome) => {
+    it.each([
+      { outcome: 'cancelled', reason: 'turn cancelled' },
+      { outcome: 'cancelled', reason: { kind: 'turn-cancelled' } },
+      { outcome: 'timeout', reason: undefined },
+    ])(
+      'preserves $outcome when reading a native JSON response body (reason: $reason)',
+      async ({ outcome, reason }) => {
         const caller = new AbortController();
         mockFetch.mockImplementationOnce((_url, options: RequestInit) => {
           const signal = options.signal!;
@@ -465,7 +473,7 @@ describe('HttpHookRunner', () => {
                 );
               },
               pull() {
-                if (outcome === 'cancelled') caller.abort();
+                if (outcome === 'cancelled') caller.abort(reason);
               },
             },
             { highWaterMark: 0 },
@@ -492,6 +500,21 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(false);
       expect(result.error?.message).toContain('cancelled');
     });
+
+    it.each([
+      { address: '8.8.8.8', reason: 'turn cancelled' },
+      { address: '10.0.0.1', reason: { kind: 'turn-cancelled' } },
+    ])(
+      'preserves caller cancellation during DNS validation ($address)',
+      async ({ address, reason }) => {
+        resolveTo(address);
+        const caller = new AbortController();
+        const pending = run({ onFailure: 'block' }, { signal: caller.signal });
+        caller.abort(reason);
+        expect((await pending).outcome).toBe('cancelled');
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('allowPrivateNetworkHooks', () => {

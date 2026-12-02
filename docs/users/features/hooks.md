@@ -768,7 +768,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `continue: false` without a blocking decision keeps every result and ends the turn.
 - `stopReason` / `reason`: the text of that error, or of the notice when the turn ends.
 
-If the hooks fail, or do not finish within 15 seconds, the batch continues with its results unchanged.
+Qwen Code waits up to 15 seconds for the batch hooks. By default, reaching that deadline keeps the tool results. When a matching hook uses `onFailure: "block"`, a pending guard turns the last tool result into a timeout error. If the guard already denied the batch, its decision still applies.
 
 **Example Output**:
 
@@ -1768,7 +1768,9 @@ When a command or HTTP hook fails, the action goes ahead, so a policy hook with 
 }
 ```
 
-If `check-command.js` is missing, the shell command is denied, and the reason starts with `Command hook failed; blocking because onFailure is "block"`, followed by node's error output. After a timeout the reason says `timed out` instead of `failed`; a hook with a `name` is named in it. When the hook wrote nothing to `stderr`, the reason gives its exit code, or an error code such as `ENOENT` when the command could not start. The command and URL are left out, since settings may have resolved secrets into them. Without `onFailure`, or with `"onFailure": "continue"`, the same failure is a non-blocking error and the command runs.
+If `check-command.js` is missing, the shell command is denied, and the reason starts with `Command hook failed; blocking because onFailure is "block"`, followed by Node's error output. The reason names the hook when it has a `name` and says `timed out` when its deadline expires. If the hook wrote nothing to `stderr`, the reason includes the exit code or a startup error code such as `ENOENT` when available. With the default `"continue"` policy, the same failure lets the command run.
+
+The runner omits the configured command, URL and its own error text when composing the reason. It includes the shell's and child process's `stderr` in the decision returned to the model. Diagnostics can echo arguments, URLs or expanded environment values. Hooks that handle secrets should write only model-safe diagnostics to `stderr`.
 
 Each of these counts as a failure:
 
@@ -1789,6 +1791,8 @@ Plain-text output, from a command's `stdout` or an HTTP response that is not `ap
 | `TodoCreated`                             | Prevents the write during validation. The post-write phase is observational.                        |
 
 Other events, async command hooks and prompt hooks keep their existing failure behavior. Qwen Code warns when settings specify `"block"` where it has no effect, or a value other than `"continue"` or `"block"`.
+
+The tool hook request has its own deadline of 60 seconds, or 15 seconds for `PostToolBatch`. If a matching hook with `onFailure: "block"` is still pending at that deadline, Qwen Code applies the event's blocking decision. For example, if a `PreToolUse` guard has already passed, a slower hook using the default policy can time out without denying the tool call.
 
 Command hooks in `SKILL.md` frontmatter now honor `async: true` even when `onFailure` is unset. They run in the background. For a skill hook that must deny an action, omit `async` or set it to `false`.
 

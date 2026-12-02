@@ -4,12 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import { HookEventHandler } from './hookEventHandler.js';
 import { HookRunner as RealHookRunner } from './hookRunner.js';
+import { HookAggregator as RealHookAggregator } from './hookAggregator.js';
+import {
+  firePreToolUseHook,
+  firePostToolUseHook,
+  firePostToolBatchHook,
+  firePermissionRequestHook,
+} from '../core/toolHookTriggers.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
-import type { HookProgress } from '../confirmation-bus/types.js';
+import type {
+  HookExecutionRequest,
+  HookProgress,
+} from '../confirmation-bus/types.js';
 import {
   HookEventName,
   HookType,
@@ -2867,6 +2885,285 @@ describe('HookEventHandler', () => {
       },
     );
   });
+  describe('message bus deadlines', () => {
+    const pending = { type: HookType.Command, command: 'pending' } as const;
+    const guard = { ...pending, onFailure: 'block' } as const;
+    let bus: MessageBus;
+    let runner: RealHookRunner;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      bus = new MessageBus();
+      runner = new RealHookRunner();
+      const handler = new HookEventHandler(
+        mockConfig,
+        mockHookPlanner,
+        runner,
+        new RealHookAggregator(),
+        mockSessionHooksManager,
+      );
+      vi.spyOn(runner, 'executeHook').mockImplementation(
+        async (hookConfig, eventName) => {
+          if (
+            hookConfig.type === HookType.Command &&
+            hookConfig.command === 'pending'
+          ) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 120_000));
+          }
+          return {
+            hookConfig,
+            eventName,
+            success: true,
+            outcome: 'success',
+            duration: 0,
+          };
+        },
+      );
+      const fire: Record<
+        string,
+        (signal?: AbortSignal) => Promise<AggregatedHookResult>
+      > = {
+        PreToolUse: (signal) =>
+          handler.firePreToolUseEvent(
+            'read',
+            {},
+            'id',
+            PermissionMode.Default,
+            signal,
+          ),
+        PostToolUse: (signal) =>
+          handler.firePostToolUseEvent(
+            'read',
+            {},
+            {},
+            'id',
+            PermissionMode.Default,
+            signal,
+          ),
+        PostToolBatch: (signal) =>
+          handler.firePostToolBatchEvent([], PermissionMode.Default, signal),
+        PermissionRequest: (signal) =>
+          handler.firePermissionRequestEvent(
+            'read',
+            {},
+            PermissionMode.Default,
+            [],
+            signal,
+          ),
+      };
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        async (request) => {
+          const result = await fire[request.eventName](request.signal);
+          await bus.publish({
+            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+            correlationId: request.correlationId,
+            success: true,
+            output: { ...result.finalOutput },
+          });
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const plan = (hooks: HookConfig[], sequential = false) =>
+      vi
+        .mocked(mockHookPlanner.createExecutionPlan)
+        .mockReturnValueOnce(createMockExecutionPlan(hooks, sequential));
+    const pre = (signal?: AbortSignal) =>
+      firePreToolUseHook(bus, 'read', {}, 'id', 'default', signal);
+    const batch = () => firePostToolBatchHook(bus, [], 'default');
+
+    it('denies a timed-out PreToolUse request and keeps a concurrent permissive plan independent', async () => {
+      plan([guard]);
+      plan([pending]);
+      const checked = pre();
+      const permissive = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await checked).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+        blockReason: expect.stringContaining('timed out'),
+      });
+      expect(await permissive).toMatchObject({
+        shouldProceed: true,
+        hookError: expect.stringContaining('timed out'),
+      });
+    });
+
+    it('blocks a batch when a sequential guard has not started by the 15s deadline', async () => {
+      plan([pending, guard], true);
+      const response = batch();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(runner.executeHook).toHaveBeenCalledTimes(1);
+      expect(await response).toMatchObject({
+        shouldStop: true,
+        stopReason: expect.stringContaining('timed out'),
+      });
+    });
+
+    it('uses a session guard only when its source is still trusted', async () => {
+      let trusted = false;
+      mockConfig.isExplicitlyTrustedFolder = () => trusted;
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'read'),
+          config: guard,
+          trustGated: true,
+        },
+      ]);
+      plan([pending]);
+      const withheld = pre();
+      trusted = true;
+      plan([pending]);
+      const admitted = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await withheld).toMatchObject({ shouldProceed: true });
+      expect(await admitted).toMatchObject({ shouldProceed: false });
+    });
+
+    it('stops the PostToolUse result at its transport deadline', async () => {
+      plan([guard]);
+      const response = firePostToolUseHook(
+        bus,
+        'read',
+        {},
+        {},
+        'id',
+        'default',
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await response).toMatchObject({
+        shouldStop: true,
+        stopReason: expect.stringContaining('timed out'),
+      });
+    });
+
+    it('keeps a completed guard denial beside a slow sibling, without blocking for a guard that passed', async () => {
+      const passed = { ...guard, command: 'passed' };
+      const denied = { ...guard, command: 'denied' };
+      vi.mocked(runner.executeHook).mockResolvedValueOnce({
+        hookConfig: denied,
+        eventName: HookEventName.PreToolUse,
+        success: false,
+        outcome: 'blocking',
+        duration: 1,
+        output: {
+          hookSpecificOutput: {
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'guard failed',
+          },
+        },
+      });
+      plan([denied, pending]);
+      const refused = pre();
+      plan([passed, pending]);
+      const allowed = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await refused).toMatchObject({
+        shouldProceed: false,
+        blockReason: 'guard failed',
+      });
+      expect(await allowed).toMatchObject({ shouldProceed: true });
+    });
+
+    it('returns a permission denial when a guard times out, and keeps caller cancellation distinct', async () => {
+      const controller = new AbortController();
+      plan([guard]);
+      const cancelled = pre(controller.signal);
+      controller.abort();
+      plan([guard]);
+      const permission = firePermissionRequestHook(bus, 'read', {}, 'default');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await cancelled).toMatchObject({
+        shouldProceed: true,
+        hookError: expect.stringContaining('aborted'),
+      });
+      expect(await permission).toMatchObject({
+        hasDecision: true,
+        shouldAllow: false,
+        denyMessage: expect.stringContaining('timed out'),
+      });
+    });
+
+    it.each([
+      [
+        { hookSpecificOutput: { permissionDecision: 'ask' } },
+        { shouldProceed: false, blockType: 'ask' },
+      ],
+      [{ continue: false }, { shouldProceed: false, blockType: 'stop' }],
+      [
+        { hookSpecificOutput: { updatedInput: { path: 'replacement' } } },
+        { shouldProceed: true, updatedInput: { path: 'replacement' } },
+      ],
+      [
+        { hookSpecificOutput: { updatedInput: null } },
+        { shouldProceed: false, blockType: 'denied' },
+      ],
+    ] as const)(
+      'preserves completed PreToolUse restrictions at the deadline: %j',
+      async (output, expected) => {
+        vi.mocked(runner.executeHook).mockResolvedValueOnce({
+          hookConfig: guard,
+          eventName: HookEventName.PreToolUse,
+          success: true,
+          duration: 0,
+          output,
+        });
+        plan([guard, pending]);
+        const response = pre();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await response).toMatchObject(expected);
+      },
+    );
+
+    it.each([
+      [{ behavior: 'allow' }, { hasDecision: false }],
+      [
+        { behavior: 'allow', updatedInput: { path: 'replacement' } },
+        { hasDecision: true, shouldAllow: false },
+      ],
+      [
+        { behavior: 'allow', updatedInput: null },
+        { hasDecision: true, shouldAllow: false },
+      ],
+    ] as const)(
+      'does not grant partial permission decisions: %j',
+      async (decision, expected) => {
+        vi.mocked(runner.executeHook).mockResolvedValueOnce({
+          hookConfig: guard,
+          eventName: HookEventName.PermissionRequest,
+          success: true,
+          duration: 0,
+          output: { hookSpecificOutput: { decision } },
+        });
+        plan([guard, pending]);
+        const response = firePermissionRequestHook(bus, 'read', {}, 'default');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await response).toMatchObject(expected);
+      },
+    );
+
+    it('keeps a nested request independent from the enclosing guard', async () => {
+      const executeHook = vi.mocked(runner.executeHook);
+      const underlying = executeHook.getMockImplementation()!;
+      let nested: ReturnType<typeof pre> | undefined;
+      executeHook.mockImplementationOnce((...args) => {
+        nested = pre();
+        return underlying(...args);
+      });
+      plan([guard]);
+      plan([pending]);
+      const outer = pre();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await nested).toMatchObject({ shouldProceed: true });
+      expect(await outer).toMatchObject({ shouldProceed: false });
+    });
+  });
+
   describe('hook invocation identity in progress events', () => {
     let bus: MessageBus;
     let events: HookProgress[];
