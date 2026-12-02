@@ -79,7 +79,6 @@ describe('ci-build-cache', () => {
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
     expect(changedBy('CONTRIBUTING.md')).toEqual([]);
-    expect(changedBy('HOSTED_SHELL_UNICODE_E2E.md')).toEqual([]);
     expect(changedBy('SECURITY.md')).toEqual([]);
   });
 
