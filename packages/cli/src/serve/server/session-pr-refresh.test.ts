@@ -1881,11 +1881,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
       .mockResolvedValueOnce({ kind: 'not_a_repo' })
       .mockResolvedValueOnce({
         kind: 'ok',
+        // #42 is deliberately absent from the listing (as one outside gh's
+        // limit window would be): a fetched entry would take the write loop's
+        // first branch and never reach the convergence guard under test.
         pullRequests: [
-          {
-            ...pr(42, 'merged'),
-            url: 'https://ghe.corp.example:8443/o/r/pull/42',
-          },
           {
             ...pr(43, 'open'),
             url: 'https://ghe.corp.example:8443/o/r/pull/43',
