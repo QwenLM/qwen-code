@@ -150,8 +150,8 @@ const MAX_SAMPLES_PER_WINDOW = 4096;
 /** Recent bucket count aggregated for slow-route diagnostics (~60 s at 5 s). */
 const RECENT_ROUTE_WINDOW_BUCKETS = 12;
 
-/** Cap on distinct route templates tracked per 5 s window. */
-const MAX_ROUTES_PER_WINDOW = 64;
+/** Cap on distinct route templates tracked per 5 s window (above daemon route cardinality). */
+export const MAX_ROUTES_PER_WINDOW = 256;
 
 /** Default threshold (ms) for flagging a route as slow in diagnostics. */
 export const DEFAULT_SLOW_ROUTE_MIN_MS = 250;
@@ -232,10 +232,11 @@ export class DaemonMetricsRing {
       let acc = this.curRoutes.get(route);
       if (!acc) {
         if (this.curRoutes.size >= MAX_ROUTES_PER_WINDOW && isSlow) {
-          // Preserve the 64-route cardinality cap without silently dropping a
-          // slow hotspot: evict the fastest fast-only entry first; if all 64
-          // entries are already slow, evict the smallest-peak entry when the
-          // incoming request is slower so worst bottlenecks always surface.
+          // Pathological backstop (cap 256 sits above the daemon's ~155 route
+          // templates): evict the fastest fast-only entry first; if all slots
+          // are already slow, evict the smallest-peak entry only when the
+          // incoming completion is slower (retaining the highest peaks; a
+          // completion slower than no resident peak is dropped).
           let fastEvictKey: string | undefined;
           let fastEvictMaxMs = Infinity;
           let slowEvictKey: string | undefined;

@@ -414,6 +414,7 @@ describe('autofix-pr watch routes', () => {
         await gatePromise;
         return originalVouch(roots);
       });
+    const syncVouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRoots');
     try {
       const firstCall = listAutofixPrWatches(root);
       await startedPromise;
@@ -426,10 +427,32 @@ describe('autofix-pr watch routes', () => {
         secondCall,
       ]);
       expect(vouchSpy).toHaveBeenCalledTimes(1);
+      // R2-4: daemon path passes preVouched: true and never re-runs sync vouching.
+      expect(syncVouchSpy).not.toHaveBeenCalled();
       expect(firstView.watches.map((w) => w.pr)).toEqual([7]);
       expect(secondView.watches.map((w) => w.pr)).toEqual([7]);
+
+      // Post-settlement eviction: a subsequent call after settlement starts a
+      // fresh scan and observes a newly written watch file on disk.
+      const linkedTmp = join(linked, '.qwen', 'tmp');
+      mkdirSync(linkedTmp, { recursive: true });
+      writeFileSync(
+        join(linkedTmp, 'autofix-pr-19-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 19,
+            worktreePath: linked,
+            branch: 'autofix-pr-19',
+          }),
+        ),
+      );
+      const thirdView = await listAutofixPrWatches(root);
+      expect(vouchSpy).toHaveBeenCalledTimes(2);
+      expect(syncVouchSpy).not.toHaveBeenCalled();
+      expect(thirdView.watches.map((w) => w.pr)).toEqual([7, 19]);
     } finally {
       vouchSpy.mockRestore();
+      syncVouchSpy.mockRestore();
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
     }

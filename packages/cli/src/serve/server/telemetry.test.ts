@@ -856,6 +856,25 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     expect(recordRequest).not.toHaveBeenCalled();
   });
 
+  it('excludes long-lived GET text/event-stream responses on any matched route from recordRequest', () => {
+    const recordRequest = vi.fn();
+    const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
+    const res = mockRes(200);
+    (res as unknown as { getHeader: (name: string) => string }).getHeader = (
+      name: string,
+    ) => (name.toLowerCase() === 'content-type' ? 'text/event-stream' : '');
+
+    mw(
+      mockReq('GET', '/workspaces/ws-1/artifact-library'),
+      res,
+      vi.fn() as unknown as NextFunction,
+    );
+    res.emit('close');
+
+    expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+    expect(recordRequest).not.toHaveBeenCalled();
+  });
+
   it('records request-scoped generation SSE duration as ordinary HTTP latency', () => {
     const recordRequest = vi.fn();
     const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);

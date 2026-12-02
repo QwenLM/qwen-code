@@ -1235,8 +1235,18 @@ export function daemonTelemetryMiddleware(
             }
             recordDaemonHttpResponse(span, res.statusCode);
             const durationMs = Date.now() - startMs;
+            const rawContentType =
+              typeof res.getHeader === 'function'
+                ? res.getHeader('content-type')
+                : undefined;
+            const contentType = Array.isArray(rawContentType)
+              ? rawContentType.join('; ')
+              : String(rawContentType ?? '');
+            const isGetEventStream =
+              req.method === 'GET' &&
+              contentType.toLowerCase().includes('text/event-stream');
             const successfulSse =
-              route.route === 'GET /session/:id/events' &&
+              (route.route === 'GET /session/:id/events' || isGetEventStream) &&
               res.statusCode === 200 &&
               res.headersSent;
             if (!successfulSse) {

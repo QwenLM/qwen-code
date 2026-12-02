@@ -89,6 +89,32 @@ describe('RTL shell keeps code surfaces LTR', () => {
     },
   );
 
+  it('aligns DaemonStatusDialog slow-route header and cells to the same left edge without pinning localized header text to LTR (R2-2)', () => {
+    const css = readFileSync(
+      fileURLToPath(
+        new URL('./dialogs/DaemonStatusDialog.module.css', import.meta.url),
+      ),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const textAligns = (selector: string): string[] => {
+      const values: string[] = [];
+      root.walkRules((rule) => {
+        if (!rule.selectors.includes(selector)) return;
+        rule.walkDecls('text-align', (decl) => values.push(decl.value.trim()));
+      });
+      return values;
+    };
+    expect(textAligns('.slowRoutesRoute')).toContain('left');
+    expect(textAligns('.slowRoutesRouteHeader')).toContain('left');
+    expect(
+      directions(
+        './dialogs/DaemonStatusDialog.module.css',
+        '.slowRoutesRouteHeader',
+      ),
+    ).toEqual([]);
+  });
+
   // The shared output classes also render localized placeholders, quota
   // notices and arbitrary tool text, so their machine-output renders carry the
   // pin as `dir` attributes instead: the ShellToolOutput command/notices pres

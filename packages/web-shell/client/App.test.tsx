@@ -2873,12 +2873,14 @@ vi.doMock('./components/dialogs/DaemonStatusDialog', async () => {
       initialTab?: string;
       tabRequestKey?: number;
       overloadHint?: string;
+      overloadHintSource?: 'poll' | 'refusal';
     }) =>
       React.createElement('div', {
         'data-testid': 'daemon-status-dialog',
         'data-initial-tab': props.initialTab ?? '',
         'data-tab-request-key': String(props.tabRequestKey ?? 0),
         'data-overload-hint': props.overloadHint ?? '',
+        'data-overload-hint-source': props.overloadHintSource ?? '',
       }),
     DaemonConnectionsSettings: () =>
       React.createElement('div', {
@@ -68599,6 +68601,31 @@ describe('overload pause guards in App', () => {
     expect(dialog!.getAttribute('data-overload-hint')).toContain(
       'Host load ratio 2.50',
     );
+    expect(dialog!.getAttribute('data-overload-hint-source')).toBe('poll');
+
+    // R1-8 & R2-16: overload status live region sits outside `.mobileDrawer`
+    // (`[data-sidebar-shell]`) so compact closed drawers do not hide it from AT,
+    // and its text stays stable across volatile 5 s poll number updates.
+    const liveRegion = container.querySelector(
+      '[data-web-shell-overload-status]',
+    );
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.getAttribute('role')).toBe('status');
+    expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion!.closest('[data-sidebar-shell]')).toBeNull();
+    const initialLiveText = liveRegion!.textContent;
+    expect(initialLiveText).toContain('System overloaded');
+    expect(initialLiveText).not.toContain('2.50');
+
+    // Update volatile poll numbers and re-render: live region text stays identical.
+    overloadPauseStub.loadAdmission = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 3.17,
+      eventLoopLagP99Ms: 412,
+      sampledAtMs: 6_000,
+    };
     const keyAfterInspect = Number(
       dialog!.getAttribute('data-tab-request-key'),
     );
@@ -68613,6 +68640,7 @@ describe('overload pause guards in App', () => {
     });
     await flush();
 
+    expect(liveRegion!.textContent).toBe(initialLiveText);
     expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
     expect(Number(dialog!.getAttribute('data-tab-request-key'))).toBe(
       keyAfterInspect + 1,

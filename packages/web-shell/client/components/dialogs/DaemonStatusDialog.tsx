@@ -661,7 +661,9 @@ function SlowRoutesTable({
       <table className={styles.slowRoutesTable}>
         <thead>
           <tr>
-            <th>{copy.slowRoutesColRoute}</th>
+            <th className={styles.slowRoutesRouteHeader}>
+              {copy.slowRoutesColRoute}
+            </th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColCount}</th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColSlow}</th>
             <th className={styles.slowRoutesNum}>{copy.slowRoutesColMax}</th>
@@ -691,12 +693,14 @@ function SlowRoutesTable({
 function OverloadDiagnosticsCard({
   report,
   overloadHint,
+  overloadHintSource,
   activeTab,
   onSelectTab,
   copy,
 }: {
   report: DaemonStatusReport;
   overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
   activeTab: DaemonTab;
   onSelectTab: (tab: DaemonTab) => void;
   copy: DaemonOverloadCopy;
@@ -706,16 +710,23 @@ function OverloadDiagnosticsCard({
   const la = report.runtime.loadAdmission;
   const liveOverloaded = la?.overloaded === true;
   const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
+  const isRefusalCooldown =
+    !liveOverloaded && la !== undefined && overloadHintSource !== 'poll';
   const reasonCopy = resolveOverloadReasonCopy(
     copy,
     liveOverloaded ? la.reason : null,
-    { liveOverloaded: la ? liveOverloaded : undefined },
+    {
+      liveOverloaded: la ? liveOverloaded : undefined,
+      hintSource: overloadHintSource,
+    },
   );
   const badgeText = liveOverloaded
     ? copy.stateOverloaded
-    : la
+    : isRefusalCooldown
       ? copy.stateRecovering
       : copy.statePaused;
+  const hintLabel =
+    overloadHintSource === 'poll' ? copy.pollHintLabel : copy.reactiveHintLabel;
   const slowRoutes = report.runtime.metrics?.slowRoutes;
   const sustainSeconds = Math.round(
     (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
@@ -786,7 +797,8 @@ function OverloadDiagnosticsCard({
               {copy.triggerRecover(
                 `≥ ${thresholds.loadRatioEnter.toFixed(1)} (p99 ≥ ${thresholds.loadCorroborationEnterMs} ms)`,
                 `< ${thresholds.loadRatioExit.toFixed(1)} / p99 < ${thresholds.loadCorroborationExitMs} ms`,
-              )}
+              )}{' '}
+              · {copy.sustainSuffix(thresholds.sustainSamples, sustainSeconds)}
             </span>
           </div>
           <div className={styles.overloadMetric}>
@@ -816,7 +828,7 @@ function OverloadDiagnosticsCard({
 
       {overloadHint && !liveOverloaded && (
         <div className={styles.overloadHintRow}>
-          <span className={styles.rowLabel}>{copy.reactiveHintLabel}:</span>{' '}
+          <span className={styles.rowLabel}>{hintLabel}:</span>{' '}
           <span>{overloadHint}</span>
         </div>
       )}
@@ -846,6 +858,7 @@ function DaemonStatusDialogInner({
   initialTab = 'overview',
   tabRequestKey = 0,
   overloadHint,
+  overloadHintSource,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -853,6 +866,7 @@ function DaemonStatusDialogInner({
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1277,25 +1291,54 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
+  // Pick the fresher overload source between summary and full so a failed or
+  // stale summary payload can never override a fresher full report (R2-1).
+  const summaryReport = summary.report;
+  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
+  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
+  const fullFresherThanSummary =
+    fullReport !== undefined &&
+    (!summaryReport ||
+      Boolean(summary.error) ||
+      (Number.isFinite(fullTs) &&
+        Number.isFinite(summaryTs) &&
+        fullTs > summaryTs));
+  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const liveLoadAdmission = overloadReport.runtime.loadAdmission;
   const showOverloadCard =
-    runtime.loadAdmission?.overloaded === true || Boolean(overloadHint);
+    liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
+  const rollupTs = Date.parse(rollupReport.generatedAt);
+  const overloadSourceAtLeastAsFreshAsRollup =
+    overloadReport === rollupReport ||
+    (!summary.error &&
+      Number.isFinite(summaryTs) &&
+      Number.isFinite(rollupTs) &&
+      summaryTs >= rollupTs);
   const hadStaleOverloadIssue =
-    runtime.loadAdmission?.overloaded === false &&
+    liveLoadAdmission?.overloaded === false &&
+    overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
-  const liveIssues = hadStaleOverloadIssue
-    ? rollupReport.issues.filter((issue) => issue.code !== 'system_overloaded')
-    : rollupReport.issues;
+  // Suppress the duplicate raw English `system_overloaded` issue row whenever
+  // either recovery made it stale or the localized OverloadDiagnosticsCard
+  // already accounts for it directly above (R2-13), while keeping all other
+  // issues intact.
+  const displayedIssues =
+    hadStaleOverloadIssue || showOverloadCard
+      ? rollupReport.issues.filter(
+          (issue) => issue.code !== 'system_overloaded',
+        )
+      : rollupReport.issues;
   // Combine the full report's status (workspace/preflight/MCP issues) with live
-  // 5 s summary overload transitions so the toolbar badge never contradicts the
-  // live overload card or Load admission row below it.
+  // overload / hint transitions so the toolbar badge never contradicts the
+  // overload card or Load admission row below it (R1-2 / R2-1 / R2-6).
   const effectiveStatus: DaemonStatusReportLevel =
     rollupReport.status === 'error'
       ? 'error'
-      : runtime.loadAdmission?.overloaded === true
+      : showOverloadCard
         ? 'warning'
         : rollupReport.status === 'warning' &&
             hadStaleOverloadIssue &&
-            liveIssues.length === 0
+            displayedIssues.length === 0
           ? 'ok'
           : rollupReport.status;
   const acp = runtime.transport.acp;
@@ -1347,17 +1390,18 @@ function DaemonStatusDialogInner({
 
       {showOverloadCard && (
         <OverloadDiagnosticsCard
-          report={report}
+          report={overloadReport}
           overloadHint={overloadHint}
+          overloadHintSource={overloadHintSource}
           activeTab={activeTab}
           onSelectTab={selectTabAndFocus}
           copy={overloadCopy}
         />
       )}
 
-      {liveIssues.length > 0 && (
+      {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {liveIssues.map((issue, index) => (
+          {displayedIssues.map((issue, index) => (
             <div key={`${issue.code}-${index}`} className={styles.issueRow}>
               <span
                 className={`${styles.badge} ${
@@ -1522,15 +1566,15 @@ function DaemonStatusDialogInner({
                 runtime.process.heapUsed,
               )}`}
             />
-            {runtime.loadAdmission && (
+            {liveLoadAdmission && (
               <Row
                 label={overloadCopy.runtimeRowLabel}
                 value={
-                  !runtime.loadAdmission.enabled
+                  !liveLoadAdmission.enabled
                     ? overloadCopy.stateDisabled
-                    : runtime.loadAdmission.overloaded
-                      ? `${overloadCopy.stateOverloaded}${runtime.loadAdmission.reason ? ` (${runtime.loadAdmission.reason})` : ''}`
-                      : `${overloadCopy.stateHealthy} (${runtime.loadAdmission.loadRatio.toFixed(2)} · ${Math.round(runtime.loadAdmission.eventLoopLagP99Ms)} ms)`
+                    : liveLoadAdmission.overloaded
+                      ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
+                      : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                 }
               />
             )}
@@ -1770,11 +1814,13 @@ export function DaemonStatusDialog({
   initialTab,
   tabRequestKey,
   overloadHint,
+  overloadHintSource,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1793,6 +1839,7 @@ export function DaemonStatusDialog({
         initialTab={initialTab}
         tabRequestKey={tabRequestKey}
         overloadHint={overloadHint}
+        overloadHintSource={overloadHintSource}
       />
     </ErrorBoundary>
   );

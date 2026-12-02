@@ -11555,6 +11555,20 @@ export function App({
           reason: pollLoadAdmission.reason ?? 'unknown',
         })
       : overloadRefusalMessage;
+  const overloadHintSource: 'poll' | 'refusal' | undefined =
+    pollOverloaded && pollLoadAdmission
+      ? 'poll'
+      : overloadRefusalMessage
+        ? 'refusal'
+        : undefined;
+  // Stable screen-reader onset announcement: omits volatile 5 s poll numbers
+  // so assistive tech speaks once on onset rather than repeating every 5 s.
+  const overloadLiveAnnouncement =
+    overloadPaused && !managedMode
+      ? pollOverloaded && pollLoadAdmission?.reason
+        ? `${t('sidebar.overloadPaused')} (${pollLoadAdmission.reason})`
+        : t('sidebar.overloadPaused')
+      : '';
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -27493,6 +27507,14 @@ export function App({
             </DialogShell>
           )}
 
+          <span
+            role="status"
+            aria-live="polite"
+            className={styles.srOnly}
+            data-web-shell-overload-status
+          >
+            {overloadLiveAnnouncement}
+          </span>
           <div
             className={styles.appShell}
             ref={sidebarLayoutRef}
@@ -28583,6 +28605,11 @@ export function App({
                         overloadHint={
                           overloadPaused && !managedMode
                             ? overloadDetail
+                            : undefined
+                        }
+                        overloadHintSource={
+                          overloadPaused && !managedMode
+                            ? overloadHintSource
                             : undefined
                         }
                       />

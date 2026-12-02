@@ -19,7 +19,6 @@ export interface OverloadReasonCopy {
 export interface DaemonOverloadCopy {
   cardTitle: string;
   impactNote: string;
-  reasonLabel: string;
   loadRatioLabel: string;
   eventLoopLagLabel: string;
   sampledAtLabel: string;
@@ -42,6 +41,7 @@ export interface DaemonOverloadCopy {
   slowRoutesEmpty: string;
   slowRoutesUnavailable: string;
   reactiveHintLabel: string;
+  pollHintLabel: string;
   triggerRecover: (trigger: string, recover: string) => string;
   sustainSuffix: (samples: number, seconds: number) => string;
   reasons: {
@@ -58,7 +58,6 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: 'System overload diagnostics',
     impactNote:
       'New sessions and cold-session restores are paused while overloaded; already-live sessions keep running.',
-    reasonLabel: 'Trigger reason',
     loadRatioLabel: 'Host load ratio',
     eventLoopLagLabel: 'Event-loop lag (p99)',
     sampledAtLabel: 'Last sampled',
@@ -77,12 +76,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColCount: 'Reqs',
     slowRoutesColSlow: 'Slow',
     slowRoutesColMax: 'Max',
-    slowRoutesColAvg: 'Avg',
+    slowRoutesColAvg: 'Avg (all)',
     slowRoutesEmpty:
       'No slow HTTP routes (>= 250 ms) recorded in the last ~60 s. Pressure may come from host CPU work, ACP child processes, or non-HTTP background tasks.',
     slowRoutesUnavailable:
       'Slow-route breakdown was not reported by this daemon (older daemon version or metrics unavailable).',
     reactiveHintLabel: 'Last refusal detail',
+    pollHintLabel: 'Latest status detail',
     triggerRecover: (trigger, recover) =>
       `Trigger ${trigger} · Recover ${recover}`,
     sustainSuffix: (samples, seconds) =>
@@ -124,7 +124,6 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: '系统过载诊断',
     impactNote:
       '过载期间将暂停新建会话与冷会话恢复，运行中的活跃会话不受影响。',
-    reasonLabel: '触发原因',
     loadRatioLabel: '主机负荷比',
     eventLoopLagLabel: '事件循环延迟 (p99)',
     sampledAtLabel: '最近采样',
@@ -143,12 +142,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColCount: '总次数',
     slowRoutesColSlow: '慢请求',
     slowRoutesColMax: '最长',
-    slowRoutesColAvg: '平均',
+    slowRoutesColAvg: '总平均',
     slowRoutesEmpty:
       '近 60 秒内未记录到超过 250 ms 的慢 HTTP 请求。压力可能来自外部进程、ACP 子进程编译/测试或后台任务。',
     slowRoutesUnavailable:
       '当前 daemon 未上报慢请求明细（可能是旧版 daemon 或指标暂不可用）。',
     reactiveHintLabel: '最近拒绝详情',
+    pollHintLabel: '最新状态详情',
     triggerRecover: (trigger, recover) => `触发 ${trigger} · 恢复 ${recover}`,
     sustainSuffix: (samples, seconds) =>
       `需连续 ${samples} 次采样（约 ${seconds} 秒）`,
@@ -189,7 +189,6 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: '系統過載診斷',
     impactNote:
       '過載期間將暫停新建工作階段與冷工作階段恢復，執行中的活躍工作階段不受影響。',
-    reasonLabel: '觸發原因',
     loadRatioLabel: '主機負荷比',
     eventLoopLagLabel: '事件迴圈延遲 (p99)',
     sampledAtLabel: '最近採樣',
@@ -208,12 +207,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColCount: '總次數',
     slowRoutesColSlow: '慢請求',
     slowRoutesColMax: '最長',
-    slowRoutesColAvg: '平均',
+    slowRoutesColAvg: '總平均',
     slowRoutesEmpty:
       '近 60 秒內未記錄到超過 250 ms 的慢 HTTP 請求。壓力可能來自外部處理程序、ACP 子處理程序或背景工作。',
     slowRoutesUnavailable:
       '目前 daemon 未回報慢請求明細（可能是舊版 daemon 或指標暫時不可用）。',
     reactiveHintLabel: '最近拒絕詳情',
+    pollHintLabel: '最新狀態詳情',
     triggerRecover: (trigger, recover) => `觸發 ${trigger} · 恢復 ${recover}`,
     sustainSuffix: (samples, seconds) =>
       `需連續 ${samples} 次採樣（約 ${seconds} 秒）`,
@@ -254,7 +254,6 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: 'Диагностика перегрузки системы',
     impactNote:
       'Во время перегрузки приостановлены создание новых сессий и восстановление холодных сессий; активные сессии продолжают работу.',
-    reasonLabel: 'Причина срабатывания',
     loadRatioLabel: 'Нагрузка хоста (ratio)',
     eventLoopLagLabel: 'Задержка event loop (p99)',
     sampledAtLabel: 'Последний замер',
@@ -273,12 +272,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColCount: 'Всего',
     slowRoutesColSlow: 'Медл.',
     slowRoutesColMax: 'Макс.',
-    slowRoutesColAvg: 'Средн.',
+    slowRoutesColAvg: 'Средн. (все)',
     slowRoutesEmpty:
       'За последние ~60 с медленных HTTP-запросов (>= 250 мс) не зафиксировано. Причиной могут быть внешние процессы, дочерние процессы ACP или фоновые задачи.',
     slowRoutesUnavailable:
       'Этот демон не передал статистику медленных маршрутов (более старая версия или метрики недоступны).',
     reactiveHintLabel: 'Последний отказ',
+    pollHintLabel: 'Последний статус',
     triggerRecover: (trigger, recover) =>
       `Порог ${trigger} · Восстановление ${recover}`,
     sustainSuffix: (samples, seconds) =>
@@ -320,7 +320,6 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     cardTitle: 'تشخيص فرط حمل النظام',
     impactNote:
       'يتم إيقاف إنشاء الجلسات الجديدة واستعادة الجلسات الخاملة أثناء فرط الحمل؛ الجلسات النشطة مستمرة في العمل.',
-    reasonLabel: 'سبب التفعيل',
     loadRatioLabel: 'نسبة حمل المضيف',
     eventLoopLagLabel: 'تأخر حلقة الأحداث (p99)',
     sampledAtLabel: 'آخر قياس',
@@ -339,12 +338,13 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColCount: 'الإجمالي',
     slowRoutesColSlow: 'بطيئة',
     slowRoutesColMax: 'الأقصى',
-    slowRoutesColAvg: 'المتوسط',
+    slowRoutesColAvg: 'المتوسط (الكل)',
     slowRoutesEmpty:
       'لم تُسجّل طلبات HTTP بطيئة (>= 250 مللي ثانية) خلال آخر ~60 ثانية. قد يكون الضغط من معالج المضيف أو عمليات ACP الفرعية.',
     slowRoutesUnavailable:
       'لم تُبلّغ هذه الخدمة بتفاصيل المسارات البطيئة (إصدار أقدم أو المقاييس غير متاحة).',
     reactiveHintLabel: 'تفاصيل آخر رفض',
+    pollHintLabel: 'أحدث تفاصيل الحالة',
     triggerRecover: (trigger, recover) =>
       `التفعيل ${trigger} · الاستعادة ${recover}`,
     sustainSuffix: (samples, seconds) =>
@@ -393,12 +393,14 @@ export function getDaemonOverloadCopy(
 export function resolveOverloadReasonCopy(
   copy: DaemonOverloadCopy,
   reason: string | null | undefined,
-  options?: { liveOverloaded?: boolean },
+  options?: { liveOverloaded?: boolean; hintSource?: 'poll' | 'refusal' },
 ): OverloadReasonCopy {
   if (reason === 'event_loop_lag') return copy.reasons.event_loop_lag;
   if (reason === 'cpu_load') return copy.reasons.cpu_load;
   if (reason === 'observation_gap') return copy.reasons.observation_gap;
-  if (options?.liveOverloaded === false) return copy.reasons.recovering;
+  if (options?.liveOverloaded === false && options.hintSource !== 'poll') {
+    return copy.reasons.recovering;
+  }
   return copy.reasons.unknown;
 }
 
@@ -419,7 +421,6 @@ export function formatOverloadDiagnosticsText(params: {
 }): string {
   const { report, overloadHint } = params;
   const la = report.runtime.loadAdmission;
-  const thresholds = la?.thresholds ?? DEFAULT_OVERLOAD_THRESHOLDS;
   const slowRoutes: DaemonSlowRouteSummary[] | undefined =
     report.runtime.metrics?.slowRoutes;
   const lines: string[] = [
@@ -428,11 +429,16 @@ export function formatOverloadDiagnosticsText(params: {
   ];
   if (la) {
     lines.push(
-      `LoadAdmission: overloaded=${la.overloaded}, reason=${la.reason ?? 'none'}, loadRatio=${la.loadRatio.toFixed(2)}, eventLoopLagP99Ms=${Math.round(la.eventLoopLagP99Ms)}, sampledAt=${la.sampledAtMs > 0 ? new Date(la.sampledAtMs).toISOString() : 'unsampled'}`,
+      `LoadAdmission: enabled=${la.enabled}, overloaded=${la.overloaded}, reason=${la.reason ?? 'none'}, loadRatio=${la.loadRatio.toFixed(2)}, eventLoopLagP99Ms=${Math.round(la.eventLoopLagP99Ms)}, sampledAt=${la.sampledAtMs > 0 ? new Date(la.sampledAtMs).toISOString() : 'unsampled'}`,
     );
-    lines.push(
-      `Thresholds: cpu>=${thresholds.loadRatioEnter.toFixed(1)} (with lag>=${thresholds.loadCorroborationEnterMs}ms) / exit<${thresholds.loadRatioExit.toFixed(1)} (or lag<${thresholds.loadCorroborationExitMs}ms); lag>=${thresholds.eventLoopLagEnterMs}ms / exit<${thresholds.eventLoopLagExitMs}ms; sustain=${thresholds.sustainSamples}x${thresholds.sampleIntervalMs}ms`,
-    );
+    if (la.thresholds) {
+      const thresholds = la.thresholds;
+      lines.push(
+        `Thresholds: cpu>=${thresholds.loadRatioEnter.toFixed(1)} (with lag>=${thresholds.loadCorroborationEnterMs}ms) / exit<${thresholds.loadRatioExit.toFixed(1)} (or lag<${thresholds.loadCorroborationExitMs}ms); lag>=${thresholds.eventLoopLagEnterMs}ms / exit<${thresholds.eventLoopLagExitMs}ms; sustain=${thresholds.sustainSamples}x${thresholds.sampleIntervalMs}ms`,
+      );
+    } else {
+      lines.push('Thresholds: not reported by daemon');
+    }
   }
   if (overloadHint) {
     lines.push(`Detail: ${overloadHint}`);
@@ -445,10 +451,14 @@ export function formatOverloadDiagnosticsText(params: {
   } else if (slowRoutes.length === 0) {
     lines.push('Recent slow routes (~60s): none >= 250ms');
   } else {
-    lines.push('Recent slow routes (~60s):');
+    lines.push(`Recent slow routes (~60s, top ${slowRoutes.length} by peak):`);
     for (const row of slowRoutes) {
+      const lastSeen =
+        row.lastSeenAtMs > 0
+          ? `, lastSeen=${new Date(row.lastSeenAtMs).toISOString()}`
+          : '';
       lines.push(
-        `  - ${row.route}: max=${row.maxMs}ms, avg=${row.avgMs}ms, count=${row.count}, slow=${row.slowCount}`,
+        `  - ${row.route}: max=${row.maxMs}ms, avgAll=${row.avgMs}ms, count=${row.count}, slow=${row.slowCount}${lastSeen}`,
       );
     }
   }

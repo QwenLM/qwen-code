@@ -125,6 +125,40 @@ describe('vouchedScanRoots', () => {
     expect(
       await vouchedScanRootsAsync([join(dir, 'missing'), foreign]),
     ).toEqual([join(dir, 'missing')]);
+
+    // Adversarial failure-mode parity between sync and async trust validators:
+    const brokenSymlinkWt = join(dir, 'broken-symlink-wt');
+    mkdirSync(brokenSymlinkWt, { recursive: true });
+    symlinkSync(join(dir, 'nonexistent-git'), join(brokenSymlinkWt, '.git'));
+
+    const badPrefixWt = join(dir, 'bad-prefix-wt');
+    mkdirSync(badPrefixWt, { recursive: true });
+    writeFileSync(join(badPrefixWt, '.git'), 'not-a-gitdir-pointer\n');
+
+    const badTargetWt = join(dir, 'bad-target-wt');
+    mkdirSync(badTargetWt, { recursive: true });
+    writeFileSync(
+      join(badTargetWt, '.git'),
+      `gitdir: ${join(foreign, '.git')}\n`,
+    );
+
+    const mismatchedBackWt = join(dir, 'mismatched-back-wt');
+    mkdirSync(mismatchedBackWt, { recursive: true });
+    // Point to wt's genuine worktree admin entry, whose `gitdir` points back to wt, not mismatchedBackWt.
+    const wtGitPointer = readFileSync(join(wt, '.git'), 'utf8');
+    writeFileSync(join(mismatchedBackWt, '.git'), wtGitPointer);
+
+    const adversarial = [
+      bare,
+      wt,
+      brokenSymlinkWt,
+      badPrefixWt,
+      badTargetWt,
+      mismatchedBackWt,
+      join(dir, 'does-not-exist'),
+    ];
+    expect(vouchedScanRoots(adversarial)).toEqual([bare, wt]);
+    expect(await vouchedScanRootsAsync(adversarial)).toEqual([bare, wt]);
   });
 
   it('scales linearly with worktree count and yields to the event loop asynchronously', async () => {

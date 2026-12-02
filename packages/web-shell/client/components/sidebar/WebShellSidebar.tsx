@@ -9374,18 +9374,6 @@ export function WebShellSidebar({
         data-narrow={isNarrowSidebar ? '' : undefined}
         style={sidebarStyle}
       >
-        <span
-          role="status"
-          aria-live="polite"
-          className={styles.srOnly}
-          data-web-shell-overload-status
-        >
-          {overloadPaused
-            ? overloadDetail
-              ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
-              : t('sidebar.overloadPaused')
-            : ''}
-        </span>
         {groupMenu && (
           <div
             ref={groupMenuRef}
@@ -9796,7 +9784,6 @@ export function WebShellSidebar({
                 const button = event.target.closest('button');
                 setNavigationHint(
                   !moreOpen &&
-                    !button?.hasAttribute('data-web-shell-overload-strip') &&
                     !(
                       collapsed &&
                       button?.hasAttribute('data-web-shell-home-trigger')

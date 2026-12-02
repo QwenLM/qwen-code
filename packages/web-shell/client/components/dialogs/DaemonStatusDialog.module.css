@@ -554,7 +554,13 @@
   border-bottom: none;
 }
 
-.slowRoutesRoute {
+.slowRoutesRouteHeader,
+.slowRoutesTable th.slowRoutesRouteHeader {
+  text-align: left;
+}
+
+.slowRoutesRoute,
+.slowRoutesTable td.slowRoutesRoute {
   font-family: var(--font-mono, monospace);
   direction: ltr;
   unicode-bidi: isolate;

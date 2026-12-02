@@ -663,21 +663,7 @@ describe('WebShellSidebar overload strip', () => {
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
   });
 
-  it('announces overload onset through a polite status live region without triggering duplicate rail tooltip popovers (R1-8/R1-9)', async () => {
-    renderSidebar({
-      collapsed: true,
-      layout: 'rail',
-      overloadPaused: false,
-    });
-    await flushSidebar();
-    const liveRegion = container.querySelector(
-      '[data-web-shell-overload-status]',
-    );
-    expect(liveRegion).not.toBeNull();
-    expect(liveRegion!.getAttribute('role')).toBe('status');
-    expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
-    expect(liveRegion!.textContent).toBe('');
-
+  it('suppresses duplicate rail hover tooltips on the overload strip while showing the focus popover for keyboard users (R1-9/R2-15)', async () => {
     renderSidebar({
       collapsed: true,
       layout: 'rail',
@@ -686,10 +672,6 @@ describe('WebShellSidebar overload strip', () => {
         'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
     });
     await flushSidebar();
-    expect(liveRegion!.textContent).toContain(
-      'System overloaded — new tasks paused',
-    );
-    expect(liveRegion!.textContent).toContain('event_loop_lag');
 
     // Hovering the rail overload strip must not trigger the rail's floating
     // navigation-hint tooltip on top of the native title tooltip.
@@ -707,5 +689,15 @@ describe('WebShellSidebar overload strip', () => {
     expect(
       document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
     ).toBeNull();
+
+    // Keyboard focus (where native title never shows) DOES open the rail popover.
+    act(() => {
+      compact!.focus();
+    });
+    await flushSidebar();
+    expect(document.body.textContent).toContain(
+      'System overloaded — new tasks paused',
+    );
+    expect(document.body.textContent).toContain('event_loop_lag');
   });
 });
