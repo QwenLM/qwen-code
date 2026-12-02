@@ -1613,7 +1613,23 @@ describe('credential-free jobs on the disposable pool', () => {
           'fine-nested-coarse': [
             sidebarWidth(0.7),
             '@media (pointer: fine) {',
-            coarseWidth(0.85),
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-coarse-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) and (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'conditional-supports': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@supports (display: grid) {',
+            sidebarWidth(0.85),
+            '}',
             '}',
           ].join('\n'),
           'coarse-nested-fine': [
@@ -1731,7 +1747,7 @@ describe('credential-free jobs on the disposable pool', () => {
             "export const density = 'updated density helper';\n",
           );
         }
-        if (copyFailureTarget) {
+        if (copyFailureTarget && compareFailure) {
           const realGit = run(
             'bash',
             ['--noprofile', '--norc', '-c', 'command -v git'],
@@ -1938,7 +1954,7 @@ describe('credential-free jobs on the disposable pool', () => {
           statSync(join(base, fixture)).isFile() &&
           (resolvedBaseLayout === 0 ||
             expectedCurrentCapability ||
-            (!hasBaseFixture && scenarioHasBaseProtocol))
+            (!hasBaseFixture && !hasProductionDelta && scenarioHasBaseProtocol))
             ? 1
             : 0;
         assert.equal(
@@ -2030,14 +2046,22 @@ describe('credential-free jobs on the disposable pool', () => {
           statSync(join(base, fixture)).isFile()
             ? readFileSync(join(base, fixture), 'utf8')
             : undefined;
+        if (hasProductionDelta && !hasBaseFixture) {
+          assert.ok(
+            !existsSync(join(base, fixture)),
+            `${label}: a production delta must not introduce a missing base scenario`,
+          );
+        }
         const expectedInjectedFixture =
-          e2eSupportChange ||
-          copyFailureTarget ||
-          (compareFailure && compareFailure !== 'repo')
-            ? hasBaseFixture
-              ? baseFixtureContents
-              : undefined
-            : scenarioContents;
+          hasProductionDelta && !hasBaseFixture
+            ? undefined
+            : e2eSupportChange ||
+                copyFailureTarget ||
+                (compareFailure && compareFailure !== 'repo')
+              ? hasBaseFixture
+                ? baseFixtureContents
+                : undefined
+              : scenarioContents;
         if (directoryTarget) {
           const target = join(base, fixture);
           assert.equal(statSync(target).isDirectory(), true, label);
@@ -2130,7 +2154,11 @@ describe('credential-free jobs on the disposable pool', () => {
             label,
           );
         } else if (!directoryTarget) {
-          if (usesRealFixture && expectedInjectedFixture !== undefined) {
+          if (
+            usesRealFixture &&
+            !hasProductionDelta &&
+            expectedInjectedFixture !== undefined
+          ) {
             assert.equal(
               readFileSync(
                 join(
@@ -2483,6 +2511,31 @@ describe('credential-free jobs on the disposable pool', () => {
       layoutVariant: 'coarse-nested-fine',
       expectedBaseLayout: 'unknown',
       label: 'a fine rule nested inside coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-coarse-viewport',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unsatisfied viewport plus coarse declaration is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-supports',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional supports condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      hasProductionDelta: true,
+      label:
+        'a missing mobile spec is not injected when production code also changes',
     });
     runStaging({
       hasActionSheet: true,

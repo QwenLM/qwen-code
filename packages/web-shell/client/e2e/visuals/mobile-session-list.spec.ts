@@ -226,12 +226,10 @@ for (const theme of THEMES) {
       await expect(prBadge).toHaveCSS('padding-right', '2px');
       await expect(prBadge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     }
-    if (!IS_BASE_CAPTURE) {
-      const titleBox = await title.boundingBox();
-      if (!titleBox)
-        throw new Error('The desktop session title is not laid out.');
-      expect(titleBox.width).toBeGreaterThan(120);
-    }
+    const titleBox = await title.boundingBox();
+    if (!titleBox)
+      throw new Error('The desktop session title is not laid out.');
+    expect(titleBox.width).toBeGreaterThan(120);
     await captureScreenshot(page, `desktop-session-list-${theme}`);
     await expect(prBadge.locator('svg.lucide-git-pull-request')).toBeVisible();
 

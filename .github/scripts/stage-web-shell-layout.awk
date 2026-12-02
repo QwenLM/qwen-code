@@ -41,17 +41,22 @@ BEGIN {
     out = out c
   }
 
+  if (coarse_only && coarse_depth > 0 &&
+      out ~ /(^|[[:space:]])@(supports|container|layer)([[:space:]]|\()/) {
+    unsupported_pointer_query = 1
+  }
   visible = ""
   for (i = 1; i <= length(out); i++) {
     c = substr(out, i, 1)
     if (media_header == "" && substr(out, i, 6) == "@media") {
-      media_header = "@media"
+      media_header = substr(out, i)
     } else if (media_header != "") {
       media_header = media_header c
     }
     if (c == "{" && media_header != "") {
-      query = media_header
+      query = out
       media_header = ""
+      sub(/\{[[:space:]]*$/, "", query)
       if (query ~ /pointer[[:space:]]*:[[:space:]]*coarse/) {
         query_pointer_kind = "coarse"
       } else if (query ~ /pointer[[:space:]]*:[[:space:]]*fine/) {
@@ -59,17 +64,20 @@ BEGIN {
       } else {
         query_pointer_kind = ""
       }
-      if ((query_pointer_kind != "" && pointer_kind != "" &&
-          pointer_kind != query_pointer_kind) ||
-          (query ~ /pointer[[:space:]]*:[[:space:]]*coarse/ &&
-           query ~ /pointer[[:space:]]*:[[:space:]]*fine/)) {
-        unsupported_pointer_query = 1
-      }
-      if (pointer_kind == "" && query_pointer_kind == "coarse" &&
-          query !~ /(^|[[:space:]])not([[:space:]]|\()/) {
+      query_normalized = query
+      gsub(/[[:space:]]+/, "", query_normalized)
+      if (query_normalized == "@media(pointer:coarse)") {
+        if (pointer_kind != "") {
+          unsupported_pointer_query = 1
+        }
+        if (pointer_kind == "") {
+          pointer_kind = "coarse"
+          pointer_depth = depth + 1
+        }
         coarse_depth = depth + 1
-      }
-      if (pointer_kind == "" && query_pointer_kind != "") {
+      } else if (coarse_depth > 0) {
+        unsupported_pointer_query = 1
+      } else if (query_pointer_kind != "" && pointer_kind == "") {
         pointer_kind = query_pointer_kind
         pointer_depth = depth + 1
       }

@@ -135,6 +135,31 @@ else
   fi
 fi
 
+# Establish runtime compatibility before injecting a scenario into the
+# rendered base. A missing head, a real production delta, or a failed
+# comparison must not be repaired by injecting and then selecting that scenario.
+if [ "${compatible_e2e_delta}" -eq 1 ] && \
+  [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
+  [ "${base_current_layout}" = '1' ]; then
+  repo_diff_status=0
+  git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- . \
+    ':!packages/web-shell/client/e2e' \
+    ':!.github/workflows/web-shell-visuals.yml' \
+    ':!.github/scripts/ci-runner-routing.test.mjs' \
+    ':!.github/scripts/ci/classify-profile.mjs' \
+    ':!.github/scripts/stage-web-shell-visuals.sh' \
+    ':!.github/scripts/stage-web-shell-layout.awk' \
+    ':!docs/design/2026-11-07-ephemeral-container-runners.md' \
+    ':!docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md' \
+    ':!scripts/ci/ephemeral-runner/README.md' || repo_diff_status=$?
+  if [ "${repo_diff_status}" -ne 0 ]; then
+    compatible_e2e_delta=0
+    if [ "${repo_diff_status}" -gt 1 ]; then
+      echo "::warning::could not compare the remaining runtime inputs (status ${repo_diff_status}); preserving the base scenario."
+    fi
+  fi
+fi
+
 stage_missing_scenarios() {
   local scenario
   local failed_scenario=''
@@ -200,25 +225,9 @@ fi
 # A deleted head scenario must not erase its historical base case.
 # Backport only this one-file correction. Coupled e2e changes retain
 # the base files rather than mixing a head spec with stale helpers.
-# Runtime aliases can cross package boundaries. Apart from this
-# capture recipe, its meta-test and accompanying documentation, the
-# rest of the repository must match the already-installed base.
 if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
-  [ "${base_current_layout}" = '1' ] && [ "${compatible_e2e_delta}" -eq 1 ]; then
-  repo_diff_status=0
-  git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- . \
-    ':!packages/web-shell/client/e2e' \
-    ':!.github/workflows/web-shell-visuals.yml' \
-    ':!.github/scripts/ci-runner-routing.test.mjs' \
-    ':!.github/scripts/ci/classify-profile.mjs' \
-    ':!.github/scripts/stage-web-shell-visuals.sh' \
-    ':!.github/scripts/stage-web-shell-layout.awk' \
-    ':!docs/design/2026-11-07-ephemeral-container-runners.md' \
-    ':!docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md' \
-    ':!scripts/ci/ephemeral-runner/README.md' || repo_diff_status=$?
-  if [ "${repo_diff_status}" -gt 1 ]; then
-    echo "::warning::could not compare the remaining runtime inputs (status ${repo_diff_status}); preserving the base scenario."
-  elif [ "${repo_diff_status}" -eq 0 ]; then
+  [ "${base_current_layout}" = '1' ] && [ "${compatible_e2e_delta}" -eq 1 ] && \
+  [ "${repo_diff_status}" -eq 0 ]; then
     temporary='packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts.staging-tmp'
     if ! cp '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
       "${temporary}" || ! mv -T -- "${temporary}" \
@@ -226,7 +235,6 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
       rm -f -- "${temporary}"
       echo '::warning::could not copy the corrected scenario; preserving the available base fixture.'
     fi
-  fi
 fi
 
 # Copy success is not protocol compatibility; inspect the final fixture.

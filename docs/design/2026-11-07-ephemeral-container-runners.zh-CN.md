@@ -392,13 +392,13 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
 否则仍保留原始 before
 场景。联动 e2e 输入在任何注入之前校验：除移动场景的单点修正（可随新增 exec 场景一同出现）外，其余多文件变化只能新增受支持场景/helper 路径下的文件。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
-这是经过 46 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
+这是经过 50 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
 capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
 独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。额外场景覆盖等价紧凑 CSS、未知布局的显式安全跳过、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
 目录等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；目录自身内容不被删除或覆盖，本轮新增文件与暂存文件均会清理。
 
-before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度检测区分 coarse 指针的媒体规则，不把只适用于 fine-pointer 的规则当成当前移动布局。pointer 条件嵌套，以及宽度和 inline action 约定无法明确识别的组合，均保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
+before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度检测区分 coarse 指针的媒体规则，不把只适用于 fine-pointer 的规则当成当前移动布局。包含其它视口或媒体约束、`@supports`、`@container`、`@layer` 或 pointer 嵌套的形态均保持 unknown；宽度和 inline action 约定无法明确识别的组合也保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
 
 before 命令仅在 `baseIncludeSessionList=1` 时选择移动会话场景：布局必须明确为 `0` 或 `1`，对应场景也必须是已暂存的普通文件。当前布局下，最终暂存的 spec 必须确实声明支持 base 布局能力协议；仅把不支持该协议的版本复制过来并不足够。若降级保留了不支持该协议的旧 spec，仅跳过该场景的 before 捕获，而不运行它不兼容的断言。unknown 或缺少输出只排除这一个 before 场景，包括 base 已带旧 spec 的情况；其它 before 场景和全部 after 捕获继续。选择在 staging 完成后计算，兼容的新增场景能被选中，缺失或已回滚的场景则不会执行。这样即使 base 仍是旧 spec，也不依赖新 spec 内部的跳过守卫先运行。
 
@@ -408,7 +408,7 @@ staging helper 从 head 检出执行，而不是从旧 base 检出执行，因�
 base 无需包含该 helper。
 
 base 是独立的浅检出，不与 head 共享对象库。因此比较前会在 base 本地获取
-PR head 的对象，不能把对象缺失误认为没有产品差异。回归夹具同样使用完整的
+PR head 的对象，不能把对象缺失误认为没有产品差异。在注入或覆盖移动场景之前还要验证整体 runtime 是否兼容；存在真实生产/runtime 差异时，缺失的场景必须继续缺失，不能先注入再选择。回归夹具同样使用完整的
 head 仓库和从其创建的独立浅克隆 base，而不是依赖共享对象的 worktree。
 
 ## 依据
