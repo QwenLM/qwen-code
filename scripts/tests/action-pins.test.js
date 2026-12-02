@@ -21,29 +21,37 @@ import { parse } from 'yaml';
 const PINNED = /^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/;
 const WORKFLOW_DIR = '.github/workflows';
 
-const workflowFiles = readdirSync(WORKFLOW_DIR).filter(
-  (name) => name.endsWith('.yml') || name.endsWith('.yaml'),
-);
-
-const externalUses = (file) => {
-  const workflow = parse(readFileSync(join(WORKFLOW_DIR, file), 'utf8'));
-  const found = [];
-  for (const job of Object.values(workflow.jobs ?? {})) {
-    for (const step of job.steps ?? []) {
-      if (!step.uses || step.uses.startsWith('./')) continue;
-      found.push(step.uses);
-    }
-  }
-  return found;
-};
+const workflowFiles = readdirSync(WORKFLOW_DIR)
+  .filter((name) => /\.ya?ml$/.test(name))
+  .map((name) => join(WORKFLOW_DIR, name));
+const actionDir = '.github/actions';
+const manifests = readdirSync(actionDir, { recursive: true })
+  .filter((name) => /(?:^|[/\\])action\.ya?ml$/.test(name))
+  .map((name) => join(actionDir, name));
 
 describe('workflow action pins', () => {
-  it.each(workflowFiles)('%s uses only commit-pinned actions', (file) => {
-    const unpinned = externalUses(file).filter((uses) => !PINNED.test(uses));
-    expect(
-      unpinned,
-      `${file} must pin every remote uses: to a 40-hex SHA`,
-    ).toEqual([]);
+  it.each([...workflowFiles, ...manifests])(
+    '%s uses only commit-pinned actions',
+    (file) => {
+      const doc = parse(readFileSync(file, 'utf8'));
+      const jobs = Object.values(doc.jobs ?? {});
+      const steps = jobs.flatMap((job) => job.steps ?? []);
+      for (const { uses } of [...jobs, ...steps, ...(doc.runs?.steps ?? [])]) {
+        if (uses && !uses.startsWith('./')) expect(uses).toMatch(PINNED);
+      }
+    },
+  );
+
+  it('keeps Rust 1.97.1 on each CUA toolchain installation', () => {
+    const path = join(WORKFLOW_DIR, 'cd-cua-driver.yml');
+    const workflow = parse(readFileSync(path, 'utf8'));
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith('dtolnay/rust-toolchain@')) {
+          expect(step.with?.toolchain).toBe('1.97.1');
+        }
+      }
+    }
   });
 
   it('resolves reusable workflows and sub-path actions it must accept', () => {
