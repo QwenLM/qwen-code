@@ -202,8 +202,6 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `workspace-files-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED` | 布尔 | `false` | 绑定 Workspace 的 Session 是否获得 Hosted Workspace 文件工具（`hosted-workspace-files/1`）及 Workspace 文件路由（关闭时这些路由返回 `409 workspace_files_disabled`）。启动要求启用 Harness、Session Store 与 `qwen.managed-agent.runtime-broker.enabled`；Broker 须为 `local-process`、`session` 隔离，并具备 Workspace 挂载、创建根目录、已验证的 Workspace 恢复或 SSH 节点之一；审批模式须为 `yolo`、`default` 或 `auto-edit`。使用 `external-workspace` provisioner 时，Workspace 文件工具使用已登记的外部存储和外部文件 profile。 |
 | `workspace-shell-enabled` | `QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED` | 布尔 | `false` | 新建的内置 `qwen-code` Workspace Session 是否使用 `hosted-workspace-shell/1` profile：文件工具加前台 Shell。启动要求 `qwen.managed-agent.harness.workspace-files-enabled` 且审批模式为 `default` 或 `auto-edit`。使用 `external-workspace` provisioner 时，还要求外部文件配置合格、启用 `qwen.managed-agent.managed-extensions.enabled` 和 `qwen.managed-agent.extensions.enabled`，使用 `developer-process-group` 模式及绝对路径的扩展缓存目录，开启工具发布，Runtime 采用 `session` 隔离，绑定 Session 采用 `session` 或 `workspace` 隔离。关闭后，现有 Shell Session 的新 Turn 以 `409 workspace_unavailable` 被拒绝。 |
 
-在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
-
 ## `qwen.managed-agent.harness.pool`
 
 将 Session 分配到多个 Hosted Harness 实例上（而不是单一的 `qwen.managed-agent.harness.base-url`），支持静态发现，并与成员之间使用双向 TLS。

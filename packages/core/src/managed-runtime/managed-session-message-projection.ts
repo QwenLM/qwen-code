@@ -506,16 +506,6 @@ export async function projectManagedModelRecords(
   };
   for (const event of events) {
     if (event.sequence > throughSequence) break;
-    if (
-      pending.length > 0 &&
-      event.kind === 'checkpoint.committed' &&
-      assertManagedSessionDurableRef(
-        event.payload['stateRef'],
-        'checkpoint state',
-      ).kind === 'managed-branch-checkpoint'
-    ) {
-      await flush();
-    }
     const branch = await readManagedBranchCheckpoint(
       event,
       resources,
@@ -524,8 +514,10 @@ export async function projectManagedModelRecords(
     );
     if (event.kind === 'checkpoint.committed')
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
-    if (branch !== undefined) records.push(branch);
-    else if (
+    if (branch !== undefined) {
+      await flush();
+      records.push(branch);
+    } else if (
       event.kind === 'message.committed' ||
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {

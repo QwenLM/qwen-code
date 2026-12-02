@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -144,7 +145,7 @@ final class JournalResourceReads {
         keys.addAll(resourceIds);
         try (var lease = outputRetention.read(tenantId, sessionId)) {
             var byId = new HashMap<String, JournalStoreRows.ResourceRow>();
-            storeRows.findMessageBatch(predicate, keys.toArray())
+            findMessageBatch(predicate, keys.toArray())
                     .forEach(row -> byId.put(row.resourceId(), row));
             var result = new ArrayList<StoredResource>(resourceIds.size());
             for (String id : resourceIds) {
@@ -167,6 +168,15 @@ final class JournalResourceReads {
             lease.check();
             return result;
         }
+    }
+
+    private List<JournalStoreRows.ResourceRow> findMessageBatch(String predicate, Object[] keys) {
+        // Bound blob materialization even if the requested ID names a large or corrupt resource.
+        String columns = ManagedSchemaProjection.RESOURCE.columns().replace("inline_bytes",
+                "CASE WHEN OCTET_LENGTH(inline_bytes) <= " + ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
+                        + " THEN inline_bytes END AS inline_bytes");
+        return jdbc.query("SELECT " + columns + " FROM ma_resource WHERE " + predicate,
+                (result, row) -> JournalStoreRows.resourceRow(result), keys);
     }
 
     private void requireFreshOwnerRead() {
