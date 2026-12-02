@@ -7807,6 +7807,9 @@ export function createSessionControlPlane(
         workspaceCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
+        ...(opts.resolveWorktreeRoot !== undefined
+          ? { worktreeRoot: opts.resolveWorktreeRoot }
+          : {}),
       }),
       artifactWorkspaceCwd: workspaceCwd,
       artifactWorkspaceReady: !isReservedStandaloneSessionSourceType(
@@ -13718,6 +13721,9 @@ export function createSessionControlPlane(
             entry.connection,
             sessionId,
           ),
+          ...(opts.resolveWorktreeRoot !== undefined
+            ? { worktreeRoot: opts.resolveWorktreeRoot }
+            : {}),
         });
         const pending = entry.pendingArtifactRestore;
         if (pending) {
@@ -16200,6 +16206,17 @@ export function createSessionControlPlane(
       return await entry.attachments.list();
     },
 
+    async hasSessionAttachments(sessionId) {
+      const store =
+        byId.get(sessionId)?.attachments ??
+        new SessionAttachmentStore(
+          opts.sessionAttachmentsRoot,
+          sessionId,
+          opts.sessionAttachmentsFallbackRoot,
+        );
+      return await store.hasAttachments();
+    },
+
     async removeSessionAttachment(sessionId, attachmentId, context) {
       retirementLedger?.assertOpen(sessionId);
       const entry = byId.get(sessionId);
@@ -17675,7 +17692,7 @@ export function createSessionControlPlane(
       );
     },
 
-    generateWorkspaceContent(prompt, signal, _originatorClientId) {
+    generateWorkspaceContent(prompt, signal, _originatorClientId, options) {
       const requestId = randomUUID();
       const queue =
         new GenerationStreamQueue<BridgeWorkspaceGenerationStreamEvent>(
@@ -17721,6 +17738,8 @@ export function createSessionControlPlane(
                     requestId,
                     prompt,
                     purpose: 'text',
+                    modelPolicy: options?.modelPolicy,
+                    reasoningEffort: options?.reasoningEffort,
                   },
                 ),
                 SESSION_GENERATION_TIMEOUT_MS,

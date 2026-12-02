@@ -203,6 +203,16 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
 
+`artifact.renderActions(info)` 可自定义消息末尾产物卡片右侧的操作区域（支持主会话、分屏、嵌套会话和 `WebShellTranscript`，不影响文件变更卡片、定时任务卡片及右侧面板）：
+
+- 返回 `undefined`：保持内置操作按钮；
+- 返回 `null` 或 `false`：显式隐藏右侧操作区；
+- 返回自定义 `ReactNode`：替换操作区内容。`info` 同时提供完整的 `defaultActions`、独立的内置节点 `defaultDownloadAction`（不可下载时为 `null`）与 `defaultOpenAction`，以及 `open()`、`download()`、`canOpen`、`openBlockedReason`、`isPreview`、`externalUrl`、`canDownload`、`isDownloading` 等上下文，方便按产物自由组合或接管。为避免列表不必要重渲染，建议保持 `renderActions` 函数引用稳定。
+
+`openBlockedReason` 在工作区产物不可用时提供本地化说明。
+
+使用只读 `WebShellTranscript` 时，通过 `turnArtifacts` 传入产物，键为开始该轮对话的 transcript block ID。产物未变化时复用同一个 map，更新时传入新的 map。只读组件提供外部链接打开能力，工作区或托管产物可由宿主通过自定义按钮处理。文档模式忽略 `turnArtifacts`。
+
 ```tsx
 <WebShell
   {...connectionProps}
@@ -212,6 +222,36 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
     return true;
   }}
   filterArtifact={(artifact) => artifact.id !== hiddenArtifactId}
+  artifact={{
+    renderActions: ({
+      artifact,
+      defaultActions,
+      defaultDownloadAction,
+      open,
+    }) => {
+      if (artifact.metadata?.['readonly']) return null;
+      if (artifact.kind === 'html') {
+        return (
+          <>
+            {defaultDownloadAction}
+            <button type="button" disabled={!open} onClick={open}>
+              Host Open
+            </button>
+          </>
+        );
+      }
+      if (artifact.storage === 'workspace') {
+        return (
+          <>
+            <button type="button" onClick={() => shareArtifact(artifact)}>
+              Share
+            </button>
+            {defaultActions}
+          </>
+        );
+      }
+    },
+  }}
 />
 ```
 
@@ -429,11 +469,7 @@ WebShell 提供两种接入形态：
 
 ### 1. 独立接入（自带 Provider）
 
-加载状态文案遵循有效设置 `ui.accessibility.enableLoadingPhrases`。设为
-`false` 时隐藏内置和宿主自定义文案，保留加载动画、计时和取消提示。设为
-`true` 或未配置时，可以通过 `loadingPhrases={() => ['自定义文案']}` 定制文案，
-或返回空数组隐藏文案；该属性适用于 `WebShell` 和 `WebShellWithProviders`。
-设置行的展示别名为 `setting:loading-phrases`。
+加载状态栏仅展示加载动画、计时、token 指标、取消提示及后台任务标签，不再显示轮换加载文案。`loadingPhrases` 属性已弃用并会被忽略。
 
 适合只需要嵌入一个终端视图的场景。组件内部自建
 `DaemonWorkspaceProvider` + `DaemonSessionProvider`。
@@ -460,6 +496,12 @@ export function QwenCodePanel() {
   );
 }
 ```
+
+嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
+提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
+daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 
@@ -739,7 +781,7 @@ daemon 参数的完整含义和配置方式见
 | `theme`                        | `'dark' \| 'light'`                                                                                                                   | UI 主题，默认 `dark`                                                                                                                                                         |
 | `onThemeChange`                | `(theme: WebShellTheme) => void`                                                                                                      | `/theme` 命令切换主题后触发                                                                                                                                                  |
 | `onThemeResolved`              | `(theme: WebShellTheme) => void`                                                                                                      | 未提供 `theme` 且 shell 从 daemon 设置解析出主题时触发；仅供宿主同步文档外观，不应持久化为宿主偏好                                                                           |
-| `language`                     | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru'`                      | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ru` 只覆盖 `goal.*`/`goals.*`。未覆盖的键回退英文                                                     |
+| `language`                     | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru' \| 'ar' \| 'ar-sa'`   | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ru` 只覆盖 `goal.*`/`goals.*`。`ar` 提供 RTL 布局与大部分翻译；未覆盖的键回退英文                     |
 | `onLanguageChange`             | `(language: WebShellLanguage) => void`                                                                                                | `/language ui` 切换 UI 语言后触发                                                                                                                                            |
 | `onLanguageResolved`           | `(language: WebShellLanguage) => void`                                                                                                | 未提供 `language` 时，有效 UI 语言在未成为宿主偏好时触发，包括设置解析、乐观切换与回滚；仅供同步文档外观                                                                     |
 | `brand`                        | `WebShellBrand`                                                                                                                       | 产品品牌（名称与 Logo，`logo` 为 React 节点）；提供时整体取代 daemon 解析出的品牌，见下方「品牌（白标）」                                                                    |

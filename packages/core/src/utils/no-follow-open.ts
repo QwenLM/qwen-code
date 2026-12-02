@@ -130,11 +130,19 @@ function getNoFollowFlag(): number | undefined {
 /**
  * Synchronous variant of {@link openNoFollow}. Returns a raw fd; the caller
  * owns closing it.
+ *
+ * `nonBlocking` adds `O_NONBLOCK` where available so a FIFO planted at the
+ * path cannot block the event loop before the caller checks `fstatSync(fd)`.
  */
-export function openSyncNoFollow(filePath: string): number {
+export function openSyncNoFollow(
+  filePath: string,
+  { nonBlocking = false }: { nonBlocking?: boolean } = {},
+): number {
   // Optional chain so strict vitest mocks of node:fs that omit `constants`
   // degrade to plain O_RDONLY (= 0) instead of throwing at call time.
-  const baseFlags = fs.constants?.O_RDONLY ?? 0;
+  const baseFlags =
+    (fs.constants?.O_RDONLY ?? 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
   const noFollowFlag = getNoFollowFlag();
   if (typeof noFollowFlag === 'number') {
     return fs.openSync(filePath, baseFlags | noFollowFlag);

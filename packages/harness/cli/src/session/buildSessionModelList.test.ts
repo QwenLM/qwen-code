@@ -16,11 +16,9 @@ import type { ListedModelEntryFixture } from '../../../core/src/test-utils/liste
 
 const mockGetAvailableModels = vi.fn();
 const mockGetModelsForConfiguredScene = vi.fn();
-const mockIsServiceAccountPrincipal = vi.fn(() => false);
 const mockListModels = vi.fn();
 
 vi.mock('@qwen-code/core', () => ({
-  isServiceAccountPrincipal: () => mockIsServiceAccountPrincipal(),
   getSupportedContextWindows: () => [],
   isDirectConnectionModel: (model: { source: string; connection?: unknown }) =>
     model.source === 'qoder' && model.connection !== undefined,
@@ -85,35 +83,6 @@ describe('buildSessionModelList', () => {
     mockGetAvailableModels.mockReset();
     mockGetModelsForConfiguredScene.mockReset();
     mockListModels.mockReset();
-    mockIsServiceAccountPrincipal.mockReturnValue(false);
-  });
-
-  it('does not append direct-connection models to the SA catalog in cached or live SDK lists', async () => {
-    mockIsServiceAccountPrincipal.mockReturnValue(true);
-    mockGetModelsForConfiguredScene.mockReturnValue([
-      {
-        key: 'sa-model',
-        display_name: 'SA Model',
-        is_default: true,
-        enable: true,
-        is_reasoning: false,
-        is_vl: false,
-        is_new: false,
-        source: 'system',
-        format: 'openai',
-        tags: [],
-      },
-    ]);
-    const config = makeConfig([
-      { key: 'local-direct', display_name: 'Local Direct' },
-    ]) as unknown as Parameters<typeof buildSessionModelList>[0];
-
-    expect(
-      (await buildSessionModelList(config)).map((model) => model.modelId),
-    ).toEqual(['sa-model']);
-    expect(
-      (await buildLiveSessionModelList(config)).map((model) => model.modelId),
-    ).toEqual(['sa-model']);
   });
 
   it.each(['system', 'user', 'organization', 'custom'] as const)(
@@ -164,6 +133,35 @@ describe('buildSessionModelList', () => {
       expect(liveList).toEqual(list);
     },
   );
+
+  it('forwards the raw server entry to SDK hosts', async () => {
+    mockGetModelsForConfiguredScene.mockReturnValue([
+      {
+        key: 'queued-model',
+        display_name: 'Queued Model',
+        is_default: false,
+        enable: true,
+        is_reasoning: false,
+        is_vl: false,
+        is_new: false,
+        max_input_tokens: 200_000,
+        max_output_tokens: 8192,
+        source: 'system',
+        format: 'openai',
+        tags: [],
+        server_model: { key: 'queued-model', status: 'busy' },
+      },
+    ]);
+
+    const [entry] = await buildSessionModelList(
+      makeConfig() as unknown as Parameters<typeof buildSessionModelList>[0],
+    );
+
+    expect(entry?.serverModel).toEqual({
+      key: 'queued-model',
+      status: 'busy',
+    });
+  });
 
   it('does not add price fields when the source model omits them', async () => {
     mockGetModelsForConfiguredScene.mockReturnValue([

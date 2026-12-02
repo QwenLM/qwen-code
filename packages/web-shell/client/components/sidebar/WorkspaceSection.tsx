@@ -64,6 +64,7 @@ import {
   collectScheduledTaskSession,
   type ScheduledTaskSessionSection,
 } from './scheduled-task-session-groups';
+import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
@@ -132,6 +133,8 @@ export interface WorkspaceHeaderActionsContext {
   overview: WorkspaceOverviewSnapshot | undefined;
   /** Current branch from the git poll; null/undefined when not a git repo or not polled. */
   gitBranch: string | null | undefined;
+  /** Full polled git status for touch menu summary display. */
+  gitStatus?: DaemonWorkspaceGitStatus | null;
 }
 
 interface WorkspaceSectionProps {
@@ -281,6 +284,10 @@ interface WorkspaceSectionProps {
   ) => void;
   /** Facets that render as interactive rows in the hover details popover. */
   manageableOverviewItems?: ReadonlySet<WorkspaceOverviewItem>;
+  /** Touch/mobile drawer mode: renders touch-friendly group header menus. */
+  isTouchActions?: boolean;
+  /** Propagates open state of touch group header menus to sidebar overlay guards. */
+  onGroupMenuOpenChange?: (open: boolean) => void;
 }
 
 export function WorkspaceSection({
@@ -340,6 +347,8 @@ export function WorkspaceSection({
   onOpenCommit,
   onOpenOverviewItem,
   manageableOverviewItems,
+  isTouchActions = false,
+  onGroupMenuOpenChange,
 }: WorkspaceSectionProps) {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -930,6 +939,7 @@ export function WorkspaceSection({
         label={label}
         time={stamp ? formatDateTime(stamp) : ''}
         completedUnread={false}
+        readOnly
       >
         {row}
       </SessionDetailsTooltip>
@@ -968,7 +978,14 @@ export function WorkspaceSection({
     // The grouped branch has no trust gate of its own; untrusted secondary
     // workspaces keep the flat branch's read-only "trust to open" rows.
     if (channelGroupingEnabled || readOnly) return null;
+    const { colorSections, remainingSessions } = partitionSessionsByColor(
+      searchedSessions,
+      organizationEnabled,
+    );
     const assigned = new Set<string>();
+    colorSections.forEach((section) => {
+      section.sessions.forEach((session) => assigned.add(session.sessionId));
+    });
     const sections = organizationEnabled
       ? groups.map((group) => {
           // Group sections derive from the search-filtered list, not the
@@ -976,7 +993,7 @@ export function WorkspaceSection({
           // section, but dropping them here rendered a group whose members are
           // all pinned as `· 0`, indistinguishable from lost memberships
           // (#10391).
-          const items = searchedSessions.filter(
+          const items = remainingSessions.filter(
             (session) => session.groupId === group.id,
           );
           items.forEach((session) => assigned.add(session.sessionId));
@@ -984,14 +1001,21 @@ export function WorkspaceSection({
         })
       : [];
     const scheduledSections = new Map<string, ScheduledTaskSessionSection>();
-    for (const session of searchedSessions) {
+    for (const session of remainingSessions) {
       if (assigned.has(session.sessionId)) continue;
       if (collectScheduledTaskSession(scheduledSections, session)) {
         assigned.add(session.sessionId);
       }
     }
-    if (sections.length === 0 && scheduledSections.size === 0) return null;
+    if (
+      colorSections.length === 0 &&
+      sections.length === 0 &&
+      scheduledSections.size === 0
+    ) {
+      return null;
+    }
     return {
+      colorSections,
       sections,
       scheduledSections: [...scheduledSections.values()],
       // Pinned sessions without a group stay Pinned-section-only; they never
@@ -1099,6 +1123,7 @@ export function WorkspaceSection({
       {headerActions?.(actionsVisible, {
         overview: overview ?? retainedOverview,
         gitBranch: gitStatus?.branch,
+        gitStatus,
       })}
     </div>
   );
@@ -1182,9 +1207,12 @@ export function WorkspaceSection({
               // when the grouped view has nothing to render either.
               !(
                 groupedSessions &&
-                (groupedSessions.sections.some(
+                (groupedSessions.colorSections.some(
                   (section) => section.sessions.length > 0,
                 ) ||
+                  groupedSessions.sections.some(
+                    (section) => section.sessions.length > 0,
+                  ) ||
                   groupedSessions.scheduledSections.some(
                     (section) => section.sessions.length > 0,
                   ))
@@ -1238,6 +1266,36 @@ export function WorkspaceSection({
               </>
             ) : groupedSessions && !channelGroupingEnabled ? (
               <>
+                {groupedSessions.colorSections.map(
+                  ({ id, color, sessions }) => {
+                    const tree = buildSessionTreeRows(sessions);
+                    return (
+                      <SessionGroupSection
+                        id={id}
+                        key={`${id}:${sourceType ?? ''}`}
+                        label={t(`sidebar.groupColor.${color}`)}
+                        count={tree.rows.length}
+                        limitSessions={
+                          limitSessions &&
+                          !searchActive &&
+                          !revealsEditingSession(sessions)
+                        }
+                        color={color}
+                        expanded={!collapsedGroupIds.has(id)}
+                        onToggle={() => {
+                          setCollapsedGroupIds((current) => {
+                            const next = new Set(current);
+                            if (next.has(id)) next.delete(id);
+                            else next.add(id);
+                            return next;
+                          });
+                        }}
+                      >
+                        {tree.nodes}
+                      </SessionGroupSection>
+                    );
+                  },
+                )}
                 {groupedSessions.sections.map(({ group, sessions }) => {
                   const tree = buildSessionTreeRows(sessions);
                   return (
@@ -1274,6 +1332,8 @@ export function WorkspaceSection({
                       renameLabel={renameGroupLabel}
                       deleteLabel={deleteGroupLabel}
                       actionsDisabled={groupActionsDisabled}
+                      isTouchActions={isTouchActions}
+                      onMenuOpenChange={onGroupMenuOpenChange}
                     >
                       {tree.nodes}
                     </SessionGroupSection>

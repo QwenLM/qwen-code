@@ -1,8 +1,6 @@
-import {
-  DaemonHttpError,
-  isSessionLevelNotFound,
-  type DaemonSessionArtifact,
-  type DaemonWorkspaceFileBytes,
+import type {
+  DaemonSessionArtifact,
+  DaemonWorkspaceFileBytes,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { escapeAttribute } from '../preview/web-preview.js';
@@ -442,7 +440,7 @@ export function artifactPreviewDocument(html: string, title: string): string {
   return wrapArtifactPreview(prepareArtifactPreview(html), title);
 }
 
-function wrapArtifactPreview(preview: string, title: string): string {
+export function wrapArtifactPreview(preview: string, title: string): string {
   // A frame's own CSP cannot block its self-navigation. Keep a trusted parent
   // policy around the opaque content frame, including when the shell allows live URLs.
   return `<!doctype html><html><head>
@@ -452,42 +450,43 @@ function wrapArtifactPreview(preview: string, title: string): string {
 }
 
 // The panel's source/rendered toggle unmounts the preview component on every
-// switch, so a remount would otherwise re-run the whole pipeline — both
-// renderer asset fetches, the base64 encodes, the DOM parse. The toggle
-// always returns to the same (content, title), so one slot covers it; a
-// different document simply replaces the slot.
-let lastBuiltPreviewDocument:
-  | { content: string; title: string; document: string }
-  | undefined;
+// switch, and UI language changes update only the outer iframe title. Key the
+// single-slot cache on the raw HTML content and keep only the inner preview
+// body there, so neither a remount nor a language switch re-runs the DOM
+// parse, base64 encode, or megabyte-scale renderer asset fetches.
+let lastBuiltPreviewBody: { content: string; preview: string } | undefined;
+
+export async function loadArtifactPreviewBody(
+  html: string,
+  signal: AbortSignal,
+): Promise<string> {
+  if (lastBuiltPreviewBody?.content === html) {
+    return lastBuiltPreviewBody.preview;
+  }
+  const preview = await buildArtifactPreviewBody(html, signal);
+  lastBuiltPreviewBody = { content: html, preview };
+  return preview;
+}
 
 export async function loadArtifactPreviewDocument(
   html: string,
   title: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (
-    lastBuiltPreviewDocument?.content === html &&
-    lastBuiltPreviewDocument.title === title
-  ) {
-    return lastBuiltPreviewDocument.document;
-  }
-  const document = await buildArtifactPreviewDocument(html, title, signal);
-  lastBuiltPreviewDocument = { content: html, title, document };
-  return document;
+  const preview = await loadArtifactPreviewBody(html, signal);
+  return wrapArtifactPreview(preview, title);
 }
 
-async function buildArtifactPreviewDocument(
+async function buildArtifactPreviewBody(
   html: string,
-  title: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (typeof DOMParser === 'undefined')
-    return artifactPreviewDocument(html, title);
+  if (typeof DOMParser === 'undefined') return prepareArtifactPreview(html);
   const doc = new DOMParser().parseFromString(html, 'text/html');
   if (
     !doc.querySelector('script#transcript-document[type="application/json"]')
   ) {
-    return wrapArtifactPreview(prepareArtifactPreview(doc), title);
+    return prepareArtifactPreview(doc);
   }
   // A rejected arm must stop the sibling: Promise.all settles immediately
   // but would otherwise let the other megabyte-sized asset download and
@@ -552,7 +551,7 @@ async function buildArtifactPreviewDocument(
     signal.removeEventListener('abort', forwardAbort);
     linked.abort();
   }
-  return wrapArtifactPreview(prepareArtifactPreview(doc), title);
+  return prepareArtifactPreview(doc);
 }
 
 function prepareArtifactPreview(html: string | Document): string {
@@ -644,8 +643,18 @@ export interface DaemonHttpErrorInfo {
   message: string;
 }
 
+function isDaemonHttpErrorLike(
+  error: unknown,
+): error is Error & { status: number; body: unknown } {
+  return (
+    error instanceof Error &&
+    error.name === 'DaemonHttpError' &&
+    typeof (error as { status?: unknown }).status === 'number'
+  );
+}
+
 export function readDaemonHttpErrorInfo(error: unknown): DaemonHttpErrorInfo {
-  if (error instanceof DaemonHttpError) {
+  if (isDaemonHttpErrorLike(error)) {
     const body =
       typeof error.body === 'object' &&
       error.body !== null &&
@@ -676,7 +685,18 @@ export function readDaemonHttpErrorInfo(error: unknown): DaemonHttpErrorInfo {
 }
 
 export function isSessionNotFoundArtifactError(error: unknown): boolean {
-  return isSessionLevelNotFound(error);
+  if (!isDaemonHttpErrorLike(error) || error.status !== 404) {
+    return false;
+  }
+  const body =
+    typeof error.body === 'object' &&
+    error.body !== null &&
+    !Array.isArray(error.body)
+      ? (error.body as Record<string, unknown>)
+      : undefined;
+  if (body?.['code'] !== 'session_not_found') return false;
+  const toolCallId = body['toolCallId'];
+  return toolCallId === undefined || toolCallId === null;
 }
 
 export function isArtifactSnapshotUnavailableError(error: unknown): boolean {

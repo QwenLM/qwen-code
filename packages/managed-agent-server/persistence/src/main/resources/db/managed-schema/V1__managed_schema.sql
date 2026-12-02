@@ -75,12 +75,18 @@ CREATE TABLE ma_session (
     harness_placement_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic Harness assignment generation.',
     harness_placement_state VARCHAR(16) NOT NULL DEFAULT 'UNASSIGNED' COMMENT 'Harness assignment state: UNASSIGNED, ACTIVE, QUIESCING, or RELEASED.',
     CONSTRAINT ck_ma_harness_placement CHECK ((harness_placement_state = 'UNASSIGNED' AND harness_instance_id IS NULL AND harness_owner_boot_id IS NULL AND harness_placement_epoch = 0) OR (harness_instance_id IS NOT NULL AND harness_owner_boot_id IS NOT NULL AND harness_placement_epoch > 0 AND (CASE harness_placement_state WHEN 'ACTIVE' THEN 6 WHEN 'QUIESCING' THEN 9 WHEN 'RELEASED' THEN 8 ELSE -1 END = CHAR_LENGTH(harness_placement_state)))),
+    harness_claim_requested_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a push path first asked a Harness poller to claim the Session; cleared by writer acquisition or a push takeover.',
+    harness_claim_reserved_until BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds until which only the claiming poller may take over the current placement; cleared by writer acquisition.',
+    is_harness_pull_held TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the current placement is held by a work poller that receives every call for the Session through its poll; cleared by each takeover.',
+    CONSTRAINT ck_ma_harness_pull_held CHECK (is_harness_pull_held = 0 OR (is_harness_pull_held = 1 AND harness_instance_id IS NOT NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT uk_ma_session_id UNIQUE (id),
     CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Managed Session identity, lifecycle, Workspace binding, and execution preferences.';
 
 CREATE INDEX idx_ma_harness_owner ON ma_session (harness_instance_id, harness_owner_boot_id, harness_placement_state, tenant_id, session_id);
+
+CREATE INDEX idx_ma_harness_claim_demand ON ma_session (harness_claim_requested_at, harness_claim_reserved_until);
 
 CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_protected);
 
@@ -805,7 +811,7 @@ CREATE INDEX idx_ma_work_evidence ON ma_operation_work (evidence_resource_ref);
 
 CREATE TABLE ma_workspace (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
+    workspace_id VARCHAR(128) COLLATE utf8mb4_0900_as_cs NOT NULL COMMENT 'Workspace identity within the tenant.',
     workspace_generation BIGINT UNSIGNED NOT NULL COMMENT 'Current generation of the registered Workspace.',
     storage_id VARCHAR(256) NOT NULL COMMENT 'Logical storage identity.',
     display_name VARCHAR(512) NOT NULL COMMENT 'User-visible Workspace name.',
@@ -1064,7 +1070,7 @@ CREATE TABLE ma_runtime_session (
 
 CREATE TABLE ma_tool_execution (
     execution_call_id VARCHAR(256) NOT NULL COMMENT 'Raw stable identity of the tool execution.',
-    idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same request.',
+    idempotency_key VARCHAR(257) NOT NULL COMMENT 'Original key identifying retries of the same tool execution.',
     binding_id VARCHAR(128) NOT NULL COMMENT 'Runtime binding identity.',
     runtime_generation BIGINT UNSIGNED NOT NULL COMMENT 'Generation of the referenced Runtime binding.',
     harness_session_id VARCHAR(64) NOT NULL COMMENT 'Originating Harness Session identity.',
@@ -1095,6 +1101,7 @@ CREATE TABLE ma_tool_execution (
         (binding_id, runtime_generation, execution_state),
     INDEX idx_tool_execution_harness
         (harness_session_id, execution_call_id),
+    shared_dispatch_class VARCHAR(16) COMMENT 'Verified dispatch classification. Only READ is ever stored; NULL fences shared claims and READ permits concurrent readers.',
     CONSTRAINT uk_ma_tool_execution_business_key UNIQUE (execution_call_id),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_tool_execution_id PRIMARY KEY (id),
@@ -1556,3 +1563,33 @@ CREATE TABLE ma_terminal_ticket (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Short-lived single-use terminal upgrade tickets, stored by hash only.';
 
 CREATE INDEX idx_ma_terminal_ticket_expiry ON ma_terminal_ticket (expires_at);
+
+CREATE TABLE ma_harness_request (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    session_id VARCHAR(64) COMMENT 'Managed Session identity, or NULL for Session-free work that any capable poller may receive.',
+    request_id VARCHAR(64) NOT NULL COMMENT 'Control-plane identity of the relayed exchange.',
+    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Harness placement epoch the request was queued for, or 0 for Session-free work.',
+    holder_boot_id VARCHAR(64) COMMENT 'Boot identity that alone may receive and answer the request: the placement holder, or the poller that received Session-free work; NULL while that work waits for one.',
+    method VARCHAR(8) NOT NULL COMMENT 'HTTP method of the relayed Harness exchange.',
+    path VARCHAR(2048) NOT NULL COMMENT 'Harness route path and query of the relayed exchange.',
+    headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
+    body MEDIUMBLOB COMMENT 'Request body with credentials removed, or NULL when the exchange has none.',
+    state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered.',
+    delivered_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a holder poll received the request, or NULL when none did.',
+    reply_status INT UNSIGNED COMMENT 'HTTP status of the holder reply.',
+    reply_headers_json MEDIUMTEXT COMMENT 'Headers of the holder reply as a JSON object.',
+    reply_body MEDIUMBLOB COMMENT 'Body of the holder reply, or NULL when it has none.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_request_business_key UNIQUE (tenant_id, request_id),
+    CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
+    CONSTRAINT ck_ma_harness_request_address CHECK ((session_id IS NOT NULL AND holder_boot_id IS NOT NULL) OR (session_id IS NULL AND placement_epoch = 0 AND (holder_boot_id IS NOT NULL OR delivered_at IS NULL))),
+    CONSTRAINT ck_ma_harness_request_progress CHECK ((state = 'PENDING' AND delivered_at IS NULL AND reply_status IS NULL) OR (state = 'DELIVERED' AND delivered_at IS NOT NULL AND reply_status IS NULL) OR (state = 'ANSWERED' AND delivered_at IS NOT NULL AND reply_status >= 100 AND reply_status <= 599) OR (state = 'EXPIRED' AND reply_status IS NULL)),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
+
+CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
+CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
+CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);

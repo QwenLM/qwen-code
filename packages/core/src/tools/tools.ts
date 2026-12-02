@@ -121,6 +121,9 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
+  /** Measured duration of work that is not recorded elsewhere. */
+  getAttributedDurationMs?(): number | undefined;
+
   /** Release prepared resources when the scheduler finalizes the call. */
   release?(): Promise<void>;
 }

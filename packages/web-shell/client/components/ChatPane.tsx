@@ -8,6 +8,7 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
+import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -107,6 +108,10 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
@@ -144,6 +149,9 @@ import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
 import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
+import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
+import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
+import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
@@ -699,6 +707,15 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  // A late cancel settlement must not report on an unmounted pane, mirroring
+  // ChatSurface's mountedRef guard (the session owner alone stays current).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
@@ -1178,6 +1195,71 @@ export function ChatPane({
           return true;
         }
       }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
+        const owner = sessionOwnerGuard.capture();
+        void dispatchDirectPrCommand({
+          inputText: text,
+          rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          t,
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: message,
+                clearActiveText: false,
+              },
+            ]);
+          },
+        });
+        return true;
+      }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
         // that cannot reach the daemon must leave the text in the composer
@@ -1449,6 +1531,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
@@ -1543,26 +1627,29 @@ export function ChatPane({
       .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
   }, [blocks, connection.sessionId, failedPrompt]);
 
-  // Carries the specific host diagnostic across ChatSurface's generic
-  // approval-rejection error sink so transport errors and mode-lock refusals
-  // preserve their cause without double-reporting.
-  const pendingPermissionFailureRef = useRef<{
-    error: unknown;
-    fallback: string;
-  } | null>(null);
+  // Carries host-specific diagnostics across ChatSurface's generic approval
+  // and stop failure sinks in FIFO settlement order so concurrent attempts
+  // preserve exact 1:1 cause pairing without double-reporting.
+  const pendingSurfaceFailuresRef = useRef<{
+    permission: Array<{ error: unknown; fallback: string }>;
+    cancel: Array<{ error: unknown; fallback: string }>;
+  }>({ permission: [], cancel: [] });
   useEffect(() => {
-    pendingPermissionFailureRef.current = null;
+    pendingSurfaceFailuresRef.current.permission = [];
+    pendingSurfaceFailuresRef.current.cancel = [];
   }, [connection.sessionId]);
 
   const handleSurfaceError = useCallback(
     (error: unknown, fallback: string) => {
-      const pending = pendingPermissionFailureRef.current;
-      if (
-        pending &&
-        (fallback === t('chat.approvalNotAccepted') ||
-          fallback === t('askUser.submitFailed'))
-      ) {
-        pendingPermissionFailureRef.current = null;
+      const bucket =
+        fallback === t('chat.approvalNotAccepted') ||
+        fallback === t('askUser.submitFailed')
+          ? pendingSurfaceFailuresRef.current.permission
+          : fallback === t('chat.stopNotConfirmed')
+            ? pendingSurfaceFailuresRef.current.cancel
+            : undefined;
+      const pending = bucket?.shift();
+      if (pending) {
         reportError(pending.error, pending.fallback);
         return;
       }
@@ -1573,14 +1660,13 @@ export function ChatPane({
 
   const submitPanePermission = useCallback(
     async (id: string, selectedOption: string): Promise<Admission> => {
-      pendingPermissionFailureRef.current = null;
       const request = pendingToolApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
       if (isPlan && modeTransitionRef.current?.owner.isCurrent()) {
-        pendingPermissionFailureRef.current = {
+        pendingSurfaceFailuresRef.current.permission.push({
           error: new Error(t('mode.changePending')),
           fallback: 'Failed to submit permission choice',
-        };
+        });
         return 'rejected';
       }
       const owner = sessionOwnerGuard.capture();
@@ -1623,10 +1709,10 @@ export function ChatPane({
       } catch (error) {
         if (transition) releaseModeTransition(transition);
         if (owner.isCurrent()) {
-          pendingPermissionFailureRef.current = {
+          pendingSurfaceFailuresRef.current.permission.push({
             error,
             fallback: 'Failed to submit permission choice',
-          };
+          });
         }
         return 'unknown';
       }
@@ -1640,13 +1726,21 @@ export function ChatPane({
     ],
   );
 
-  const handleCancel = useCallback(() => {
-    actions
-      .cancel()
-      .catch((error: unknown) =>
-        reportError(error, 'Failed to cancel request'),
-      );
-  }, [actions, reportError]);
+  const cancelPanePrompt = useCallback(async (): Promise<Admission> => {
+    const owner = sessionOwnerGuard.capture();
+    try {
+      await actions.cancel();
+      return 'accepted';
+    } catch (error) {
+      if (owner.isCurrent()) {
+        pendingSurfaceFailuresRef.current.cancel.push({
+          error,
+          fallback: 'Failed to cancel request',
+        });
+      }
+      return 'unknown';
+    }
+  }, [actions, sessionOwnerGuard]);
 
   const pendingApprovals = useMemo<readonly PendingApproval[]>(
     () =>
@@ -1682,8 +1776,36 @@ export function ChatPane({
     pendingQuestions,
     pendingSignature,
     transcriptState: connection.loadingTranscript ? 'loading' : 'ready',
+    responding: isResponding,
+    cancelPrompt: cancelPanePrompt,
     submitPermission: submitPanePermission,
   });
+
+  // The status-line stop settles like the composer stop: through the
+  // controller (so the turn enters its cancelling phase) and through the same
+  // failure sink, keeping the pending cancel queue paired 1:1. A settlement is
+  // suppressed only when the pane unmounted or the session owner changed —
+  // both reset the failure queue, so nothing is left stranded for a later stop.
+  // A pane has no live turn id (its composer submits via actions.sendPrompt,
+  // not the controller's submit queue), so a late failure cannot be attributed
+  // to a specific turn here; that mirrors the composer path's limitation.
+  const handleStatusLineCancel = useCallback(() => {
+    const owner = sessionOwnerGuard.capture();
+    void surfaceController
+      .cancel()
+      .then((result) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        if (result.admission !== 'accepted') {
+          const message = t('chat.stopNotConfirmed');
+          handleSurfaceError(new Error(message), message);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        const message = t('chat.stopNotConfirmed');
+        handleSurfaceError(new Error(message, { cause }), message);
+      });
+  }, [surfaceController, sessionOwnerGuard, handleSurfaceError, t]);
 
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
@@ -1786,7 +1908,7 @@ export function ChatPane({
           })
           .catch((error: unknown) => {
             if (previewSessionIdRef.current !== sessionId) return;
-            reportError(error, 'Failed to preview attachment');
+            reportError(error, t('files.previewAttachmentFailed'));
           });
         return;
       }
@@ -1798,6 +1920,7 @@ export function ChatPane({
       handleRightPanelOpen,
       paneWorkspaceCwd,
       reportError,
+      t,
     ],
   );
 
@@ -1962,7 +2085,7 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persist: connection.sessionContext?.kind !== 'standalone',
+          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -2097,6 +2220,7 @@ export function ChatPane({
               time={sessionStamp ? formatDateTime(sessionStamp) : ''}
               completedUnread={false}
               workspaceLabel={workspaceLabel}
+              readOnly={connection.sessionContext?.kind === 'standalone'}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>
@@ -2203,271 +2327,287 @@ export function ChatPane({
             value={parentSurfaceVisible && !hidden}
           >
             <McpAppReadOnlyContext.Provider value={readOnly}>
-              <WorkflowDetailsProvider tasks={sessionTasks}>
-                <ChatSurface
-                  controller={surfaceController}
-                  className={styles.surface}
-                  transcriptClassName={styles.body}
-                  footerClassName={styles.footer}
-                  decisionClassName={styles.approval}
-                  decisionTestId="pane-approval"
-                  transcriptRef={transcriptViewportRef}
-                  sessionViewportEnabled
-                  workspaceFeaturesEnabled
-                  commands={commands}
-                  visibleToolbarActions={paneToolbarActions}
-                  atWorkspaceCwd={paneWorkspaceCwd}
-                  onError={handleSurfaceError}
-                  showBrowserNotifications
-                  approvalDisabled={isExitPlanApproval && modeControlsBusy}
-                  planExecutionMode={connection.planExecutionMode}
-                  planTodos={planTodos}
-                  // Several panes can show approvals at once; don't auto-focus
-                  // one pane's approval (it would steal focus from the pane the
-                  // user is in). Keyboard handling is focus-scoped, so each
-                  // pane's approval is still fully keyboard-operable once
-                  // clicked/tabbed into.
-                  approvalKeyboardActive={false}
-                  generateContent={
-                    connection.capabilities?.features.includes(
-                      'session_generation',
-                    )
-                      ? actions.generateSessionContent
-                      : undefined
-                  }
-                  askUserFreeTextLabel={askUserFreeTextLabel}
-                  transcriptProps={{
-                    sourceSessionId: connection.sessionId,
-                    catchingUp: connection.catchingUp,
-                    transcriptBlockCount: blocks.length,
-                    transcriptActivity: store,
-                    onReloadTranscript: transcriptReloadSupported
-                      ? reloadTranscript
-                      : undefined,
-                    isResponding,
-                    workspaceCwd: connection.workspaceCwd || '',
-                    hideSessionTimeline: true,
-                    turnFileChanges: visibleTurnOutputKinds.has('file')
-                      ? fileChangesByTurn
-                      : undefined,
-                    turnArtifacts: visibleTurnOutputKinds.has('artifact')
-                      ? artifactsByTurn
-                      : undefined,
-                    turnScheduledTasks: visibleTurnOutputKinds.has(
-                      'scheduled_task',
-                    )
-                      ? scheduledTasksByTurn
-                      : undefined,
-                    onTurnOutputOpen: handleRightPanelOpen,
-                    onImagePreview: handleImagePreview,
-                    onAttachmentPreview: handleAttachmentPreview,
-                    onError: reportError,
-                    failedPromptMessageId:
-                      readOnly ||
-                      isResponding ||
-                      sessionHasActivePrompt ||
-                      !visibleFailedPromptBlock
+              <DaemonStatusCardsContext.Provider
+                value={DAEMON_STATUS_CARD_RENDERERS}
+              >
+                <WorkflowDetailsProvider tasks={sessionTasks}>
+                  <ChatSurface
+                    controller={surfaceController}
+                    className={styles.surface}
+                    transcriptClassName={styles.body}
+                    footerClassName={styles.footer}
+                    decisionClassName={styles.approval}
+                    decisionTestId="pane-approval"
+                    transcriptRef={transcriptViewportRef}
+                    sessionViewportEnabled
+                    workspaceFeaturesEnabled
+                    commands={commands}
+                    visibleToolbarActions={paneToolbarActions}
+                    atWorkspaceCwd={paneWorkspaceCwd}
+                    onError={handleSurfaceError}
+                    showBrowserNotifications
+                    approvalDisabled={isExitPlanApproval && modeControlsBusy}
+                    planExecutionMode={connection.planExecutionMode}
+                    planTodos={planTodos}
+                    // Several panes can show approvals at once; don't auto-focus
+                    // one pane's approval (it would steal focus from the pane the
+                    // user is in). Keyboard handling is focus-scoped, so each
+                    // pane's approval is still fully keyboard-operable once
+                    // clicked/tabbed into.
+                    approvalKeyboardActive={false}
+                    generateContent={
+                      connection.capabilities?.features.includes(
+                        'session_generation',
+                      )
+                        ? actions.generateSessionContent
+                        : undefined
+                    }
+                    askUserFreeTextLabel={askUserFreeTextLabel}
+                    transcriptProps={{
+                      sessionViewportComponent: DaemonTranscriptViewport,
+                      sourceSessionId: connection.sessionId,
+                      catchingUp: connection.catchingUp,
+                      transcriptBlockCount: blocks.length,
+                      transcriptActivity: store,
+                      onReloadTranscript: transcriptReloadSupported
+                        ? reloadTranscript
+                        : undefined,
+                      workspaceCwd: connection.workspaceCwd || '',
+                      hideSessionTimeline: true,
+                      turnFileChanges: visibleTurnOutputKinds.has('file')
+                        ? fileChangesByTurn
+                        : undefined,
+                      turnArtifacts: visibleTurnOutputKinds.has('artifact')
+                        ? artifactsByTurn
+                        : undefined,
+                      turnScheduledTasks: visibleTurnOutputKinds.has(
+                        'scheduled_task',
+                      )
+                        ? scheduledTasksByTurn
+                        : undefined,
+                      onTurnOutputOpen: handleRightPanelOpen,
+                      onImagePreview: handleImagePreview,
+                      onAttachmentPreview: handleAttachmentPreview,
+                      onError: reportError,
+                      failedPromptMessageId:
+                        readOnly ||
+                        isResponding ||
+                        sessionHasActivePrompt ||
+                        !visibleFailedPromptBlock
+                          ? undefined
+                          : visibleFailedPromptBlock.id,
+                      failedPromptStatus:
+                        readOnly ||
+                        isResponding ||
+                        sessionHasActivePrompt ||
+                        !visibleFailedPromptBlock
+                          ? undefined
+                          : failedPrompt?.reason,
+                      onRetryFailedPrompt: readOnly
                         ? undefined
-                        : visibleFailedPromptBlock.id,
-                    failedPromptStatus:
-                      readOnly ||
-                      isResponding ||
-                      sessionHasActivePrompt ||
-                      !visibleFailedPromptBlock
-                        ? undefined
-                        : failedPrompt?.reason,
-                    onRetryFailedPrompt: readOnly
-                      ? undefined
-                      : handleFailedPromptRetry,
-                    generateContent: connection.capabilities?.features.includes(
-                      'session_generation',
-                    )
-                      ? actions.generateSessionContent
-                      : undefined,
-                  }}
-                  panels={
-                    !readOnly && capacityRecovery.intent ? (
-                      <CapacityRecoveryDialog
-                        intent={capacityRecovery.intent}
-                        onClose={capacityRecovery.dismiss}
-                      />
-                    ) : undefined
-                  }
-                  composerStatus={
-                    <>
-                      {connection.runtimeStopped && (
-                        <div
-                          role="status"
-                          data-testid="workspace-runtime-stopped"
-                        >
-                          <span>
-                            {t('capacityChoice.stopped')}{' '}
-                            {connection.runtimeStopPersistenceUnconfirmed
-                              ? t('capacityChoice.persistenceUnconfirmed')
-                              : ''}
-                          </span>
-                          {!readOnly && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (connection.sessionId)
-                                  void actions
-                                    .loadSession(connection.sessionId, {
-                                      sessionContext: connection.sessionContext,
-                                    })
-                                    .catch((error: unknown) =>
-                                      reportError(
-                                        error,
-                                        'Failed to resume session',
-                                      ),
-                                    );
-                              }}
-                            >
-                              {t('capacityChoice.resume')}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                      {/* Panes keep the composer status compact: spinner + elapsed
-                          time + token count + cancel hint, but no rotating "witty"
-                          loading phrase. */}
-                      <StreamingStatus
-                        showResponseTokensPerSecond={
-                          showResponseTokensPerSecond && !approvalActive
-                        }
-                        startedAt={activeTurnStartedAt}
-                        showPhrase={false}
-                        hasActivePrompt={sessionHasActivePrompt}
-                        backgroundLabel={
-                          connection.backgroundTurn?.label ??
-                          connection.backgroundTurn?.kind
-                        }
-                      />
-                      {showComposerStatus && (
-                        <ComposerStatusStack
-                          queued={{
-                            prompts: queuedPrompts,
-                            t,
-                            canMutateMidTurn,
-                            canInsertMidTurn:
-                              streamingState !== 'idle' ||
-                              sessionHasActivePrompt,
-                            onDelete: removeQueuedPrompt,
-                            canSendMidTurnNow,
-                            onInsert: insertQueuedPrompt,
-                            onSendNow: sendQueuedPromptNow,
-                            onEdit: editQueuedPrompt,
-                            onImagePreview: handleImagePreview,
-                            onAttachmentPreview: handleAttachmentPreview,
-                          }}
-                          goal={
-                            liveGoalSnapshot?.goal
-                              ? {
-                                  snapshot: liveGoalSnapshot,
-                                  busy: goalControlBusy,
-                                  onEdit: () => {
-                                    setGoalEditError(null);
-                                    setGoalEditOpen(true);
-                                  },
-                                  onPause: () => runGoalControl('pause'),
-                                  onResume: () => runGoalControl('resume'),
-                                  onClear: () => runGoalControl('clear'),
-                                  onOpenGoals,
+                        : handleFailedPromptRetry,
+                      generateContent:
+                        connection.capabilities?.features.includes(
+                          'session_generation',
+                        )
+                          ? actions.generateSessionContent
+                          : undefined,
+                    }}
+                    panels={
+                      !readOnly && capacityRecovery.intent ? (
+                        <CapacityRecoveryDialog
+                          intent={capacityRecovery.intent}
+                          onClose={capacityRecovery.dismiss}
+                        />
+                      ) : undefined
+                    }
+                    composerStatus={
+                      <>
+                        {connection.runtimeStopped && (
+                          <div
+                            role="status"
+                            data-testid="workspace-runtime-stopped"
+                          >
+                            <span>
+                              {t('capacityChoice.stopped')}{' '}
+                              {connection.runtimeStopPersistenceUnconfirmed
+                                ? t('capacityChoice.persistenceUnconfirmed')
+                                : ''}
+                            </span>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (connection.sessionId)
+                                    void actions
+                                      .loadSession(connection.sessionId, {
+                                        sessionContext:
+                                          connection.sessionContext,
+                                      })
+                                      .catch((error: unknown) =>
+                                        reportError(
+                                          error,
+                                          'Failed to resume session',
+                                        ),
+                                      );
+                                }}
+                              >
+                                {t('capacityChoice.resume')}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        <StreamingStatus
+                          showResponseTokensPerSecond={
+                            showResponseTokensPerSecond && !approvalActive
+                          }
+                          startedAt={activeTurnStartedAt}
+                          hasActivePrompt={sessionHasActivePrompt}
+                          onCancel={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  handleStatusLineCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
+                                  }
                                 }
-                              : undefined
+                          }
+                          backgroundLabel={
+                            connection.backgroundTurn?.label ??
+                            connection.backgroundTurn?.kind
                           }
                         />
-                      )}
-                      <SessionRecoveryBanner
-                        blocked={
-                          readOnly || approvalActive || sessionHasActivePrompt
-                        }
-                      />
-                    </>
-                  }
-                  composerEditorVisible={!readOnly}
-                  composerRef={editorRef}
-                  onComposerCancel={handleCancel}
-                  onComposerSubmit={handleSubmit}
-                  composerProps={{
-                    sessionId: connection.sessionId,
-                    isRunning: isResponding || sessionHasActivePrompt,
-                    skills,
-                    queuedMessages: queuedTexts,
-                    onPopQueuedMessages: editLastQueuedPrompt,
-                    onClearQueuedMessages: clearQueuedPrompts,
-                    tokenCount: contextUsageAvailable
-                      ? (connection.tokenCount ?? 0)
-                      : 0,
-                    contextWindow: contextUsageAvailable
-                      ? (connection.contextWindow ?? 0)
-                      : 0,
-                    onShowContextUsage: contextUsageAvailable
-                      ? handleShowContextUsage
-                      : undefined,
-                    contextUsageControls: onOpenContextUsage
-                      ? contextUsageControls
-                      : undefined,
-                    onOpenContextUsage:
-                      contextUsageAvailable && onOpenContextUsage
-                        ? handleOpenContextUsage
+                        {showComposerStatus && (
+                          <ComposerStatusStack
+                            queued={{
+                              prompts: queuedPrompts,
+                              t,
+                              canMutateMidTurn,
+                              canInsertMidTurn:
+                                streamingState !== 'idle' ||
+                                sessionHasActivePrompt,
+                              onDelete: removeQueuedPrompt,
+                              canSendMidTurnNow,
+                              onInsert: insertQueuedPrompt,
+                              onSendNow: sendQueuedPromptNow,
+                              onEdit: editQueuedPrompt,
+                              onImagePreview: handleImagePreview,
+                              onAttachmentPreview: handleAttachmentPreview,
+                            }}
+                            goal={
+                              liveGoalSnapshot?.goal
+                                ? {
+                                    snapshot: liveGoalSnapshot,
+                                    busy: goalControlBusy,
+                                    onEdit: () => {
+                                      setGoalEditError(null);
+                                      setGoalEditOpen(true);
+                                    },
+                                    onPause: () => runGoalControl('pause'),
+                                    onResume: () => runGoalControl('resume'),
+                                    onClear: () => runGoalControl('clear'),
+                                    onOpenGoals,
+                                  }
+                                : undefined
+                            }
+                          />
+                        )}
+                        <SessionRecoveryBanner
+                          blocked={
+                            readOnly || approvalActive || sessionHasActivePrompt
+                          }
+                        />
+                      </>
+                    }
+                    composerEditorVisible={!readOnly}
+                    composerRef={editorRef}
+                    onComposerSubmit={handleSubmit}
+                    composerProps={{
+                      sessionId: connection.sessionId,
+                      isRunning: isResponding || sessionHasActivePrompt,
+                      skills,
+                      queuedMessages: queuedTexts,
+                      onPopQueuedMessages: editLastQueuedPrompt,
+                      onClearQueuedMessages: clearQueuedPrompts,
+                      tokenCount: contextUsageAvailable
+                        ? (connection.tokenCount ?? 0)
+                        : 0,
+                      contextWindow: contextUsageAvailable
+                        ? (connection.contextWindow ?? 0)
+                        : 0,
+                      onShowContextUsage: contextUsageAvailable
+                        ? handleShowContextUsage
                         : undefined,
-                    workspaceName: showWorkspaceChip
-                      ? workspaceLabel
-                      : undefined,
-                    workspaceTitle: paneWorkspaceCwd,
-                    workspaceColor: workspaceAccent,
-                    currentMode: executionMode,
-                    availableModes: availableApprovalModes,
-                    onCycleMode: handleCycleMode,
-                    modeControlsDisabled: modeControlsBusy,
-                    planMode,
-                    onTogglePlan: handleTogglePlan,
-                    sessionWorkflowEnabled,
-                    currentModel: connection.currentModel ?? '',
-                    modelRefresh,
-                    availableModels,
-                    modelPickerScope,
-                    unavailableModels,
-                    mountUnavailableModelTooltip,
-                    onSelectMode: handleSelectMode,
-                    onSelectModel: handleSelectModel,
-                    workflowMode: connection.workflowMode,
-                    workflowModeStatus:
-                      connection.loadingTranscript ||
-                      connection.catchingUp ||
-                      connection.status !== 'connected'
-                        ? 'syncing'
-                        : (connection.workflowModeStatus ?? 'unknown'),
-                    workflowModePending: connection.workflowModePending,
-                    onWorkflowModeChange: handleWorkflowModeChange,
-                    reasoning: connection.reasoning,
-                    onSelectReasoningEffort: handleSelectReasoningEffort,
-                    disabled: approvalActive,
-                    voiceTarget: hidden ? undefined : voiceTarget,
-                    voiceStatusRevision,
-                    composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
-                    followupState,
-                    onAcceptFollowup,
-                    onDismissFollowup,
-                    onImageIngestionNotice,
-                    onImagePreview: handleImagePreview,
-                    onAttachmentPreview: handleAttachmentPreview,
-                    placeholderText: t('splitView.composerPlaceholder'),
-                  }}
-                  composerFooter={
-                    CustomComposerFooter ? (
-                      <CustomComposerFooter
-                        disabled={approvalActive}
-                        isRunning={isResponding || sessionHasActivePrompt}
-                        currentMode={connection.currentMode ?? 'default'}
-                        currentModel={connection.currentModel ?? ''}
-                        sessionName={connection.displayName}
-                      />
-                    ) : undefined
-                  }
-                />
-              </WorkflowDetailsProvider>
+                      contextUsageControls: onOpenContextUsage
+                        ? contextUsageControls
+                        : undefined,
+                      onOpenContextUsage:
+                        contextUsageAvailable && onOpenContextUsage
+                          ? handleOpenContextUsage
+                          : undefined,
+                      workspaceName: showWorkspaceChip
+                        ? workspaceLabel
+                        : undefined,
+                      workspaceTitle: paneWorkspaceCwd,
+                      workspaceColor: workspaceAccent,
+                      currentMode: executionMode,
+                      availableModes: availableApprovalModes,
+                      onCycleMode: handleCycleMode,
+                      modeControlsDisabled: modeControlsBusy,
+                      planMode,
+                      onTogglePlan: handleTogglePlan,
+                      sessionWorkflowEnabled,
+                      currentModel: connection.currentModel ?? '',
+                      modelRefresh,
+                      availableModels,
+                      modelPickerScope,
+                      unavailableModels,
+                      mountUnavailableModelTooltip,
+                      onSelectMode: handleSelectMode,
+                      onSelectModel: handleSelectModel,
+                      workflowMode: connection.workflowMode,
+                      workflowModeStatus:
+                        connection.loadingTranscript ||
+                        connection.catchingUp ||
+                        connection.status !== 'connected'
+                          ? 'syncing'
+                          : (connection.workflowModeStatus ?? 'unknown'),
+                      workflowModePending: connection.workflowModePending,
+                      onWorkflowModeChange: handleWorkflowModeChange,
+                      reasoning: connection.reasoning,
+                      onSelectReasoningEffort: handleSelectReasoningEffort,
+                      disabled: approvalActive,
+                      voiceTarget: hidden ? undefined : voiceTarget,
+                      voiceStatusRevision,
+                      composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
+                      followupState,
+                      onAcceptFollowup,
+                      onDismissFollowup,
+                      onImageIngestionNotice,
+                      onImagePreview: handleImagePreview,
+                      onAttachmentPreview: handleAttachmentPreview,
+                      placeholderText: t('splitView.composerPlaceholder'),
+                    }}
+                    composerFooter={
+                      CustomComposerFooter ? (
+                        <CustomComposerFooter
+                          disabled={approvalActive}
+                          isRunning={isResponding || sessionHasActivePrompt}
+                          currentMode={connection.currentMode ?? 'default'}
+                          currentModel={connection.currentModel ?? ''}
+                          sessionName={connection.displayName}
+                        />
+                      ) : undefined
+                    }
+                  />
+                </WorkflowDetailsProvider>
+              </DaemonStatusCardsContext.Provider>
             </McpAppReadOnlyContext.Provider>
           </McpAppVisibilityContext.Provider>
         </SubagentDetailsProvider>
