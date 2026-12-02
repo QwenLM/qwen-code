@@ -113,6 +113,7 @@ export interface CommandHookConfig {
   shell?: 'bash' | 'powershell';
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
+  onFailure?: HookOnFailure;
 }
 
 /**
@@ -130,7 +131,14 @@ export interface HttpHookConfig {
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
+  onFailure?: HookOnFailure;
 }
+
+/**
+ * What happens to the action when a command or HTTP hook fails: `block`
+ * treats the failure as the hook's exit code 2.
+ */
+export type HookOnFailure = 'continue' | 'block';
 
 /**
  * Hook execution outcome - describes the result of hook execution
@@ -271,6 +279,17 @@ export function formatCommandHook(
 }
 
 /**
+ * Copies that differ only in `onFailure: "block"` are kept apart, so a copy
+ * from another settings file cannot drop the block.
+ */
+function withOnFailure(
+  hook: CommandHookConfig | HttpHookConfig,
+  key: string,
+): string {
+  return hook.onFailure === 'block' ? `${key}:onFailure=block` : key;
+}
+
+/**
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(hook: HookConfig): string {
@@ -278,10 +297,10 @@ export function getHookKey(hook: HookConfig): string {
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return name ? `${name}:${identity}` : identity;
+      return withOnFailure(hook, name ? `${name}:${identity}` : identity);
     }
     case HookType.Http:
-      return name ? `${name}:${hook.url}` : hook.url;
+      return withOnFailure(hook, name ? `${name}:${hook.url}` : hook.url);
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`

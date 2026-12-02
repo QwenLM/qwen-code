@@ -14,6 +14,7 @@ import {
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from './types.js';
+import { onFailureNoEffectReason } from './hook-on-failure.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -425,7 +426,7 @@ export class HookRegistry {
         this.warn(`${where} must be an object and was skipped.`);
         continue;
       }
-      if (!this.validateHookConfig(hookConfig, where)) continue;
+      if (!this.validateHookConfig(hookConfig, eventName, where)) continue;
 
       const hookIdentity = this.getHookIdentity({ config: hookConfig });
       const hookName = this.getHookName({ config: hookConfig });
@@ -470,7 +471,11 @@ export class HookRegistry {
   /**
    * Validate a hook configuration
    */
-  private validateHookConfig(config: HookConfig, where: string): boolean {
+  private validateHookConfig(
+    config: HookConfig,
+    eventName: HookEventName,
+    where: string,
+  ): boolean {
     const raw = config as unknown as Record<string, unknown>;
     if (
       !config.type ||
@@ -515,8 +520,27 @@ export class HookRegistry {
       }
     }
 
+    const onFailure = raw['onFailure'];
+    if (
+      onFailure !== undefined &&
+      onFailure !== 'continue' &&
+      onFailure !== 'block'
+    ) {
+      this.warn(
+        `${where} has an "onFailure" that is not "continue" or "block"; ignored.`,
+      );
+    }
+    const noEffectOn =
+      onFailure === 'block'
+        ? onFailureNoEffectReason(config, eventName)
+        : undefined;
+    if (noEffectOn) {
+      this.warn(
+        `${where} sets "onFailure", which has no effect on ${noEffectOn}; ignored.`,
+      );
+    }
+
     const ignored = Object.entries({
-      onFailure: undefined,
       asyncRewake: false,
       if: '',
       once: false,

@@ -303,6 +303,12 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             description: 'The shell to use for command execution.',
             enum: ['bash', 'powershell'],
           },
+          onFailure: {
+            type: 'string',
+            description:
+              'For "command" and "http" hooks: "block" treats a hook that fails to start, times out, exits with a code other than 0 or 2, gets a non-2xx response or prints invalid JSON as if it exited with code 2. Default "continue".',
+            enum: ['continue', 'block'],
+          },
         },
       },
     },

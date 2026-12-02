@@ -294,6 +294,17 @@ export class HttpHookRunner {
           onRequestState && (() => onRequestState('response_received')),
         );
         const duration = Date.now() - startTime;
+        if (output === undefined) {
+          return {
+            hookConfig,
+            eventName,
+            success: true,
+            outcome: 'non_blocking_error',
+            error: new Error('HTTP hook response is not valid JSON'),
+            output: { continue: true },
+            duration,
+          };
+        }
 
         debugLogger.debug(
           `HTTP hook ${hookId} completed successfully in ${duration}ms`,
@@ -376,13 +387,14 @@ export class HttpHookRunner {
   }
 
   /**
-   * Parse HTTP response into HookOutput
+   * Parse HTTP response into HookOutput; undefined when a JSON body does not
+   * parse.
    */
   private async parseResponse(
     response: Response,
     eventName: HookEventName,
     onBodyReceived?: () => void,
-  ): Promise<HookOutput> {
+  ): Promise<HookOutput | undefined> {
     const contentType = response.headers.get('content-type') || '';
     // Managed receipts require the body, not just headers. Keep transport
     // failures outside the native malformed-JSON fallback.
@@ -396,8 +408,8 @@ export class HttpHookRunner {
           body === undefined ? await response.json() : JSON.parse(body);
         return this.normalizeOutput(json, eventName);
       } catch {
-        debugLogger.warn('Failed to parse JSON response, using empty output');
-        return { continue: true };
+        debugLogger.warn('HTTP hook response is not valid JSON');
+        return undefined;
       }
     }
 

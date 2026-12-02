@@ -56,6 +56,7 @@ import {
   type HookDefinition,
   type CommandHookConfig,
   type HttpHookConfig,
+  type HookOnFailure,
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 
@@ -978,6 +979,7 @@ export class SkillManager {
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
+          onFailure: hook['onFailure'] as HookOnFailure | undefined,
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {
@@ -988,6 +990,7 @@ export class SkillManager {
           allowedEnvVars: hook['allowedEnvVars'] as string[] | undefined,
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
+          onFailure: hook['onFailure'] as HookOnFailure | undefined,
         };
         hooks.push(httpHook);
       } else {

@@ -17,6 +17,7 @@ import {
 } from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
   HookInput,
@@ -698,6 +699,14 @@ function createSurvivingHookFile(kind: 'input' | 'invocation', data: unknown) {
   return path;
 }
 
+interface HookExecutionOptions {
+  waitForProcessTree?: true;
+  cgroupRoot?: string;
+  environment?: NodeJS.ProcessEnv;
+  trackHttpRequest?: true;
+  httpRequestSignal?: AbortSignal;
+}
+
 /**
  * Hook runner that executes command, HTTP, function, and prompt hooks
  */
@@ -743,13 +752,25 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     contextOrSignal?: FunctionHookContext | AbortSignal,
-    options?: {
-      waitForProcessTree?: true;
-      cgroupRoot?: string;
-      environment?: NodeJS.ProcessEnv;
-      trackHttpRequest?: true;
-      httpRequestSignal?: AbortSignal;
-    },
+    options?: HookExecutionOptions,
+  ): Promise<HookExecutionResult> {
+    return blockOnFailure(
+      await this.runHook(
+        hookConfig,
+        eventName,
+        input,
+        contextOrSignal,
+        options,
+      ),
+    );
+  }
+
+  private async runHook(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    contextOrSignal?: FunctionHookContext | AbortSignal,
+    options?: HookExecutionOptions,
   ): Promise<HookExecutionResult> {
     const startTime = Date.now();
 

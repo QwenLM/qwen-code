@@ -1828,6 +1828,30 @@ describe('SkillManager', () => {
       ]);
     });
 
+    it('keeps onFailure on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with blocking hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          onFailure: block
+        - type: http
+          url: 'https://example.com/hook'
+          onFailure: block`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'node', onFailure: 'block' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          onFailure: 'block',
+        }),
+      ]);
+    });
+
     it('should parse HTTP hooks with headers', () => {
       const config = parseHooks(
         'name: http-hook-skill\ndescription: Skill with HTTP hooks',

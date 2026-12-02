@@ -209,6 +209,34 @@ describe('HookPlanner', () => {
       ]);
     });
 
+    it('keeps a copy with onFailure "block" apart from one without it', () => {
+      const guard = (onFailure?: 'continue' | 'block') =>
+        entry(PreToolUse, {
+          config: { type: HookType.Command, command: 'guard.sh', onFailure },
+        });
+      const audit = (onFailure?: 'continue' | 'block') =>
+        entry(PreToolUse, {
+          config: { type: HookType.Http, url: 'https://a.test', onFailure },
+        });
+      register(
+        guard(),
+        guard('continue'),
+        guard('block'),
+        guard('block'),
+        audit(),
+        audit('block'),
+      );
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(result!.hookConfigs).toMatchObject([
+        { command: 'guard.sh', onFailure: undefined },
+        { command: 'guard.sh', onFailure: 'block' },
+        { url: 'https://a.test', onFailure: undefined },
+        { url: 'https://a.test', onFailure: 'block' },
+      ]);
+    });
+
     it('should not deduplicate prompt hooks that only share the first 50 characters', () => {
       const sharedPrefix = 'a'.repeat(50);
       const [entry1, entry2] = ['first', 'second'].map((which) =>

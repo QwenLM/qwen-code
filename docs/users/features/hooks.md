@@ -84,6 +84,7 @@ Command hooks execute commands via child processes. Input JSON is passed through
 | `env`           | `Record<string, string>` | No       | Environment variables                       |
 | `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
 | `statusMessage` | `string`                 | No       | Status message displayed during execution   |
+| `onFailure`     | `"continue" \| "block"`  | No       | Block the action if the hook fails          |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -149,6 +150,7 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `name`           | `string`                 | No       | Hook name (for logging)                                   |
 | `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
 | `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
+| `onFailure`      | `"continue" \| "block"`  | No       | Block the action if the hook fails                        |
 
 **Security Features:**
 
@@ -544,7 +546,7 @@ Hook output is returned via `stdout` (command) or HTTP response body (http) as J
 | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, used as summary instructions on `PreCompact`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
 | `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                                                                        |
-| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues.                                                                                                                                                                                                                                                                                                                                                  |
+| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues, unless the hook sets [`onFailure: "block"`](#block-the-action-when-a-hook-fails).                                                                                                                                                                                                                                                                |
 
 Adding plain text to the model context applies only to a command hook's `stdout`. An HTTP hook's response body is read as JSON only when its `Content-Type` is `application/json`; any other non-empty body becomes a `systemMessage` on every event. An HTTP hook that adds context must return JSON with `hookSpecificOutput.additionalContext`.
 
@@ -1742,6 +1744,48 @@ else
 fi
 ```
 
+### Block the action when a hook fails
+
+When a command or HTTP hook fails, the action goes ahead, so a policy hook with a wrong path or a crashing script lets everything through. To block the action instead, set `"onFailure": "block"` on the hook:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${QWEN_PROJECT_DIR}/.qwen/hooks/check-command.js"],
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+If `check-command.js` is missing, the shell command is denied, and the reason starts with `Command hook failed; blocking because onFailure is "block"`, followed by node's error output. After a timeout the reason says `timed out` instead of `failed`; a hook with a `name` is named in it. Without `onFailure`, or with `"onFailure": "continue"`, the same failure is a non-blocking error and the command runs.
+
+Each of these counts as a failure:
+
+- The command cannot start, for example because the script or executable does not exist.
+- The command exits with a code other than 0 or 2, even when it printed JSON that allows the action. To return a JSON decision, exit 0.
+- The hook reaches its `timeout`.
+- A command prints output that starts like a JSON object but does not parse, or an HTTP hook returns an `application/json` body that does not parse.
+- An HTTP hook's request is refused by the URL whitelist or the SSRF checks, cannot connect, or gets a non-2xx response.
+
+Plain-text output, from a command's `stdout` or an HTTP response that is not `application/json`, is not a failure. Neither is a hook cancelled because the turn was interrupted.
+
+With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request.
+
+`onFailure` has no effect on `Stop`, `SubagentStop` and `TodoCompleted` hooks, where exit code 2 sends the model back to work and the model cannot repair a hook that does not run. It also has no effect on async command hooks and on prompt hooks. Qwen Code warns when a hook sets `"onFailure": "block"` where it has no effect, or sets a value other than `"continue"` or `"block"`.
+
+A hook that appears in several settings files runs once, but a copy with `"onFailure": "block"` is kept apart from a copy without it, so another file cannot drop the block.
+
 ### Security Model
 
 - Hooks run in the user's environment with user privileges
@@ -1983,7 +2027,7 @@ Configure it for every tool:
 ### A hook does not fire
 
 1. **Event name.** The key must be one of the events in [Hook Events](#hook-events), spelled exactly, including case. An unknown event name is skipped with a warning that names it.
-2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks whose `args` is not a list of strings. A command hook with `args` whose `command` is a bare name containing a space is loaded with a warning, because it cannot be found. Fields that are not supported yet, `onFailure`, `asyncRewake`, `if` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently.
+2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks whose `args` is not a list of strings. A command hook with `args` whose `command` is a bare name containing a space is loaded with a warning, because it cannot be found. Fields that are not supported yet, `asyncRewake`, `if` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. So is an `onFailure` that is not `"continue"` or `"block"`, or that is `"block"` where it has no effect (see [Block the action when a hook fails](#block-the-action-when-a-hook-fails)). Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently.
 3. **Matcher.** Tool events match the runtime tool id, such as `run_shell_command` or `write_file`, or an accepted alias such as Claude Code's `Bash` or `Write` (see [Matcher Patterns](#matcher-patterns)). On events without matcher support, `matcher` is ignored.
 4. **Folder trust or approval.** Hooks in a project's `.qwen/settings.json` run when you have approved the exact configuration (see [Approving project hooks](#approving-project-hooks)) or the folder is explicitly trusted: enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE (see [Trusted Folders](../configuration/trusted-folders.md)). With neither authority they stay withheld in every mode, headless included; with the trust feature on and the folder untrusted, workspace settings do not load at all — trust the folder first. User hooks load regardless of folder trust.
 5. **Hooks disabled.** `"disableAllHooks": true`, `--safe-mode` (or `QWEN_CODE_SAFE_MODE`) and `--bare` (or `QWEN_CODE_SIMPLE`) turn off all hooks, including user hooks.

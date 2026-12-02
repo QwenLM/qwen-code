@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { HookAggregator } from './hookAggregator.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import { HookRunner } from './hookRunner.js';
 import {
   HookEventName,
@@ -133,6 +134,49 @@ describe('HookAggregator', () => {
         expect(
           aggregateAll(event, { output: stop }).finalOutput,
         ).not.toMatchObject({ decision: 'deny' });
+      },
+    );
+
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
+    ])(
+      'keeps the block of a failed onFailure "block" command over an allow on %s',
+      (event) => {
+        const blocked = blockOnFailure({
+          hookConfig: {
+            type: HookType.Command,
+            command: 'guard',
+            onFailure: 'block',
+          },
+          eventName: event,
+          success: false,
+          outcome: 'non_blocking_error',
+          stderr: 'guard crashed',
+          exitCode: 1,
+          duration: 100,
+        });
+        const allowed: HookExecutionResult = {
+          hookConfig: { type: HookType.Command, command: 'echo ok' },
+          eventName: event,
+          success: true,
+          exitCode: 0,
+          duration: 100,
+          output: {
+            decision: 'allow',
+            hookSpecificOutput: {
+              hookEventName: event,
+              permissionDecision: 'allow',
+            },
+          },
+        };
+
+        for (const results of [[blocked], [allowed, blocked]]) {
+          const { finalOutput } = aggregator.aggregateResults(results, event);
+          expect(isBlockingHookOutput(event, finalOutput ?? {})).toBe(true);
+        }
       },
     );
 

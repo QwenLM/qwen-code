@@ -505,7 +505,52 @@ describe('HookRegistry', () => {
         ]);
         expect(registry.getAllHooks()).toHaveLength(2);
         expect(warnings()).toEqual([
-          'Hook #1 in entry #1 for PreToolUse from user config sets "onFailure", "if", "once", which Qwen Code does not support yet; ignored.',
+          'Hook #1 in entry #1 for PreToolUse from user config sets "if", "once", which Qwen Code does not support yet; ignored.',
+        ]);
+      });
+
+      it('warns about an onFailure that is not continue or block', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'guard.sh', onFailure: 'Block' },
+          { type: HookType.Http, url: 'https://audit.example', onFailure: 1 },
+          { type: HookType.Command, command: 'a.sh', onFailure: 'continue' },
+          { type: HookType.Http, url: 'https://b.example', onFailure: 'block' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(4);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has an "onFailure" that is not "continue" or "block"; ignored.',
+          'Hook #2 in entry #1 for PreToolUse from user config has an "onFailure" that is not "continue" or "block"; ignored.',
+        ]);
+      });
+
+      it('warns where onFailure "block" has no effect', async () => {
+        const block = { onFailure: 'block' };
+        const registry = await init(
+          {
+            user: {
+              ...pre([
+                {
+                  type: HookType.Command,
+                  command: 'bg.sh',
+                  async: true,
+                  ...block,
+                },
+                { type: HookType.Prompt, prompt: 'Is it safe?', ...block },
+              ] as HookConfig[]),
+              ...on(HookEventName.Stop, {
+                hooks: [
+                  { type: HookType.Command, command: 'done.sh', ...block },
+                ] as HookConfig[],
+              }),
+            },
+          },
+          mockFeedbackEmitter,
+        );
+        expect(registry.getAllHooks()).toHaveLength(3);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config sets "onFailure", which has no effect on async hooks; ignored.',
+          'Hook #2 in entry #1 for PreToolUse from user config sets "onFailure", which has no effect on prompt hooks; ignored.',
+          'Hook #1 in entry #1 for Stop from user config sets "onFailure", which has no effect on Stop hooks; ignored.',
         ]);
       });
 
@@ -521,7 +566,7 @@ describe('HookRegistry', () => {
             {
               type: HookType.Http,
               url: 'https://a.test/${AUDIT_AUTH}',
-              onFailure: 'block',
+              onFailure: 'always',
             },
             { type: '${AUDIT_AUTH}', name: '${AUDIT_AUTH}' },
           ],

@@ -98,7 +98,8 @@ export class HookAggregator {
           (isToolEvent || eventName === HookEventName.PreCompact) &&
           result.exitCode !== undefined &&
           result.exitCode !== 0 &&
-          result.exitCode !== 2
+          result.exitCode !== 2 &&
+          result.outcome !== 'blocking'
         ) {
           // Keep diagnostics and context without applying a failed command's
           // control decisions.

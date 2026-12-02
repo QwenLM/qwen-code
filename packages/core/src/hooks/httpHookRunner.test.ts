@@ -428,6 +428,23 @@ describe('HttpHookRunner', () => {
       expect(result.output?.reason).toBe('Blocked by policy');
     });
 
+    it('reports a JSON response that does not parse as a failure', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ...okJson(),
+        json: async () => {
+          throw new SyntaxError('Unexpected token');
+        },
+      });
+
+      const result = await run();
+
+      expect(result.outcome).toBe('non_blocking_error');
+      expect(result.error?.message).toBe(
+        'HTTP hook response is not valid JSON',
+      );
+      expect(result.output).toEqual({ continue: true });
+    });
+
     it('should handle aborted signal', async () => {
       const controller = new AbortController();
       controller.abort();
