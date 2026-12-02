@@ -636,6 +636,53 @@ describe('verify-pr-bwrap-host unit tests', () => {
       }),
     ).toThrow(/seccompBpf must be null or a non-empty 8-byte-aligned/);
 
+    // Audit sweep S1/S2/S6/S7: pin the remaining input-shape guards so each
+    // is independently load-bearing (NUL workCwd, empty command part,
+    // non-string env value, unaligned BPF length).
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-nul-workcwd',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        workCwd: '/work\0evil',
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/workCwd must be a POSIX absolute path/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-empty-command-part',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        command: ['/usr/bin/true', ''],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/command must be a non-empty array of non-empty strings/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-nonstring-env-value',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        envVars: { MY_FLAG: 42 },
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/envVars\.MY_FLAG must be a string/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-unaligned-bpf',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        seccompBpf: Buffer.alloc(9),
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/seccompBpf must be null or a non-empty 8-byte-aligned/);
+
     // R1-3: positive resource caps without an absolute prlimitPath must throw.
     expect(() =>
       buildBwrapLaunchPlan({
