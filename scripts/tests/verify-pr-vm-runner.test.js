@@ -272,7 +272,19 @@ describe('verify-pr-vm-runner backend selection (fail-closed)', () => {
       expect(JSON.parse(cliOk.stdout).backend).toBe('bwrap');
     } else {
       expect(cliOk.status).toBe(1);
+      expect(`${cliOk.stdout}\n${cliOk.stderr}`).toMatch(
+        /only supported on Linux|unsupported-platform|bwrap/,
+      );
     }
+    const cliBwrapWithoutBackend = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--bwrap'],
+      { encoding: 'utf8' },
+    );
+    expect(cliBwrapWithoutBackend.status).toBe(2);
+    expect(cliBwrapWithoutBackend.stderr).toMatch(
+      /--bwrap requires --backend bwrap/,
+    );
     const cliConflict = spawnSync(
       process.execPath,
       [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--probe', '--bwrap'],

@@ -1005,7 +1005,10 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
      artifact directory against post-round symlink replacement, and writes
      host-owned `execution-record.json` under `--launcher-dir` plus
-     post-teardown `boundary.json` (`mode: "bwrap"`).
+     post-teardown `boundary.json` (`mode: "bwrap"`). Do not overwrite that
+     host-written `boundary.json` with a hand-written container declaration
+     from the general container flow, and keep any `--model-key-file` outside
+     `--pr-clone` and `--artifact-dir` with owner-only permissions.
    - **Checker flags:** every self-check or pre-publish checker invocation on a
      `bwrap` round must pass `--execution-record` (pointing to
      `execution-record.json` inside `--launcher-dir`) and

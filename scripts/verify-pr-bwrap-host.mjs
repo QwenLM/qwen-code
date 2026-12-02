@@ -56,9 +56,10 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entry-point.js';
@@ -71,7 +72,12 @@ import {
   createModelProxy,
   isTokenFileRevoked,
 } from './verify-pr-model-proxy.mjs';
-import { CREDENTIAL_ENV, CREDENTIAL_PATHS } from './verify-pr-prepare.mjs';
+import {
+  CREDENTIAL_ENV,
+  CREDENTIAL_PATHS,
+  GIT_SAFE_ENV_OVERRIDES,
+  promisorLazyFetchHardeningError,
+} from './verify-pr-prepare.mjs';
 import { validateSocketPathLength } from './verify-pr-vm-collector.mjs';
 import {
   buildExecutionRecord,
@@ -383,10 +389,12 @@ export function parseBwrapProbeOutput(stdout, hostNamespaces) {
   const rcMatch = /^RC=(\d+)$/.exec(rcLine.trim());
   const nestedRc = rcMatch ? Number(rcMatch[1]) : null;
   const nestedErr = errLines.join('\n').trim();
-  // Require a non-zero exit that is NOT shell 126/127 (not found / not
-  // executable) AND a real namespace/EPERM denial message so a missing binary
-  // can never masquerade as seccomp enforcement.
+  // Require Seccomp: 2 AND a non-zero exit that is NOT shell 126/127 (not
+  // found / not executable) AND a real namespace/EPERM denial message so an
+  // environmental userns refusal or missing binary cannot masquerade as
+  // seccomp enforcement.
   const nestedUsernsBlocked =
+    statusMap.Seccomp === '2' &&
     nestedRc !== null &&
     nestedRc !== 0 &&
     nestedRc !== 126 &&
@@ -602,9 +610,76 @@ const SENSITIVE_SYSTEM_ROOTS = Object.freeze([
   '/dev',
 ]);
 
-function isSensitiveHostPath(realTarget, realHostHome) {
+function getTempRoots() {
+  const roots = new Set(['/tmp', '/var/tmp', '/private/tmp']);
+  try {
+    roots.add(realpathSync(tmpdir()));
+  } catch {
+    // Ignore if tmpdir cannot be resolved.
+  }
+  return roots;
+}
+
+function resolveProtectedHomes(hostHome) {
+  const homes = [];
+  const addUnique = (p) => {
+    if (p && !homes.includes(p)) homes.push(p);
+  };
+  if (hostHome === null) {
+    const candidateHome = homedir();
+    if (typeof candidateHome !== 'string' || !isAbsolute(candidateHome)) {
+      throw new Error(
+        'cannot enforce sensitive host path boundary: host home directory is unset or non-absolute',
+      );
+    }
+    try {
+      addUnique(realpathSync(candidateHome));
+    } catch (error) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: host home directory unreadable (${error.code ?? 'ENOENT'}): ${candidateHome}`,
+      );
+    }
+  } else if (typeof hostHome === 'string' && hostHome !== '') {
+    if (!isAbsolute(hostHome)) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: hostHome must be an absolute path: ${hostHome}`,
+      );
+    }
+    try {
+      addUnique(realpathSync(hostHome));
+    } catch (error) {
+      throw new Error(
+        `cannot enforce sensitive host path boundary: hostHome unreadable (${error.code ?? 'ENOENT'}): ${hostHome}`,
+      );
+    }
+  } else {
+    throw new Error(
+      'cannot enforce sensitive host path boundary: hostHome must be null or a non-empty absolute path',
+    );
+  }
+  try {
+    const passwdHome = userInfo().homedir;
+    if (typeof passwdHome === 'string' && isAbsolute(passwdHome)) {
+      addUnique(realpathSync(passwdHome));
+    }
+  } catch {
+    // Containers without a /etc/passwd entry for the current UID rely on the
+    // validated primary home above.
+  }
+  return homes;
+}
+
+function isSensitiveHostPath(
+  realTarget,
+  protectedHomes,
+  { explicitHome = null } = {},
+) {
   if (isFilesystemRoot(realTarget)) return 'filesystem-root';
-  if (realTarget === '/home' || realTarget === '/root') {
+  if (
+    realTarget === '/home' ||
+    realTarget === '/Users' ||
+    realTarget === '/root'
+  ) {
     return 'home-parent-directory';
   }
   for (const sysRoot of SENSITIVE_SYSTEM_ROOTS) {
@@ -615,10 +690,17 @@ function isSensitiveHostPath(realTarget, realHostHome) {
       return `sensitive-system-path:${sysRoot}`;
     }
   }
-  if (realHostHome && realTarget === realHostHome) {
-    return 'host-home-directory';
-  }
-  if (realHostHome) {
+  const homes = Array.isArray(protectedHomes)
+    ? protectedHomes
+    : protectedHomes
+      ? [protectedHomes]
+      : [];
+  const tempRoots = [...getTempRoots()];
+  const isUnderTempRoot = (p) => tempRoots.some((tr) => withinPrefix(tr, p));
+  for (const realHostHome of homes) {
+    if (realTarget === realHostHome || withinPrefix(realTarget, realHostHome)) {
+      return 'host-home-directory';
+    }
     for (const rel of CREDENTIAL_REL_BASES) {
       const credAbs = join(realHostHome, rel);
       const credDir = dirname(credAbs);
@@ -628,6 +710,25 @@ function isSensitiveHostPath(realTarget, realHostHome) {
         (credDir !== realHostHome && realTarget === credDir)
       ) {
         return `credential-path:${rel}`;
+      }
+    }
+  }
+  const insideAnyProtectedHome = homes.some((h) => withinPrefix(h, realTarget));
+  if (!insideAnyProtectedHome) {
+    if (
+      withinPrefix('/home', realTarget) ||
+      withinPrefix('/Users', realTarget)
+    ) {
+      return 'sibling-home-directory';
+    }
+    for (const realHostHome of homes) {
+      const homeParent = dirname(realHostHome);
+      const allowParentSiblingGuard =
+        !isFilesystemRoot(homeParent) &&
+        !tempRoots.includes(homeParent) &&
+        (!isUnderTempRoot(homeParent) || realHostHome === explicitHome);
+      if (allowParentSiblingGuard && withinPrefix(homeParent, realTarget)) {
+        return 'sibling-home-directory';
       }
     }
   }
@@ -748,45 +849,22 @@ export function buildBwrapLaunchPlan({
     throw new Error('command must be a non-empty array of non-empty strings');
   }
 
-  let resolvedHostHome = hostHome;
-  if (resolvedHostHome === null) {
-    const candidateHome = homedir();
-    if (typeof candidateHome !== 'string' || !isAbsolute(candidateHome)) {
-      throw new Error(
-        'cannot enforce sensitive host path boundary: host home directory is unset or non-absolute',
-      );
-    }
-    try {
-      resolvedHostHome = realpathSync(candidateHome);
-    } catch (error) {
-      throw new Error(
-        `cannot enforce sensitive host path boundary: host home directory unreadable (${error.code ?? 'ENOENT'}): ${candidateHome}`,
-      );
-    }
-  } else if (typeof resolvedHostHome === 'string' && resolvedHostHome !== '') {
-    if (!isAbsolute(resolvedHostHome)) {
-      throw new Error(
-        `cannot enforce sensitive host path boundary: hostHome must be an absolute path: ${resolvedHostHome}`,
-      );
-    }
-    try {
-      resolvedHostHome = realpathSync(resolvedHostHome);
-    } catch (error) {
-      throw new Error(
-        `cannot enforce sensitive host path boundary: hostHome unreadable (${error.code ?? 'ENOENT'}): ${resolvedHostHome}`,
-      );
-    }
-  } else {
-    throw new Error(
-      'cannot enforce sensitive host path boundary: hostHome must be null or a non-empty absolute path',
-    );
-  }
+  const resolvedHostHome = resolveProtectedHomes(hostHome);
+  const explicitRealHome =
+    typeof hostHome === 'string' && hostHome !== ''
+      ? resolvedHostHome[0]
+      : null;
+  const sensitiveOpts = { explicitHome: explicitRealHome };
 
   const realPrClone = realpathSync(prCloneDir);
   if (!lstatSync(realPrClone).isDirectory()) {
     throw new Error(`prCloneDir is not a directory: ${prCloneDir}`);
   }
-  const cloneSensitive = isSensitiveHostPath(realPrClone, resolvedHostHome);
+  const cloneSensitive = isSensitiveHostPath(
+    realPrClone,
+    resolvedHostHome,
+    sensitiveOpts,
+  );
   if (cloneSensitive) {
     throw new Error(
       `prCloneDir points to sensitive host path (${cloneSensitive}): ${realPrClone}`,
@@ -797,7 +875,11 @@ export function buildBwrapLaunchPlan({
   if (!lstatSync(realArtifact).isDirectory()) {
     throw new Error(`artifactDir is not a directory: ${artifactDir}`);
   }
-  const artifactSensitive = isSensitiveHostPath(realArtifact, resolvedHostHome);
+  const artifactSensitive = isSensitiveHostPath(
+    realArtifact,
+    resolvedHostHome,
+    sensitiveOpts,
+  );
   if (artifactSensitive) {
     throw new Error(
       `artifactDir points to sensitive host path (${artifactSensitive}): ${realArtifact}`,
@@ -826,6 +908,7 @@ export function buildBwrapLaunchPlan({
     const trustedSensitive = isSensitiveHostPath(
       realTrustedScripts,
       resolvedHostHome,
+      sensitiveOpts,
     );
     if (trustedSensitive) {
       throw new Error(
@@ -866,7 +949,11 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realTool).isDirectory()) {
       throw new Error(`toolchain hostPath is not a directory: ${hostPath}`);
     }
-    const sensitive = isSensitiveHostPath(realTool, resolvedHostHome);
+    const sensitive = isSensitiveHostPath(
+      realTool,
+      resolvedHostHome,
+      sensitiveOpts,
+    );
     if (sensitive) {
       throw new Error(
         `refusing toolchain bind for sensitive host path (${sensitive}): ${realTool}`,
@@ -899,7 +986,11 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realProxyDir).isDirectory()) {
       throw new Error(`proxySocketDir is not a directory: ${proxySocketDir}`);
     }
-    const proxySensitive = isSensitiveHostPath(realProxyDir, resolvedHostHome);
+    const proxySensitive = isSensitiveHostPath(
+      realProxyDir,
+      resolvedHostHome,
+      sensitiveOpts,
+    );
     if (proxySensitive) {
       throw new Error(
         `proxySocketDir points to sensitive host path (${proxySensitive}): ${realProxyDir}`,
@@ -934,6 +1025,11 @@ export function buildBwrapLaunchPlan({
       if (key === 'HOME' || key === 'QWEN_HOME') {
         throw new Error(
           `refusing ${key} override in bwrap plan: sandbox home is pinned to /home/verify`,
+        );
+      }
+      if (key === 'PATH') {
+        throw new Error(
+          'refusing PATH override in bwrap plan: use toolchainBinds to extend sandbox PATH',
         );
       }
       if (typeof value !== 'string') {
@@ -1083,7 +1179,16 @@ export function buildBwrapLaunchPlan({
   }
 
   let seccompApplied = false;
-  if (Buffer.isBuffer(seccompBpf) && seccompBpf.length > 0) {
+  if (seccompBpf !== null && seccompBpf !== undefined) {
+    if (
+      !Buffer.isBuffer(seccompBpf) ||
+      seccompBpf.length === 0 ||
+      seccompBpf.length % 8 !== 0
+    ) {
+      throw new Error(
+        'seccompBpf must be null or a non-empty 8-byte-aligned classic BPF Buffer',
+      );
+    }
     bwrapArgs.push('--seccomp', String(nextFd));
     fdDescriptors.push({
       fd: nextFd,
@@ -1230,7 +1335,11 @@ function validateDirNoSymlinkPrefix(
 
 function readSingleLinkKeyFile(filePath) {
   if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
-    return { error: '--model-key-file must be an absolute path', value: null };
+    return {
+      error: '--model-key-file must be an absolute path',
+      value: null,
+      realPath: null,
+    };
   }
   let st;
   try {
@@ -1239,31 +1348,56 @@ function readSingleLinkKeyFile(filePath) {
     return {
       error: `--model-key-file unreadable (${error.code ?? 'ENOENT'})`,
       value: null,
+      realPath: null,
     };
   }
   if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
     return {
       error: '--model-key-file must be a single-link regular file',
       value: null,
+      realPath: null,
+    };
+  }
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    return {
+      error:
+        '--model-key-file must not be group/world readable or writable (chmod 600)',
+      value: null,
+      realPath: null,
     };
   }
   if (st.size > MAX_HOST_JSON_BYTES) {
-    return { error: '--model-key-file exceeds maximum size', value: null };
+    return {
+      error: '--model-key-file exceeds maximum size',
+      value: null,
+      realPath: null,
+    };
   }
-  let raw;
+  let realPath;
   try {
-    raw = readFileSync(filePath, 'utf8');
+    realPath = realpathSync(filePath);
   } catch (error) {
     return {
       error: `--model-key-file unreadable (${error.code ?? 'ERR'})`,
       value: null,
+      realPath: null,
+    };
+  }
+  let raw;
+  try {
+    raw = readFileSync(realPath, 'utf8');
+  } catch (error) {
+    return {
+      error: `--model-key-file unreadable (${error.code ?? 'ERR'})`,
+      value: null,
+      realPath: null,
     };
   }
   const key = raw.trim();
   if (!key) {
-    return { error: '--model-key-file is empty', value: null };
+    return { error: '--model-key-file is empty', value: null, realPath: null };
   }
-  return { error: null, value: key };
+  return { error: null, value: key, realPath };
 }
 
 function verifyPrCloneHead(realPrClone, expectedHeadOid) {
@@ -1273,6 +1407,15 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   ) {
     return `invalid expected headRefOid in host context: ${expectedHeadOid}`;
   }
+  try {
+    lstatSync(join(realPrClone, '.git'));
+  } catch {
+    return `prCloneDir is not a git checkout root (missing .git): ${realPrClone}`;
+  }
+  const promisorErr = promisorLazyFetchHardeningError(realPrClone);
+  if (promisorErr) {
+    return `prCloneDir refused by promisor lazy-fetch hardening: ${promisorErr}`;
+  }
   const gitBaseArgs = [
     '-C',
     realPrClone,
@@ -1280,11 +1423,14 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
     'core.fsmonitor=false',
     '-c',
     'core.hooksPath=/dev/null',
+    '-c',
+    'protocol.ext.allow=never',
   ];
+  const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
   const topRes = spawnSync(
     'git',
     [...gitBaseArgs, 'rev-parse', '--show-toplevel'],
-    { encoding: 'utf8', timeout: 5000 },
+    { encoding: 'utf8', env: gitSafeEnv, timeout: 5000 },
   );
   if (topRes.status !== 0) {
     return `prCloneDir is not a git checkout (${topRes.error?.code ?? topRes.status}): ${realPrClone}`;
@@ -1301,7 +1447,7 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   const headRes = spawnSync(
     'git',
     [...gitBaseArgs, 'rev-parse', '--verify', 'HEAD^{commit}'],
-    { encoding: 'utf8', timeout: 5000 },
+    { encoding: 'utf8', env: gitSafeEnv, timeout: 5000 },
   );
   if (headRes.status !== 0) {
     return `prCloneDir HEAD could not be resolved (${headRes.error?.code ?? headRes.status}): ${realPrClone}`;
@@ -1355,8 +1501,31 @@ function revokeTokenFileDirect(tokenPath) {
 }
 
 function removeScratchTree(scratchDir, approvedRoots) {
-  if (!existsSync(scratchDir)) return true;
+  let st;
+  try {
+    st = lstatSync(scratchDir);
+  } catch (error) {
+    return error.code === 'ENOENT';
+  }
   if (!isPathWithinApprovedRoots(scratchDir, approvedRoots)) return false;
+  if (st.isSymbolicLink()) {
+    // Never follow a symlinked scratchDir into an external target tree;
+    // remove only the symlink entry itself.
+    try {
+      unlinkSync(scratchDir);
+    } catch {
+      return false;
+    }
+    return !existsSync(scratchDir);
+  }
+  if (!st.isDirectory()) {
+    try {
+      unlinkSync(scratchDir);
+    } catch {
+      return false;
+    }
+    return !existsSync(scratchDir);
+  }
   const fdsDir = join(scratchDir, 'fds');
   if (existsSync(fdsDir)) {
     rmSync(fdsDir, { recursive: true, force: true });
@@ -1481,6 +1650,30 @@ export async function runBwrapRound({
       'artifactDir must not equal or contain prCloneDir (must be disjoint or a strict subdirectory of prCloneDir)',
     );
     return result;
+  }
+
+  if (proxyOptions?.keyFilePath) {
+    let realKeyFile;
+    try {
+      realKeyFile = realpathSync(proxyOptions.keyFilePath);
+    } catch (error) {
+      errors.push(
+        `--model-key-file unreadable (${error.code ?? 'ENOENT'}): ${proxyOptions.keyFilePath}`,
+      );
+      return result;
+    }
+    if (withinPrefix(realPrClone, realKeyFile)) {
+      errors.push(
+        `--model-key-file must live outside prCloneDir (sandbox-readable /work): ${realKeyFile}`,
+      );
+      return result;
+    }
+    if (withinPrefix(canonicalArtifact, realKeyFile)) {
+      errors.push(
+        `--model-key-file must live outside artifactDir (sandbox-readable): ${realKeyFile}`,
+      );
+      return result;
+    }
   }
 
   const ctxRead = readSingleLinkJsonFile(contextPath, 'host context');
@@ -2258,9 +2451,36 @@ async function main(argv) {
       process.stderr.write(`verify-pr bwrap run: ${keyRead.error}\n`);
       return 2;
     }
+    const resolvedCloneForKey = (() => {
+      try {
+        return realpathSync(opts.prCloneDir);
+      } catch {
+        return resolve(opts.prCloneDir);
+      }
+    })();
+    const resolvedArtForKey = (() => {
+      try {
+        return realpathSync(opts.artifactDir);
+      } catch {
+        return resolve(opts.artifactDir);
+      }
+    })();
+    if (withinPrefix(resolvedCloneForKey, keyRead.realPath)) {
+      process.stderr.write(
+        `verify-pr bwrap run: --model-key-file must live outside prCloneDir (${resolvedCloneForKey})\n`,
+      );
+      return 2;
+    }
+    if (withinPrefix(resolvedArtForKey, keyRead.realPath)) {
+      process.stderr.write(
+        `verify-pr bwrap run: --model-key-file must live outside artifactDir (${resolvedArtForKey})\n`,
+      );
+      return 2;
+    }
     proxyOptions = {
       upstreamBaseUrl: opts.modelUpstream,
       apiKey: keyRead.value,
+      keyFilePath: keyRead.realPath,
       maxRequests: opts.modelMaxRequests,
     };
   }

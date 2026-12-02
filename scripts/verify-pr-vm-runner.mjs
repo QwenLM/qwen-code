@@ -3100,6 +3100,12 @@ async function main(argv) {
     );
     return 2;
   }
+  if (opts.bwrapAvailable && opts.preferredBackend !== 'bwrap') {
+    process.stderr.write(
+      'verify-pr vm-runner select: --bwrap requires --backend bwrap (otherwise lightweight selection defaults to container)\n',
+    );
+    return 2;
+  }
   if (!opts.useProbe && opts.hasProbeOnlyFlag) {
     process.stderr.write(
       'verify-pr vm-runner select: probe-only flags (--firecracker-bin/--jailer-bin/--vfkit-bin/--seatbelt-profile/--vmm-uid/--vmm-gid) require --probe\n',

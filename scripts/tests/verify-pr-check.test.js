@@ -6932,6 +6932,40 @@ describe('bwrap lightweight backend contract', () => {
         },
       ).errors.join('\n'),
     ).toMatch(/writtenAfterTeardown: true/);
+
+    // Deferred :6893: record-side executionClass and backend guards inside checkBoundary.
+    const hwRec = makeBwrapExecRecord({ executionClass: 'hardware-isolated' });
+    const hwRecText = JSON.stringify(hwRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(hwRec, hwRecText, {
+            executionClass: 'hardware-isolated',
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: hwRec,
+          executionRecordSha256: sha256(hwRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires executionClass=trusted-shared-kernel/);
+    const contRec = makeBwrapExecRecord({ backend: 'container' });
+    const contRecText = JSON.stringify(contRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(contRec, contRecText, { backend: 'container' }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: contRec,
+          executionRecordSha256: sha256(contRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires backend bwrap/);
     expect(
       checkBoundary(
         JSON.stringify(
@@ -6998,16 +7032,22 @@ describe('bwrap lightweight backend contract', () => {
       /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
     );
 
-    // R2-1: Contradictory Boundary prose claiming a container image (without --network none),
-    // QEMU/KVM, Docker, or VM in a bwrap report triggers a warning.
+    // R2-1 & F2/F3: Contradictory Boundary prose claiming a container image (without --network none),
+    // QEMU/KVM, Docker, podman, generic container, or VM in a bwrap report triggers a warning
+    // even when the same clause also carries an unrelated `-free` word.
     for (const contradictoryProse of [
       'Ran in node:22-bookworm.',
       'Ran in debian:bookworm-slim.',
       'Ran inside the ubuntu:24.04 container image.',
       'Ran in QEMU/KVM guest.',
       'Ran inside a Docker container.',
+      'Ran in a podman container.',
+      'Ran in a lightweight container sandbox.',
       'Ran inside a container.',
       'Ran in a VM on the host.',
+      'Used a VM.',
+      'Docker-free bwrap sandbox in a container.',
+      'container-free bwrap sandbox on a virtual machine.',
       'Ran in node:22-bookworm with --network none.',
     ]) {
       const proseWarn = checkArtifacts({
@@ -7030,12 +7070,13 @@ describe('bwrap lightweight backend contract', () => {
       );
     }
 
-    // R1-15 & R2-1: truthful-negative, -free, and colon-bearing telemetry Boundary prose must stay silent.
+    // R1-15, R2-1 & F1: truthful-negative, -free, host node semver, and colon-bearing telemetry Boundary prose must stay silent.
     for (const truthfulProse of [
       'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
       'bwrap sandbox sharing the host kernel, not a virtual machine.',
       'Bubblewrap (bwrap) sandbox (KVM unavailable; sha256:1234abcd; uid:1000; 12:30 UTC).',
       'bwrap sandbox running node:test with node:fs helpers.',
+      'bwrap sandbox on the host, node:22.23.5, no --network none.',
       'Ran in a Docker-free bwrap sandbox.',
       'Ran in a container-free bwrap sandbox.',
     ]) {

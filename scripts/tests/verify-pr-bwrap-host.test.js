@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -308,13 +308,16 @@ describe('verify-pr-bwrap-host unit tests', () => {
     const root = makeTempDir('vbw-plan-');
     const prClone = join(root, 'clone');
     const artifact = join(prClone, 'tmp', 'pr18900-verify-20261201-120000');
-    const fakeHome = join(root, 'fake-home');
+    const homesRoot = join(root, 'homes');
+    const fakeHome = join(homesRoot, 'user-a');
+    const siblingHome = join(homesRoot, 'user-b');
     const fakeTool = join(fakeHome, 'opt', 'node22');
     const fakeSsh = join(fakeHome, '.ssh');
     const fakeConfig = join(fakeHome, '.config');
     const fakeGh = join(fakeConfig, 'gh');
     const fakeQwen = join(fakeHome, '.qwen');
     mkdirSync(join(fakeTool, 'bin'), { recursive: true });
+    mkdirSync(siblingHome, { recursive: true });
     mkdirSync(fakeSsh, { recursive: true });
     mkdirSync(fakeGh, { recursive: true });
     mkdirSync(fakeQwen, { recursive: true });
@@ -501,6 +504,72 @@ describe('verify-pr-bwrap-host unit tests', () => {
         hostHome: fakeHome,
       }),
     ).toThrow(/credential environment variable/);
+
+    // R4-2: sibling account home under homesRoot and real passwd home under decoy HOME are refused.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-sibling-home',
+        prCloneDir: prClone,
+        artifactDir: siblingHome,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/sensitive host path.*sibling-home-directory/);
+
+    let realPasswdHome = null;
+    try {
+      const candidate = userInfo().homedir;
+      if (candidate && existsSync(candidate)) {
+        realPasswdHome = realpathSync(candidate);
+      }
+    } catch {
+      realPasswdHome = null;
+    }
+    if (realPasswdHome) {
+      const decoyHome = join(root, 'decoy-home');
+      mkdirSync(decoyHome, { recursive: true });
+      const prevHome = process.env.HOME;
+      process.env.HOME = decoyHome;
+      try {
+        expect(() =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-decoy-home-passwd-escape',
+            prCloneDir: prClone,
+            artifactDir: realPasswdHome,
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+          }),
+        ).toThrow(/sensitive host path.*host-home-directory/);
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+      }
+    }
+
+    // Deferred :954 & :1085: PATH override in envVars and malformed seccompBpf fail closed.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-path-override',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        envVars: { PATH: '/tmp/evil' },
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/refusing PATH override/);
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-bad-seccomp-bpf',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        seccompBpf: 'not-a-buffer',
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: fakeHome,
+      }),
+    ).toThrow(/seccompBpf must be null or a non-empty 8-byte-aligned/);
 
     // R1-3: positive resource caps without an absolute prlimitPath must throw.
     expect(() =>
@@ -897,317 +966,326 @@ describe('verify-pr-bwrap-host unit tests', () => {
     expect(
       parseBwrapProbeOutput(makeOut('RC=0\n'), hostNs).nestedUsernsBlocked,
     ).toBe(false);
+    // Deferred :389: environmental EPERM without Seccomp: 2 must not certify seccomp enforcement.
+    expect(
+      parseBwrapProbeOutput(
+        makeOut(
+          'RC=1\nbwrap: Creating new namespace failed: Operation not permitted',
+          { seccomp: '0' },
+        ),
+        hostNs,
+      ).nestedUsernsBlocked,
+    ).toBe(false);
+    // Deferred :362: ERR and host-identical namespace ids are excluded from namespacesUnshared.
+    const partialNsOut = [
+      'NS:user=user:[11]',
+      'NS:mnt=mnt:[12]',
+      'NS:pid=ERR',
+      'NS:net=net:[4]',
+      'NS:ipc=ipc:[15]',
+      'NS:uts=uts:[16]',
+      '---MOUNTINFO---',
+      '42 1 0:30 / / rw - tmpfs tmpfs rw',
+      '---STATUS---',
+      'CapEff:\t0000000000000000',
+      'NoNewPrivs:\t1',
+      'Seccomp:\t2',
+      '---NESTED---',
+      'RC=1',
+      'bwrap: Creating new namespace failed: Operation not permitted',
+    ].join('\n');
+    const partialParsed = parseBwrapProbeOutput(partialNsOut, hostNs);
+    expect(partialParsed.namespacesUnshared).not.toContain('pid');
+    expect(partialParsed.namespacesUnshared).not.toContain('net');
+    expect(partialParsed.namespacesUnshared).toEqual([
+      'user',
+      'mnt',
+      'ipc',
+      'uts',
+    ]);
   });
 
-  it('refuses pre-probe fail-closed gates in every lane: symlinks, overlap, tampered digest, hardware-isolated context, HEAD mismatch, and requireSeccomp=false (R1-10, M2/M7, R3-3, R3-5)', async () => {
-    const root = makeTempDir('vbw-preprobe-');
-    const ctxDir = join(root, 'ctx');
-    const prClone = join(root, 'clone');
-    const outside = join(root, 'outside');
-    const safeArt = join(root, 'art');
-    mkdirSync(ctxDir, { recursive: true });
-    const headOid = initGitPrClone(prClone);
-    mkdirSync(join(outside, 'nested'), { recursive: true });
-    mkdirSync(safeArt, { recursive: true });
-    const okCtx = writeHostContext(ctxDir, { headRefOid: headOid });
+  it.skipIf(process.platform === 'win32')(
+    'refuses pre-probe fail-closed gates in every lane: symlinks, overlap, tampered digest, hardware-isolated context, HEAD mismatch, promisor RCE, key overlap, and requireSeccomp=false (R1-10, M2/M7, R3-3, R3-4, R3-5, R4-1)',
+    async () => {
+      const root = makeTempDir('vbw-preprobe-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'clone');
+      const outside = join(root, 'outside');
+      const safeArt = join(root, 'art');
+      mkdirSync(ctxDir, { recursive: true });
+      const headOid = initGitPrClone(prClone);
+      mkdirSync(join(outside, 'nested'), { recursive: true });
+      mkdirSync(safeArt, { recursive: true });
+      const okCtx = writeHostContext(ctxDir, { headRefOid: headOid });
 
-    // Intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync or probe.
-    symlinkSync(outside, join(prClone, 'tmp'));
-    const symOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(root, 'l-sym'),
-      artifactDir: join(prClone, 'tmp', 'nested', 'round'),
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(symOut.ok).toBe(false);
-    expect(symOut.errors.join('\n')).toMatch(/symbolic link/);
-    expect(existsSync(join(outside, 'nested', 'round'))).toBe(false);
+      // Intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync or probe.
+      symlinkSync(outside, join(prClone, 'tmp'));
+      const symOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-sym'),
+        artifactDir: join(prClone, 'tmp', 'nested', 'round'),
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(symOut.ok).toBe(false);
+      expect(symOut.errors.join('\n')).toMatch(/symbolic link/);
+      expect(existsSync(join(outside, 'nested', 'round'))).toBe(false);
 
-    // Dangling symlink refused before mkdirSync.
-    symlinkSync(join(root, 'missing-target'), join(prClone, 'dangling'));
-    const dangOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(root, 'l-dang'),
-      artifactDir: join(prClone, 'dangling', 'round'),
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(dangOut.ok).toBe(false);
-    expect(dangOut.errors.join('\n')).toMatch(/symbolic link/);
+      // Dangling symlink refused before mkdirSync.
+      symlinkSync(join(root, 'missing-target'), join(prClone, 'dangling'));
+      const dangOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-dang'),
+        artifactDir: join(prClone, 'dangling', 'round'),
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(dangOut.ok).toBe(false);
+      expect(dangOut.errors.join('\n')).toMatch(/symbolic link/);
 
-    // R1-10: launcherDir overlapping artifactDir or prCloneDir refused before probe.
-    const overlapOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(safeArt, 'nested-launcher'),
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(overlapOut.ok).toBe(false);
-    expect(overlapOut.errors.join('\n')).toMatch(/must not overlap/);
+      // R1-10: launcherDir overlapping artifactDir or prCloneDir refused before probe.
+      const overlapOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(safeArt, 'nested-launcher'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(overlapOut.ok).toBe(false);
+      expect(overlapOut.errors.join('\n')).toMatch(/must not overlap/);
 
-    // R1-10: tampered contextSha256 refused before probe.
-    const badSha = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: '0'.repeat(64),
-      launcherDir: join(root, 'l-badsha'),
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(badSha.ok).toBe(false);
-    expect(badSha.errors.join('\n')).toMatch(/sha256 mismatch/);
+      // R1-10: tampered contextSha256 refused before probe.
+      const badSha = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: '0'.repeat(64),
+        launcherDir: join(root, 'l-badsha'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(badSha.ok).toBe(false);
+      expect(badSha.errors.join('\n')).toMatch(/sha256 mismatch/);
 
-    // R1-10: external / hardware-isolated PR context refused before probe.
-    const extCtxDir = join(root, 'ctx-ext');
-    mkdirSync(extCtxDir, { recursive: true });
-    const extCtx = writeHostContext(extCtxDir, {
-      trustClassification: {
-        prTrust: 'external',
-        executionClass: 'hardware-isolated',
-        escalationReasons: ['external-or-fork-pr'],
-        headRefOid: HEAD_OID,
-      },
-    });
-    const extOut = await runBwrapRound({
-      contextPath: extCtx.path,
-      contextSha256: extCtx.sha256,
-      launcherDir: join(root, 'l-ext'),
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(extOut.ok).toBe(false);
-    expect(extOut.errors.join('\n')).toMatch(
-      /requires executionClass=hardware-isolated/,
-    );
-
-    // R3-5: artifactDir equal to or containing prCloneDir refused before probe/mkdir.
-    const artEqCloneOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(root, 'l-art-eq-clone'),
-      artifactDir: prClone,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(artEqCloneOut.ok).toBe(false);
-    expect(artEqCloneOut.errors.join('\n')).toMatch(
-      /artifactDir must not equal or contain prCloneDir/,
-    );
-    expect(existsSync(join(root, 'l-art-eq-clone'))).toBe(false);
-
-    const workParentRun = join(root, 'work-parent-run');
-    const nestedCloneRun = join(workParentRun, 'nested-clone');
-    initGitPrClone(nestedCloneRun);
-    const artParentOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(root, 'l-art-parent'),
-      artifactDir: workParentRun,
-      prCloneDir: nestedCloneRun,
-      command: ['/usr/bin/true'],
-    });
-    expect(artParentOut.ok).toBe(false);
-    expect(artParentOut.errors.join('\n')).toMatch(
-      /artifactDir must not equal or contain prCloneDir/,
-    );
-    expect(existsSync(join(root, 'l-art-parent'))).toBe(false);
-
-    // R3-3: prCloneDir checked out at a different commit (H2 != H1) or non-git directory refused before probe/mkdir.
-    const movedClone = join(root, 'moved-clone');
-    initGitPrClone(movedClone, 'different-head');
-    const mismatchLauncher = join(root, 'l-head-mismatch');
-    const mismatchOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: mismatchLauncher,
-      artifactDir: safeArt,
-      prCloneDir: movedClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(mismatchOut.ok).toBe(false);
-    expect(mismatchOut.errors.join('\n')).toMatch(/prCloneDir HEAD mismatch/);
-    expect(existsSync(mismatchLauncher)).toBe(false);
-
-    const nonGitClone = join(root, 'non-git-clone');
-    mkdirSync(nonGitClone, { recursive: true });
-    const nonGitLauncher = join(root, 'l-non-git');
-    const nonGitOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: nonGitLauncher,
-      artifactDir: safeArt,
-      prCloneDir: nonGitClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(nonGitOut.ok).toBe(false);
-    expect(nonGitOut.errors.join('\n')).toMatch(/not a git checkout/);
-    expect(existsSync(nonGitLauncher)).toBe(false);
-
-    const subOfRepo = join(prClone, 'nested-subdir');
-    mkdirSync(subOfRepo, { recursive: true });
-    const subLauncher = join(root, 'l-sub-repo');
-    const subOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: subLauncher,
-      artifactDir: safeArt,
-      prCloneDir: subOfRepo,
-      command: ['/usr/bin/true'],
-    });
-    expect(subOut.ok).toBe(false);
-    expect(subOut.errors.join('\n')).toMatch(/git checkout root/);
-    expect(existsSync(subLauncher)).toBe(false);
-
-    // requireSeccomp=false refused before probing bwrap.
-    const noSec = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: join(root, 'l-nosec'),
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      requireSeccomp: false,
-      command: ['/usr/bin/true'],
-    });
-    expect(noSec.ok).toBe(false);
-    expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
-
-    // R2-2: unreadable context file (chmod 000) returns structured refusal and leaves no host dirs behind.
-    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-      const noReadDir = join(root, 'ctx-noread');
-      mkdirSync(noReadDir, { recursive: true });
-      const noReadCtx = writeHostContext(noReadDir);
-      const uncreatedLauncher = join(root, 'l-noread-uncreated');
-      const uncreatedArt = join(root, 'art-noread-uncreated');
-      chmodSync(noReadCtx.path, 0o000);
-      try {
-        const noReadOut = await runBwrapRound({
-          contextPath: noReadCtx.path,
-          contextSha256: noReadCtx.sha256,
-          launcherDir: uncreatedLauncher,
-          artifactDir: uncreatedArt,
-          prCloneDir: prClone,
-          command: ['/usr/bin/true'],
-        });
-        expect(noReadOut.ok).toBe(false);
-        expect(noReadOut.errors.join('\n')).toMatch(/host context unreadable/);
-        expect(existsSync(uncreatedLauncher)).toBe(false);
-        expect(existsSync(uncreatedArt)).toBe(false);
-      } finally {
-        chmodSync(noReadCtx.path, 0o600);
-      }
-    }
-
-    // R2-3: <symlink>/../launcher must be refused before lexical `..` collapse and never create target under symlink target.
-    const deepSub = join(root, 'deep', 'sub');
-    mkdirSync(deepSub, { recursive: true });
-    symlinkSync(deepSub, join(root, 'state'));
-    const dotDotLinkOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: `${join(root, 'state')}/../launcher`,
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(dotDotLinkOut.ok).toBe(false);
-    expect(dotDotLinkOut.errors.join('\n')).toMatch(/symbolic link/);
-    expect(existsSync(join(root, 'deep', 'launcher'))).toBe(false);
-
-    // R2-3: `..` traversal through a missing component must also fail closed.
-    const dotDotMissingOut = await runBwrapRound({
-      contextPath: okCtx.path,
-      contextSha256: okCtx.sha256,
-      launcherDir: `${join(root, 'missing-dir')}/../launcher`,
-      artifactDir: safeArt,
-      prCloneDir: prClone,
-      command: ['/usr/bin/true'],
-    });
-    expect(dotDotMissingOut.ok).toBe(false);
-    expect(dotDotMissingOut.errors.join('\n')).toMatch(
-      /invalid "\.\." traversal/,
-    );
-
-    // R2-9: unresolvable HOME must fail closed instead of silently disabling credential-path refusals.
-    const sshOutside = join(root, 'home-me', '.ssh');
-    mkdirSync(sshOutside, { recursive: true });
-    const prevHome = process.env.HOME;
-    process.env.HOME = join(root, 'does-not-exist-home');
-    try {
-      expect(() =>
-        buildBwrapLaunchPlan({
-          runId: 'bw-unresolvable-home',
-          prCloneDir: prClone,
-          artifactDir: safeArt,
-          toolchainBinds: [{ hostPath: sshOutside, name: 'tools' }],
-          command: ['/usr/bin/true'],
-          prlimitPath: '/usr/bin/prlimit',
-        }),
-      ).toThrow(/sensitive host path/);
-    } finally {
-      if (prevHome === undefined) delete process.env.HOME;
-      else process.env.HOME = prevHome;
-    }
-
-    // R2-6: readSingleLinkKeyFile refusal branches via CLI (`--model-key-file`).
-    const keyBase = join(root, 'real-key.txt');
-    writeFileSync(keyBase, 'sk-real\n', { mode: 0o600 });
-    const keySymlink = join(root, 'sym-key.txt');
-    symlinkSync(keyBase, keySymlink);
-    const keyHardA = join(root, 'hard-a.txt');
-    const keyHardB = join(root, 'hard-b.txt');
-    writeFileSync(keyHardA, 'sk-hard\n', { mode: 0o600 });
-    linkSync(keyHardA, keyHardB);
-    const keyDir = join(root, 'key-as-dir');
-    mkdirSync(keyDir, { recursive: true });
-    const keyEmpty = join(root, 'empty-key.txt');
-    writeFileSync(keyEmpty, '   \n', { mode: 0o600 });
-    const keyCases = [
-      ['relative-key.txt', /--model-key-file must be an absolute path/],
-      [keySymlink, /--model-key-file must be a single-link regular file/],
-      [keyHardA, /--model-key-file must be a single-link regular file/],
-      [keyDir, /--model-key-file must be a single-link regular file/],
-      [keyEmpty, /--model-key-file is empty/],
-    ];
-    for (const [candidate, pattern] of keyCases) {
-      const cliKey = spawnSync(
-        process.execPath,
-        [
-          BWRAP_SCRIPT,
-          'run',
-          '--context',
-          okCtx.path,
-          '--context-sha256',
-          okCtx.sha256,
-          '--launcher-dir',
-          join(root, 'l-key'),
-          '--artifact-dir',
-          safeArt,
-          '--pr-clone',
-          prClone,
-          '--model-upstream',
-          'http://127.0.0.1:9999/v1',
-          '--model-key-file',
-          candidate,
-          '--',
-          '/usr/bin/true',
-        ],
-        { encoding: 'utf8' },
+      // R1-10: external / hardware-isolated PR context refused before probe.
+      const extCtxDir = join(root, 'ctx-ext');
+      mkdirSync(extCtxDir, { recursive: true });
+      const extCtx = writeHostContext(extCtxDir, {
+        trustClassification: {
+          prTrust: 'external',
+          executionClass: 'hardware-isolated',
+          escalationReasons: ['external-or-fork-pr'],
+          headRefOid: HEAD_OID,
+        },
+      });
+      const extOut = await runBwrapRound({
+        contextPath: extCtx.path,
+        contextSha256: extCtx.sha256,
+        launcherDir: join(root, 'l-ext'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(extOut.ok).toBe(false);
+      expect(extOut.errors.join('\n')).toMatch(
+        /requires executionClass=hardware-isolated/,
       );
-      expect(cliKey.status, candidate).toBe(2);
-      expect(cliKey.stderr, candidate).toMatch(pattern);
-    }
-    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-      const keyUnreadable = join(root, 'unreadable-key.txt');
-      writeFileSync(keyUnreadable, 'sk-hidden\n', { mode: 0o600 });
-      chmodSync(keyUnreadable, 0o000);
+
+      // R3-5: artifactDir equal to or containing prCloneDir refused before probe/mkdir.
+      const artEqCloneOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-art-eq-clone'),
+        artifactDir: prClone,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(artEqCloneOut.ok).toBe(false);
+      expect(artEqCloneOut.errors.join('\n')).toMatch(
+        /artifactDir must not equal or contain prCloneDir/,
+      );
+      expect(existsSync(join(root, 'l-art-eq-clone'))).toBe(false);
+
+      const workParentRun = join(root, 'work-parent-run');
+      const nestedCloneRun = join(workParentRun, 'nested-clone');
+      initGitPrClone(nestedCloneRun);
+      const artParentOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-art-parent'),
+        artifactDir: workParentRun,
+        prCloneDir: nestedCloneRun,
+        command: ['/usr/bin/true'],
+      });
+      expect(artParentOut.ok).toBe(false);
+      expect(artParentOut.errors.join('\n')).toMatch(
+        /artifactDir must not equal or contain prCloneDir/,
+      );
+      expect(existsSync(join(root, 'l-art-parent'))).toBe(false);
+
+      // R3-3: prCloneDir checked out at a different commit (H2 != H1) or non-git directory refused before probe/mkdir.
+      const movedClone = join(root, 'moved-clone');
+      initGitPrClone(movedClone, 'different-head');
+      const mismatchLauncher = join(root, 'l-head-mismatch');
+      const mismatchOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: mismatchLauncher,
+        artifactDir: safeArt,
+        prCloneDir: movedClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(mismatchOut.ok).toBe(false);
+      expect(mismatchOut.errors.join('\n')).toMatch(/prCloneDir HEAD mismatch/);
+      expect(existsSync(mismatchLauncher)).toBe(false);
+
+      const nonGitClone = join(root, 'non-git-clone');
+      mkdirSync(nonGitClone, { recursive: true });
+      const nonGitLauncher = join(root, 'l-non-git');
+      const nonGitOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: nonGitLauncher,
+        artifactDir: safeArt,
+        prCloneDir: nonGitClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(nonGitOut.ok).toBe(false);
+      expect(nonGitOut.errors.join('\n')).toMatch(/not a git checkout/);
+      expect(existsSync(nonGitLauncher)).toBe(false);
+
+      const subOfRepo = join(prClone, 'nested-subdir');
+      mkdirSync(subOfRepo, { recursive: true });
+      const subLauncher = join(root, 'l-sub-repo');
+      const subOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: subLauncher,
+        artifactDir: safeArt,
+        prCloneDir: subOfRepo,
+        command: ['/usr/bin/true'],
+      });
+      expect(subOut.ok).toBe(false);
+      expect(subOut.errors.join('\n')).toMatch(/git checkout root/);
+      expect(existsSync(subLauncher)).toBe(false);
+
+      // requireSeccomp=false refused before probing bwrap.
+      const noSec = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-nosec'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        requireSeccomp: false,
+        command: ['/usr/bin/true'],
+      });
+      expect(noSec.ok).toBe(false);
+      expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
+
+      // R2-2: unreadable context file (chmod 000) returns structured refusal and leaves no host dirs behind.
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        const noReadDir = join(root, 'ctx-noread');
+        mkdirSync(noReadDir, { recursive: true });
+        const noReadCtx = writeHostContext(noReadDir);
+        const uncreatedLauncher = join(root, 'l-noread-uncreated');
+        const uncreatedArt = join(root, 'art-noread-uncreated');
+        chmodSync(noReadCtx.path, 0o000);
+        try {
+          const noReadOut = await runBwrapRound({
+            contextPath: noReadCtx.path,
+            contextSha256: noReadCtx.sha256,
+            launcherDir: uncreatedLauncher,
+            artifactDir: uncreatedArt,
+            prCloneDir: prClone,
+            command: ['/usr/bin/true'],
+          });
+          expect(noReadOut.ok).toBe(false);
+          expect(noReadOut.errors.join('\n')).toMatch(
+            /host context unreadable/,
+          );
+          expect(existsSync(uncreatedLauncher)).toBe(false);
+          expect(existsSync(uncreatedArt)).toBe(false);
+        } finally {
+          chmodSync(noReadCtx.path, 0o600);
+        }
+      }
+
+      // R2-3: <symlink>/../launcher must be refused before lexical `..` collapse and never create target under symlink target.
+      const deepSub = join(root, 'deep', 'sub');
+      mkdirSync(deepSub, { recursive: true });
+      symlinkSync(deepSub, join(root, 'state'));
+      const dotDotLinkOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: `${join(root, 'state')}/../launcher`,
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(dotDotLinkOut.ok).toBe(false);
+      expect(dotDotLinkOut.errors.join('\n')).toMatch(/symbolic link/);
+      expect(existsSync(join(root, 'deep', 'launcher'))).toBe(false);
+
+      // R2-3: `..` traversal through a missing component must also fail closed.
+      const dotDotMissingOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: `${join(root, 'missing-dir')}/../launcher`,
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(dotDotMissingOut.ok).toBe(false);
+      expect(dotDotMissingOut.errors.join('\n')).toMatch(
+        /invalid "\.\." traversal/,
+      );
+
+      // R2-9: unresolvable HOME must fail closed instead of silently disabling credential-path refusals.
+      const sshOutside = join(root, 'home-me', '.ssh');
+      mkdirSync(sshOutside, { recursive: true });
+      const prevHome = process.env.HOME;
+      process.env.HOME = join(root, 'does-not-exist-home');
       try {
-        const cliKeyUnreadable = spawnSync(
+        expect(() =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-unresolvable-home',
+            prCloneDir: prClone,
+            artifactDir: safeArt,
+            toolchainBinds: [{ hostPath: sshOutside, name: 'tools' }],
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+          }),
+        ).toThrow(/sensitive host path/);
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+      }
+
+      // R2-6: readSingleLinkKeyFile refusal branches via CLI (`--model-key-file`).
+      const keyBase = join(root, 'real-key.txt');
+      writeFileSync(keyBase, 'sk-real\n', { mode: 0o600 });
+      const keySymlink = join(root, 'sym-key.txt');
+      symlinkSync(keyBase, keySymlink);
+      const keyHardA = join(root, 'hard-a.txt');
+      const keyHardB = join(root, 'hard-b.txt');
+      writeFileSync(keyHardA, 'sk-hard\n', { mode: 0o600 });
+      linkSync(keyHardA, keyHardB);
+      const keyDir = join(root, 'key-as-dir');
+      mkdirSync(keyDir, { recursive: true });
+      const keyEmpty = join(root, 'empty-key.txt');
+      writeFileSync(keyEmpty, '   \n', { mode: 0o600 });
+      const keyCases = [
+        ['relative-key.txt', /--model-key-file must be an absolute path/],
+        [keySymlink, /--model-key-file must be a single-link regular file/],
+        [keyHardA, /--model-key-file must be a single-link regular file/],
+        [keyDir, /--model-key-file must be a single-link regular file/],
+        [keyEmpty, /--model-key-file is empty/],
+      ];
+      for (const [candidate, pattern] of keyCases) {
+        const cliKey = spawnSync(
           process.execPath,
           [
             BWRAP_SCRIPT,
@@ -1217,7 +1295,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
             '--context-sha256',
             okCtx.sha256,
             '--launcher-dir',
-            join(root, 'l-key-unreadable'),
+            join(root, 'l-key'),
             '--artifact-dir',
             safeArt,
             '--pr-clone',
@@ -1225,19 +1303,209 @@ describe('verify-pr-bwrap-host unit tests', () => {
             '--model-upstream',
             'http://127.0.0.1:9999/v1',
             '--model-key-file',
-            keyUnreadable,
+            candidate,
             '--',
             '/usr/bin/true',
           ],
           { encoding: 'utf8' },
         );
-        expect(cliKeyUnreadable.status).toBe(2);
-        expect(cliKeyUnreadable.stderr).toMatch(/--model-key-file unreadable/);
-      } finally {
-        chmodSync(keyUnreadable, 0o600);
+        expect(cliKey.status, candidate).toBe(2);
+        expect(cliKey.stderr, candidate).toMatch(pattern);
       }
-    }
-  });
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        const keyUnreadable = join(root, 'unreadable-key.txt');
+        writeFileSync(keyUnreadable, 'sk-hidden\n', { mode: 0o600 });
+        chmodSync(keyUnreadable, 0o000);
+        try {
+          const cliKeyUnreadable = spawnSync(
+            process.execPath,
+            [
+              BWRAP_SCRIPT,
+              'run',
+              '--context',
+              okCtx.path,
+              '--context-sha256',
+              okCtx.sha256,
+              '--launcher-dir',
+              join(root, 'l-key-unreadable'),
+              '--artifact-dir',
+              safeArt,
+              '--pr-clone',
+              prClone,
+              '--model-upstream',
+              'http://127.0.0.1:9999/v1',
+              '--model-key-file',
+              keyUnreadable,
+              '--',
+              '/usr/bin/true',
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(cliKeyUnreadable.status).toBe(2);
+          expect(cliKeyUnreadable.stderr).toMatch(
+            /--model-key-file unreadable/,
+          );
+        } finally {
+          chmodSync(keyUnreadable, 0o600);
+        }
+
+        // Deferred :1244: group/world-readable key file is refused fail-closed.
+        const keyWorldReadable = join(root, 'world-readable-key.txt');
+        writeFileSync(keyWorldReadable, 'sk-loose\n', { mode: 0o644 });
+        chmodSync(keyWorldReadable, 0o644);
+        const cliKeyLoose = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            okCtx.path,
+            '--context-sha256',
+            okCtx.sha256,
+            '--launcher-dir',
+            join(root, 'l-key-loose'),
+            '--artifact-dir',
+            safeArt,
+            '--pr-clone',
+            prClone,
+            '--model-upstream',
+            'http://127.0.0.1:9999/v1',
+            '--model-key-file',
+            keyWorldReadable,
+            '--',
+            '/usr/bin/true',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(cliKeyLoose.status).toBe(2);
+        expect(cliKeyLoose.stderr).toMatch(/group\/world/);
+      }
+
+      // R4-1: --model-key-file inside prCloneDir or artifactDir must be refused in both CLI and runBwrapRound.
+      const inCloneKey = join(prClone, 'review-key.txt');
+      writeFileSync(inCloneKey, 'sk-in-clone\n', { mode: 0o600 });
+      chmodSync(inCloneKey, 0o600);
+      const cliInCloneKey = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          okCtx.path,
+          '--context-sha256',
+          okCtx.sha256,
+          '--launcher-dir',
+          join(root, 'l-key-inclone'),
+          '--artifact-dir',
+          safeArt,
+          '--pr-clone',
+          prClone,
+          '--model-upstream',
+          'http://127.0.0.1:9999/v1',
+          '--model-key-file',
+          inCloneKey,
+          '--',
+          '/usr/bin/true',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliInCloneKey.status).toBe(2);
+      expect(cliInCloneKey.stderr).toMatch(/--model-key-file .*prCloneDir/);
+
+      const inArtKey = join(safeArt, 'review-key.txt');
+      writeFileSync(inArtKey, 'sk-in-art\n', { mode: 0o600 });
+      chmodSync(inArtKey, 0o600);
+      const cliInArtKey = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          okCtx.path,
+          '--context-sha256',
+          okCtx.sha256,
+          '--launcher-dir',
+          join(root, 'l-key-inart'),
+          '--artifact-dir',
+          safeArt,
+          '--pr-clone',
+          prClone,
+          '--model-upstream',
+          'http://127.0.0.1:9999/v1',
+          '--model-key-file',
+          inArtKey,
+          '--',
+          '/usr/bin/true',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliInArtKey.status).toBe(2);
+      expect(cliInArtKey.stderr).toMatch(/--model-key-file .*artifactDir/);
+
+      const progKeyOverlap = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'l-prog-key'),
+        artifactDir: safeArt,
+        prCloneDir: prClone,
+        proxyOptions: {
+          upstreamBaseUrl: 'http://127.0.0.1:9999/v1',
+          apiKey: 'sk-in-clone',
+          keyFilePath: inCloneKey,
+        },
+        command: ['/usr/bin/true'],
+      });
+      expect(progKeyOverlap.ok).toBe(false);
+      expect(progKeyOverlap.errors.join('\n')).toMatch(
+        /--model-key-file .*prCloneDir/,
+      );
+
+      // R3-4 (fix-induced): poisoned promisor clone with missing HEAD object must NOT execute remote uploadpack on host.
+      const promisorClone = join(root, 'promisor-rce');
+      const promisorHead = initGitPrClone(promisorClone, 'promisor-init');
+      const pwnMarker = join(root, 'promisor-pwned');
+      const gitCfgPath = join(promisorClone, '.git', 'config');
+      writeFileSync(
+        gitCfgPath,
+        [
+          readFileSync(gitCfgPath, 'utf8'),
+          '[core]',
+          '\trepositoryformatversion = 1',
+          '[extensions]',
+          '\tpartialClone = origin',
+          '[remote "origin"]',
+          `\turl = ${promisorClone}`,
+          '\tpromisor = true',
+          '\tpartialclonefilter = blob:none',
+          `\tuploadpack = touch ${pwnMarker}; false`,
+          '',
+        ].join('\n'),
+      );
+      const objFile = join(
+        promisorClone,
+        '.git',
+        'objects',
+        promisorHead.slice(0, 2),
+        promisorHead.slice(2),
+      );
+      rmSync(objFile, { force: true });
+      const promisorCtxDir = join(root, 'promisor-ctx');
+      mkdirSync(promisorCtxDir, { recursive: true });
+      const promisorCtx = writeHostContext(promisorCtxDir, {
+        headRefOid: promisorHead,
+      });
+      const promisorOut = await runBwrapRound({
+        contextPath: promisorCtx.path,
+        contextSha256: promisorCtx.sha256,
+        launcherDir: join(root, 'l-promisor'),
+        artifactDir: safeArt,
+        prCloneDir: promisorClone,
+        command: ['/usr/bin/true'],
+      });
+      expect(promisorOut.ok).toBe(false);
+      expect(existsSync(pwnMarker)).toBe(false);
+    },
+  );
 
   it.skipIf(process.platform !== 'linux')(
     'probes custom bwrapBin via /opt/probe-bwrap mount and cleans up cleanly on ownership-write-failed (R2-10)',
@@ -1280,6 +1548,13 @@ case "$*" in
         printf 'RC=0\\n'
         ;;
     esac
+    exit 0
+    ;;
+  *"--exit-7"*)
+    exit 7
+    ;;
+  *"--swap-art"*)
+    rm -rf "$SWAP_TARGET_DIR" && ln -s "$SWAP_VICTIM_DIR" "$SWAP_TARGET_DIR"
     exit 0
     ;;
   *)
@@ -1353,6 +1628,55 @@ esac
           expect(inspectPidState(spawnedPid).alive).toBe(false);
         }
       }
+
+      // Deferred :1360 & O1: bwrap-less stub witnesses for R1-4 (nonzero command exit 7) and R1-5 (post-round artifactDir symlink swap).
+      const stubNzArt = join(prClone, 'tmp', 'pr18900-verify-20261201-120100');
+      mkdirSync(stubNzArt, { recursive: true });
+      const stubNzOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'launcher-stub-nz'),
+        artifactDir: stubNzArt,
+        prCloneDir: prClone,
+        bwrapBin: stubBwrap,
+        prlimitBin: stubPrlimit,
+        command: ['/usr/bin/true', '--exit-7'],
+      });
+      expect(stubNzOut.errors).toEqual([]);
+      expect(stubNzOut.ok).toBe(true);
+      expect(stubNzOut.exitCode).toBe(7);
+      expect(stubNzOut.boundaryPath).toBe(join(stubNzArt, 'boundary.json'));
+      const stubNzRec = JSON.parse(
+        readFileSync(stubNzOut.executionRecordPath, 'utf8'),
+      );
+      expect(stubNzRec.outputStatus).toBe('complete');
+      expect(stubNzRec.commandExitCode).toBe(7);
+
+      const stubSwapArt = join(
+        prClone,
+        'tmp',
+        'pr18900-verify-20261201-120101',
+      );
+      const stubSwapVictim = join(root, 'stub-swap-victim');
+      mkdirSync(stubSwapArt, { recursive: true });
+      mkdirSync(stubSwapVictim, { recursive: true });
+      const stubSwapOut = await runBwrapRound({
+        contextPath: okCtx.path,
+        contextSha256: okCtx.sha256,
+        launcherDir: join(root, 'launcher-stub-swap'),
+        artifactDir: stubSwapArt,
+        prCloneDir: prClone,
+        bwrapBin: stubBwrap,
+        prlimitBin: stubPrlimit,
+        envVars: {
+          SWAP_TARGET_DIR: stubSwapArt,
+          SWAP_VICTIM_DIR: stubSwapVictim,
+        },
+        command: ['/usr/bin/true', '--swap-art'],
+      });
+      expect(stubSwapOut.ok).toBe(false);
+      expect(stubSwapOut.boundaryPath).toBeNull();
+      expect(existsSync(join(stubSwapVictim, 'boundary.json'))).toBe(false);
     },
   );
 });
@@ -2066,8 +2390,6 @@ describe.skipIf(!liveProbe.ok)(
         `,
       ];
       const cliProxyRes = await new Promise((resolveChild) => {
-        const child = spawnSync;
-        void child;
         import('node:child_process').then(({ spawn }) => {
           const p = spawn(process.execPath, cliProxyArgs, {
             stdio: ['ignore', 'pipe', 'pipe'],

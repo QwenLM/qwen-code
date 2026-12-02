@@ -1594,16 +1594,18 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     if (boundaryMode === 'bwrap') {
       const hasContradictoryClause = content
         .split(/[,;()—–]|:\s+|\.\s+/)
-        .some(
-          (clause) =>
-            !/\b(?:not|no|without|never|neither|nor)\b|\bnon-|\b[a-z0-9-]+-free\b/i.test(
-              clause,
+        .some((clause) => {
+          const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
+          return (
+            !/\b(?:not|no|without|never|neither|nor)\b|\bnon-/i.test(
+              stripped,
             ) &&
-            (/\bwaived\b/i.test(clause) ||
-              /\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|container)\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/i.test(
-                clause,
-              )),
-        );
+            (/\bwaived\b/i.test(stripped) ||
+              /\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/i.test(
+                stripped,
+              ))
+          );
+        });
       if (hasContradictoryClause) {
         warnings.push(
           `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
