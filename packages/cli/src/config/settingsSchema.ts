@@ -306,7 +306,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           onFailure: {
             type: 'string',
             description:
-              'On command and HTTP hooks, "block" treats a hook that fails to start, times out, exits with a code other than 0 or 2, gets a non-2xx response or prints invalid JSON as if it exited with code 2. This setting has no effect on Stop, SubagentStop, TodoCompleted or async command hooks. Default "continue".',
+              'On command and HTTP hooks, "block" converts hook failures into blocking decisions where supported. Failures include startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output. On PermissionRequest, it denies the request. This setting has no effect on Stop, SubagentStop, TodoCompleted or async command hooks. Default "continue".',
             enum: ['continue', 'block'],
           },
         },

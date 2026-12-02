@@ -768,7 +768,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `continue: false` without a blocking decision keeps every result and ends the turn.
 - `stopReason` / `reason`: the text of that error, or of the notice when the turn ends.
 
-If the hooks fail, or do not finish within 15 seconds, the batch continues with its results unchanged.
+A failure with `"onFailure": "block"` produces a blocking decision. If the hook run reports that decision within 15 seconds, Qwen Code replaces the last result with an error. A failure handled by the default `"continue"` setting leaves the tool results in place. The batch also keeps its results if the hook run reaches the 15-second waiting limit.
 
 **Example Output**:
 
@@ -1768,7 +1768,7 @@ When a command or HTTP hook fails, the action goes ahead, so a policy hook with 
 }
 ```
 
-If `check-command.js` is missing, the shell command is denied, and the reason starts with `Command hook failed; blocking because onFailure is "block"`, followed by node's error output. After a timeout the reason says `timed out` instead of `failed`. A hook with a `name` is named in the reason. When the hook wrote nothing to `stderr`, the reason gives a positive exit code or a startup error code such as `ENOENT` when available. The command and URL are left out, since settings may have resolved secrets into them. Without `onFailure`, or with `"onFailure": "continue"`, the same failure is a non-blocking error and the command runs.
+If `check-command.js` is missing, the shell command is denied, and the reason starts with `Command hook failed; blocking because onFailure is "block"`, followed by node's error output. After a timeout the reason says `timed out` instead of `failed`. The reason uses the hook's `name` when available. Hooks declared in a skill's frontmatter are identified by type. When the hook wrote nothing to `stderr`, the reason gives a positive exit code or a startup error code such as `ENOENT` when available. The command and URL are left out, since settings may have resolved secrets into them. Without `onFailure`, or with `"onFailure": "continue"`, the same failure is a non-blocking error and the command runs.
 
 Each of these counts as a failure:
 
