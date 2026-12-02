@@ -8145,6 +8145,7 @@ export function createSessionControlPlane(
       reason === 'unsupported-runtime' ||
       reason === 'workspace-untrusted' ||
       reason === 'provider-conflict' ||
+      reason === 'server-unavailable' ||
       reason === 'assets-missing' ||
       reason === 'policy-disabled'
     )

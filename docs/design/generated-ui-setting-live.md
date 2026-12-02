@@ -50,13 +50,14 @@ into the config at startup, and the push that reaches running sessions.
 The bundled Generated UI config keeps its prepared server and skills
 directory; the setting becomes a live flag. Applying a new value:
 
-- changes nothing when the effective status does not change;
-- in a session that started with the feature active, makes the status
-  `setting-disabled` (off) or `enabled` (on), then reconciles MCP servers, so
-  the bundled server leaves or rejoins the session's servers and its tool
-  leaves or rejoins the tool registry. Calls are refused immediately on disable.
+- leaves an already-applied setting alone;
+- in a session that started with the feature active, removes or restores the
+  bundled server in the session's MCP configuration. Disabling refuses calls
+  immediately. Re-enabling reports success once the server is connected and
+  its tool is registered.
   Reconciliation waits for any startup discovery to finish before applying the
-  current server list.
+  current server list. The prepared skill stays in the discovery cache and
+  the session status controls whether the skill is visible.
 - in a session that started with the status `setting-disabled`, changes
   nothing. It reports that turning the feature on needs a new session only
   when a new session would have it: the session renders cards and runs where
@@ -72,7 +73,9 @@ session ends with is the one the last reload read. Busy sessions are included:
 a running turn keeps its tool declarations, but a `generated_ui_show` call it
 makes afterwards fails as a tool error. When a session's status changes, the
 agent refreshes the model's tool declarations, sends the updated skills and
-commands, and notifies `mcp-changed`, as the MCP reload does.
+commands. Concurrent writes of the same value share this work and its result.
+A successful transition notifies `mcp-changed`. A failed enable is reported
+through the setting change so other sessions keep their cards.
 
 If a reload overlaps session creation or restore, the agent checks the
 session's setting again before publishing it. If the new value requires
@@ -99,7 +102,8 @@ Once pushed, the runtimes' answer replaces the schema's restart flag: the
 route answers `requiresRestart: true` when a live session reported that it
 needs to be recreated, or when a runtime or one of its sessions could not
 apply the value. The daemon logs failed pushes. A runtime with no live
-sessions has nothing to apply.
+sessions has nothing to apply. If the originating workspace runtime is
+replaced during the reload, the route returns HTTP 503 before broadcasting.
 
 ### Web Shell
 
@@ -107,7 +111,10 @@ Web Shell checks the card's owning session after a Generated UI setting
 change. A workspace override can keep a card enabled after a user-level
 opt-out. In that case its frame and unsaved input survive. When the owning
 session reports a disable, Web Shell releases its cards, including cards
-parked on New task. History shows the summary and saved view state is kept.
+parked on New task. If an opt-out response is lost, checks of those parked
+owners continue with backoff until the worker is released, the card is
+reattached, or its parking period ends.
+History shows the summary and saved view state is kept.
 The settings page shows its restart notice when the route requests it.
 
 ## Non-goals
@@ -124,8 +131,9 @@ The settings page shows its restart notice when the route requests it.
 - A busy session keeps the tool declarations of its current turn until the
   turn ends. Its calls are refused, so no card appears, but the model may try
   once.
-- Re-adding the bundled server can fail like any MCP server start. Its tool
-  becomes available after successful discovery.
+- If the bundled tool fails to register when re-enabled, the session reports
+  `server-unavailable` and the write requests a restart. Writing the enabled
+  value again retries discovery in the same session.
 - A New task page learns about Web Shell writes in its own tab and through
   same-origin browser storage events for the same daemon. A parked card on a
   different device without an active session stream can run until its parking

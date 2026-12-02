@@ -3982,13 +3982,17 @@ describe('Server Config (config.ts)', () => {
       await config.initialize();
       return config;
     };
-    const expectUnavailable = (config: Config, reason: string) => {
+    const expectUnavailable = (
+      config: Config,
+      reason: string,
+      preparedSkillsDir?: string,
+    ) => {
       expect(config.getBundledGeneratedUiStatus()).toEqual({
         version: 1,
         enabled: false,
         reason,
       });
-      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
+      expect(config.getBundledGeneratedUiSkillsDir()).toBe(preparedSkillsDir);
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'bundled' }),
       ).toBe(false);
@@ -4082,6 +4086,13 @@ describe('Server Config (config.ts)', () => {
 
     it('applies a reloaded setting to a session that started with it active', async () => {
       const config = await ready();
+      const registry = config.getToolRegistry();
+      Object.assign(registry.getMcpClientManager(), {
+        getServerStatus: vi.fn().mockReturnValue('connected'),
+      });
+      Object.assign(registry, {
+        getTool: vi.fn().mockReturnValue({}),
+      });
       const refresh = vi.spyOn(
         config as unknown as { refreshMcpServers(): Promise<void> },
         'refreshMcpServers',
@@ -4090,7 +4101,7 @@ describe('Server Config (config.ts)', () => {
         changed: true,
         restartRequired: false,
       });
-      expectUnavailable(config, 'setting-disabled');
+      expectUnavailable(config, 'setting-disabled', candidate.skillsDir);
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
       await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
         changed: false,
@@ -4136,7 +4147,7 @@ describe('Server Config (config.ts)', () => {
       expect(discover).toHaveBeenCalledTimes(1);
       expect(config.getMcpServers()).toHaveProperty('generated-ui');
       const disable = config.applyGeneratedUiSetting(false);
-      expectUnavailable(config, 'setting-disabled');
+      expectUnavailable(config, 'setting-disabled', candidate.skillsDir);
       finishStartup();
       await disable;
       expect(registeredServers).not.toContain('generated-ui');
@@ -4151,7 +4162,96 @@ describe('Server Config (config.ts)', () => {
         changed: true,
         restartRequired: true,
       });
-      expectUnavailable(config, 'setting-disabled');
+      expectUnavailable(config, 'setting-disabled', candidate.skillsDir);
+    });
+
+    it('does not report a failed enable after a newer disable', async () => {
+      const config = await ready();
+      await config.applyGeneratedUiSetting(false);
+      const entered = deferred();
+      const discovery = deferred();
+      const manager = mcpManagerOf(config);
+      manager.discoverAllMcpToolsIncremental.mockImplementationOnce(() => {
+        entered.resolve();
+        return discovery.promise;
+      });
+      const enable = config.applyGeneratedUiSetting(true);
+      await entered.promise;
+      const disable = config.applyGeneratedUiSetting(false);
+      expectUnavailable(config, 'setting-disabled', candidate.skillsDir);
+      discovery.resolve();
+      await expect(enable).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      await expect(disable).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled', candidate.skillsDir);
+    });
+
+    it('keeps the bundled skill cached through a failed re-enable and a successful retry', async () => {
+      const skillsDir = path.resolve(
+        import.meta.dirname,
+        '../../../../integrations/generated-ui/skills',
+      );
+      const config = await ready({
+        bundledGeneratedUi: { ...candidate, skillsDir },
+      });
+      const { SkillManager: RealSkillManager } = await vi.importActual<
+        typeof import('../skills/skill-manager.js')
+      >('../skills/skill-manager.js');
+      const skills = new RealSkillManager(config);
+      const hasSkill = () =>
+        skills
+          .getCachedSkills('bundled')
+          ?.some((skill) => skill.name === 'generated-ui');
+      await skills.refreshCache();
+      expect(hasSkill()).toBe(true);
+
+      const registry = config.getToolRegistry();
+      const status = vi.fn().mockReturnValue('disconnected');
+      const restoreMissingTool = vi.fn();
+      Object.assign(registry.getMcpClientManager(), {
+        getServerStatus: status,
+        restoreMissingTool,
+      });
+      const getTool = vi.fn();
+      Object.assign(registry, { getTool });
+      await config.applyGeneratedUiSetting(false);
+      await skills.refreshCache();
+      expect(hasSkill()).toBe(false);
+      const retry = () => config.applyGeneratedUiSetting(true);
+      await expect(retry()).resolves.toEqual({
+        changed: true,
+        restartRequired: true,
+      });
+      expectUnavailable(config, 'server-unavailable', skillsDir);
+      expect(config.getMcpServers()).toHaveProperty('generated-ui');
+      expect(hasSkill()).toBe(false);
+
+      status.mockReturnValue('connected');
+      await expect(retry()).resolves.toEqual({
+        changed: true,
+        restartRequired: true,
+      });
+      expect(hasSkill()).toBe(false);
+      restoreMissingTool.mockImplementationOnce(async () => {
+        getTool.mockImplementation((name: string) =>
+          name === 'mcp__generated-ui__generated_ui_show' ? {} : undefined,
+        );
+      });
+      await expect(retry()).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
+      expect(restoreMissingTool).toHaveBeenLastCalledWith(
+        'generated-ui',
+        'generated_ui_show',
+      );
+      expect(hasSkill()).toBe(true);
     });
 
     it.each([
@@ -4375,14 +4475,14 @@ describe('Server Config (config.ts)', () => {
     it('applies live admission restrictions to the provider and cached writer', async () => {
       const config = await ready();
       config.setAllowedMcpServers([]);
-      expectUnavailable(config, 'policy-disabled');
+      expectUnavailable(config, 'policy-disabled', candidate.skillsDir);
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
       config.setAllowedMcpServers(undefined);
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
       config.setDisabledTools(
         new Set(['mcp__generated-ui__generated_ui_show']),
       );
-      expectUnavailable(config, 'policy-disabled');
+      expectUnavailable(config, 'policy-disabled', candidate.skillsDir);
     });
 
     it('does not let a newly enabled extension take over an active built-in binding', async () => {
@@ -4394,7 +4494,7 @@ describe('Server Config (config.ts)', () => {
       const active = vi
         .spyOn(config, 'getActiveExtensions')
         .mockReturnValue([extension]);
-      expectUnavailable(config, 'provider-conflict');
+      expectUnavailable(config, 'provider-conflict', candidate.skillsDir);
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
       expect(config.isBundledGeneratedUiServer('generated-ui')).toBe(true);
       await config.reinitializeMcpServers({});

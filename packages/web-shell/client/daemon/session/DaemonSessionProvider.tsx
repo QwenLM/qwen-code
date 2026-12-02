@@ -1694,14 +1694,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const invalidateGeneratedUiDenial = useCallback(
     (owner: DaemonSessionClient) => {
       // Settings are merged per session, even inside one runtime.
-      const ownSetting =
-        owner.session.generatedUi?.reason === 'setting-disabled';
+      const reason = owner.session.generatedUi?.reason;
+      const sessionOnly =
+        reason === 'setting-disabled' || reason === 'server-unavailable';
       invalidateGeneratedUi(
         owner,
         'policy',
-        ownSetting ? owner.sessionId : null,
+        sessionOnly ? owner.sessionId : null,
       );
-      if (ownSetting) notifyGeneratedUiSettingChange(resolvedBaseUrl);
+      if (sessionOnly) notifyGeneratedUiSettingChange(resolvedBaseUrl);
     },
     [invalidateGeneratedUi, resolvedBaseUrl],
   );
@@ -6520,6 +6521,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       async readGeneratedUiEnabled() {
         // Parked sessions have detached. Read their owner without reattaching
         // or changing the active session client's capability receipt.
+        if (availabilityController?.getSnapshot() === 'unavailable') {
+          // A dropped write response starts a health probe before the settings
+          // hook settles. Let it finish so a healthy owner can keep its draft.
+          await availabilityController.check();
+        }
         const status = await withActionTimeout(
           appSession.client.sessionContext(appSession.sessionId),
           'Refresh Generated UI setting timed out',
@@ -6565,6 +6571,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     generatedUiEventEpoch,
     generatedUiScope,
     ownerGuardValue,
+    availabilityController,
   ]);
   const generatedUiOwner = useMemo<McpAppGeneratedUiOwner>(
     () => ({

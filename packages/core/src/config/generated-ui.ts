@@ -20,6 +20,7 @@ export interface BundledGeneratedUiStatus {
     | 'unsupported-runtime'
     | 'workspace-untrusted'
     | 'provider-conflict'
+    | 'server-unavailable'
     | 'assets-missing'
     | 'policy-disabled';
 }

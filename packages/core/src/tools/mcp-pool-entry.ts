@@ -112,6 +112,7 @@ export interface PooledConnection {
   readonly resourcesSnapshot: readonly DiscoveredMCPResource[];
   /** Re-project per-session metadata against the current snapshots. */
   updateConfig(cfg: MCPServerConfig): void;
+  restoreMissingTool(toolName: string): Promise<void>;
   on(event: 'event', listener: (e: PoolEvent) => void): this;
   off(event: 'event', listener: (e: PoolEvent) => void): this;
   /** Release this session's reference; pool starts drain when refs=0. */
@@ -638,6 +639,31 @@ export class PoolEntry {
     const handle = new PooledConnectionImpl(this, sessionId, opts?.release);
     this.subscriberHandles.set(sessionId, handle);
     return handle;
+  }
+
+  async restoreMissingTool(sessionId: string, toolName: string): Promise<void> {
+    const generation = this.generation;
+    const view = this.subscribers.get(sessionId);
+    if (!view || this.state !== 'active') return;
+    const hasTool = () =>
+      this.toolsSnapshot.some((tool) => tool.serverToolName === toolName);
+    if (!hasTool()) {
+      const tool = await this.client.rediscoverTool(
+        this.cliConfig,
+        toolName,
+        false,
+      );
+      if (
+        !tool ||
+        this.generation !== generation ||
+        this.state !== 'active' ||
+        this.subscribers.get(sessionId) !== view
+      )
+        return;
+      if (!hasTool()) this.toolsSnapshot = [...this.toolsSnapshot, tool];
+    }
+    // Keep the shared transport open and apply the requesting session's filters.
+    view.applyTools(this.toolsSnapshot);
   }
 
   /**
@@ -1313,6 +1339,11 @@ class PooledConnectionImpl implements PooledConnection {
       );
     }
     this.entry.updateSessionConfig(this.sessionId, cfg);
+  }
+
+  async restoreMissingTool(toolName: string): Promise<void> {
+    if (!this.released)
+      await this.entry.restoreMissingTool(this.sessionId, toolName);
   }
 
   on(event: 'event', listener: (e: PoolEvent) => void): this {

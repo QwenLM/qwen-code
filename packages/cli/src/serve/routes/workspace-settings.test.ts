@@ -22,7 +22,10 @@ import {
   WORKSPACE_RESTRICTED_SETTINGS,
 } from '../../config/settingsUtils.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
-import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import {
+  createWorkspaceGenerationGuard,
+  WorkspaceGenerationClosedError,
+} from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
@@ -235,6 +238,7 @@ function makeQualifiedApp(
   overrides: {
     ssh?: boolean;
     trusted?: boolean;
+    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
     workspaceCwd?: string;
     invokeWorkspaceCommand?: (
       method: string,
@@ -267,7 +271,7 @@ function makeQualifiedApp(
           publishWorkspaceEvent,
         },
         workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
+        generationGuard: overrides.generationGuard,
       },
     },
   });
@@ -302,6 +306,45 @@ function makeQualifiedApp(
     invalidateServeFeaturesCache,
   };
 }
+
+it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+  'returns 503 without broadcasting when the workspace closes during Generated UI reload on %s',
+  async (route) => {
+    const guard = createWorkspaceGenerationGuard();
+    const reload = vi.fn(async () => {
+      guard.close();
+      return { restartRequired: false };
+    });
+    const fixture =
+      route === '/workspace/settings'
+        ? makeApp({
+            captureGenerationAssertion: () => guard.assertOpen,
+            generatedUiRuntimes: () => [
+              {
+                workspaceCwd: '/workspace',
+                bridge: { invokeWorkspaceCommand: reload as never },
+              },
+            ],
+          })
+        : makeQualifiedApp({
+            generationGuard: guard,
+            invokeWorkspaceCommand: reload,
+          });
+    const response = await request(fixture.app).post(route).send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: false,
+    });
+    expect(reload).toHaveBeenCalledOnce();
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('workspace_runtime_unavailable');
+    const publish =
+      'broadcastSettingsChanged' in fixture
+        ? fixture.broadcastSettingsChanged
+        : fixture.publishWorkspaceEvent;
+    expect(publish).not.toHaveBeenCalled();
+  },
+);
 
 describe('Mods settings', () => {
   it.each([

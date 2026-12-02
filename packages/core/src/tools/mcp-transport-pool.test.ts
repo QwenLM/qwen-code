@@ -281,6 +281,79 @@ describe('McpTransportPool', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])(
+    're-lists a missing tool on a connected, resource-serving provider (pooled: %s)',
+    async (pooledMode) => {
+      vi.useRealTimers();
+      const serverName = 'generated-ui';
+      const toolName = 'generated_ui_show';
+      const uri = 'ui://qwen-code-generated-ui/view-v1.html';
+      const listed: string[] = [];
+      const sdk = mockMcpSuccess({ toolNames: listed, resourceNames: [uri] });
+      const pool = pooledMode ? mkPool() : undefined;
+      function session(id: string) {
+        const prompts = new PromptRegistry();
+        const resources = new ResourceRegistry();
+        const config = {
+          isTrustedFolder: () => true,
+          getMcpServers: () => ({ [serverName]: { command: 'node' } }),
+          getMcpServerCommand: () => undefined,
+          getTargetDir: () => process.cwd(),
+          getPromptRegistry: () => prompts,
+          getResourceRegistry: () => resources,
+          getWorkspaceContext: () => ({}),
+          getDebugMode: () => false,
+          getSessionId: () => id,
+          isMcpServerDisabled: () => false,
+          getDisabledTools: () => new Set<string>(),
+          getMcpTransportPool: () => pool,
+        } as unknown as Config;
+        const registry = new ToolRegistry(config);
+        return {
+          config,
+          registry,
+          resources,
+          manager: registry.getMcpClientManager(),
+        };
+      }
+      const owner = session('owner');
+      const sibling = pool ? session('sibling') : undefined;
+      try {
+        await owner.manager.discoverMcpToolsForServer(serverName, owner.config);
+        if (sibling)
+          await sibling.manager.discoverMcpToolsForServer(
+            serverName,
+            sibling.config,
+          );
+        expect(owner.manager.getServerStatus(serverName)).toBe(
+          MCPServerStatus.CONNECTED,
+        );
+        expect(owner.resources.getAllResources()).toHaveLength(1);
+        const modelName = 'mcp__generated-ui__generated_ui_show';
+        expect(owner.registry.getTool(modelName)).toBeUndefined();
+        const siblingRegister =
+          sibling && vi.spyOn(sibling.registry, 'registerTool');
+        listed.push(toolName);
+        sdk.listTools.mockClear();
+        await owner.manager.restoreMissingTool(serverName, toolName);
+        expect(sdk.listTools).toHaveBeenCalled();
+        expect(owner.registry.getTool(modelName)).toBeDefined();
+        expect(sdk.connect).toHaveBeenCalledOnce();
+        expect(sdk.close).not.toHaveBeenCalled();
+        if (sibling && siblingRegister) {
+          expect(siblingRegister).not.toHaveBeenCalled();
+          expect(sibling.resources.getAllResources()).toHaveLength(1);
+          await sibling.manager.restoreMissingTool(serverName, toolName);
+          expect(sibling.registry.getTool(modelName)).toBeDefined();
+        }
+      } finally {
+        await owner.manager.stop();
+        await sibling?.manager.stop();
+        await pool?.drainAll();
+      }
+    },
+  );
+
   it('repairs only the calling App session pooled fingerprint without replay', async () => {
     vi.useRealTimers();
     function serverClient() {

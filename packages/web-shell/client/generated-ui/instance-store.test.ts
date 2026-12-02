@@ -277,6 +277,30 @@ describe('Generated UI active leases', () => {
     expect(store.getEntries()).toEqual([entry]);
   });
 
+  it('retries only cards parked at an uncertain opt-out until they reattach', async () => {
+    const { store } = setup();
+    const read = vi.fn(async () => true);
+    const owner = source({ readGeneratedUiEnabled: read }).value;
+    const first = slot('first', owner).value;
+    const second = slot('second', owner).value;
+    const entry = store.attach(first)!;
+    store.attach(second);
+    store.release(first.key, first.token);
+    await store.refreshParkedSetting();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await store.refreshParkedSetting(true);
+    store.release(second.key, second.token);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(store.attach(first)).toBe(entry);
+    store.release(first.key, first.token);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(store.getEntries()).toHaveLength(2);
+  });
+
   it('preserves an in-flight request across same-slot rerenders', async () => {
     const { store } = setup();
     const first = slot();

@@ -500,6 +500,7 @@ const ACTIVE_TODO_REMINDER_REFRESH_TURNS = 3;
 // deferred tool behind the bridge, which is now affordable because a bridge
 // reveal never rewrites the declaration list.
 const DEFAULT_TOOL_SEARCH_THRESHOLD = 0;
+const GENERATED_UI_TOOL_NAME = `mcp__${BUNDLED_GENERATED_UI_SERVER}__${BUNDLED_GENERATED_UI_TOOL}`;
 
 // Horizon a Managed session activation records; it is renewed at a third of
 // it while the session is open. Liveness of a local session is its writer
@@ -3055,6 +3056,7 @@ export class Config {
   private skillManager: SkillManager | null = null;
   private readonly bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private bundledGeneratedUiActive = false;
+  private bundledGeneratedUiReloadRevision = 0;
   // The live `experimental.generatedUi` value; a settings reload can change it.
   private bundledGeneratedUiSetting: boolean;
   // Set by the owning client before initialize(); only a client that renders
@@ -9496,7 +9498,6 @@ export class Config {
     ) {
       return 'provider-conflict';
     }
-    const qualified = `mcp__${BUNDLED_GENERATED_UI_SERVER}__${BUNDLED_GENERATED_UI_TOOL}`;
     if (
       (this.allowedMcpServers &&
         !matchesAnyServerPattern(
@@ -9508,8 +9509,8 @@ export class Config {
       [...this.disabledTools].some(
         (name) =>
           name === BUNDLED_GENERATED_UI_TOOL ||
-          name === qualified ||
-          normalizeMcpToolName(name) === qualified,
+          name === GENERATED_UI_TOOL_NAME ||
+          normalizeMcpToolName(name) === GENERATED_UI_TOOL_NAME,
       )
     ) {
       return 'policy-disabled';
@@ -9554,9 +9555,20 @@ export class Config {
       return { ...this.bundledGeneratedUiStatus };
     }
     const reason = this.generatedUiUnavailableReason();
-    return reason
-      ? { version: 1, enabled: false, reason }
-      : { version: 1, enabled: true };
+    if (reason) return { version: 1, enabled: false, reason };
+    // Initial discovery can be deferred. After a live toggle, advertise the
+    // provider only when this session has its connection and model-facing tool.
+    if (
+      this.bundledGeneratedUiReloadRevision > 0 &&
+      (this.toolRegistry
+        .getMcpClientManager()
+        .getServerStatus(BUNDLED_GENERATED_UI_SERVER) !==
+        MCPServerStatus.CONNECTED ||
+        !this.toolRegistry.getTool(GENERATED_UI_TOOL_NAME))
+    ) {
+      return { version: 1, enabled: false, reason: 'server-unavailable' };
+    }
+    return { version: 1, enabled: true };
   }
 
   /**
@@ -9581,28 +9593,55 @@ export class Config {
           this.generatedUiUnavailableReason(true) === 'assets-missing',
       };
     }
-    const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
+    const wasDesired = this.generatedUiUnavailableReason() === undefined;
     this.bundledGeneratedUiSetting = enabled;
-    const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
-    if (changed) {
-      // The status already follows the setting; a server that fails to
-      // come back leaves its tool missing, as at startup.
-      try {
-        // Background startup discovery may still be registering its tools.
-        await this.waitForMcpReady();
-        await this.refreshMcpServers();
-      } catch (error) {
-        this.debugLogger.warn(
-          `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return { changed, restartRequired: true };
-      }
+    const desired = this.generatedUiUnavailableReason() === undefined;
+    if (
+      desired === wasDesired &&
+      this.getBundledGeneratedUiStatus().reason !== 'server-unavailable'
+    ) {
+      return { changed: false, restartRequired: false };
     }
-    return { changed, restartRequired: false };
+    const revision = ++this.bundledGeneratedUiReloadRevision;
+    let failed = false;
+    try {
+      // Background startup discovery may still be registering its tools.
+      await this.waitForMcpReady();
+      await this.refreshMcpServers();
+      if (
+        desired &&
+        wasDesired &&
+        revision === this.bundledGeneratedUiReloadRevision &&
+        this.getBundledGeneratedUiStatus().reason === 'server-unavailable'
+      ) {
+        // An unchanged, connected server may have listed resources but no tools.
+        await this.toolRegistry
+          .getMcpClientManager()
+          .restoreMissingTool(
+            BUNDLED_GENERATED_UI_SERVER,
+            BUNDLED_GENERATED_UI_TOOL,
+          );
+      }
+    } catch (error) {
+      failed = true;
+      this.debugLogger.warn(
+        `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (revision !== this.bundledGeneratedUiReloadRevision) {
+      return { changed: false, restartRequired: false };
+    }
+    return {
+      changed: true,
+      restartRequired:
+        failed ||
+        this.getBundledGeneratedUiStatus().reason === 'server-unavailable',
+    };
   }
 
   getBundledGeneratedUiSkillsDir(): string | undefined {
-    return this.getBundledGeneratedUiStatus().enabled
+    // Discovery keeps the prepared skill cached. isSkillEnabled gates each read.
+    return this.bundledGeneratedUiActive
       ? this.bundledGeneratedUi.skillsDir
       : undefined;
   }
@@ -9650,7 +9689,7 @@ export class Config {
 
     if (
       this.bundledGeneratedUiActive &&
-      !this.getBundledGeneratedUiStatus().enabled
+      this.generatedUiUnavailableReason() !== undefined
     ) {
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }

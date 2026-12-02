@@ -3427,6 +3427,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
     });
 
+    it('marks a connected server disconnected when its transport closes without an error', async () => {
+      const sdk = Object.assign(closableClient({ close: vi.fn() }), {
+        onclose: undefined as (() => void) | undefined,
+      });
+      const client = clientInWorkspace('exited-server');
+      await client.connect();
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      sdk.onclose?.();
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+      expect(getMCPServerStatus('exited-server')).toBe(
+        MCPServerStatus.DISCONNECTED,
+      );
+    });
+
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {
       // Regression: a previous version set `isDisconnecting = true` BEFORE
       // calling `updateStatus(DISCONNECTED)`, and `updateStatus`'s guard

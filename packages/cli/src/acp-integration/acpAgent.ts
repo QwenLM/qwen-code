@@ -4117,6 +4117,10 @@ class QwenAgent implements Agent {
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
   private generatedUiReloadRevision = 0;
+  private readonly generatedUiApplications = new WeakMap<
+    Session,
+    { enabled: boolean; result: Promise<boolean> }
+  >();
   private readonly historyMutationTails = new Map<string, Promise<void>>();
   private readonly startingSessionIds = new Set<string>();
   /**
@@ -8002,14 +8006,47 @@ class QwenAgent implements Agent {
       this.loadRequestSettings(this.sessionWorkspaceRoot(config)).merged
         .experimental?.generatedUi,
     );
+    const pending = this.generatedUiApplications.get(session);
+    if (pending?.enabled === enabled) return pending.result;
+
+    // Identical writes share the acknowledgement through the skill update.
+    // An opposite write must still be able to revoke the capability at once.
+    const isCurrent = (): boolean =>
+      this.generatedUiApplications.get(session)?.result === result;
+    const result: Promise<boolean> = this.updateSessionGeneratedUi(
+      session,
+      enabled,
+      isCurrent,
+      notifySessionId,
+    ).catch((error: unknown) => {
+      if (isCurrent()) throw error;
+      return false;
+    });
+    this.generatedUiApplications.set(session, { enabled, result });
+    try {
+      return await result;
+    } finally {
+      if (isCurrent()) this.generatedUiApplications.delete(session);
+    }
+  }
+
+  private async updateSessionGeneratedUi(
+    session: Session,
+    enabled: boolean,
+    isCurrent: () => boolean,
+    notifySessionId?: string,
+  ): Promise<boolean> {
+    const config = session.getConfig();
     const { changed, restartRequired } =
       await config.applyGeneratedUiSetting(enabled);
-    if (changed) {
+    if (changed && isCurrent()) {
       try {
         await config.getLlmClient?.()?.setTools?.();
         await session.refreshSkillsFromSettings({ reloadSettings: false });
       } finally {
-        if (notifySessionId) {
+        // A failed enable is reported by the settings route. A generic MCP
+        // change would revoke other sessions' parked cards as well.
+        if (notifySessionId && isCurrent() && !(enabled && restartRequired)) {
           await this.connection.extNotification(
             'qwen/notify/session/mcp-changed',
             { sessionId: notifySessionId },
@@ -8017,7 +8054,7 @@ class QwenAgent implements Agent {
         }
       }
     }
-    return restartRequired;
+    return isCurrent() && restartRequired;
   }
 
   /**

@@ -20250,32 +20250,35 @@ describe('DaemonSessionProvider', () => {
         expect(retained.attach(returned, true)?.runtime.reopened).toBe(true);
       });
 
-      it('keeps another session’s parked card when this session reports its setting disabled', async () => {
-        await renderWithProvider(<Probe name="main" />, providerProps);
-        const entry = park('main');
-        await useSdkContextReader(
-          vi.fn(async () => ({
-            v: 1 as const,
-            sessionId: 'session-b',
-            workspaceCwd: providerProps.workspaceCwd,
-            state: {
-              _meta: {
-                generatedUi: {
-                  version: 1,
-                  enabled: false,
-                  reason: 'setting-disabled',
+      it.each(['setting-disabled', 'server-unavailable'])(
+        'keeps another session’s parked card when this session reports %s',
+        async (reason) => {
+          await renderWithProvider(<Probe name="main" />, providerProps);
+          const entry = park('main');
+          await useSdkContextReader(
+            vi.fn(async () => ({
+              v: 1 as const,
+              sessionId: 'session-b',
+              workspaceCwd: providerProps.workspaceCwd,
+              state: {
+                _meta: {
+                  generatedUi: {
+                    version: 1,
+                    enabled: false,
+                    reason,
+                  },
                 },
               },
-            },
-          })),
-        );
-        await switchSession('main', 'session-b');
-        await act(async () => {
-          await probes.main.actions.getContext();
-        });
-        expect(retained.getEntries()).toEqual([entry]);
-        expect(entry.container.isConnected).toBe(true);
-      });
+            })),
+          );
+          await switchSession('main', 'session-b');
+          await act(async () => {
+            await probes.main.actions.getContext();
+          });
+          expect(retained.getEntries()).toEqual([entry]);
+          expect(entry.container.isConnected).toBe(true);
+        },
+      );
 
       it('cannot regrant authority while clearing waits for persisted reasoning', async () => {
         await renderWithProvider(<Probe name="main" />, providerProps);

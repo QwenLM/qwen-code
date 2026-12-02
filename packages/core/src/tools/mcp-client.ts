@@ -600,6 +600,13 @@ export class McpClient {
     try {
       this.transport = await this.createTransport();
 
+      // A stdio child can exit without a transport error. Its pooled tool
+      // snapshot must stop being attachable when the SDK closes the connection.
+      this.client.onclose = () => {
+        if (this.status === MCPServerStatus.CONNECTED) {
+          this.updateStatus(MCPServerStatus.DISCONNECTED);
+        }
+      };
       this.client.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
         // transport error. Discovery treats that response as an absent
@@ -846,6 +853,22 @@ export class McpClient {
       }
       throw error;
     }
+  }
+
+  async rediscoverTool(
+    cliConfig: Config,
+    toolName: string,
+    applyConfigFilters = true,
+  ): Promise<DiscoveredMCPTool | undefined> {
+    const { tools } = await runWithTimeout(
+      this.discoverAndReturn(cliConfig, {
+        applyConfigFilters,
+        preserveStatusOnFailure: true,
+      }),
+      discoveryTimeoutFor(this.serverConfig),
+      `rediscovering ${toolName} on ${this.serverName}`,
+    );
+    return tools.find((tool) => tool.serverToolName === toolName);
   }
 
   /**

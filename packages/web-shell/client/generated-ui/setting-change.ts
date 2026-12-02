@@ -1,5 +1,7 @@
 import { randomUUID } from '../utils/random-uuid.js';
 
+const uncertainOptOut = 'uncertain-opt-out';
+
 function changeEventName(baseUrl: string | undefined) {
   const origin = new URL(baseUrl || window.location.href, window.location.href)
     .origin;
@@ -8,14 +10,14 @@ function changeEventName(baseUrl: string | undefined) {
 
 export function notifyGeneratedUiSettingChange(
   baseUrl: string | undefined,
-  broadcast = false,
+  broadcast?: 'changed' | 'uncertain-opt-out',
 ) {
   const eventName = changeEventName(baseUrl);
-  window.dispatchEvent(new Event(eventName));
+  window.dispatchEvent(new CustomEvent(eventName, { detail: broadcast }));
   if (broadcast) {
     try {
-      // A nonce wakes sibling tabs without publishing a setting or credentials.
-      window.localStorage.setItem(eventName, randomUUID());
+      // This hint prompts an owner read. It grants no capability.
+      window.localStorage.setItem(eventName, broadcast + ':' + randomUUID());
     } catch {
       // Storage may be disabled in an embedded Web Shell.
     }
@@ -24,16 +26,19 @@ export function notifyGeneratedUiSettingChange(
 
 export function subscribeGeneratedUiSettingChange(
   baseUrl: string | undefined,
-  listener: () => void,
+  listener: (retryOptOut: boolean) => void,
 ) {
   const eventName = changeEventName(baseUrl);
+  const onChange = (event: Event) =>
+    listener(event instanceof CustomEvent && event.detail === uncertainOptOut);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === eventName) listener();
+    if (event.key === eventName)
+      listener(event.newValue?.startsWith(uncertainOptOut + ':') === true);
   };
-  window.addEventListener(eventName, listener);
+  window.addEventListener(eventName, onChange);
   window.addEventListener('storage', onStorage);
   return () => {
-    window.removeEventListener(eventName, listener);
+    window.removeEventListener(eventName, onChange);
     window.removeEventListener('storage', onStorage);
   };
 }

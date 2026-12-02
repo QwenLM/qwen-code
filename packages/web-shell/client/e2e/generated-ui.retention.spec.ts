@@ -945,6 +945,84 @@ for (const writer of ['same tab', 'sibling tab'] as const) {
   });
 }
 
+for (const applied of ['before the read', 'after the read', 'never'] as const) {
+  test(`a lost setting response rechecks the parked card (applied: ${applied})`, async ({
+    page,
+  }, testInfo) => {
+    const { app, cards, probe, daemon, scenario } = await openCards(
+      page,
+      testInfo,
+    );
+    const rate = app().frameLocator('#view').locator('#rate');
+    await rate.fill('29');
+    const before = await probe.snapshot(app());
+    await page
+      .getByRole('button', { name: 'New session', exact: true })
+      .first()
+      .click();
+    await expect(cards).toBeHidden();
+    await expect(cards).toHaveCount(1);
+    const writer =
+      applied === 'after the read' ? await page.context().newPage() : page;
+    if (writer !== page) {
+      await installMockDaemon(writer, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      await writer.goto('/?language=en');
+    }
+    await openNavigationPage(writer, 'Settings');
+    await writer.getByRole('button', { name: /^Experimental/ }).click();
+    const disable = () => {
+      scenario.state._meta = {
+        generatedUi: { version: 1, enabled: false, reason: 'setting-disabled' },
+      };
+    };
+    await writer.route('**/workspace/settings', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      expect(route.request().postDataJSON()).toMatchObject({
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+      if (applied === 'before the read') disable();
+      return route.abort('connectionreset');
+    });
+    const nextRead = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith(`/session/${scenario.sessionId}/context`) &&
+          response.ok(),
+      );
+    const refreshed = nextRead();
+    await writer.getByRole('switch', { name: 'Generated UI' }).click();
+    const first = await refreshed;
+    if (applied !== 'before the read') {
+      expect((await first.json()).state._meta.generatedUi.enabled).toBe(true);
+      const retry = nextRead();
+      if (applied === 'after the read') disable();
+      await retry;
+    }
+    if (applied !== 'never') {
+      await expect(cards).toHaveCount(0);
+      await expect
+        .poll(() => probe.workers.filter(({ closed }) => closed).length)
+        .toBe(1);
+    } else {
+      await page
+        .locator('[data-web-shell-navigation-rail]')
+        .getByRole('button', { name: 'Home', exact: true })
+        .click();
+      await page
+        .locator('[data-sidebar-shell]')
+        .getByText(scenario.displayName, { exact: true })
+        .click();
+      await daemon.sse.waitForConnection(scenario.sessionId);
+      await expect(cards).toBeVisible();
+      expect(await probe.snapshot(app())).toEqual(before);
+      await expect(rate).toHaveValue('29');
+    }
+  });
+}
+
 test('an enabled workspace override preserves the card and its unsubmitted draft', async ({
   page,
 }, testInfo) => {

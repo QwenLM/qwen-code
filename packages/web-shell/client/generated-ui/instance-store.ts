@@ -57,6 +57,7 @@ export interface GeneratedUiInstance {
   reloadOnGrant?: boolean;
   leaseGeneration?: number;
   parkedAt?: number;
+  retryOptOut?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   tools: ToolHost;
   messages: McpAppMessages;
@@ -152,6 +153,7 @@ export class GeneratedUiInstanceStore {
   private snapshot: GeneratedUiInstance[] = [];
   private revoked = AbortSignal.abort();
   private settingCheck = 0;
+  private settingRetry?: ReturnType<typeof setTimeout>;
   private parkingHosts = new Set<HTMLElement>();
   parking?: HTMLElement;
 
@@ -407,6 +409,7 @@ export class GeneratedUiInstanceStore {
     clearTimeout(entry.timer);
     entry.timer = undefined;
     entry.parkedAt = undefined;
+    entry.retryOptOut = false;
     entry.token = slot.token;
     entry.readGeneratedUiEnabled = slot.source.readGeneratedUiEnabled;
     this.grant(entry, slot);
@@ -476,12 +479,21 @@ export class GeneratedUiInstanceStore {
     this.changed();
   }
 
-  refreshParkedSetting = async () => {
+  refreshParkedSetting = (retryOptOut = false) =>
+    this.checkParkedSettings(this.snapshot, 500, retryOptOut);
+
+  private async checkParkedSettings(
+    entries: GeneratedUiInstance[],
+    delay: number,
+    retryOptOut = false,
+  ) {
+    clearTimeout(this.settingRetry);
     const check = ++this.settingCheck;
     const reads = new Map<() => Promise<boolean>, Promise<boolean>>();
     await Promise.all(
-      this.snapshot.map(async (entry) => {
+      entries.map(async (entry) => {
         if (entry.parkedAt === undefined) return;
+        if (retryOptOut) entry.retryOptOut = true;
         const parkedGeneration = entry.leaseGeneration;
         let enabled = reads.get(entry.readGeneratedUiEnabled);
         if (!enabled) {
@@ -499,7 +511,20 @@ export class GeneratedUiInstanceStore {
         }
       }),
     );
-  };
+    // Only cards already parked at an ambiguous write need follow-up reads.
+    // Reattachment clears the flag; the existing parking deadline bounds it.
+    if (
+      this.settingCheck === check &&
+      this.snapshot.some((e) => e.retryOptOut)
+    ) {
+      this.settingRetry = setTimeout(() => {
+        void this.checkParkedSettings(
+          this.snapshot.filter((entry) => entry.retryOptOut),
+          Math.min(delay * 2, 30_000),
+        );
+      }, delay);
+    }
+  }
 
   invalidate = (event: McpAppGeneratedUiInvalidation) => {
     for (const [key, record] of this.records) {
@@ -519,6 +544,7 @@ export class GeneratedUiInstanceStore {
   };
 
   clear() {
+    clearTimeout(this.settingRetry);
     for (const key of this.records.keys()) this.dispose(key, 'closed');
     this.records.clear();
     this.changed();

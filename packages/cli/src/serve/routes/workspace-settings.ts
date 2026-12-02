@@ -853,12 +853,19 @@ export function registerWorkspaceSettingsRoutes(
       if (writeOutcome === 'unchanged_failure') return;
       // Once pushed to live sessions, their answer replaces the schema's
       // restart flag, which still applies to writes from other clients.
-      const generatedUiRestart =
-        key === 'experimental.generatedUi' && deps.generatedUiRuntimes
-          ? await reloadLiveGeneratedUi(
-              deps.generatedUiRuntimes(settingScope === SettingScope.User),
-            )
-          : undefined;
+      let generatedUiRestart: boolean | undefined;
+      if (key === 'experimental.generatedUi' && deps.generatedUiRuntimes) {
+        try {
+          assertGenerationOpen();
+          generatedUiRestart = await reloadLiveGeneratedUi(
+            deps.generatedUiRuntimes(settingScope === SettingScope.User),
+          );
+          assertGenerationOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          throw err;
+        }
+      }
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -1154,12 +1161,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
       // SSH workspaces never run Generated UI.
-      const generatedUiRestart =
-        key === 'experimental.generatedUi'
-          ? await reloadLiveGeneratedUi(
-              runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
-            )
-          : undefined;
+      let generatedUiRestart: boolean | undefined;
+      if (key === 'experimental.generatedUi') {
+        try {
+          assertGenerationOpen();
+          generatedUiRestart = await reloadLiveGeneratedUi(
+            runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
+          );
+          assertGenerationOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          throw err;
+        }
+      }
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.

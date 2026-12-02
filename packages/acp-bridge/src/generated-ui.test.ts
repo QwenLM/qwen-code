@@ -42,6 +42,10 @@ describe('owning-session Generated UI state', () => {
         workspaceCwd: WS_A,
       });
       expect(loaded.generatedUi).toEqual(disabled);
+      const unavailableStatus = { ...disabled, reason: 'server-unavailable' };
+      status = unavailableStatus;
+      const unavailable = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(unavailable.generatedUi).toEqual(status);
       expect(channel.agent.loadSessionCalls).toHaveLength(0);
       expect(channel.agent.resumeSessionCalls).toHaveLength(0);
     } finally {

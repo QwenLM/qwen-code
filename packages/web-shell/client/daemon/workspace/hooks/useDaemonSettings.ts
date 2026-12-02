@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useMemo } from 'react';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { notifyGeneratedUiSettingChange } from '../../../generated-ui/setting-change.js';
 import { useDaemonWorkspaceEventSignals } from '../../session/DaemonSessionProvider.js';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
@@ -35,14 +36,30 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
   );
   const result = useDaemonResource(load, resourceOptions);
   const setValue = useCallback<typeof workspaceActions.setWorkspaceSetting>(
-    async (scope, key, value) => {
-      const result =
+    (scope, key, value) => {
+      const write =
         scope === 'workspace' && workspaceClient
-          ? await workspaceClient.setWorkspaceSetting('workspace', key, value)
-          : await workspaceActions.setWorkspaceSetting(scope, key, value);
-      if (key === 'experimental.generatedUi')
-        notifyGeneratedUiSettingChange(baseUrl, true);
-      return result;
+          ? workspaceClient.setWorkspaceSetting('workspace', key, value)
+          : workspaceActions.setWorkspaceSetting(scope, key, value);
+      if (key !== 'experimental.generatedUi') return write;
+      return write.then(
+        (ack) => {
+          notifyGeneratedUiSettingChange(baseUrl, 'changed');
+          return ack;
+        },
+        (error: unknown) => {
+          // The daemon can still be applying the opt-out after a lost reply.
+          const ambiguous =
+            !(error instanceof DaemonHttpError) ||
+            error.status === 408 ||
+            error.status >= 500;
+          notifyGeneratedUiSettingChange(
+            baseUrl,
+            value === false && ambiguous ? 'uncertain-opt-out' : 'changed',
+          );
+          throw error;
+        },
+      );
     },
     [baseUrl, workspaceActions, workspaceClient],
   );

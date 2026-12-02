@@ -716,6 +716,25 @@ export class McpClientManager {
     );
   }
 
+  async restoreMissingTool(
+    serverName: string,
+    toolName: string,
+  ): Promise<void> {
+    if (this.getServerStatus(serverName) !== MCPServerStatus.CONNECTED) return;
+    const pooled = this.pooledConnections.get(serverName);
+    if (pooled) return pooled.restoreMissingTool(toolName);
+    const client = this.clients.get(serverName);
+    if (!client) return;
+    const tool = await client.rediscoverTool(this.cliConfig, toolName);
+    if (
+      tool &&
+      this.clients.get(serverName) === client &&
+      this.getEffectiveMcpServers()[serverName]
+    ) {
+      this.toolRegistry.registerTool(tool);
+    }
+  }
+
   /** Resolved budget mode (env-var or constructor-supplied). */
   getMcpBudgetMode(): McpBudgetMode {
     return this.budgetMode;

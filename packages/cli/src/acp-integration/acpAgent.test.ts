@@ -8036,6 +8036,42 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
       await expect(reload()).resolves.toEqual({ restartRequired: true });
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(2);
+
+      // A second write of the same value must wait for the first session's
+      // declarations and skills, even after Core has applied the flag.
+      let finishRefresh!: () => void;
+      const skillsReady = new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+      session.refreshSkillsFromSettings.mockReturnValueOnce(skillsReady);
+      innerConfig.applyGeneratedUiSetting
+        .mockResolvedValueOnce({ changed: true, restartRequired: true })
+        .mockResolvedValue({ changed: false, restartRequired: false });
+      session.refreshSkillsFromSettings.mockClear();
+      const first = reload();
+      await vi.waitFor(() =>
+        expect(session.refreshSkillsFromSettings).toHaveBeenCalledOnce(),
+      );
+      const acknowledged = vi.fn();
+      const second = reload().then(acknowledged);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(acknowledged).not.toHaveBeenCalled();
+        expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(3);
+        vi.mocked(loadSettings).mockReturnValue(workspaceSettings(true));
+        innerConfig.applyGeneratedUiSetting.mockResolvedValueOnce({
+          changed: true,
+          restartRequired: true,
+        });
+        await expect(reload()).resolves.toEqual({ restartRequired: true });
+      } finally {
+        finishRefresh();
+        await Promise.all([first, second]);
+      }
+      expect(acknowledged).toHaveBeenCalledWith({ restartRequired: false });
+      // The failed enable and the superseded disable must both leave other
+      // owners' cards intact.
+      expect(extNotification).not.toHaveBeenCalled();
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
