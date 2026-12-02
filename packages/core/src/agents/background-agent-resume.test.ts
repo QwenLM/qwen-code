@@ -1287,6 +1287,8 @@ describe('BackgroundAgentResumeService', () => {
     expect(appended).toHaveLength(
       MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH - 1,
     );
+    // The system-prompt placeholder gets the same bounded copy.
+    expect(contextArg.get('hook_context')).toBe(appended);
     await waitForStatus(agentId, 'completed');
   });
 

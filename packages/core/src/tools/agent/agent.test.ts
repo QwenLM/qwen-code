@@ -53,8 +53,8 @@ import {
 import { AgentTerminateMode } from '../../agents/runtime/agent-types.js';
 import {
   AgentHeadless,
-  appendSubagentStartContext,
   ContextState,
+  deliverSubagentStartContext,
 } from '../../agents/runtime/agent-headless.js';
 import {
   AgentEventEmitter,
@@ -311,15 +311,15 @@ vi.mock('../../telemetry/index.js', async (importOriginal) => {
 
 const MockedSubagentManager = vi.mocked(SubagentManager);
 const MockedContextState = vi.mocked(ContextState);
-// The module is automocked, so the prompt append under test would be a stub:
+// The module is automocked, so the prompt delivery under test would be a stub:
 // it keeps the real implementation.
-const actualAppendSubagentStartContext = await vi
+const actualDeliverSubagentStartContext = await vi
   .importActual<
     typeof import('../../agents/runtime/agent-headless.js')
   >('../../agents/runtime/agent-headless.js')
-  .then((actual) => actual.appendSubagentStartContext);
-vi.mocked(appendSubagentStartContext).mockImplementation(
-  actualAppendSubagentStartContext,
+  .then((actual) => actual.deliverSubagentStartContext);
+vi.mocked(deliverSubagentStartContext).mockImplementation(
+  actualDeliverSubagentStartContext,
 );
 
 describe('AgentTool', () => {
@@ -486,9 +486,15 @@ describe('AgentTool', () => {
       .mockResolvedValue(mockSubagents[0]);
   /** A fresh ContextState that every `new ContextState()` returns. */
   const newContextState = () => {
+    // `set` stores and `get` reads back, so a test can observe what the
+    // production code wrote before a later step read it; `set` stays a mock
+    // for `toHaveBeenCalledWith`.
+    const store: Record<string, unknown> = {};
     const state = {
-      set: vi.fn(),
-      get: vi.fn(() => undefined),
+      set: vi.fn((key: string, value: unknown) => {
+        store[key] = value;
+      }),
+      get: vi.fn((key: string) => store[key]),
     } as unknown as ContextState;
     MockedContextState.mockImplementation(() => state);
     return state;
@@ -4452,18 +4458,20 @@ describe('AgentTool', () => {
       );
     });
 
-    it('should inject additionalContext from SubagentStart hook into context', async () => {
+    it('should deliver additionalContext from SubagentStart hook to both channels', async () => {
       startOutput('Extra context from hook');
       await runFg();
       expect(mockContextState.set).toHaveBeenCalledWith(
         'hook_context',
         'Extra context from hook',
       );
-      // No task_prompt exists in this fixture: the context is stored on its
-      // own, not after the string `undefined`.
+      // The dispatch prompt is written before the hook fires, so the first
+      // user turn is prompt + context, never the context on its own.
       expect(mockContextState.set).toHaveBeenCalledWith(
         'task_prompt',
-        'Extra context from hook',
+        expect.stringMatching(
+          /^Find all TypeScript files\n\nExtra context from hook$/,
+        ),
       );
     });
 
@@ -4504,6 +4512,11 @@ describe('AgentTool', () => {
       // context ends in the notice and never in a lone surrogate.
       expect(appended).toBe(
         `Original task\n\n${'x'.repeat(cut - 1)}${TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE}`,
+      );
+      // The system-prompt placeholder gets the same bounded copy.
+      expect(mockContextState.set).toHaveBeenCalledWith(
+        'hook_context',
+        appended.slice('Original task\n\n'.length),
       );
     });
 
@@ -5936,6 +5949,69 @@ describe('AgentTool', () => {
         'Watch for changes\n\nBackground context',
       );
       await untilCompleted();
+    });
+
+    it('bounds additionalContext before delivering it to both background channels', async () => {
+      const hookSystem = installHookSystem();
+      const cut =
+        MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH -
+        TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE.length;
+      // The cut would land between the halves of the emoji.
+      const longContext = 'x'.repeat(cut - 1) + '😀' + 'y'.repeat(200);
+      vi.mocked(hookSystem.fireSubagentStartEvent).mockResolvedValue({
+        getAdditionalContext: vi.fn().mockReturnValue(longContext),
+      } as never);
+
+      await launch();
+
+      // The emoji straddles the cut, so one code unit is backed off.
+      const bounded = 'x'.repeat(cut - 1) + TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE;
+      expect(mockContextState.set).toHaveBeenCalledWith(
+        'task_prompt',
+        `Watch for changes\n\n${bounded}`,
+      );
+      // The system-prompt placeholder gets the same bounded copy.
+      expect(mockContextState.set).toHaveBeenCalledWith(
+        'hook_context',
+        bounded,
+      );
+      await untilCompleted();
+    });
+
+    it('bounds the context a resident agent re-appends on a continuation turn', async () => {
+      const hookSystem = installHookSystem();
+      const cut =
+        MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH -
+        TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE.length;
+      // The cut would land between the halves of the emoji.
+      const longContext = 'x'.repeat(cut - 1) + '😀' + 'y'.repeat(200);
+      // The launch turn gets a short context, so a bounded write can only
+      // come from the continuation turn.
+      vi.mocked(hookSystem.fireSubagentStartEvent)
+        .mockResolvedValueOnce({
+          getAdditionalContext: vi.fn().mockReturnValue('Initial context'),
+        } as never)
+        .mockResolvedValueOnce({
+          getAdditionalContext: vi.fn().mockReturnValue(longContext),
+        } as never);
+
+      await launch();
+      await untilCompleted();
+      expect(resident()!.continue('Now inspect the helper')).toBe('continued');
+      await vi.waitFor(() =>
+        expect(mockAgent.execute).toHaveBeenCalledTimes(2),
+      );
+      expect(hookSystem.fireSubagentStartEvent).toHaveBeenCalledTimes(2);
+
+      const bounded = 'x'.repeat(cut - 1) + TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE;
+      expect(mockContextState.set).toHaveBeenCalledWith(
+        'task_prompt',
+        `Now inspect the helper\n\n${bounded}`,
+      );
+      expect(mockContextState.set).toHaveBeenCalledWith(
+        'hook_context',
+        bounded,
+      );
     });
 
     it('fires SubagentStop when the final background register check fails after SubagentStart', async () => {

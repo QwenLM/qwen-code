@@ -193,10 +193,11 @@ export class ContextState {
 }
 
 /**
- * Appends a SubagentStart hook's `additionalContext` to the subagent's
- * `task_prompt`. `hook_context` feeds the `${hook_context}` system-prompt
- * placeholder; the initial user turn carries the context too, because a
- * continuation turn no longer re-renders the system instruction.
+ * Delivers a SubagentStart hook's `additionalContext` to the subagent through
+ * both channels from one bounded copy: `hook_context` feeds the
+ * `${hook_context}` system-prompt placeholder, and the initial user turn
+ * carries the context too, because a continuation turn no longer re-renders
+ * the system instruction.
  *
  * The context arrives pre-escaped from `getAdditionalContext()` and is bounded
  * by the shared hook-context rule: the cut never splits a surrogate pair and a
@@ -204,7 +205,7 @@ export class ContextState {
  * there is no context. A missing `task_prompt` keeps no prefix: the context is
  * stored on its own, not after the string `undefined`.
  */
-export function appendSubagentStartContext(
+export function deliverSubagentStartContext(
   contextState: ContextState,
   additionalContext: string | undefined,
 ): void {
@@ -213,6 +214,7 @@ export function appendSubagentStartContext(
     MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH,
   );
   if (!bounded) return;
+  contextState.set('hook_context', bounded);
   const taskPrompt = contextState.get('task_prompt');
   contextState.set(
     'task_prompt',

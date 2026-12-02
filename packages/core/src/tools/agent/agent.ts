@@ -38,8 +38,8 @@ import type {
 } from '../../agents/runtime/agent-types.js';
 import {
   AgentHeadless,
-  appendSubagentStartContext,
   ContextState,
+  deliverSubagentStartContext,
 } from '../../agents/runtime/agent-headless.js';
 import type { SubagentExecutor } from '../../agents/runtime/subagent-executor.js';
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
@@ -2538,8 +2538,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           // Inject additional context from hook output into subagent context
           const additionalContext = startHookOutput?.getAdditionalContext();
           if (additionalContext) {
-            contextState.set('hook_context', additionalContext);
-            appendSubagentStartContext(contextState, additionalContext);
+            deliverSubagentStartContext(contextState, additionalContext);
           }
         } catch (hookError) {
           debugLogger.warn(
@@ -3900,8 +3899,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             );
             const additionalContext = startHookOutput?.getAdditionalContext();
             if (additionalContext) {
-              contextState.set('hook_context', additionalContext);
-              appendSubagentStartContext(contextState, additionalContext);
+              deliverSubagentStartContext(contextState, additionalContext);
             }
             subagentStartHookCompleted = true;
           } catch (hookError) {
@@ -4336,8 +4334,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   const additionalContext =
                     startHookOutput?.getAdditionalContext();
                   if (additionalContext) {
-                    turnContextState.set('hook_context', additionalContext);
-                    appendSubagentStartContext(
+                    deliverSubagentStartContext(
                       turnContextState,
                       additionalContext,
                     );

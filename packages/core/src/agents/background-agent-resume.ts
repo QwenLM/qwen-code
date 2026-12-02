@@ -18,8 +18,8 @@ import {
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import {
   AgentHeadless,
-  appendSubagentStartContext,
   ContextState,
+  deliverSubagentStartContext,
 } from './runtime/agent-headless.js';
 import type { SubagentExecutor } from './runtime/subagent-executor.js';
 import {
@@ -1955,8 +1955,7 @@ export class BackgroundAgentResumeService {
       );
       const additionalContext = startHookOutput?.getAdditionalContext();
       if (additionalContext) {
-        contextState.set('hook_context', additionalContext);
-        appendSubagentStartContext(contextState, additionalContext);
+        deliverSubagentStartContext(contextState, additionalContext);
       }
     } catch (hookError) {
       debugLogger.warn(
