@@ -635,6 +635,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionWorkflowModeRecordPayload
     | NotificationRecordPayload
     | UserPromptRecordPayload
+    | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
     | AgentRetryRecordPayload
@@ -737,6 +738,13 @@ export interface UserPromptAttachmentReference {
   attachmentId: string;
   mimeType: string;
   size: number;
+}
+
+export interface MidTurnUserMessageRecordPayload {
+  displayText: string;
+  attachmentReferences?: UserPromptAttachmentReference[];
+  /** Absent when the recorder did not distinguish inline attachments. */
+  hasInlineTextAttachment?: boolean;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -3934,6 +3942,7 @@ export class ChatRecordingService {
     displayText: string,
     goalContext?: GoalTurnPermit,
     attachmentReferences?: UserPromptAttachmentReference[],
+    hasInlineTextAttachment?: boolean,
   ): void {
     try {
       const record: ChatRecord = {
@@ -3945,6 +3954,9 @@ export class ChatRecordingService {
         systemPayload: {
           displayText,
           ...(attachmentReferences ? { attachmentReferences } : {}),
+          ...(hasInlineTextAttachment !== undefined && {
+            hasInlineTextAttachment,
+          }),
         },
       };
       this.appendRecord(record);

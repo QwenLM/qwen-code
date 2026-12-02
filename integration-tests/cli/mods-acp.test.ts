@@ -60,7 +60,7 @@ const cases = [
     scenario: 'goal-status',
   },
   {
-    name: 'keeps a mid-turn attachment reference without its body in Mod reads',
+    name: 'preserves authored mid-turn text and hides attachment bodies',
     scenario: 'inline-attachment',
   },
 ] as const;
@@ -174,6 +174,8 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     const inlineSteer = 'Also review the agenda. File: title of my note';
     const inlineUri = 'attachment:///agenda.txt';
     const inlineBody = 'Agenda item: compare the sample trends.';
+    const authoredUri = 'file:///draft.txt';
+    const authoredBody = 'Add an example to the introduction.';
     let inlineToolIssued = false;
     let inlineAttachmentDelivered = false;
     server = await startFakeOpenAIServer(async ({ body }) => {
@@ -313,6 +315,16 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
               inlineAttachmentDelivered = true;
               return {
                 items: [
+                  {
+                    displayText: 'Draft notes',
+                    content: [
+                      { type: 'text', text: `Review @${authoredUri}` },
+                      {
+                        type: 'text',
+                        text: `File: ${authoredUri}\n${authoredBody}`,
+                      },
+                    ],
+                  },
                   {
                     displayText: inlineSteer,
                     content: [
@@ -498,14 +510,13 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           'end_turn',
         );
         expect(inlineAttachmentDelivered).toBe(true);
-        const modelReadAttachment = server.requests.some(({ body }) =>
-          ((body['messages'] ?? []) as Message[]).some(
-            (message) =>
-              message.role === 'user' &&
-              text(message.content).includes(inlineBody),
-          ),
+        const modelUserText = server.requests.flatMap(({ body }) =>
+          ((body['messages'] ?? []) as Message[])
+            .filter((message) => message.role === 'user')
+            .map((message) => text(message.content)),
         );
-        expect(modelReadAttachment).toBe(true);
+        expect(modelUserText.join('\n')).toContain(inlineBody);
+        expect(modelUserText.join('\n')).toContain(authoredBody);
         const prompts = () =>
           of(first.sessionId).find((log) =>
             log.startsWith('acp-probe: prompts '),
@@ -514,6 +525,9 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect(prompts()).toContain(inlineSteer);
         expect(prompts()).toContain(`@${inlineUri}`);
         expect(prompts()).not.toContain(inlineBody);
+        expect(prompts()).toContain(`Review @${authoredUri}`);
+        expect(prompts()).toContain(`File: ${authoredUri}`);
+        expect(prompts()).toContain(authoredBody);
         return;
       }
       const second = await client.newSession({

@@ -7,6 +7,7 @@
 import type { Part } from '@google/genai';
 import type {
   ChatRecord,
+  MidTurnUserMessageRecordPayload,
   SlashCommandRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { isCompletedLocalSlashCommandInput } from '@qwen-code/qwen-code-core/services/session-api-history.js';
@@ -69,9 +70,13 @@ const textOf = (parts: Part[]) =>
     .map((part) => part.text)
     .join('');
 
-function userTextOf(parts: Part[], isMidTurn: boolean): string {
+function userTextOf(parts: Part[], record: ChatRecord): string {
+  const mayHaveInlineTextAttachment =
+    record.subtype === 'mid_turn_user_message' &&
+    (record.systemPayload as MidTurnUserMessageRecordPayload | undefined)
+      ?.hasInlineTextAttachment !== false;
   const prompt = parts[0]?.text;
-  if (isMidTurn && prompt) {
+  if (mayHaveInlineTextAttachment && prompt) {
     // ACP puts the @URI in the prompt and the expanded file in a separate part.
     parts = parts.filter(({ text }, index) => {
       const uri = index > 0 && text?.match(/^File: ([^\n]+)\n/)?.[1];
@@ -184,10 +189,7 @@ export function transcriptRows(
     const parts = record.message.parts ?? [];
     const row: ModSessionMessage = {
       role: record.type === 'assistant' ? 'assistant' : 'user',
-      text:
-        record.type === 'user'
-          ? userTextOf(parts, record.subtype === 'mid_turn_user_message')
-          : textOf(parts),
+      text: record.type === 'user' ? userTextOf(parts, record) : textOf(parts),
       toolUses: [],
       uuid: record.uuid,
     };

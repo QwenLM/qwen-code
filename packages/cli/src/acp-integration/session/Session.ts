@@ -12817,27 +12817,48 @@ export class Session implements SessionContext {
         }
       }
       const recorder = this.config.getChatRecordingService();
-      if (message.kind === 'structured' && message.attachmentReferences) {
-        const everyAttachmentBlockHasAReference =
-          message.attachmentReferences.length ===
+      const attachmentReferences =
+        message.kind === 'structured' &&
+        message.attachmentReferences?.length ===
           message.content.filter(
             (block) => block.type === 'image' || block.type === 'resource',
-          ).length;
-        if (everyAttachmentBlockHasAReference) {
-          recorder?.recordMidTurnUserMessage(
-            [
+          ).length
+          ? message.attachmentReferences
+          : undefined;
+      const recordedParts =
+        recorder && attachmentReferences && message.kind === 'structured'
+          ? [
               ...storedTextAttachmentReferences(message.content),
               ...stripReferencedAttachmentDataParts(built, message.content),
-            ],
-            displayText,
-            undefined,
-            message.attachmentReferences,
-          );
-        } else {
-          recorder?.recordMidTurnUserMessage(built, displayText);
-        }
+            ]
+          : built;
+      if (
+        message.kind === 'structured' &&
+        message.content.filter((block) => block.type === 'text').length > 1 &&
+        !message.content.some(
+          (block) =>
+            block.type === 'resource' &&
+            'text' in block.resource &&
+            block.resource.text,
+        )
+      ) {
+        // A later text block can look like an expanded attachment.
+        recorder?.recordMidTurnUserMessage(
+          recordedParts,
+          displayText,
+          undefined,
+          attachmentReferences,
+          false,
+        );
+      } else if (attachmentReferences) {
+        recorder?.recordMidTurnUserMessage(
+          recordedParts,
+          displayText,
+          undefined,
+          attachmentReferences,
+        );
       } else {
-        recorder?.recordMidTurnUserMessage(built, displayText);
+        recorder?.recordMidTurnUserMessage(recordedParts, displayText);
       }
       parts.push(...built);
     }
