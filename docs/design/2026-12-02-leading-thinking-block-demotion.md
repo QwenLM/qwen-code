@@ -25,7 +25,8 @@ The rule is deliberately narrow:
 - block-only responses stay visible;
 - tags after visible prose are not parsed;
 - tags inside fenced code are not parsed;
-- an unclosed leading block is a `PROTOCOL_TAG_LEAK`;
+- an unclosed block at the start of the sequence is a `PROTOCOL_TAG_LEAK`;
+  a later block truncated after a balanced one is released verbatim;
 - streaming and non-streaming use the same decision.
 
 ## State machine
@@ -39,15 +40,16 @@ rescanning the whole buffer on every delta:
 - `settled`: at least one block is closed; the next non-whitespace byte is
   either another opening tag or the visible answer.
 
-The parser keeps the raw buffer for a verbatim release and records each block
-body separately. A partial tag at the end is held until more bytes arrive; only
-an unresolved opening prefix before the first block is capped (128 bytes,
-mirroring the converter's quarantine cap). A confirmed opening tag is held until it closes or the stream
+The parser keeps the raw deltas for a verbatim release and records each block
+body separately. Only the unconsumed tail is scanned, so each delta is read
+once; consumed body bytes leave the scan buffer. A partial tag at the end is
+held until more bytes arrive; only an unresolved opening prefix before the
+first block is capped (128 bytes, mirroring the converter's quarantine cap). A confirmed opening tag is held until it closes or the stream
 ends, matching the converter's own candidate handling for production leaks.
 
 ## Release outcomes
 
-The demoter can end in four ways:
+The demoter can end in five ways:
 
 1. **demoted** — balanced blocks plus an answer: leading whitespace, one thought
    part per block (with the separator before the next block carried onto the
@@ -58,8 +60,12 @@ The demoter can end in four ways:
    the original bytes are released and the caller raises `PROTOCOL_TAG_LEAK`.
 4. **released before a verdict** — the turn stopped being content-only (for
    example, `reasoning_content` arrived): the buffer is handed back verbatim.
+5. **capped prefix** — an unresolved opening prefix before the first block grows
+   past 128 bytes: the buffer is released verbatim, no leak is raised, and
+   demotion is abandoned for the turn.
 
-On a streaming transport error the buffer is withheld rather than released.
+On a streaming transport error or a completed-but-aborted end the buffer is
+withheld rather than released.
 Delivering it would show the raw block and mark the attempt as delivered
 content, which closes transport replay. The discard is logged with its byte
 count. A clean end flushes it; a non-streaming response checks the same unclosed
