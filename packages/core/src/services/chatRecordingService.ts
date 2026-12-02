@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  classifyRetryError,
+  type RetryErrorClassificationContext,
+} from '../utils/retryErrorClassification.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
@@ -1030,6 +1034,8 @@ export type TurnResultCode = typeof TURN_RESULT_CODE_TEXT_TRUNCATED;
 
 export interface TurnResultErrorPayload {
   message: string;
+  /** Whether an explicit Continue can retry this error after a session reload. */
+  canManuallyRetry?: boolean;
   code?: string;
   messageTruncated?: boolean;
   codeTruncated?: boolean;
@@ -1070,6 +1076,7 @@ function truncateTurnResultErrorField(
 
 export function normalizeTurnResultError(
   error: unknown,
+  recoveryContext?: RetryErrorClassificationContext,
 ): TurnResultErrorPayload {
   const rawMessage = readTurnResultErrorField(error, 'message');
   let message =
@@ -1116,8 +1123,26 @@ export function normalizeTurnResultError(
       ? undefined
       : truncateTurnResultErrorField(code, TURN_RESULT_ERROR_CODE_MAX_CHARS);
 
+  let canManuallyRetry: boolean | undefined;
+  if (recoveryContext) {
+    // Classify before reducing an SDK error to its bounded transcript fields.
+    // Reading a provider error can throw (for example a hostile getter).
+    try {
+      const { diagnosis, reason } = classifyRetryError(error, recoveryContext);
+      canManuallyRetry =
+        diagnosis === 'retryable' ||
+        reason === 'auth-error' ||
+        reason === 'allocated-quota-exceeded' ||
+        reason === 'qwen-oauth-free-tier-quota' ||
+        (diagnosis === 'unknown' && code === undefined);
+    } catch {
+      canManuallyRetry = false;
+    }
+  }
+
   return {
     message: boundedMessage.value,
+    ...(canManuallyRetry !== undefined ? { canManuallyRetry } : {}),
     ...(boundedMessage.truncated ? { messageTruncated: true } : {}),
     ...(boundedCode ? { code: boundedCode.value } : {}),
     ...(boundedCode?.truncated ? { codeTruncated: true } : {}),
@@ -1218,6 +1243,8 @@ export function isTurnResultRecordPayload(
         fields['code'].length <= TURN_RESULT_ERROR_CODE_MAX_CHARS)) &&
     (fields['messageTruncated'] === undefined ||
       typeof fields['messageTruncated'] === 'boolean') &&
+    (fields['canManuallyRetry'] === undefined ||
+      typeof fields['canManuallyRetry'] === 'boolean') &&
     (fields['codeTruncated'] === undefined ||
       typeof fields['codeTruncated'] === 'boolean')
   );

@@ -10906,6 +10906,18 @@ describe('Session', () => {
         false,
       ],
       [
+        'provider returned a permanent HTTP failure with its own code',
+        core.normalizeTurnResultError(
+          Object.assign(new Error('Invalid request'), {
+            code: 'InvalidParameter.Range',
+            status: 400,
+          }),
+          {},
+        ),
+        false,
+        false,
+      ],
+      [
         'provider failed temporarily',
         { message: 'Internal error', code: '500' },
         true,
@@ -18578,7 +18590,7 @@ describe('Session', () => {
           expect.objectContaining({
             promptId: 'daemon-prompt-id',
             state: 'error',
-            error: { message: 'model exploded' },
+            error: { message: 'model exploded', canManuallyRetry: true },
           }),
         );
         const errorPayload =

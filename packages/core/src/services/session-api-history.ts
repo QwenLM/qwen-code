@@ -190,7 +190,13 @@ export function getLastApiPromptRecoveryBlock(
     }
     if (result.state !== 'error' || emptyStream) return undefined;
 
-    // The transcript stores numeric HTTP codes as strings. Restore the
+    if (result.error?.canManuallyRetry !== undefined) {
+      return {
+        reason: result.error.canManuallyRetry ? 'manual_retry' : 'settled',
+      } as const;
+    }
+
+    // Older transcripts store numeric HTTP codes as strings. Restore the
     // status for the same provider/transport classifier used at request time.
     const code = result.error?.code;
     const error =

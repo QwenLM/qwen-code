@@ -11481,11 +11481,20 @@ export class Session implements SessionContext {
     const finalAnswer = truncateTurnText(recording.finalAnswer.finalText);
     const stopReason =
       response?.stopReason ?? (state === 'cancelled' ? 'cancelled' : undefined);
+    const generator =
+      state === 'error' ? this.config.getContentGeneratorConfig?.() : undefined;
     const payload: TurnResultRecordPayload = {
       promptId: recording.promptId,
       state,
       ...(stopReason !== undefined ? { stopReason } : {}),
-      ...(state === 'error' ? { error: normalizeTurnResultError(error) } : {}),
+      ...(state === 'error'
+        ? {
+            error: normalizeTurnResultError(error, {
+              authType: generator?.authType,
+              extraRetryErrorCodes: generator?.retryErrorCodes,
+            }),
+          }
+        : {}),
       ...(recording.startedAt !== undefined
         ? { startedAt: recording.startedAt }
         : {}),

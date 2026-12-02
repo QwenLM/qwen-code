@@ -34,8 +34,11 @@ an interrupted prompt.
 
 The daemon checks the active transcript for a settled result before authorizing
 automatic recovery. Completed turns and permanent provider refusals stay settled.
-For transient or unclassified errors and session limits, the user can explicitly
-continue the unanswered prompt. An empty provider response remains eligible on
+New error records preserve the manual-retry decision made with the original error.
+Transient failures, sign-in or quota issues, unclassified errors without a code
+and session limits allow an explicit retry. Unclassified errors with a code
+(such as local configuration or RPC errors) stay settled. Older records use
+the error fields that were recorded at the time. An empty provider response remains eligible on
 the next load. Older daemons that omit
 `canAutoContinue` require an explicit Continue action.
 
