@@ -29,6 +29,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1415,6 +1416,12 @@ describe('credential-free jobs on the disposable pool', () => {
     const capture = steps.find(
       (step) => step.name === 'Capture before (base) screenshots',
     );
+    assert.equal(staging.id, 'stage_visuals');
+    assert.equal(staging['working-directory'], 'base');
+    assert.ok(
+      steps.indexOf(staging) < steps.indexOf(capture),
+      'staging must produce capabilities before the base capture',
+    );
     assert.equal(
       capture.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS,
       '${{ steps.stage_visuals.outputs.baseTouchActions }}',
@@ -1430,6 +1437,7 @@ describe('credential-free jobs on the disposable pool', () => {
       hasTouchHook,
       hasProductionDelta,
       e2eSupportChange = false,
+      captureRecipeDelta = false,
       copyFails = false,
       headDeletesFixture = false,
       runtimeDeltaPath,
@@ -1437,6 +1445,8 @@ describe('credential-free jobs on the disposable pool', () => {
       usesRealFixture = false,
       fetchFails = false,
       legacyLayout = false,
+      inlinePin = legacyLayout,
+      directoryTarget = false,
       label,
     }) => {
       const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
@@ -1540,7 +1550,7 @@ describe('credential-free jobs on the disposable pool', () => {
             ? 'width: 70%;'
             : 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
         );
-        const inlineActions = legacyLayout ? " ['pin'];" : ' [];';
+        const inlineActions = inlinePin ? " ['pin'];" : ' [];';
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
           `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActions}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
@@ -1554,6 +1564,26 @@ describe('credential-free jobs on the disposable pool', () => {
         write('packages/web-shell/client/other-feature.ts', 'base UI');
         if (runtimeDeltaPath) {
           write(runtimeDeltaPath, 'base runtime input\n');
+        }
+        const helperRelative = '.github/scripts/stage-web-shell-visuals.sh';
+        const helperSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-visuals.sh',
+        );
+        const captureRecipePaths = [
+          '.github/workflows/web-shell-visuals.yml',
+          '.github/scripts/ci-runner-routing.test.mjs',
+          helperRelative,
+          'docs/design/2026-11-07-ephemeral-container-runners.md',
+          'docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md',
+          'scripts/ci/ephemeral-runner/README.md',
+        ];
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe baseline\n');
+          }
         }
         commit('base');
         const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
@@ -1607,13 +1637,11 @@ describe('credential-free jobs on the disposable pool', () => {
         if (runtimeDeltaPath) {
           write(runtimeDeltaPath, 'changed runtime input\n');
         }
-        const helperRelative = '.github/scripts/stage-web-shell-visuals.sh';
-        const helperSource = join(
-          workflowsDir,
-          '..',
-          'scripts',
-          'stage-web-shell-visuals.sh',
-        );
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe updated\n');
+          }
+        }
         write(helperRelative, readFileSync(helperSource, 'utf8'));
         commit('head');
         const headCommit = run('git', ['rev-parse', 'HEAD'], head);
@@ -1640,8 +1668,8 @@ describe('credential-free jobs on the disposable pool', () => {
         );
         assert.equal(
           existsSync(join(base, helperRelative)),
-          false,
-          `${label}: the independent base must not accidentally supply a stale helper`,
+          captureRecipeDelta,
+          `${label}: the independent base must have only the declared helper state`,
         );
         const hasHeadObject = () =>
           spawnSync('git', ['-C', base, 'cat-file', '-e', headCommit], {
@@ -1654,6 +1682,14 @@ describe('credential-free jobs on the disposable pool', () => {
           false,
           `${label}: the independent shallow base must not already contain the PR head object`,
         );
+        if (directoryTarget) {
+          rmSync(join(base, fixture), { recursive: true, force: true });
+          mkdirSync(join(base, fixture), { recursive: true });
+          writeFileSync(
+            join(base, fixture, 'index.ts'),
+            'legacy nested fixture\n',
+          );
+        }
         if (fetchFails) {
           renameSync(
             join(head, '.git', 'objects'),
@@ -1674,13 +1710,13 @@ describe('credential-free jobs on the disposable pool', () => {
         );
         assert.equal(
           hasHeadObject(),
-          !legacyLayout && !fetchFails,
+          !(legacyLayout || inlinePin) && !fetchFails,
           `${label}: the compatible base obtains the PR head object before comparing`,
         );
         const shouldBackport =
           !headDeletesFixture &&
           !e2eSupportChange &&
-          !legacyLayout &&
+          !(legacyLayout || inlinePin) &&
           !hasProductionDelta &&
           !runtimeDeltaPath &&
           !fetchFails;
@@ -1688,14 +1724,66 @@ describe('credential-free jobs on the disposable pool', () => {
           readFileSync(outputPath, 'utf8').trim(),
           [
             `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
-            `baseCurrentLayout=${legacyLayout ? 0 : 1}`,
+            `baseCurrentLayout=${legacyLayout || inlinePin ? 0 : 1}`,
           ].join('\n'),
           label,
         );
-        const stagedContents = existsSync(join(base, fixture))
-          ? readFileSync(join(base, fixture), 'utf8')
-          : undefined;
+        const stagedContents =
+          existsSync(join(base, fixture)) &&
+          statSync(join(base, fixture)).isFile()
+            ? readFileSync(join(base, fixture), 'utf8')
+            : undefined;
+        if (directoryTarget) {
+          const target = join(base, fixture);
+          assert.equal(statSync(target).isDirectory(), true, label);
+          assert.equal(
+            readFileSync(join(target, 'index.ts'), 'utf8'),
+            'legacy nested fixture\n',
+            label,
+          );
+          assert.equal(
+            existsSync(join(target, 'mobile-session-list.spec.ts.staging-tmp')),
+            false,
+            `${label}: a directory target must not absorb the temporary file`,
+          );
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            label,
+          );
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            2,
+            `${label}: both attempted staging paths must emit warnings`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            stagingOutput.includes('could not copy the corrected scenario'),
+            label,
+          );
+        }
         if (copyFails) {
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            `${label}: failed copy must clean the scenario temporary file`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+              ),
+            ),
+            false,
+            `${label}: failed copy must clean the density helper temporary file`,
+          );
           assert.equal(
             stagedContents,
             hasBaseFixture ? 'historical fixture' : undefined,
@@ -1707,13 +1795,34 @@ describe('credential-free jobs on the disposable pool', () => {
             /File size limit exceeded/,
             `${label}: the real copy must reach its injected write limit`,
           );
-        } else if (hasBaseFixture) {
+        } else if (hasBaseFixture && !directoryTarget) {
           assert.equal(
             stagedContents,
             shouldBackport ? scenarioContents : 'historical fixture',
             label,
           );
-        } else {
+        } else if (!directoryTarget) {
+          if (usesRealFixture) {
+            assert.equal(
+              readFileSync(
+                join(
+                  base,
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              readFileSync(
+                join(
+                  workflowsDir,
+                  '..',
+                  '..',
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              `${label}: scenario injection must include the matching density helper`,
+            );
+          }
           assert.equal(stagedContents, scenarioContents, label);
           assert.match(
             stagedContents,
@@ -1737,6 +1846,7 @@ describe('credential-free jobs on the disposable pool', () => {
         }
         if (
           usesRealFixture &&
+          !directoryTarget &&
           !legacyLayout &&
           !hasActionSheet &&
           !hasTouchHook &&
@@ -1762,6 +1872,18 @@ describe('credential-free jobs on the disposable pool', () => {
             stagingOutput,
             /could not import the PR head locally/,
             `${label}: fetch failures must be explained without sinking the preview`,
+          );
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not compare (?:e2e inputs|remaining runtime inputs)/,
+            `${label}: failed head import must stop before comparisons`,
+          );
+        }
+        if (headDeletesFixture) {
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not (?:stage|copy|compare)/,
+            `${label}: a deleted head scenario must be skipped without trying to copy it`,
           );
         }
         if (e2eSupportChange) {
@@ -1864,6 +1986,30 @@ describe('credential-free jobs on the disposable pool', () => {
       hasProductionDelta: false,
       fetchFails: true,
       label: 'local head fetch failure preserves the base and preview',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      captureRecipeDelta: true,
+      label: 'capture-recipe-only changes still get the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      inlinePin: true,
+      label: 'current width with legacy inline Pin preserves the base fixture',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      directoryTarget: true,
+      label:
+        'a directory-shaped scenario target fails without a misplaced temporary file',
     });
     // The failure injector uses a POSIX file-size limit.
     if (process.platform !== 'win32') {

@@ -517,9 +517,14 @@ the original before-side fixture stays untouched, and injection of missing
 scenarios is unchanged. The target spec must be the only e2e change; staging
 copies only that spec, so coupled helper revisions stay out of the base. A
 deleted head scenario leaves the historical base fixture intact. This is a narrow
-compatibility backport verified with 19 real cases using independently
+compatibility backport verified with 22 real cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
-removal of layout and interaction assertions.
+removal of layout and interaction assertions. Those cases also make every
+capture-recipe exclusion load-bearing, independently exercise the inline-Pin
+conjunct in a mixed-width fixture, and verify complete spec/helper injection
+and temporary-file cleanup. Both staging copy paths reject a directory
+occupying the scenario path with a warning instead of silently moving the
+temporary file into it and leaving the intended scenario file absent.
 
 The before arm separately receives the base's layout and touch-menu
 signatures from staging. A base with the current layout but without the action

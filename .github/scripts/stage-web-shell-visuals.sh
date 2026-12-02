@@ -23,7 +23,7 @@ for scenario in \
     temporary="${scenario}.staging-tmp"
     if ! mkdir -p "$(dirname "${scenario}")" || \
       ! cp "../${scenario}" "${temporary}" || \
-      ! mv -- "${temporary}" "${scenario}"; then
+      ! mv -T -- "${temporary}" "${scenario}"; then
       rm -f -- "${temporary}"
       echo "::warning::could not stage ${scenario}; keeping the available base scenarios."
     fi
@@ -72,7 +72,7 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
     elif [ "${repo_diff_status}" -eq 0 ]; then
       temporary='packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts.staging-tmp'
       if ! cp '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
-        "${temporary}" || ! mv -- "${temporary}" \
+        "${temporary}" || ! mv -T -- "${temporary}" \
         'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts'; then
         rm -f -- "${temporary}"
         echo '::warning::could not copy the corrected scenario; preserving the available base fixture.'
