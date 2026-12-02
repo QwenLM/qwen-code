@@ -12,6 +12,8 @@
 
 嵌入场景默认不启用 URL 管理，保留外部 session/workspace props 及现有行为。启用后，URL 提供初始目标；显式外部会话目标 props 存在时优先，后续外部目标变更也优先并 replace URL。宿主必须停止自行写 history。锁定工作区仍是宿主约束。独立入口启用同一实现并推断既有部署基础路径（默认根路径）；宿主配置 basePath 为 `/agentic-code`。instanceId、instanceType 等参数保持不透明并原样保留，其他无关 query 和 fragment 同样保留。
 
+独立子会话 URL 包含 `context=standalone` 和 `standaloneParentSessionId=<parent-id>`，刷新或通过浏览器历史返回时会用同一个父 ID 恢复子会话。
+
 ## 宿主接入
 
 URL 管理覆盖组件自身的页面导航与浏览器历史。目前不提供受控 `page` prop、`onPageChange` 回调或公开页面导航 hook。会话目标 props 和 `onSessionIdChange` 保持支持，但页面没有对应的宿主受控 API。宿主可以通过普通深链进行整页导航；无需刷新地同步宿主面包屑或导航不在本次范围内。不要通过手动写 history 或伪造 popstate 代替受支持的页面 API。具体嵌入宿主需要时，可在独立改动中设计页面控制与通知 API。

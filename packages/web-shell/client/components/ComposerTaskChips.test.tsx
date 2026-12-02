@@ -187,6 +187,25 @@ describe('ComposerTaskChips', () => {
     expect(chips()[0]!.hasAttribute('data-waiting')).toBe(true);
   });
 
+  it('labels consensus waits without asking a newly attached client to vote', () => {
+    const consensus = {
+      ...sent('kid-1'),
+      waitingForInput: true,
+      requiresExistingVoter: true,
+    };
+    render([consensus, sent('kid-2')]);
+    expect(chips()[0]?.textContent).toBe(
+      '1 session awaits votes from existing clients',
+    );
+    act(() => chips()[0]!.click());
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]')
+        ?.textContent,
+    ).toContain('Only clients connected when approval was requested can vote');
+    render([consensus, { ...sent('kid-2'), waitingForInput: true }]);
+    expect(chips()[0]?.textContent).toBe('1 session needs your answer');
+  });
+
   it('keeps a pausing or paused workflow as unfinished work', () => {
     render([workflow('wf-1', 'pausing')]);
     expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);

@@ -2029,6 +2029,7 @@ describe('sub-session launcher', () => {
   it('keeps a replayed approval listed after the tool times out with a one-event ring', async () => {
     const bus = new EventBus(1);
     const fake = makeFakeBridge({
+      permissionPolicy: 'consensus',
       beforePromptDispatch: () =>
         bus.publish({ type: 'permission_request', data: { requestId: 'p1' } }),
     });
@@ -2052,6 +2053,7 @@ describe('sub-session launcher', () => {
     expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
       status: 'running',
       waitingForInput: true,
+      requiresExistingVoter: true,
     });
     bus.publish({ type: 'permission_resolved', data: { requestId: 'p1' } });
     bus.publish(turnComplete(fake.prompts[0]!.promptId!));

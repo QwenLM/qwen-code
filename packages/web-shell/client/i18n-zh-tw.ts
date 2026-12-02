@@ -4575,6 +4575,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.pill.agent': (v) => `${v?.count ?? 0} 個本地智慧體`,
   'tasks.pill.agents': (v) => `${v?.count ?? 0} 個本地智慧體`,
   'tasks.pill.monitor': (v) => `${v?.count ?? 0} 個監控`,
+  'tasks.pill.sessionWaitingForVoters': (v) =>
+    `${v?.count ?? 0} 個工作階段正在等待原有用戶端投票`,
+  'tasks.waitingForVoters': '只有在提出核准要求時已連線的用戶端可以投票',
   'tasks.pill.monitors': (v) => `${v?.count ?? 0} 個監控`,
   'tasks.pill.shell': (v) => `${v?.count ?? 0} 個 shell`,
   'tasks.pill.shells': (v) => `${v?.count ?? 0} 個 shell`,

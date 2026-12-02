@@ -5131,7 +5131,7 @@ describe('DaemonSessionClient clientId self-heal', () => {
     expect(session.clientId).toBe('client-2');
   });
 
-  it('retains the standalone parent across a child load and client re-registration', async () => {
+  it('retains the standalone parent across a child load, re-registration, and history reads', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440000';
     const parentSessionId = '07d153e9-841b-42ea-b50c-27ecf4a39b97';
     const { fetch, calls } = recordingFetch((req) => {
@@ -5143,6 +5143,12 @@ describe('DaemonSessionClient clientId self-heal', () => {
         return req.headers['x-qwen-client-id'] === 'resumed'
           ? jsonResponse(200, { stopReason: 'end_turn' })
           : invalidClientIdResponse();
+      }
+      if (
+        path === `/session/${sessionId}/transcript` ||
+        path === `/session/${sessionId}/turn-index`
+      ) {
+        return jsonResponse(200, { events: [], turns: [] });
       }
       if (
         path === `/standalone/sessions/${sessionId}/load` ||
@@ -5169,6 +5175,16 @@ describe('DaemonSessionClient clientId self-heal', () => {
     await expect(
       child.prompt({ prompt: [{ type: 'text', text: 'hi' }] }),
     ).resolves.toMatchObject({ stopReason: 'end_turn' });
+    await child.getTranscriptPage({ cursor: 'older' });
+    await child.getTurnIndexPage({ snapshot: 'frozen', start: 1 });
+    expect(
+      calls
+        .slice(-2)
+        .map(({ url }) => Object.fromEntries(new URL(url).searchParams)),
+    ).toEqual([
+      { parentSessionId, cursor: 'older' },
+      { parentSessionId, snapshot: 'frozen', start: '1' },
+    ]);
     const restores = calls.filter(({ url }) => /\/(load|resume)$/.test(url));
     expect(restores.map(({ body }) => JSON.parse(body ?? '{}'))).toEqual([
       { parentSessionId },

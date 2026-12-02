@@ -2955,7 +2955,7 @@ model's `create_sub_session`, and the model's `first-turn` launches. A
 `running` after the tool's five-minute wait ends if the turn has not.
 Each is `{ kind: "session", id, sessionId,
 workspaceCwd, standaloneParentSessionId?, label, status, startTime, endTime?, runtimeMs, byPerson,
-waitingForInput }`, where `id` is the completion's task id, `sessionId` and
+waitingForInput, requiresExistingVoter? }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
@@ -2967,6 +2967,9 @@ once a caller has more than 20. A restart forgets them. When one starts, settles
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.
+
+For a target using consensus approvals, `requiresExistingVoter` is true.
+Only clients attached to the target when the request was issued can vote.
 
 When a task has `standaloneParentSessionId`, open its target through
 the standalone load route with that value as `parentSessionId`. The
@@ -3482,6 +3485,8 @@ The replay-window byte caps apply after the child has reconstructed the persiste
 ### `GET /session/:id/transcript`
 
 Return one page of id-less `session_update` replay frames reconstructed from the active persisted JSONL transcript. Pre-flight `caps.features.session_transcript` — older daemons return `404` for this route.
+
+For a standalone child opened with its parent, pass the same `parentSessionId` UUID on every `GET /session/:id/transcript` and `GET /session/:id/turn-index` request, including cursor and snapshot continuations. The daemon checks the persisted child and parent relationship before reading the page. An unrelated parent or an ordinary workspace target returns `404`.
 
 Query parameters:
 

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createContext } from 'react';
 import type {
   CreateStandaloneSessionOptions,
   DaemonClient,
@@ -12,6 +13,10 @@ import type {
   PromptRequest,
   RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
+
+export const StandaloneSessionAdapterContext = createContext<
+  WebShellSessionAdapter | undefined
+>(undefined);
 
 /**
  * Standalone session integration for an embedded WebShell.
@@ -35,6 +40,7 @@ export interface WebShellSessionAdapter {
     options: CreateStandaloneSessionOptions,
     SessionClient: typeof DaemonSessionClient,
   ): Promise<DaemonSessionClient>;
+  /** A scoped child restore verifies and returns the requested parent in the session context. */
   load(
     client: DaemonClient,
     sessionId: string,

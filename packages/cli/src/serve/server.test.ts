@@ -37682,9 +37682,10 @@ describe('createServeApp', () => {
       expect(internalBridge.sessionTurnIndexCalls).toEqual([]);
     });
 
-    it('rejects transcript and turn index for a child of an explicit standalone session', async () => {
-      const parentSid = '55555555-bbbb-cccc-dddd-abababababad';
-      const childSid = '55555555-bbbb-cccc-dddd-abababababae';
+    it('pages standalone child history and its turn index only under the persisted parent', async () => {
+      const parentSid = '55555555-bbbb-4ccc-8ddd-abababababad';
+      const childSid = '55555555-bbbb-4ccc-8ddd-abababababae';
+      const otherSid = '55555555-bbbb-4ccc-8ddd-abababababaf';
       const internalDir = path.join(runtimeDir, 'internal-conversations');
       await fsp.mkdir(internalDir, { recursive: true });
       const internalWs = realpathSync(internalDir);
@@ -37732,15 +37733,89 @@ describe('createServeApp', () => {
         workspaceRegistry: registry,
       });
 
-      const transcript = await request(app)
-        .get(`/session/${childSid}/transcript?direction=backward`)
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      const turnIndex = await request(app)
-        .get(`/session/${childSid}/turn-index`)
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-
-      expect(transcript.status).toBe(404);
-      expect(turnIndex.status).toBe(404);
+      await fsp.appendFile(
+        path.join(
+          new Storage(internalWs).getProjectDir(),
+          'chats',
+          `${childSid}.jsonl`,
+        ),
+        JSON.stringify({
+          uuid: `${childSid}-user-2`,
+          parentUuid: `${childSid}-session_source`,
+          sessionId: childSid,
+          timestamp: '2026-05-28T12:00:02.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'second turn' }] },
+          cwd: internalWs,
+          version: '1.0.0',
+        }) + '\n',
+      );
+      await writeTranscriptSession(otherSid, 'active', wsDir);
+      const read = (
+        id: string,
+        endpoint: string,
+        query: Record<string, string | number> = {},
+      ) =>
+        request(app)
+          .get(`/session/${id}/${endpoint}`)
+          .query(query)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+      const scope = { parentSessionId: parentSid.toUpperCase() };
+      for (const endpoint of ['transcript', 'turn-index']) {
+        await read(childSid, endpoint).expect(404);
+        await read(childSid, endpoint, { parentSessionId: otherSid }).expect(
+          404,
+        );
+        await read(parentSid, endpoint, scope).expect(404);
+        await read(otherSid, endpoint, scope).expect(404);
+        await read(childSid, endpoint, { parentSessionId: 'invalid' }).expect(
+          400,
+        );
+      }
+      const page = await read(childSid, 'transcript', {
+        ...scope,
+        direction: 'backward',
+        limit: 1,
+      }).expect(200);
+      expect(page.body.nextCursor).toEqual(expect.any(String));
+      expect(JSON.stringify(page.body.events)).toContain('second turn');
+      const older = await read(childSid, 'transcript', {
+        ...scope,
+        cursor: page.body.nextCursor,
+      }).expect(200);
+      expect(JSON.stringify(older.body.events)).toContain('hello transcript');
+      await read(childSid, 'transcript', {
+        cursor: page.body.nextCursor,
+        parentSessionId: otherSid,
+      }).expect(404);
+      const index = await read(childSid, 'turn-index', {
+        ...scope,
+        limit: 1,
+      }).expect(200);
+      expect(index.body).toMatchObject({
+        totalTurns: 2,
+        snapshot: expect.any(String),
+      });
+      const continuation = await read(childSid, 'turn-index', {
+        ...scope,
+        snapshot: index.body.snapshot,
+        start: 1,
+        limit: 1,
+      }).expect(200);
+      expect(continuation.body.turns).toHaveLength(1);
+      const anchored = await read(childSid, 'transcript', {
+        ...scope,
+        beforeRecordId: `${childSid}-user-2`,
+        snapshot: index.body.snapshot,
+      }).expect(200);
+      expect(JSON.stringify(anchored.body.events)).toContain(
+        'hello transcript',
+      );
+      await read(childSid, 'turn-index', {
+        parentSessionId: otherSid,
+        snapshot: index.body.snapshot,
+        start: 1,
+      }).expect(404);
       expect(primaryBridge.sessionTranscriptCalls).toEqual([]);
       expect(primaryBridge.sessionTurnIndexCalls).toEqual([]);
       expect(internalBridge.sessionTranscriptCalls).toEqual([]);

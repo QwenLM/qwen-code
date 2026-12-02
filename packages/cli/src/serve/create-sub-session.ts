@@ -219,6 +219,8 @@ export interface OutgoingSubSessionTask {
   workspaceCwd: string;
   /** Parent used to open a standalone child from its caller's page. */
   standaloneParentSessionId?: string;
+  /** Only clients attached when approval is requested may vote. */
+  requiresExistingVoter?: boolean;
   label: string;
   status: OutgoingSubSessionStatus;
   startTime: number;
@@ -251,6 +253,7 @@ interface OutgoingReport {
       | 'sessionId'
       | 'workspaceCwd'
       | 'standaloneParentSessionId'
+      | 'requiresExistingVoter'
       | 'label'
       | 'byPerson'
     >,
@@ -1953,6 +1956,9 @@ export function createSubSessionLauncher(
         ...fromSession,
         ...(standalone
           ? { standaloneParentSessionId: info.callerSessionId }
+          : {}),
+        ...(bridge.permissionPolicy === 'consensus'
+          ? { requiresExistingVoter: true }
           : {}),
       };
       const waitForFirstTurn = observeFirstTurn(

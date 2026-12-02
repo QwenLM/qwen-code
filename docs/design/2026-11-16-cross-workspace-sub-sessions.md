@@ -400,9 +400,13 @@ runs unlisted. Settled records of either kind are dropped, oldest first,
 once a caller has more than 20.
 
 For a No workspace caller, a listed standalone child carries its parent's
-session ID. The side panel loads the child through the standalone route,
-which checks the recorded parent before attaching. Ordinary workspace
-targets use their workspace and session ID.
+session ID. The side panel passes it when restoring the child, reading
+earlier messages, and opening the child's browser notifications. The daemon
+checks it against the recorded parent. Embedded hosts that supply a standalone
+session adapter receive the parent ID in the child's load request. Ordinary
+workspace targets use their workspace and session ID. A target using consensus approvals
+reports that it is waiting for votes from the clients attached when the
+request was issued.
 
 ## Files
 

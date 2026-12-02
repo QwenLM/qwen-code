@@ -992,6 +992,33 @@ describe('WorkspaceSessionProvider targets', () => {
     expect(mocks.providerUnmounts).toBe(0);
   });
 
+  it('passes a standalone child straight to the parent-scoped restore', async () => {
+    mocks.workspace = {
+      ...mocks.workspace,
+      capabilities: { features: ['standalone_sessions_v1'], workspaces: [] },
+      client: { getStandaloneSession: mocks.getStandaloneSession },
+    };
+    const sessionContext = {
+      kind: 'standalone',
+      parentSessionId: 'parent',
+    } as const;
+    await act(async () => {
+      root.render(
+        <WorkspaceSessionProvider
+          sessionId="child"
+          sessionContext={sessionContext}
+          webShellProps={{}}
+        />,
+      );
+    });
+    expect(mocks.getStandaloneSession).not.toHaveBeenCalled();
+    expect(mocks.providerProps.at(-1)).toMatchObject({
+      sessionId: 'child',
+      sessionContext,
+      workspaceCwd: undefined,
+    });
+  });
+
   it('exact-checks a standalone deep link before mounting its provider', async () => {
     mocks.workspace = {
       ...mocks.workspace,

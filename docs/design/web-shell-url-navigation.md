@@ -18,6 +18,10 @@ empty chat, not a request to allocate a session. Session URLs retain the existin
 wins over workspace. Page URLs have no session scope. Settings records only the
 page, not a settings scope, category, model, or suggestion.
 
+A standalone child URL includes `context=standalone` and
+`standaloneParentSessionId=<parent-id>` so reload and browser history
+restore the child under the same parent.
+
 Embedded URL ownership is opt-in. The default preserves externally supplied
 session/workspace props and existing behavior. With URL ownership enabled, URLs
 supply the initial target unless explicit external session target props are

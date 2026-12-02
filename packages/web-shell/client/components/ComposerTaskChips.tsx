@@ -104,7 +104,9 @@ function isChildTask(
 }
 
 /** A session the message went to is waiting on a permission or a question. */
-function isWaiting(task: ComposerChipTask): boolean {
+function isWaiting(
+  task: ComposerChipTask,
+): task is ComposerChipTask & { kind: 'session'; waitingForInput: true } {
   return task.kind === 'session' && task.waitingForInput === true;
 }
 
@@ -379,8 +381,13 @@ export const ComposerTaskChips = forwardRef<
   };
 
   const groupLabel = (group: ComposerTaskChipGroup) => {
-    const waiting = group.tasks.filter(isWaiting).length;
-    if (waiting > 0) return t('tasks.pill.sessionWaiting', { count: waiting });
+    const waiting = group.tasks.filter(isWaiting);
+    if (waiting.length > 0) {
+      const actionable = waiting.filter((task) => !task.requiresExistingVoter);
+      return actionable.length > 0
+        ? t('tasks.pill.sessionWaiting', { count: actionable.length })
+        : t('tasks.pill.sessionWaitingForVoters', { count: waiting.length });
+    }
     const [singular, plural] = LABEL_KEYS[group.kind];
     return t(group.tasks.length === 1 ? singular : plural, {
       count: group.tasks.length,
@@ -450,7 +457,11 @@ export const ComposerTaskChips = forwardRef<
                 </span>
                 {isWaiting(task) ? (
                   <span className={styles.waitingTag}>
-                    {t('tasks.waitingForInput')}
+                    {t(
+                      task.requiresExistingVoter
+                        ? 'tasks.waitingForVoters'
+                        : 'tasks.waitingForInput',
+                    )}
                   </span>
                 ) : (
                   <TaskElapsed task={task} now={now} />

@@ -136,7 +136,7 @@ export function useTurnNotificationBinding(
             sessionContext:
               context.kind === 'workspace'
                 ? { kind: 'workspace', cwd }
-                : { kind: context.kind },
+                : context,
           },
         });
         return owner;

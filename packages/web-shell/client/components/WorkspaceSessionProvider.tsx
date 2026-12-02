@@ -563,12 +563,17 @@ function StandaloneSessionGate({
     ).open;
 
   const hasSessionAdapter = sessionAdapter !== undefined;
+  // The catalog only exposes top-level sessions. Restore checks the child's parent.
+  const scopedChild =
+    sessionContext?.kind === 'standalone' &&
+    sessionContext.parentSessionId !== undefined;
   useEffect(() => {
     if (
       sessionContext?.kind !== 'standalone' ||
       !standaloneSupported ||
       managedProvided ||
-      hasSessionAdapter
+      hasSessionAdapter ||
+      scopedChild
     )
       return;
     const generation = resolutionGenerationRef.current + 1;
@@ -642,6 +647,7 @@ function StandaloneSessionGate({
     standaloneSupported,
     managedProvided,
     hasSessionAdapter,
+    scopedChild,
     workspace.client,
   ]);
 
@@ -717,7 +723,7 @@ function StandaloneSessionGate({
   if (managedProvided) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
-  if (sessionAdapter || attachedSessionId === sessionId) {
+  if (scopedChild || sessionAdapter || attachedSessionId === sessionId) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
   if (resolutionSessionId !== sessionId || resolution.status === 'loading') {

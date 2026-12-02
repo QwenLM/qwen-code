@@ -171,6 +171,33 @@ describe('navigation ownership', () => {
     });
     expect(location.pathname).toBe('/agentic-code/session/from-url');
   });
+  it('preserves the standalone parent across deep links, return navigation, and host changes', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/agentic-code/session/child?context=standalone&standaloneParentSessionId=parent',
+    );
+    render();
+    const child = {
+      sessionId: 'child',
+      sessionContext: { kind: 'standalone', parentSessionId: 'parent' },
+    } as const;
+    expect(target).toMatchObject(child);
+    act(() => controller!.openPage('settings'));
+    expect(
+      new URL(location.href).searchParams.has('standaloneParentSessionId'),
+    ).toBe(false);
+    act(() => controller!.returnToChat());
+    expect(target).toMatchObject(child);
+    expect(
+      new URL(location.href).searchParams.get('standaloneParentSessionId'),
+    ).toBe('parent');
+    render({ sessionId: 'child', sessionContext: { kind: 'standalone' } });
+    expect(target.sessionContext).toEqual({ kind: 'standalone' });
+    expect(
+      new URL(location.href).searchParams.has('standaloneParentSessionId'),
+    ).toBe(false);
+  });
   it('preserves standalone context for a URL draft', () => {
     window.history.replaceState(null, '', '/agentic-code/?context=standalone');
     render({ sessionContext: { kind: 'standalone' } });

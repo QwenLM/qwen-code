@@ -341,10 +341,7 @@ type MockConnection = {
   error?: string;
   errorStatus?: number;
   missingSession?: boolean;
-  sessionContext?:
-    | { kind: 'workspace'; cwd: string }
-    | { kind: 'standalone' }
-    | { kind: 'live' };
+  sessionContext?: DaemonProductSessionContext;
   gitBranch?: string;
   gitStatus?: DaemonWorkspaceGitStatus;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -30371,6 +30368,21 @@ describe('App session callbacks', () => {
       undefined,
       { kind: 'standalone' },
     );
+    const childContext = {
+      kind: 'standalone',
+      parentSessionId: 'parent',
+    } as const;
+    act(() => {
+      mockConnection.sessionContext = childContext;
+      rerender({ onSessionIdChange });
+    });
+    await flush();
+    expect(onSessionIdChange).toHaveBeenLastCalledWith(
+      'session-1',
+      undefined,
+      undefined,
+      childContext,
+    );
   });
 
   it('reports a pending standalone context after the current session clears', async () => {
@@ -37160,6 +37172,7 @@ describe('App session callbacks', () => {
   it.each([
     { kind: 'workspace' as const, cwd: '/notification/workspace' },
     { kind: 'standalone' as const },
+    { kind: 'standalone' as const, parentSessionId: 'notification-parent' },
     { kind: 'live' as const },
   ])(
     'opens a notification using its captured $kind context',
@@ -37449,6 +37462,7 @@ describe('App session callbacks', () => {
       workspaceCwd: '/other',
     },
     { sessionContext: { kind: 'standalone' }, workspaceCwd: '/other' },
+    { sessionContext: { kind: 'standalone', parentSessionId: '' } },
   ])(
     'rejects invalid or conflicting notification contexts: %j',
     async (detail) => {
@@ -37504,30 +37518,39 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.loadSession).toHaveBeenCalledOnce();
   });
 
-  it('opens a session link through the current standalone product context', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = '';
-    renderApp();
-    await flush();
+  it.each([
+    [undefined, 'another', undefined],
+    ['parent', 'PARENT', undefined],
+    ['parent', 'sibling', 'parent'],
+  ] as const)(
+    'opens a session link from standalone parent scope %s to %s with parent %s',
+    async (parentSessionId, sessionId, expectedParent) => {
+      mockConnection.sessionContext = {
+        kind: 'standalone',
+        ...(parentSessionId && { parentSessionId }),
+      };
+      mockConnection.workspaceCwd = '';
+      renderApp();
+      await flush();
 
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('qwen:open-session', {
-          detail: 'standalone-child',
-        }),
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('qwen:open-session', { detail: sessionId }),
+        );
+      });
+
+      expect(mockSessionActions.loadSession).toHaveBeenCalledExactlyOnceWith(
+        sessionId,
+        {
+          workspaceCwd: undefined,
+          sessionContext: {
+            kind: 'standalone',
+            ...(expectedParent && { parentSessionId: expectedParent }),
+          },
+        },
       );
-      await Promise.resolve();
-    });
-
-    expect(mockSessionActions.loadSession).toHaveBeenCalledWith(
-      'standalone-child',
-      {
-        workspaceCwd: undefined,
-        sessionContext: { kind: 'standalone' },
-      },
-    );
-    expect(mockSessionActions.loadSession).toHaveBeenCalledOnce();
-  });
+    },
+  );
 
   it('hides stale standalone recovery state while switching to a workspace session', async () => {
     const load = deferred<void>();

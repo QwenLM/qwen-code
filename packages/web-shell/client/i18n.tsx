@@ -4761,6 +4761,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.pill.sessionWaiting': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'session needs' : 'sessions need'} your answer`,
   'tasks.waitingForInput': 'Needs your answer',
+  'tasks.pill.sessionWaitingForVoters': (v) =>
+    `${v?.count ?? 0} ${v?.count === 1 ? 'session awaits' : 'sessions await'} votes from existing clients`,
+  'tasks.waitingForVoters':
+    'Only clients connected when approval was requested can vote',
   'tasks.pill.monitor': (v) => `${v?.count ?? 0} monitor`,
   'tasks.pill.monitors': (v) => `${v?.count ?? 0} monitors`,
   'tasks.pill.shell': (v) => `${v?.count ?? 0} shell`,

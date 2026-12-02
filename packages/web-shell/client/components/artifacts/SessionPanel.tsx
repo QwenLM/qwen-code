@@ -1,4 +1,6 @@
 import { DaemonSessionProvider } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useContext } from 'react';
+import { StandaloneSessionAdapterContext } from '../../daemon/session/session-adapter';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import {
   WEB_SHELL_HISTORY_PAGE_SIZE,
@@ -38,11 +40,15 @@ export function SessionPanel({
   onError,
   onImageIngestionNotice,
 }: SessionPanelProps) {
+  const sessionAdapter = useContext(StandaloneSessionAdapterContext);
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="session-panel">
       <div className="min-h-0 flex-1">
         <DaemonSessionProvider
           sessionId={sessionId}
+          sessionAdapter={
+            standaloneParentSessionId === undefined ? undefined : sessionAdapter
+          }
           sessionContext={
             standaloneParentSessionId === undefined
               ? { kind: 'workspace', cwd: workspaceCwd }

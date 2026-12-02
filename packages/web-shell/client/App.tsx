@@ -5393,6 +5393,7 @@ export function App({
       return;
     }
     if (connection.sessionContext?.kind === 'standalone') {
+      if (connection.sessionContext.parentSessionId !== undefined) return;
       workspace.client
         .getStandaloneSession(sid)
         .then((summary) => {
@@ -5716,9 +5717,9 @@ export function App({
   const lastNotifiedSessionIdRef = useRef<string | undefined>(undefined);
   const lastNotifiedWorkspaceIdRef = useRef<string | undefined>(undefined);
   const lastNotifiedWorkspaceCwdRef = useRef<string | undefined>(undefined);
-  const lastNotifiedNonWorkspaceContextRef = useRef<
-    'standalone' | 'live' | undefined
-  >(undefined);
+  const lastNotifiedNonWorkspaceContextRef = useRef<string | undefined>(
+    undefined,
+  );
   const displayMessages = useMemo(
     () => buildDisplayMessages(messages, recapMessage),
     [messages, recapMessage],
@@ -13725,6 +13726,7 @@ export function App({
       activeConnection.sessionId &&
       activeConnection.sessionContext?.kind === 'standalone'
     ) {
+      if (activeConnection.sessionContext.parentSessionId !== undefined) return;
       const owner = sessionOwnerGuard.capture();
       try {
         const summary = await workspace.client.getStandaloneSession(
@@ -18051,24 +18053,29 @@ export function App({
     const nonWorkspaceContext =
       reportedSessionContext?.kind === 'standalone' ||
       reportedSessionContext?.kind === 'live'
-        ? reportedSessionContext.kind
+        ? reportedSessionContext
         : undefined;
+    const nonWorkspaceContextKey =
+      nonWorkspaceContext && sessionContextKey(nonWorkspaceContext);
     if (
       lastNotifiedSessionIdRef.current === connection.sessionId &&
       lastNotifiedWorkspaceIdRef.current === workspaceId &&
       lastNotifiedWorkspaceCwdRef.current === reportedWorkspaceCwd &&
-      lastNotifiedNonWorkspaceContextRef.current === nonWorkspaceContext
+      lastNotifiedNonWorkspaceContextRef.current === nonWorkspaceContextKey
     ) {
       return;
     }
     lastNotifiedSessionIdRef.current = connection.sessionId;
     lastNotifiedWorkspaceIdRef.current = workspaceId;
     lastNotifiedWorkspaceCwdRef.current = reportedWorkspaceCwd;
-    lastNotifiedNonWorkspaceContextRef.current = nonWorkspaceContext;
+    lastNotifiedNonWorkspaceContextRef.current = nonWorkspaceContextKey;
     if (nonWorkspaceContext) {
-      onSessionIdChange?.(connection.sessionId, undefined, undefined, {
-        kind: nonWorkspaceContext,
-      });
+      onSessionIdChange?.(
+        connection.sessionId,
+        undefined,
+        undefined,
+        nonWorkspaceContext,
+      );
     } else {
       onSessionIdChange?.(
         connection.sessionId,
@@ -20097,7 +20104,12 @@ export function App({
     const request = { sessionId };
     standaloneRetryRef.current = request;
     setStandaloneRetrySessionId(sessionId);
-    void loadSidebarSession(sessionId, undefined, { kind: 'standalone' })
+    const context = connectionRef.current.sessionContext;
+    void loadSidebarSession(
+      sessionId,
+      undefined,
+      context?.kind === 'standalone' ? context : { kind: 'standalone' },
+    )
       .catch(() => undefined)
       .finally(() => {
         if (standaloneRetryRef.current !== request) return;
@@ -20378,6 +20390,9 @@ export function App({
         !current.standaloneSession?.creationRecovery &&
         current.sessionId === sessionId &&
         current.sessionContext?.kind === explicitContext.kind &&
+        (explicitContext.kind !== 'standalone' ||
+          sessionContextKey(current.sessionContext) ===
+            sessionContextKey(explicitContext)) &&
         (explicitContext.kind !== 'workspace' ||
           current.workspaceCwd === explicitContext.cwd)
       ) {
@@ -20391,10 +20406,17 @@ export function App({
       const currentContext =
         pendingSessionContextRef.current ??
         connectionRef.current.sessionContext;
-      const inheritedContext =
+      let inheritedContext =
         workspaceCwd === undefined && currentContext?.kind !== 'workspace'
           ? currentContext
           : undefined;
+      if (
+        inheritedContext?.kind === 'standalone' &&
+        inheritedContext.parentSessionId?.toLowerCase() ===
+          sessionId.toLowerCase()
+      ) {
+        inheritedContext = { kind: 'standalone' };
+      }
       void loadSidebarSession(
         sessionId,
         workspaceCwd,
@@ -20457,7 +20479,19 @@ export function App({
           return;
         if (context.kind === 'standalone' || context.kind === 'live') {
           if (workspaceCwd) return;
-          sessionContext = { kind: context.kind };
+          if (context.kind === 'standalone' && 'parentSessionId' in context) {
+            if (
+              typeof context.parentSessionId !== 'string' ||
+              !context.parentSessionId.trim()
+            )
+              return;
+            sessionContext = {
+              kind: 'standalone',
+              parentSessionId: context.parentSessionId,
+            };
+          } else {
+            sessionContext = { kind: context.kind };
+          }
         } else if (
           context.kind === 'workspace' &&
           'cwd' in context &&

@@ -5,6 +5,7 @@
  */
 
 import { createDaemonClient, findDaemonAvailability } from '../availability.js';
+import { StandaloneSessionAdapterContext } from './session-adapter.js';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
@@ -2128,6 +2129,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           requestClientId,
           DaemonSessionClient,
         );
+        if (
+          request.parentSessionId !== undefined &&
+          (loaded.sessionId !== id ||
+            !isStandaloneDaemonSession(loaded.session) ||
+            loaded.session.context.parentSessionId?.toLowerCase() !==
+              request.parentSessionId.toLowerCase())
+        ) {
+          productContextFailure = true;
+          await loaded.detach().catch(() => {});
+          throw new Error(
+            'The session adapter returned a different standalone child or parent',
+          );
+        }
         adapterOwnedSessions.add(loaded);
         await loaded.hydrateReplaySnapshot(abort.signal);
         return loaded;
@@ -6653,7 +6667,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                                     <ModRowAskerContext.Provider
                                       value={modRows}
                                     >
-                                      {children}
+                                      <StandaloneSessionAdapterContext.Provider
+                                        value={sessionAdapter}
+                                      >
+                                        {children}
+                                      </StandaloneSessionAdapterContext.Provider>
                                     </ModRowAskerContext.Provider>
                                   </HookStatisticsContext.Provider>
                                 </DaemonPromptSettlementContext.Provider>

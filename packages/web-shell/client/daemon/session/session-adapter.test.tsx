@@ -15,6 +15,7 @@ import {
   type DaemonEvent,
 } from '@qwen-code/sdk/daemon';
 import { DaemonWorkspaceProvider } from '../workspace/DaemonWorkspaceProvider.js';
+import { SessionPanel } from '../../components/artifacts/SessionPanel.js';
 import {
   DaemonSessionProvider,
   useDaemonSession,
@@ -22,6 +23,8 @@ import {
 } from './DaemonSessionProvider.js';
 import type { WebShellSessionAdapter } from './session-adapter.js';
 import type { DaemonSessionContextValue } from './types.js';
+
+vi.mock('../../components/ChatPane.js', () => ({ ChatPane: () => null }));
 
 class FakeAdapterClient extends DaemonClient {
   readonly detachMock = vi.fn(async () => undefined);
@@ -214,6 +217,83 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
       ),
     ).toHaveLength(0);
   });
+
+  it.each([
+    ['child', 'parent'],
+    ['child', 'other'],
+    ['child', undefined],
+    ['sibling', 'parent'],
+  ] as const)(
+    'inherits the adapter for a standalone child panel and verifies the returned child %s and parent %s',
+    async (returnedChild, returnedParent) => {
+      const client = new FakeAdapterClient({ baseUrl: 'http://host.example' });
+      const subscribe = vi.spyOn(client, 'subscribeEvents');
+      const adapter: WebShellSessionAdapter = {
+        createClient: () => client,
+        create: vi.fn(),
+        load: vi.fn(
+          async (daemonClient: DaemonClient) =>
+            new DaemonSessionClient({
+              client: daemonClient,
+              session: {
+                sessionId: returnedChild,
+                clientId: 'child-viewer',
+                attached: true,
+                sourceType: 'standalone',
+                context: {
+                  kind: 'standalone',
+                  parentSessionId: returnedParent,
+                },
+              },
+            }),
+        ),
+        submitPrompt: vi.fn(),
+      };
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () =>
+        root!.render(
+          <DaemonWorkspaceProvider
+            baseUrl="http://host.example"
+            sessionAdapter={adapter}
+          >
+            <DaemonSessionProvider
+              sessionContext={{ kind: 'standalone' }}
+              sessionId="parent"
+              sessionAdapter={adapter}
+              autoConnect={false}
+            >
+              <SessionPanel
+                title="Child"
+                tabId="child"
+                sessionId="child"
+                workspaceCwd="/private"
+                standaloneParentSessionId="parent"
+              />
+            </DaemonSessionProvider>
+          </DaemonWorkspaceProvider>,
+        ),
+      );
+      expect(adapter.load).toHaveBeenCalledExactlyOnceWith(
+        client,
+        'child',
+        expect.objectContaining({ parentSessionId: 'parent' }),
+        'session-tab:child',
+        DaemonSessionClient,
+      );
+      if (returnedChild === 'child' && returnedParent === 'parent') {
+        await vi.waitFor(() => expect(subscribe).toHaveBeenCalled());
+        expect(client.detachMock).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() =>
+          expect(client.detachMock).toHaveBeenCalledWith(returnedChild),
+        );
+        expect(subscribe).not.toHaveBeenCalled();
+      }
+      expect(adapter.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('detaches an action-created adapter session whose host omits clientId', async () => {
     const fetchSpy = vi

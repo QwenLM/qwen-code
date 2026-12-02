@@ -76,7 +76,12 @@ function sessionTarget(route: SessionUrlTarget): NavigationSessionProps {
   return {
     sessionId: route.sessionId,
     workspaceId: route.workspaceId,
-    sessionContext: route.context ? { kind: route.context } : undefined,
+    sessionContext:
+      route.context === 'standalone' && route.parentSessionId !== undefined
+        ? { kind: 'standalone', parentSessionId: route.parentSessionId }
+        : route.context
+          ? { kind: route.context }
+          : undefined,
   };
 }
 function sessionRoute(target: NavigationSessionProps): WebShellRoute {
@@ -86,6 +91,10 @@ function sessionRoute(target: NavigationSessionProps): WebShellRoute {
     sessionId: target.sessionId,
     workspaceId: target.workspaceId,
     context: kind === 'standalone' || kind === 'live' ? kind : undefined,
+    ...(target.sessionContext?.kind === 'standalone' &&
+    target.sessionContext.parentSessionId !== undefined
+      ? { parentSessionId: target.sessionContext.parentSessionId }
+      : {}),
   };
 }
 function readReturnSource(basePath: string): URL | undefined {

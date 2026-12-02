@@ -1411,6 +1411,9 @@ export class DaemonSessionClient {
   ): Promise<DaemonSessionTranscriptPage> {
     const page = await this.client.getSessionTranscriptPage(this.sessionId, {
       ...opts,
+      ...(this.restoreStrategy.kind === 'standalone'
+        ? { parentSessionId: this.restoreStrategy.parentSessionId }
+        : {}),
       clientId: opts.clientId ?? this.clientId,
     });
     return {
@@ -1426,6 +1429,9 @@ export class DaemonSessionClient {
   ): Promise<DaemonSessionTurnIndexPage> {
     return this.client.getSessionTurnIndexPage(this.sessionId, {
       ...opts,
+      ...(this.restoreStrategy.kind === 'standalone'
+        ? { parentSessionId: this.restoreStrategy.parentSessionId }
+        : {}),
       clientId: opts.clientId ?? this.clientId,
     });
   }

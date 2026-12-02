@@ -4265,6 +4265,8 @@ export interface DaemonSessionSubSessionTaskStatus {
   sessionId: string;
   /** Parent to supply when restoring a standalone child. */
   standaloneParentSessionId?: string;
+  /** Consensus approvals accept votes only from clients attached at issue time. */
+  requiresExistingVoter?: boolean;
   workspaceCwd: string;
   label: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled';

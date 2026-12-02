@@ -4495,6 +4495,9 @@ export const ZH: Messages = {
   'tasks.pill.sessions': (v) => `${v?.count ?? 0} 个其他会话`,
   'tasks.pill.sessionWaiting': (v) => `${v?.count ?? 0} 个会话等你回答`,
   'tasks.waitingForInput': '等你回答',
+  'tasks.pill.sessionWaitingForVoters': (v) =>
+    `${v?.count ?? 0} 个会话等待原有客户端投票`,
+  'tasks.waitingForVoters': '仅发起审批时已连接的客户端可投票',
   'tasks.pill.monitor': (v) => `${v?.count ?? 0} 个监控`,
   'tasks.pill.monitors': (v) => `${v?.count ?? 0} 个监控`,
   'tasks.pill.shell': (v) => `${v?.count ?? 0} 个 shell`,

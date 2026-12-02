@@ -630,6 +630,20 @@ function sendSessionOrganizationError(res: Response, err: unknown): boolean {
   return true;
 }
 
+function parseTranscriptParentSessionId(
+  raw: unknown,
+  res: Response,
+): string | undefined | null {
+  if (raw === undefined) return undefined;
+  const parsed = parseCallerSuppliedSessionId(raw);
+  if (parsed.kind === 'valid') return parsed.sessionId;
+  res.status(400).json({
+    error: '`parentSessionId` must be an RFC UUID v1-v5.',
+    code: 'invalid_request',
+  });
+  return null;
+}
+
 function parseTranscriptLimitQuery(
   rawLimit: unknown,
   res: Response,
@@ -2513,12 +2527,31 @@ export function registerSessionRoutes(
     route: string,
     sessionId: string,
     hasCursor: boolean,
-    legacyPrimaryFallback = false,
+    {
+      legacyPrimaryFallback = false,
+      parentSessionId,
+    }: {
+      legacyPrimaryFallback?: boolean;
+      parentSessionId?: string;
+    } = {},
   ): Promise<WorkspaceRuntime | undefined> => {
     const activeInRuntime = async (
       runtime: WorkspaceRuntime,
       allowActiveConflict = false,
     ): Promise<boolean> => {
+      if (parentSessionId !== undefined) {
+        const session = await readLoadableConversationSession(
+          sessionId,
+          createWorkspaceRuntimeSessionService(runtime),
+        );
+        if (
+          session?.kind !== 'standalone' ||
+          normalizeSessionIdForLookup(
+            session.metadata.parentSessionId ?? '',
+          ) !== parentSessionId
+        )
+          return false;
+      }
       const location = await assertSessionLoadable(
         runtime.workspaceCwd,
         sessionId,
@@ -2529,14 +2562,12 @@ export function registerSessionRoutes(
         },
       );
       if (location !== 'active') return false;
-      if (!isInternalWorkspaceRuntime(runtime)) return true;
+      if (parentSessionId !== undefined || !isInternalWorkspaceRuntime(runtime))
+        return true;
       const service = createWorkspaceRuntimeSessionService(runtime);
       const session = await readLoadableConversationSession(sessionId, service);
       if (session === undefined) return false;
-      // Beyond what the Live-only compatibility adapter admitted, only a
-      // top-level explicit standalone session is in scope here: the dedicated
-      // standalone surface refuses child sessions, so they stay unreachable
-      // from the generic transcript routes.
+      // Unscoped history retains the top-level and Live compatibility rules.
       if (session.metadata.parentSessionId === undefined) return true;
       return (
         session.kind === 'live' ||
@@ -2621,6 +2652,12 @@ export function registerSessionRoutes(
       }
       setDaemonTelemetryWorkspace(res, runtime.workspaceCwd);
       return runtime;
+    }
+
+    // A parent scopes this read to the conversations runtime.
+    if (parentSessionId !== undefined) {
+      if (loadError !== undefined) throw loadError;
+      throw new SessionNotFoundError(sessionId);
     }
 
     if (legacyPrimaryFallback) {
@@ -8137,7 +8174,7 @@ export function registerSessionRoutes(
           'GET /session/:id/export',
           sessionId,
           false,
-          true,
+          { legacyPrimaryFallback: true },
         ),
     });
   });
@@ -8176,6 +8213,11 @@ export function registerSessionRoutes(
     const route = 'GET /session/:id/transcript';
     const sessionId = requireSessionId(req, res);
     if (sessionId === null) return;
+    const parentSessionId = parseTranscriptParentSessionId(
+      req.query['parentSessionId'],
+      res,
+    );
+    if (parentSessionId === null) return;
     const compactedReplayMode = parseReplayMode(
       req.query,
       res,
@@ -8247,6 +8289,7 @@ export function registerSessionRoutes(
               route,
               sessionId,
               cursor !== undefined || snapshot !== undefined,
+              { parentSessionId },
             );
             if (!runtime) return undefined;
             signal.throwIfAborted();
@@ -8720,6 +8763,11 @@ export function registerSessionRoutes(
     const route = 'GET /session/:id/turn-index';
     const sessionId = requireSessionId(req, res);
     if (sessionId === null) return;
+    const parentSessionId = parseTranscriptParentSessionId(
+      req.query['parentSessionId'],
+      res,
+    );
+    if (parentSessionId === null) return;
     const limit = parseTranscriptLimitQuery(req.query['limit'], res);
     if (limit === null) return;
     const snapshot = parseTranscriptSnapshotQuery(req.query['snapshot'], res);
@@ -8753,6 +8801,7 @@ export function registerSessionRoutes(
               route,
               sessionId,
               snapshot !== undefined,
+              { parentSessionId },
             );
             if (!runtime) return undefined;
             const assertRuntimeGenerationOpen =

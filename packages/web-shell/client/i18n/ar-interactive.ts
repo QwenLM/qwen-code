@@ -3772,6 +3772,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} خطوة`,
     ),
   'tasks.pill.agent': (v) => `${v?.['count'] ?? 0} وكيل محلي`,
+  'tasks.pill.sessionWaitingForVoters': (v) =>
+    `جلسات تنتظر تصويت العملاء المتصلين مسبقًا: ${v?.['count'] ?? 0}`,
+  'tasks.waitingForVoters':
+    'يمكن التصويت فقط للعملاء الذين كانوا متصلين عند طلب الموافقة',
   'tasks.pill.agents': (v) => `${v?.['count'] ?? 0} وكلاء محليين`,
   'tasks.pill.monitor': (v) => `${v?.['count'] ?? 0} مراقب`,
   'tasks.pill.monitors': (v) => `${v?.['count'] ?? 0} مراقبين`,

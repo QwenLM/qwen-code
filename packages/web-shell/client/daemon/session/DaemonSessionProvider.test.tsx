@@ -28428,8 +28428,19 @@ describe('DaemonSessionProvider', () => {
       const gate = createDeferred<void>();
       const consumed = createDeferred<void>();
       const notify = vi.fn();
+      const childContext = {
+        kind: 'standalone',
+        parentSessionId: 'parent',
+      } as const;
       const session = createMockSession({
         sessionId: 'action-projection',
+        ...(kind === 'approval' && {
+          session: {
+            sessionId: 'action-projection',
+            sourceType: 'standalone',
+            context: childContext,
+          },
+        }),
         async *events(opts) {
           yield {
             v: 1,
@@ -28467,7 +28478,10 @@ describe('DaemonSessionProvider', () => {
       }
       await renderWithProvider(
         <Harness />,
-        { autoConnect: true },
+        {
+          autoConnect: true,
+          ...(kind === 'approval' && { sessionContext: childContext }),
+        },
         kind === 'no observer'
           ? undefined
           : createTurnNotificationObserver(notify),
@@ -28493,7 +28507,15 @@ describe('DaemonSessionProvider', () => {
           ).toBe(true);
         } else {
           expect(notify).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ outcome: kind }),
+            expect.objectContaining({
+              outcome: kind,
+              ...(kind === 'approval' && {
+                target: {
+                  sessionId: 'action-projection',
+                  sessionContext: childContext,
+                },
+              }),
+            }),
           );
           expect(
             store!

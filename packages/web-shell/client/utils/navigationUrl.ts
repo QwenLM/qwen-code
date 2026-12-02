@@ -20,6 +20,7 @@ export interface SessionUrlTarget {
   sessionId?: string;
   workspaceId?: string;
   context?: 'standalone' | 'live';
+  parentSessionId?: string;
 }
 export type WebShellRoute =
   | { page: WebShellPage }
@@ -66,7 +67,15 @@ export function readNavigationUrl(
   } catch {
     return undefined;
   }
-  return { page: 'chat', sessionId, ...scope };
+  const parentSessionId = url.searchParams.get('standaloneParentSessionId');
+  return {
+    page: 'chat',
+    sessionId,
+    ...scope,
+    ...(scope.context === 'standalone' && parentSessionId !== null
+      ? { parentSessionId }
+      : {}),
+  };
 }
 
 export function buildNavigationUrl(
@@ -84,10 +93,14 @@ export function buildNavigationUrl(
         : base || '/';
   url.searchParams.delete('workspace');
   url.searchParams.delete('context');
+  url.searchParams.delete('standaloneParentSessionId');
   if (route.page === 'chat' && route.sessionId) {
     if (route.context) url.searchParams.set('context', route.context);
     else if (route.workspaceId) {
       url.searchParams.set('workspace', route.workspaceId);
+    }
+    if (route.context === 'standalone' && route.parentSessionId !== undefined) {
+      url.searchParams.set('standaloneParentSessionId', route.parentSessionId);
     }
   }
   return url;

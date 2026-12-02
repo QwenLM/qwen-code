@@ -668,8 +668,11 @@ function channelEventsQuerySuffix(
 
 function transcriptPageSuffix(
   opts: DaemonSessionTranscriptPageOptions,
+  parentSessionId?: string,
 ): string {
   const query = new URLSearchParams();
+  if (parentSessionId !== undefined)
+    query.set('parentSessionId', parentSessionId);
   if (opts.compactedReplayMode !== undefined)
     query.set('compactedReplayMode', opts.compactedReplayMode);
   if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
@@ -684,8 +687,13 @@ function transcriptPageSuffix(
   return value ? `?${value}` : '';
 }
 
-function turnIndexPageSuffix(opts: DaemonSessionTurnIndexPageOptions): string {
+function turnIndexPageSuffix(
+  opts: DaemonSessionTurnIndexPageOptions,
+  parentSessionId?: string,
+): string {
   const query = new URLSearchParams();
+  if (parentSessionId !== undefined)
+    query.set('parentSessionId', parentSessionId);
   if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
   if (opts.start !== undefined) query.set('start', String(opts.start));
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
@@ -4165,10 +4173,12 @@ export class DaemonClient {
 
   async getSessionTranscriptPage(
     sessionId: string,
-    opts: DaemonSessionTranscriptPageOptions = {},
+    opts: DaemonSessionTranscriptPageOptions & {
+      parentSessionId?: string;
+    } = {},
   ): Promise<DaemonSessionTranscriptPage> {
     return await this.jsonRequest<DaemonSessionTranscriptPage>(
-      `/session/${urlEncode(sessionId)}/transcript${transcriptPageSuffix(opts)}`,
+      `/session/${urlEncode(sessionId)}/transcript${transcriptPageSuffix(opts, opts.parentSessionId)}`,
       'GET /session/:id/transcript',
       {
         clientId: opts.clientId,
@@ -4191,10 +4201,10 @@ export class DaemonClient {
 
   async getSessionTurnIndexPage(
     sessionId: string,
-    opts: DaemonSessionTurnIndexPageOptions = {},
+    opts: DaemonSessionTurnIndexPageOptions & { parentSessionId?: string } = {},
   ): Promise<DaemonSessionTurnIndexPage> {
     return await this.jsonRequest<DaemonSessionTurnIndexPage>(
-      `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
+      `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts, opts.parentSessionId)}`,
       'GET /session/:id/turn-index',
       { clientId: opts.clientId, mode: 'rest' },
     );

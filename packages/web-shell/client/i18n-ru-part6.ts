@@ -100,6 +100,10 @@ export const RU_PART6: Record<
   'tasks.pill.sessionWaiting': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'сеанс ждёт', 'сеанса ждут', 'сеансов ждут')} вашего ответа`,
   'tasks.waitingForInput': 'Ждёт вашего ответа',
+  'tasks.pill.sessionWaitingForVoters': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'сеанс ждёт', 'сеанса ждут', 'сеансов ждут')} голосов подключённых клиентов`,
+  'tasks.waitingForVoters':
+    'Голосовать могут только клиенты, подключённые на момент запроса',
   'user.sentFrom': (v) => `Из ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `В ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'tasks.pill.monitor': (v) =>
