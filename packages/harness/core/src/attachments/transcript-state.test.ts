@@ -20,6 +20,7 @@ import { DateChangeAttachment } from './models/system-attachments.js';
 import { TeamContextAttachment } from './models/agent-attachments.js';
 import { HookOutputAttachment } from './models/hook-attachments.js';
 import { AlreadyReadFileAttachment } from './models/file-attachments.js';
+import { BackgroundTaskStatusAttachment } from './models/task-attachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -30,6 +31,10 @@ import { sha1 } from '../utils/paths.js';
 import { createAttachmentMessage } from './factory.js';
 import { createAttachmentContext } from './get-attachments.js';
 import { getChangedFiles } from './generators/file-generators.js';
+import { drainPendingPostCompactDeltaAttachments } from './generators/restore-generators.js';
+import { getSkillListingAttachments } from './generators/skill-generators.js';
+import type { Config } from '../config/config.js';
+import { TaskRegistry } from '../tasks/task-registry.js';
 import {
   readFileStateFromResult,
   restoreAttachmentTranscriptState,
@@ -328,6 +333,55 @@ describe('Read result range restoration', () => {
 });
 
 describe('restoreAttachmentTranscriptState', () => {
+  it('resumes per-skill digests from JSON history and retries only unknown legacy entries', async () => {
+    const skills = ['review', 'inspect'].map((name) => ({
+      name,
+      description: `${name} description`,
+      body: name,
+      location: `/skills/${name}/SKILL.md`,
+      skillRoot: `/skills/${name}`,
+    }));
+    const original = createAttachmentContext('/workspace', 'parent');
+    const [listing] = await getSkillListingAttachments(original, skills);
+    const messages = JSON.parse(
+      JSON.stringify([createAttachmentMessage(listing)]),
+    ) as Message[];
+    const resumed = createAttachmentContext('/workspace', 'fork');
+
+    restoreAttachmentTranscriptState(resumed, messages);
+
+    expect(await getSkillListingAttachments(resumed, skills, true)).toEqual([]);
+    expect(resumed.sentSkillFingerprints.has('parent')).toBe(false);
+
+    messages.push(
+      createAttachmentMessage(
+        new SkillListingAttachment({
+          type: 'skill_listing',
+          names: ['review'],
+          content: 'legacy review description',
+          skillCount: 1,
+          isInitial: false,
+        }),
+      ) as Message,
+    );
+    restoreAttachmentTranscriptState(resumed, messages);
+    const [retry] = await getSkillListingAttachments(resumed, skills, true);
+    expect(retry.names).toEqual(['review']);
+    expect(retry.isInitial).toBe(false);
+    expect(await getSkillListingAttachments(resumed, skills, true)).toEqual([]);
+  });
+
+  it.each([false, true])('restores PDF page metadata without treating pages as lines (truncated=%s)', (truncated) => {
+    const content = '--- Page 1 ---\nPDF text';
+    const state = readFileStateFromResult({}, {
+      type: 'text', file: { content, startLine: 1, numLines: 2, totalLines: 2,
+        pdf: { firstPage: 1, lastPage: 2, lastCompletePage: truncated ? 1 : 2, truncated, nextPage: truncated ? 2 : null },
+      },
+    }, content, 123)!;
+    expect(state).toMatchObject({ content, isPartialView: truncated, contentNotInModelContext: false });
+    expect(isFullFileRead(state)).toBe(!truncated);
+  });
+
   it('restores a ranged file attachment as a partial read in both caches', () => {
     const ctx = createAttachmentContext('/cwd');
     restoreAttachmentTranscriptState(ctx, [
@@ -362,6 +416,10 @@ describe('restoreAttachmentTranscriptState', () => {
           type: 'skill_listing',
           content: 'initial skills',
           names: ['inspect', 'review'],
+          fingerprints: [
+            { name: 'inspect', digest: sha1('inspect') },
+            { name: 'review', digest: sha1('old review') },
+          ],
           skillCount: 2,
           isInitial: true,
         }),
@@ -369,9 +427,13 @@ describe('restoreAttachmentTranscriptState', () => {
       createAttachmentMessage(
         new SkillListingAttachment({
           type: 'skill_listing',
-          content: 'new skill',
-          names: ['ship'],
-          skillCount: 1,
+          content: 'new skill and updated review',
+          names: ['ship', 'review'],
+          fingerprints: [
+            { name: 'ship', digest: sha1('ship') },
+            { name: 'review', digest: sha1('new review') },
+          ],
+          skillCount: 2,
           isInitial: false,
         }),
       ),
@@ -482,10 +544,10 @@ describe('restoreAttachmentTranscriptState', () => {
 
     restoreAttachmentTranscriptState(ctx, messages);
 
-    expect([...ctx.sentSkillNames.get('fork-session')!]).toEqual([
-      'inspect',
-      'review',
-      'ship',
+    expect([...ctx.sentSkillFingerprints.get('fork-session')!]).toEqual([
+      ['inspect', sha1('inspect')],
+      ['review', sha1('new review')],
+      ['ship', sha1('ship')],
     ]);
     expect([...ctx.announcedMcpInstructionServers]).toEqual(['repo']);
     expect([...ctx.announcedLazyMcpTools].sort()).toEqual([
@@ -518,6 +580,7 @@ describe('restoreAttachmentTranscriptState', () => {
           type: 'skill_listing',
           content: 'old skills',
           names: ['old'],
+          fingerprints: [{ name: 'old', digest: sha1('old') }],
           skillCount: 1,
           isInitial: true,
         }),
@@ -527,6 +590,7 @@ describe('restoreAttachmentTranscriptState', () => {
           type: 'skill_listing',
           content: 'current skills',
           names: ['current'],
+          fingerprints: [{ name: 'current', digest: sha1('current') }],
           skillCount: 1,
           isInitial: true,
         }),
@@ -536,7 +600,9 @@ describe('restoreAttachmentTranscriptState', () => {
 
     restoreAttachmentTranscriptState(ctx, messages);
 
-    expect([...ctx.sentSkillNames.get('session')!]).toEqual(['current']);
+    expect([...ctx.sentSkillFingerprints.get('session')!]).toEqual([
+      ['current', sha1('current')],
+    ]);
   });
 
   it('rebuilds file state so edits after resume are detected', async () => {
@@ -647,23 +713,33 @@ describe('snapshotAttachmentDeltaState', () => {
     ctx.announcedMcpInstructionServers.add('files');
     ctx.announcedAgentTypes.add('explore');
     ctx.announcedAgentDescriptions = new Map([['explore', 'old']]);
-    ctx.sentSkillNames.set('main', new Set(['skill-a']));
-    ctx.sentSkillListingFingerprints = new Map([['main', 'fp-a']]);
+    ctx.sentSkillFingerprints.set(
+      'main',
+      new Map([
+        ['skill-a', sha1('old description')],
+        ['legacy', undefined],
+      ]),
+    );
     const queued = new DateChangeAttachment({
       type: 'date_change',
       newDate: '2026-10-17',
     });
     ctx.pendingPostCompactDeltaAttachments = [queued];
-
+    const skillFingerprints = structuredClone(ctx.sentSkillFingerprints);
     const restore = snapshotAttachmentDeltaState(ctx);
 
     ctx.announcedLazyMcpTools.add('mcp__files__write');
     ctx.announcedMcpInstructionServers.clear();
     ctx.announcedAgentTypes.add('plan');
     ctx.announcedAgentDescriptions.set('explore', 'new');
-    ctx.sentSkillNames.get('main')?.add('skill-b');
-    ctx.sentSkillNames.set('sub', new Set(['skill-c']));
-    ctx.sentSkillListingFingerprints.set('main', 'fp-b');
+    ctx.sentSkillFingerprints
+      .get('main')
+      ?.set('skill-a', sha1('new description'));
+    ctx.sentSkillFingerprints.get('main')?.set('skill-b', sha1('skill-b'));
+    ctx.sentSkillFingerprints.set(
+      'sub',
+      new Map([['skill-c', sha1('skill-c')]]),
+    );
     ctx.pendingPostCompactDeltaAttachments = null;
 
     restore();
@@ -672,9 +748,8 @@ describe('snapshotAttachmentDeltaState', () => {
     expect([...ctx.announcedMcpInstructionServers]).toEqual(['files']);
     expect([...ctx.announcedAgentTypes]).toEqual(['explore']);
     expect([...ctx.announcedAgentDescriptions]).toEqual([['explore', 'old']]);
-    expect([...ctx.sentSkillNames]).toEqual([['main', new Set(['skill-a'])]]);
+    expect(ctx.sentSkillFingerprints).toEqual(skillFingerprints);
     expect(ctx.pendingPostCompactDeltaAttachments).toEqual([queued]);
-    expect([...ctx.sentSkillListingFingerprints]).toEqual([['main', 'fp-a']]);
   });
 
   it('keeps an empty deferred queue empty', () => {
@@ -828,5 +903,142 @@ describe('tool file baseline history', () => {
       content: 'hook text',
       contentNotInModelContext: true,
     });
+  });
+
+  it('acknowledges refreshed deferred background_task_status by task identity on partial delivery rollback', () => {
+    const ctx = createAttachmentContext('/workspace', 'session');
+    const queuedStatus = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'worker-1',
+      description: 'Inspect module',
+      status: 'running',
+      toolUseCount: 1,
+    });
+    const undeliveredListing = new AgentListingDeltaAttachment({
+      type: 'agent_listing_delta',
+      addedTypes: ['Explore'],
+      addedLines: ['- Explore: inspect'],
+      removedTypes: [],
+      isInitial: true,
+      showConcurrencyNote: false,
+    });
+    ctx.pendingPostCompactDeltaAttachments = [queuedStatus, undeliveredListing];
+
+    const rollback = snapshotAttachmentDeltaState(ctx);
+    ctx.pendingPostCompactDeltaAttachments = null;
+
+    // Simulate live re-snapshot with updated progress/status delivered before
+    // the batch stops prior to undeliveredListing.
+    const refreshedStatus = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'worker-1',
+      description: 'Inspect module',
+      status: 'completed',
+      outputPath: '/tmp/worker-1.jsonl',
+    });
+    rollback([createAttachmentMessage(refreshedStatus)]);
+
+    expect(ctx.pendingPostCompactDeltaAttachments).toEqual([
+      undeliveredListing,
+    ]);
+  });
+
+  it('re-snapshots only undelivered background tasks when retrying after partial delivery', () => {
+    const registry = new TaskRegistry();
+    for (const agentId of ['worker-a', 'worker-b']) {
+      registry.register({
+        type: 'local_agent',
+        id: `a-${agentId}`,
+        agentId,
+        taskId: `run-${agentId}`,
+        agentName: agentId,
+        agentType: 'Explore',
+        sessionId: 'session',
+        description: `Work for ${agentId}`,
+        status: 'running',
+        isBackgrounded: true,
+        startTime: Date.now(),
+        executionId: agentId === 'worker-a' ? 1 : 2,
+        notified: false,
+        completionBehavior: 'notify',
+        prompt: '',
+      });
+    }
+    const config = {
+      taskRegistry: registry,
+      getSessionId: () => 'session',
+    } as unknown as Config;
+    const ctx = createAttachmentContext('/workspace', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    const statusA = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'worker-a',
+      description: 'Work for worker-a',
+      status: 'running',
+    });
+    const statusB = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'worker-b',
+      description: 'Work for worker-b',
+      status: 'running',
+    });
+    ctx.pendingPostCompactDeltaAttachments = [statusA, statusB];
+
+    const rollback = snapshotAttachmentDeltaState(ctx);
+    const firstDrain = drainPendingPostCompactDeltaAttachments(ctx);
+    expect(firstDrain.map((a) => (a as BackgroundTaskStatusAttachment).taskId)).toEqual([
+      'worker-a',
+      'worker-b',
+    ]);
+
+    // Deliver only worker-a, then abort before worker-b.
+    rollback([createAttachmentMessage(firstDrain[0])]);
+    const retryDrain = drainPendingPostCompactDeltaAttachments(ctx);
+    expect(
+      retryDrain.map((a) => (a as BackgroundTaskStatusAttachment).taskId),
+    ).toEqual(['worker-b']);
+  });
+
+  it('falls back to queued deferred attachments when live background refresh throws', () => {
+    const config = {
+      taskRegistry: {
+        all: () => {
+          throw new Error('registry unavailable');
+        },
+      },
+      getSessionId: () => 'session',
+    } as unknown as Config;
+    const ctx = createAttachmentContext('/workspace', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    const status = new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'agent',
+      taskId: 'worker-a',
+      description: 'Work for worker-a',
+      status: 'running',
+    });
+    const listing = new AgentListingDeltaAttachment({
+      type: 'agent_listing_delta',
+      addedTypes: ['Explore'],
+      addedLines: ['- Explore: inspect'],
+      removedTypes: [],
+      isInitial: true,
+      showConcurrencyNote: false,
+    });
+    ctx.pendingPostCompactDeltaAttachments = [status, listing];
+
+    expect(drainPendingPostCompactDeltaAttachments(ctx)).toEqual([
+      status,
+      listing,
+    ]);
+    expect(ctx.pendingPostCompactDeltaAttachments).toBeNull();
   });
 });

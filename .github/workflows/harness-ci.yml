@@ -3,9 +3,10 @@ name: 'Harness CI'
 # Lite CI for packages/qwen and the Harness packages it builds on. A PR
 # confined to them classifies as ci.yml's harness_only profile, which skips
 # the TypeScript build, unit and browser lanes; this workflow builds and
-# tests only these four packages instead. Harness unit tests stay with the
-# upstream Harness repository (they are named test:harness:ci, so no lane
-# here runs them).
+# tests only these four packages instead, including the qwen headless e2e
+# suite against the built CLI. Harness unit tests stay with the upstream
+# Harness repository (they are named test:harness:ci, so no lane here runs
+# them).
 on:
   pull_request:
     branches:
@@ -53,3 +54,8 @@ jobs:
 
       - name: 'Unit tests'
         run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:ci'
+
+      # Runs the built CLI against a local fake model behind a black-hole
+      # proxy; needs no network or API keys.
+      - name: 'Headless e2e'
+        run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:e2e'

@@ -32,12 +32,16 @@ import {
 } from '../messaging/outbound-tracking.js';
 import { executeUserInput } from './executor.js';
 import type { ExecuteInputContext } from './executor.js';
+import {
+  assertSkillCanActivate,
+  bindResolvedSkillCommand,
+} from '../skills/skillActivationState.js';
+import { SkillManager } from '../skills/skillManager.js';
 
 function makeHookCoordinator(): HookCoordinatorAdapter {
   return {
     fireBefore: vi.fn(async () => null),
     fireAfter: vi.fn(async () => null),
-    drainPendingAsyncContext: vi.fn(() => undefined),
     fireStopFailure: vi.fn(async () => {}),
     dispose: vi.fn(),
   };
@@ -50,6 +54,7 @@ function makeContext(
   const attachmentCtx = createAttachmentContext(tempDir, 'session-1');
 
   const config = {
+    noteGoalHumanInput: vi.fn(),
     storage: {
       getProjectTempDir: () => tempDir,
       getPlansDir: () => tempDir,
@@ -59,7 +64,11 @@ function makeContext(
     getCustomProviderRegistry: () => ({ isCustomProviderModel: () => false }),
     isConfiguredCustomProviderModelKey: () => false,
     isTasksEnabled: () => false,
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
+    isSkillsSupportEnabled: () => true,
     getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+    getHookSystem: () => undefined,
     getToolRegistry: () => ({ hasToolEnabled: () => false }),
     getModelProviderManager: emptySnapshotSource.getModelProviderManager,
     getSkillListingMaxDescChars: () => 80,
@@ -82,7 +91,282 @@ function makeContext(
   };
 }
 
+describe('executeUserInput - Skill invocation provenance', () => {
+  it.each([
+    { restriction: 'override', shouldQuery: true },
+    { restriction: 'override', shouldQuery: false },
+    { restriction: 'frontmatter', shouldQuery: true },
+    { restriction: 'frontmatter', shouldQuery: false },
+  ])(
+    'does not authorize a same-name non-Skill command ($restriction, query=$shouldQuery)',
+    async ({ restriction, shouldQuery }) => {
+      const manager = new SkillManager();
+      manager.addSkills(
+        [
+          {
+            name: 'init',
+            description: 'User initialization skill',
+            body: 'Skill instructions',
+            location: '/skills/init/SKILL.md',
+            skillRoot: '/skills/init',
+            disableModelInvocation: restriction === 'frontmatter',
+          },
+        ],
+        'project',
+      );
+      if (restriction === 'override') {
+        manager.setSkillOverrideLayers({
+          local: { init: 'user-invocable-only' },
+        });
+      }
+      const onSlashCommand = vi.fn(async () => ({
+        messages: shouldQuery ? [createUserMessage('Built-in init prompt')] : [],
+        shouldQuery,
+      }));
+      const ctx = makeContext({ businessId: 'init-turn', onSlashCommand });
+      Object.assign(ctx.config, {
+        getSkillManager: () => manager,
+        isWorkflowsEnabled: () => false,
+      });
+
+      const result = await executeUserInput(
+        [{ prompt: '/init', commandMode: 'prompt' }],
+        ctx,
+      );
+
+      expect(onSlashCommand).toHaveBeenCalledOnce();
+      expect(result.shouldQuery).toBe(shouldQuery);
+      expect(manager.isUserSkillInvocation('init-turn', 'init')).toBe(false);
+      expect(() =>
+        assertSkillCanActivate(ctx.config, 'init', {
+          source: 'model',
+          turnId: 'init-turn',
+        }),
+      ).toThrow('explicit user invocation');
+    },
+  );
+
+  it.each(['skill', 'renamed', 'unhandled', 'no-handler', 'literal'] as const)(
+    'preserves canonical Skill intent through %s routing',
+    async (route) => {
+      const manager = new SkillManager();
+      manager.addSkills(
+        [
+          {
+            name: 'init',
+            description: 'User initialization skill',
+            body: 'Skill instructions',
+            location: '/skills/init/SKILL.md',
+            skillRoot: '/skills/init',
+          },
+        ],
+        'project',
+      );
+      manager.setSkillOverrideLayers({
+        local: { init: 'user-invocable-only' },
+      });
+      const input = route === 'renamed' ? '/init1' : '/init';
+      const onSlashCommand = vi.fn(async (raw: string) => {
+        if (route === 'unhandled') return false as const;
+        bindResolvedSkillCommand(raw, 'init', manager.getSkill('init'));
+        return {
+          messages: [createUserMessage('Prepared skill instructions')],
+          shouldQuery: true,
+        };
+      });
+      const ctx = makeContext({
+        businessId: 'skill-turn',
+        onSlashCommand: route === 'no-handler' ? undefined : onSlashCommand,
+      });
+      Object.assign(ctx.config, {
+        getSkillManager: () => manager,
+        isWorkflowsEnabled: () => false,
+      });
+
+      await executeUserInput(
+        [
+          {
+            prompt: input,
+            commandMode: 'prompt',
+            skipSlashCommands: route === 'literal',
+          },
+        ],
+        ctx,
+      );
+
+      expect(manager.isUserSkillInvocation('skill-turn', 'init')).toBe(true);
+      expect(manager.isUserSkillInvocation('later-turn', 'init')).toBe(false);
+      expect(() =>
+        assertSkillCanActivate(ctx.config, 'init', {
+          source: 'model',
+          turnId: 'skill-turn',
+        }),
+      ).not.toThrow();
+      if (route === 'literal' || route === 'no-handler') {
+        expect(onSlashCommand).not.toHaveBeenCalled();
+      } else {
+        expect(onSlashCommand).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});
+
 describe('executeUserInput - critical-path allowedTools/model/effort propagation', () => {
+  it('commits prepared skill output after a later input disables new activations', async () => {
+    const ctx = makeContext();
+    const commit = vi.fn();
+    const definition = {
+      name: 'review',
+      body: 'body',
+      location: '/review/SKILL.md',
+      skillRoot: '/review',
+      description: '',
+    };
+    let state = 'on';
+    Object.assign(ctx.config, {
+      getSkillManager: () => ({
+        isAdminEnabled: () => true,
+        getSkill: () => definition,
+        getSkillState: () => ({ state }),
+      }),
+    });
+    const process = vi
+      .spyOn(inputProcessor, 'processUserInput')
+      .mockResolvedValueOnce({
+        messages: [createUserMessage('prepared skill', { isMeta: true })],
+        shouldQuery: true,
+        skillActivations: [
+          { skillName: 'review', activationSource: 'slash_command', commit },
+        ],
+      })
+      .mockImplementationOnce(async () => {
+        state = 'off';
+        return { messages: [createUserMessage('later')], shouldQuery: true };
+      });
+    try {
+      const result = await executeUserInput(
+        [
+          { prompt: '/review', commandMode: 'prompt' },
+          { prompt: 'later', commandMode: 'prompt' },
+        ],
+        ctx,
+      );
+      expect(commit).toHaveBeenCalledExactlyOnceWith();
+      expect(commit).toHaveBeenCalledBefore(vi.mocked(ctx.onQuery!));
+      expect(vi.mocked(ctx.onQuery)).toHaveBeenCalledWith(
+        result.messages,
+        undefined,
+      );
+      expect(() =>
+        assertSkillCanActivate(ctx.config, 'review', { source: 'user' }),
+      ).toThrow('unavailable');
+    } finally {
+      process.mockRestore();
+    }
+  });
+  it('records typed skill intent from trusted raw input only, bound to its business turn', async () => {
+    const recordUserSkillInvocation = vi.fn();
+    const ctx = makeContext({ businessId: 'turn-one' });
+    let discovered = false;
+    let shell = 'Bash';
+    const waitForSkillState = vi.fn(async () => {
+      discovered = true;
+    });
+    const getSkill = (name: string) =>
+      discovered ? { name, allowedTools: [shell] } : undefined;
+    Object.assign(ctx.config, {
+      waitForSkillState,
+      preparePendingSessionTools: async () => {
+        shell = 'PowerShell';
+        ctx.config.preparePendingSessionTools = undefined;
+      },
+      getSkillManager: () => ({
+        getSkill,
+        getModelVisibleSkills: () => [],
+        recordUserSkillInvocation,
+      }),
+    });
+    const process = vi
+      .spyOn(inputProcessor, 'processUserInput')
+      .mockResolvedValue({ messages: [], shouldQuery: false });
+    try {
+      await executeUserInput(
+        [
+          {
+            prompt: '/review expanded',
+            preExpansionPrompt: '/review original',
+            commandMode: 'prompt',
+          },
+          { prompt: '/meta', commandMode: 'prompt', isMeta: true },
+          {
+            prompt: '/peer',
+            commandMode: 'prompt',
+            origin: { kind: 'peer' } as MessageOrigin,
+          },
+          { prompt: '/child', commandMode: 'prompt', targetAgentId: 'child' },
+          { prompt: '/bridge', commandMode: 'prompt', bridgeOrigin: true },
+        ],
+        ctx,
+      );
+      expect(recordUserSkillInvocation).toHaveBeenCalledExactlyOnceWith(
+        'turn-one',
+        [{ name: 'review', allowedTools: ['PowerShell'] }],
+      );
+    } finally {
+      process.mockRestore();
+    }
+  });
+  it('records the original renamed slash Skill and reports it with the query task ID', async () => {
+    const recordUserSkillInvocation = vi.fn();
+    const commit = vi.fn();
+    const ctx = makeContext({
+      businessId: 'turn',
+      promptId: 'prompt',
+      taskId: 'task',
+    });
+    const skill = {
+      name: 'help',
+      description: '',
+      location: '/help/SKILL.md',
+      skillRoot: '/help',
+      body: 'original definition',
+    };
+    let currentSkill = skill;
+    Object.assign(ctx.config, {
+      getSkillManager: () => ({
+        isAdminEnabled: () => true,
+        getSkill: (name: string) => (name === 'help' ? currentSkill : undefined),
+        getSkillState: () => ({ state: 'user-invocable-only' }),
+        recordUserSkillInvocation,
+      }),
+    });
+    const process = vi.spyOn(inputProcessor, 'processUserInput');
+
+    process.mockImplementationOnce(async () => {
+      bindResolvedSkillCommand('/help1', 'help', skill);
+      currentSkill = { ...skill, body: 'replacement definition' };
+      return {
+        messages: [createUserMessage('prepared skill', { isMeta: true })],
+        shouldQuery: true,
+        skillActivations: [
+          { skillName: 'help', activationSource: 'slash_command', commit },
+        ],
+      };
+    });
+    try {
+      await executeUserInput(
+        [{ prompt: '/help1', commandMode: 'prompt' }],
+        ctx,
+      );
+      expect(recordUserSkillInvocation).toHaveBeenCalledExactlyOnceWith(
+        'turn',
+        [skill],
+      );
+      expect(commit).toHaveBeenCalledBefore(vi.mocked(ctx.onQuery!));
+    } finally {
+      process.mockRestore();
+    }
+  });
   it('marks only the user messages of a host-relayed user decision', async () => {
     const onQuery = vi.fn(async (_messages: Message[]) => {});
     const ctx = makeContext({ onQuery });
@@ -714,5 +998,25 @@ describe('executeUserInput - reply-loop count', () => {
       context(),
     );
     expect(peerSendAllowed(PEER)).toBe(false);
+  });
+});
+
+describe('Goal 空闲额度只在查询成立后清零', () => {
+  it('真实输入处理：用户查询清零，内部 check-in 消费不清零', async () => {
+    const context = makeContext();
+    Object.assign(context.config, { isWorkflowsEnabled: () => false });
+    await executeUserInput([{ prompt: 'Continue', commandMode: 'prompt' }], context);
+    expect(context.config.noteGoalHumanInput).toHaveBeenCalledOnce();
+    vi.mocked(context.config.noteGoalHumanInput).mockClear();
+    const result = await executeUserInput([{ prompt: 'Check background work', commandMode: 'task-notification', isMeta: true, origin: { kind: 'task-notification' } }], context);
+    expect(result.shouldQuery).toBe(true);
+    expect(context.config.noteGoalHumanInput).not.toHaveBeenCalled();
+  });
+
+  it('本地命令及只保存 transcript 的输入不清零', async () => {
+    const context = makeContext({ onSlashCommand: async () => ({ messages: [], shouldQuery: false }) });
+    await executeUserInput([{ prompt: '/local', commandMode: 'prompt' }], context);
+    await executeUserInput([{ prompt: 'Context only', commandMode: 'prompt', shouldQuery: false }], context);
+    expect(context.config.noteGoalHumanInput).not.toHaveBeenCalled();
   });
 });
