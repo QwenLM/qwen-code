@@ -62,6 +62,7 @@ import {
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
 import {
+  createRef,
   forwardRef,
   memo,
   useCallback,
@@ -73,6 +74,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -192,6 +194,7 @@ import { findMonitorTaskForTool } from './utils/monitorTasks';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  getRemoteRunChipTasks,
   isComposerTask,
   type ComposerChipTask,
 } from './utils/composerTasks';
@@ -335,6 +338,7 @@ import {
   PendingAgentMentions,
   SessionAgentLiveRuns,
   StopAllAgentsButton,
+  type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
@@ -608,7 +612,11 @@ import {
   copyFromLastAssistantMessage,
   COPY_MESSAGES,
 } from './utils/copyCommand';
-import { getShadowAwareActiveElement, isEditableTarget } from './utils/dom';
+import {
+  getShadowAwareActiveElement,
+  isEditableTarget,
+  isFocusUnclaimed,
+} from './utils/dom';
 import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
@@ -10145,14 +10153,6 @@ export function App({
       ) === true,
     subSessionTasksRefresh,
   );
-  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
-    const visible = lockedWorkspaceCwd
-      ? subSessionTasks.filter(
-          (task) => task.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : subSessionTasks;
-    return visible.length > 0 ? [...sessionTasks, ...visible] : sessionTasks;
-  }, [lockedWorkspaceCwd, sessionTasks, subSessionTasks]);
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10519,6 +10519,12 @@ export function App({
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
+  const [runFocusRequest, setRunFocusRequest] = useState<{
+    sessionId: string;
+    runId: string;
+    target: RefObject<HTMLDivElement | null>;
+    reveal: (viewport: HTMLElement) => void;
+  }>();
   const toolRevealStore = useMemo(createToolRevealStore, []);
   const locateWaitingActivity = useCallback((messageId: string) => {
     messageListRef.current?.scrollToMessage(messageId);
@@ -21778,6 +21784,7 @@ export function App({
     if (!sourceSessionId) return undefined;
     let ids: string[];
     switch (task.kind) {
+      case 'remote-run':
       case 'workflow':
         return undefined;
       case 'session':
@@ -21868,6 +21875,28 @@ export function App({
 
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
+      if (task.kind === 'remote-run') {
+        if (!connection.sessionId) return;
+        const target = createRef<HTMLDivElement>();
+        setRunFocusRequest({
+          sessionId: connection.sessionId,
+          runId: task.id,
+          target,
+          reveal: (viewport) => {
+            const card = target.current;
+            if (card && viewport.contains(card)) {
+              viewport.scrollTop +=
+                card.getBoundingClientRect().top -
+                viewport.getBoundingClientRect().top;
+              card.focus({ preventScroll: true });
+            }
+            setRunFocusRequest(undefined);
+          },
+        });
+        // Return from history and materialize the virtual tail first.
+        messageListRef.current?.scrollToBottom('auto');
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -26074,6 +26103,57 @@ export function App({
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
   });
+  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
+    const visible = lockedWorkspaceCwd
+      ? subSessionTasks.filter(
+          (task) => task.workspaceCwd === lockedWorkspaceCwd,
+        )
+      : subSessionTasks;
+    const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
+    return visible.length || remoteRuns.length
+      ? [...sessionTasks, ...visible, ...remoteRuns]
+      : sessionTasks;
+  }, [
+    lockedWorkspaceCwd,
+    sessionTasks,
+    subSessionTasks,
+    sessionAgentRuns.runs,
+  ]);
+  useEffect(() => {
+    if (
+      runFocusRequest &&
+      (runFocusRequest.sessionId !== connection.sessionId ||
+        !sessionAgentRuns.runs.some(
+          (run) => run.runId === runFocusRequest.runId,
+        ))
+    ) {
+      setRunFocusRequest(undefined);
+    }
+  }, [connection.sessionId, runFocusRequest, sessionAgentRuns.runs]);
+  const currentRunFocus =
+    runFocusRequest?.sessionId === connection.sessionId
+      ? runFocusRequest
+      : undefined;
+  const [removedRunFocus, setRemovedRunFocus] = useState<RemovedRunFocus>();
+  useLayoutEffect(() => {
+    if (!removedRunFocus) return;
+    if (
+      connection.sessionId === removedRunFocus.sessionId &&
+      !sessionAgentRuns.runs.some(
+        (run) => run.runId === removedRunFocus.runId,
+      ) &&
+      isFocusUnclaimed(removedRunFocus.root) &&
+      !composerTaskChipsRef.current?.focus()
+    ) {
+      focusChatAfterNavigation();
+    }
+    setRemovedRunFocus(undefined);
+  }, [
+    connection.sessionId,
+    focusChatAfterNavigation,
+    removedRunFocus,
+    sessionAgentRuns.runs,
+  ]);
   const reportAgentError = useCallback(
     (error: unknown) =>
       pushToast(
@@ -26192,6 +26272,8 @@ export function App({
           <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
           <SessionAgentLiveRuns
             runs={sessionAgentRuns.runs}
+            focusRequest={currentRunFocus}
+            onFocusedCardRemoved={setRemovedRunFocus}
             onCancel={cancelSessionAgentRun}
             onRespond={respondToSessionAgentPermission}
             onRetry={retrySessionAgentRun}
@@ -26201,6 +26283,7 @@ export function App({
     [
       agentChatEntry.pendingMentions,
       cancelSessionAgentRun,
+      currentRunFocus,
       respondToSessionAgentPermission,
       retrySessionAgentRun,
       sessionAgentRuns.runs,
@@ -29727,6 +29810,7 @@ export function App({
                                 }
                                 tailContent={sessionAgentTail}
                                 tailKey="session-agent-runs"
+                                onLocateTail={currentRunFocus?.reveal}
                                 onCanScrollToBottomChange={
                                   handleCanScrollToBottomChange
                                 }
