@@ -174,7 +174,10 @@ export const SERVE_STATUS_EXT_METHODS = {
 export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
 
 /** The Mod row sites the Web Shell draws, which the bridge declares. */
-export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = ['AssistantMessage'];
+export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
+  'AssistantMessage',
+  'Thinking',
+];
 
 /**
  * A session's answer for one row: no hook hears its site, so the client asks
@@ -290,6 +293,15 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionMcpRuntimeRemove: 'qwen/control/session/mcp/runtime-remove',
   /** Read a bounded settled `turn_result` from the active transcript. */
   sessionTurnStatus: 'qwen/control/session/turn_status',
+  /**
+   * Record a per-turn satisfied/not-satisfied mark into the session's
+   * telemetry pipeline. Params: `{ sessionId, promptId, rating: 'up' |
+   * 'down' }`; result: `{ recorded }` — false when the session workspace's
+   * `ui.enableUserFeedback` setting suppresses collection. The child maps
+   * the rating onto `UserFeedbackRating` and calls `logUserFeedback` with
+   * its own session Config.
+   */
+  sessionFeedback: 'qwen/control/session/feedback',
   workspaceMcpRuntimeAdd: 'qwen/control/workspace/mcp/runtime-add',
   workspaceMcpRuntimeRemove: 'qwen/control/workspace/mcp/runtime-remove',
   workspaceModelProvidersReload:
@@ -960,6 +972,7 @@ export interface ServeSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface ServeSessionMonitorTaskStatus {
@@ -1218,6 +1231,22 @@ export interface ServeSessionWorkflowTaskStatus {
   error?: string;
 }
 
+export interface ServeSessionScheduledTaskStatus {
+  id: string;
+  /** 'cron' for session-scoped cron_create jobs, 'wakeup' for self-paced loop_wakeup. */
+  source: 'cron' | 'wakeup';
+  cronExpr: string;
+  prompt: string;
+  recurring: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+  lastFiredAt: number | null;
+  nextRunAt: number | null;
+  gate?: string;
+  /** False when the owning session's scheduler has been disabled. */
+  enabled?: boolean;
+}
+
 export type ServeSessionTaskStatus =
   | ServeSessionAgentTaskStatus
   | ServeSessionShellTaskStatus
@@ -1229,6 +1258,8 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   tasks: ServeSessionTaskStatus[];
+  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
+  scheduledTasks?: ServeSessionScheduledTaskStatus[];
 }
 
 /**
@@ -1270,6 +1301,11 @@ export interface ServeSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: ServeSessionShellTaskRuntime | null;
+  /**
+   * Reconstructed shell task metadata when the task was evicted from the
+   * in-memory registry but its terminal sidecar remains on disk.
+   */
+  task?: ServeSessionShellTaskStatus;
 }
 
 export interface ServeSessionAgentsStatus {
@@ -1384,6 +1420,8 @@ export interface ServeSessionStatsToolByName {
   success: number;
   fail: number;
   durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     accept: number;
     reject: number;
@@ -1575,6 +1613,8 @@ export interface ServeHookEventMeta {
 export interface ServeCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;

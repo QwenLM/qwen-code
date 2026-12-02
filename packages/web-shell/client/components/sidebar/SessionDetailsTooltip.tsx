@@ -1,4 +1,6 @@
 import {
+  useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -6,10 +8,12 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   CheckIcon,
+  Clock3Icon,
   CopyIcon,
   FolderClosedIcon,
   GitBranchIcon,
@@ -32,10 +36,12 @@ import {
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
 import { openableSessionPrs } from '../SessionPrBadge';
+import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
+import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
 
-interface SessionDetailsTooltipProps {
+export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
   label: string;
   time: string;
@@ -43,15 +49,16 @@ interface SessionDetailsTooltipProps {
   statusLabel?: string;
   workspaceLabel?: string;
   details?: ReactNode;
-  openOnClick?: boolean;
-  ownerToken?: string;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  side?: 'right' | 'bottom';
-  children: ReactElement;
+  readOnly?: boolean;
+  variant?: 'popover' | 'sheet';
+  actionTabIndex?: number;
+  copyButtonTabIndex?: number;
+  copyButtonRef?: RefObject<HTMLButtonElement | null>;
+  resetSignal?: boolean;
+  onActionTriggered?: () => void;
 }
 
-export function SessionDetailsTooltip({
+export function SessionDetailsContent({
   session,
   label,
   time,
@@ -59,42 +66,35 @@ export function SessionDetailsTooltip({
   statusLabel,
   workspaceLabel,
   details,
-  openOnClick = false,
-  ownerToken,
-  open: controlledOpen,
-  onOpenChange,
-  side = 'right',
-  children,
-}: SessionDetailsTooltipProps) {
+  readOnly = false,
+  variant = 'popover',
+  actionTabIndex,
+  copyButtonTabIndex,
+  copyButtonRef,
+  resetSignal = true,
+  onActionTriggered,
+}: SessionDetailsContentProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );
   const copyAttemptRef = useRef(0);
   const copyResetTimerRef = useRef<number | undefined>(undefined);
-  const openTimerRef = useRef<number | undefined>(undefined);
-  const closeTimerRef = useRef<number | undefined>(undefined);
-  const anchorRef = useRef<HTMLElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const copyButtonRef = useRef<HTMLButtonElement>(null);
-  const restoreFocusRef = useRef(false);
-  // The overview shares one token so its own entry points replace each
-  // other; every other instance keeps its own, so a hover elsewhere (e.g.
-  // the sidebar) never moves focus out of this popover.
-  const selfOwnerToken = useId();
-  const detailsOwner = ownerToken ?? selfOwnerToken;
-  const collisionBoundary = open
-    ? side === 'bottom'
-      ? [
-          anchorRef.current?.closest<HTMLElement>('[data-pane-session-id]'),
-          anchorRef.current?.closest<HTMLElement>('[data-web-shell-root]'),
-        ].filter((element): element is HTMLElement => Boolean(element))
-      : resolveSessionDetailsCollisionBoundary(anchorRef.current)
-    : null;
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyAttemptRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    copyAttemptRef.current += 1;
+    window.clearTimeout(copyResetTimerRef.current);
+    setCopyStatus('idle');
+  }, [session.sessionId, resetSignal]);
+
   const folderPath = session.workspaceCwd;
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
@@ -111,8 +111,11 @@ export function SessionDetailsTooltip({
     );
   // A turn in flight hides the row's background dot and the blocked states
   // outrank it, so this status is where background work still gets named.
-  // Appended, never reordered: blocked-state precedence is pinned. The
-  // background-only arm below already names it and must not repeat it.
+  // Blocked-state precedence is pinned. The unread arm mirrors the row's dot
+  // precedence — the unread dot outranks the running/active-work dots, the
+  // background dot outranks unread — and carries the suffix for the same
+  // hidden-background reason. The background-only arm already names it and
+  // must not repeat it.
   const backgroundSuffix = session.hasRunningBackgroundTasks
     ? ` · ${t('background.running')}`
     : '';
@@ -120,24 +123,285 @@ export function SessionDetailsTooltip({
     ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
     : session.isWaitingForUserQuestion
       ? `${t('sessionsOverview.status.askUserQuestion')}${backgroundSuffix}`
-      : session.hasActivePrompt
-        ? `${t('sidebar.running')}${backgroundSuffix}`
-        : session.hasRunningBackgroundTasks
-          ? t('background.running')
-          : session.activeWorkState === 'active'
-            ? t('sidebar.activeWork')
-            : session.activeWorkState === 'unknown'
-              ? t('sidebar.activityUnknown')
-              : completedUnread
-                ? t('sidebar.completedUnread')
+      : !session.hasActivePrompt && session.hasRunningBackgroundTasks
+        ? t('background.running')
+        : completedUnread
+          ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+          : session.hasActivePrompt
+            ? `${t('sidebar.running')}${backgroundSuffix}`
+            : session.activeWorkState === 'active'
+              ? t('sidebar.activeWork')
+              : session.activeWorkState === 'unknown'
+                ? t('sidebar.activityUnknown')
                 : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  // The status dot mirrors the sidebar row's cues and must follow the same
+  // precedence as the status text above: blocked states and the unread dot
+  // outrank the running dot, and a turn in flight hides the background dot.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const runningDot =
+    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
+  const backgroundDot = !waiting && backgroundOnly;
+  const isSheet = variant === 'sheet';
+
+  return (
+    <div
+      className={
+        isSheet
+          ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
+          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain'
+      }
+    >
+      {!isSheet && (
+        <div className={styles.sessionDetailsHeader}>
+          <span
+            className={`${styles.sessionDetailsTitle} !whitespace-normal break-words`}
+          >
+            {label}
+          </span>
+          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+        </div>
+      )}
+      {isSheet && time && (
+        <div className={styles.sessionDetailsRow}>
+          <Clock3Icon aria-hidden="true" />
+          <span>{time}</span>
+        </div>
+      )}
+      <div className={styles.sessionDetailsRow}>
+        <FolderClosedIcon aria-hidden="true" />
+        <span
+          className="!whitespace-normal break-all"
+          title={workspaceLabel ?? folderPath}
+        >
+          {workspaceLabel ?? folderPath}
+        </span>
+      </div>
+      {branch && (
+        <div className={styles.sessionDetailsRow}>
+          <GitBranchIcon aria-hidden="true" />
+          <span className="!whitespace-normal break-all" title={branch}>
+            {branch}
+          </span>
+        </div>
+      )}
+      {prs.map((pr, index) => {
+        const stateLabel = sessionPrStateLabel(t, pr.state);
+        return (
+          // Index composite: a hand-edited sidecar can carry duplicate
+          // numbers (the reader validates shape, not uniqueness), and a
+          // duplicate key would reconcile rows against each other. The
+          // list is a stable per-snapshot order, so index keys are safe.
+          <div
+            className={styles.sessionDetailsRow}
+            key={`${index}-${pr.number}`}
+          >
+            <SessionPrStateIcon state={pr.state} />
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer"
+              title={pr.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                openExternalLink(event, pr.url);
+              }}
+            >
+              {t('sidebar.sessionPr', { number: pr.number })}
+              {stateLabel ? (
+                <span className="sr-only">{` · ${stateLabel}`}</span>
+              ) : null}
+            </a>
+            {!readOnly && (
+              <AutofixPrActionButton
+                prNumber={pr.number}
+                prUrl={pr.url}
+                prState={pr.state}
+                workspaceCwd={session.workspaceCwd}
+                compact
+                tabIndex={actionTabIndex}
+                onTriggered={onActionTriggered}
+              />
+            )}
+          </div>
+        );
+      })}
+      {issues.map((issue, index) => {
+        const stateLabel = sessionIssueStateLabel(t, issue.state);
+        return (
+          <div
+            className={styles.sessionDetailsRow}
+            key={`issue-${index}-${issue.number}`}
+          >
+            <SessionIssueStateIcon state={issue.state} />
+            <a
+              href={issue.url}
+              target="_blank"
+              rel="noreferrer"
+              title={issue.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                openExternalLink(event, issue.url);
+              }}
+            >
+              {t('sidebar.sessionIssue', { number: issue.number })}
+              {stateLabel ? (
+                <span className="sr-only">{` · ${stateLabel}`}</span>
+              ) : null}
+            </a>
+          </div>
+        );
+      })}
+      <div className={styles.sessionDetailsRow}>
+        {runningDot || backgroundDot ? (
+          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
+            <span
+              className={`${styles.sessionStatusDot} ${
+                runningDot
+                  ? styles.sessionStatusDotRunning
+                  : styles.sessionBackgroundRunning
+              }`}
+            />
+          </span>
+        ) : (
+          <RadioTowerIcon aria-hidden="true" />
+        )}
+        {/* An override replaces the line but must keep naming hidden
+            background work: the row hides that dot in these states. */}
+        <span>
+          {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
+        </span>
+      </div>
+      {details}
+      <div className={styles.sessionDetailsIdRow}>
+        <span
+          className="!whitespace-normal break-all"
+          data-web-shell-session-id
+          title={session.sessionId}
+        >
+          {session.sessionId}
+        </span>
+        <button
+          type="button"
+          ref={copyButtonRef}
+          tabIndex={copyButtonTabIndex}
+          className={
+            isSheet
+              ? `${styles.sessionDetailsCopyButton} ${styles.sessionDetailsCopyButtonSheet}`
+              : styles.sessionDetailsCopyButton
+          }
+          data-web-shell-session-id-copy
+          aria-label={t('sidebar.copySessionId')}
+          title={t('sidebar.copySessionId')}
+          onClick={() => {
+            const copyAttempt = ++copyAttemptRef.current;
+            void writeClipboardText(session.sessionId)
+              .then(() => {
+                if (copyAttemptRef.current === copyAttempt) {
+                  setCopyStatus('copied');
+                  window.clearTimeout(copyResetTimerRef.current);
+                  copyResetTimerRef.current = window.setTimeout(() => {
+                    if (copyAttemptRef.current === copyAttempt) {
+                      setCopyStatus('idle');
+                    }
+                  }, 2000);
+                }
+              })
+              .catch(() => {
+                if (copyAttemptRef.current === copyAttempt) {
+                  setCopyStatus('failed');
+                }
+              });
+          }}
+        >
+          {copyStatus === 'copied' ? (
+            <CheckIcon aria-hidden="true" />
+          ) : (
+            <CopyIcon aria-hidden="true" />
+          )}
+        </button>
+        <span
+          className={
+            copyStatus === 'copied' ? 'sr-only' : styles.sessionDetailsCopied
+          }
+          aria-live="polite"
+        >
+          {copyStatus === 'copied'
+            ? t('sidebar.sessionIdCopied')
+            : copyStatus === 'failed'
+              ? t('sidebar.copySessionIdFailed')
+              : ''}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+interface SessionDetailsTooltipProps {
+  session: DaemonSessionSummary;
+  label: string;
+  time: string;
+  completedUnread: boolean;
+  statusLabel?: string;
+  workspaceLabel?: string;
+  details?: ReactNode;
+  readOnly?: boolean;
+  openOnClick?: boolean;
+  ownerToken?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  side?: 'right' | 'bottom';
+  children: ReactElement;
+}
+
+export function SessionDetailsTooltip({
+  session,
+  label,
+  time,
+  completedUnread,
+  statusLabel,
+  workspaceLabel,
+  details,
+  readOnly = false,
+  openOnClick = false,
+  ownerToken,
+  open: controlledOpen,
+  onOpenChange,
+  side = 'right',
+  children,
+}: SessionDetailsTooltipProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const openTimerRef = useRef<number | undefined>(undefined);
+  const closeTimerRef = useRef<number | undefined>(undefined);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
+  const hoverSuppressionActive = useContext(SidebarHoverSuppressionContext);
+  const hoverSuppressedRef = useRef(hoverSuppressionActive);
+  hoverSuppressedRef.current = hoverSuppressionActive;
+  // The overview shares one token so its own entry points replace each
+  // other; every other instance keeps its own, so a hover elsewhere (e.g.
+  // the sidebar) never moves focus out of this popover.
+  const selfOwnerToken = useId();
+  const detailsOwner = ownerToken ?? selfOwnerToken;
+  const collisionBoundary = open
+    ? side === 'bottom'
+      ? [
+          anchorRef.current?.closest<HTMLElement>('[data-pane-session-id]'),
+          anchorRef.current?.closest<HTMLElement>('[data-web-shell-root]'),
+        ].filter((element): element is HTMLElement => Boolean(element))
+      : resolveSessionDetailsCollisionBoundary(anchorRef.current)
+    : null;
 
   useEffect(() => {
     return () => {
       window.clearTimeout(openTimerRef.current);
       window.clearTimeout(closeTimerRef.current);
-      window.clearTimeout(copyResetTimerRef.current);
-      copyAttemptRef.current += 1;
     };
   }, []);
 
@@ -162,21 +426,22 @@ export function SessionDetailsTooltip({
   }, []);
 
   useEffect(() => {
-    copyAttemptRef.current += 1;
-    window.clearTimeout(copyResetTimerRef.current);
-    setCopyStatus('idle');
     if (!open) {
       window.clearTimeout(openTimerRef.current);
       window.clearTimeout(closeTimerRef.current);
     }
   }, [session.sessionId, open]);
 
-  const cancelClose = () => window.clearTimeout(closeTimerRef.current);
+  const cancelClose = useCallback(
+    () => window.clearTimeout(closeTimerRef.current),
+    [],
+  );
   const openAfterDelay = () => {
     cancelClose();
-    if (open) return;
+    if (hoverSuppressedRef.current || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
+      if (hoverSuppressedRef.current) return;
       const anchor = anchorRef.current;
       let activeElement = anchor?.ownerDocument.activeElement;
       while (activeElement?.shadowRoot?.activeElement) {
@@ -193,15 +458,27 @@ export function SessionDetailsTooltip({
       setOpen(true);
     }, 300);
   };
-  const close = () => {
+  const close = useCallback(() => {
     window.clearTimeout(openTimerRef.current);
     cancelClose();
     restoreFocusRef.current = true;
     setOpen(false);
-    copyAttemptRef.current += 1;
-    window.clearTimeout(copyResetTimerRef.current);
-    setCopyStatus('idle');
-  };
+  }, [cancelClose, setOpen]);
+  const dismissForNavigation = useCallback(() => {
+    window.clearTimeout(openTimerRef.current);
+    cancelClose();
+    restoreFocusRef.current = false;
+    setOpen(false);
+  }, [cancelClose, setOpen]);
+
+  useEffect(() => {
+    if (hoverSuppressionActive) {
+      window.clearTimeout(openTimerRef.current);
+    }
+    if (!hoverSuppressionActive || openOnClick || !open) return;
+    close();
+  }, [close, hoverSuppressionActive, open, openOnClick]);
+
   const closeAfterDelay = () => {
     window.clearTimeout(openTimerRef.current);
     cancelClose();
@@ -232,6 +509,7 @@ export function SessionDetailsTooltip({
           }}
           asChild
           onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
             if (event.currentTarget.contains(event.target as Node)) {
               openAfterDelay();
             }
@@ -256,10 +534,9 @@ export function SessionDetailsTooltip({
         data-web-shell-session-details-content={detailsOwner}
         aria-label={label}
         onOpenAutoFocus={(event) => {
-          if (!openOnClick) {
-            event.preventDefault();
-            return;
-          }
+          event.preventDefault();
+          if (!openOnClick) return;
+          copyButtonRef.current?.focus({ preventScroll: true });
           requestAnimationFrame(() => {
             copyButtonRef.current?.scrollIntoView({ block: 'nearest' });
           });
@@ -272,152 +549,21 @@ export function SessionDetailsTooltip({
         onClick={(event) => event.stopPropagation()}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
-        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain">
-          <div className={styles.sessionDetailsHeader}>
-            <span
-              className={`${styles.sessionDetailsTitle} !whitespace-normal break-words`}
-            >
-              {label}
-            </span>
-            {time && <span className={styles.sessionDetailsTime}>{time}</span>}
-          </div>
-          <div className={styles.sessionDetailsRow}>
-            <FolderClosedIcon aria-hidden="true" />
-            <span
-              className="!whitespace-normal break-all"
-              title={workspaceLabel ?? folderPath}
-            >
-              {workspaceLabel ?? folderPath}
-            </span>
-          </div>
-          {branch && (
-            <div className={styles.sessionDetailsRow}>
-              <GitBranchIcon aria-hidden="true" />
-              <span className="!whitespace-normal break-all" title={branch}>
-                {branch}
-              </span>
-            </div>
-          )}
-          {prs.map((pr, index) => {
-            const stateLabel = sessionPrStateLabel(t, pr.state);
-            return (
-              // Index composite: a hand-edited sidecar can carry duplicate
-              // numbers (the reader validates shape, not uniqueness), and a
-              // duplicate key would reconcile rows against each other. The
-              // list is a stable per-snapshot order, so index keys are safe.
-              <div
-                className={styles.sessionDetailsRow}
-                key={`${index}-${pr.number}`}
-              >
-                <SessionPrStateIcon state={pr.state} />
-                <a
-                  href={pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={pr.url}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openExternalLink(event, pr.url);
-                  }}
-                >
-                  {t('sidebar.sessionPr', { number: pr.number })}
-                  {stateLabel ? (
-                    <span className="sr-only">{` · ${stateLabel}`}</span>
-                  ) : null}
-                </a>
-              </div>
-            );
-          })}
-          {issues.map((issue, index) => {
-            const stateLabel = sessionIssueStateLabel(t, issue.state);
-            return (
-              <div
-                className={styles.sessionDetailsRow}
-                key={`issue-${index}-${issue.number}`}
-              >
-                <SessionIssueStateIcon state={issue.state} />
-                <a
-                  href={issue.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={issue.url}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openExternalLink(event, issue.url);
-                  }}
-                >
-                  {t('sidebar.sessionIssue', { number: issue.number })}
-                  {stateLabel ? (
-                    <span className="sr-only">{` · ${stateLabel}`}</span>
-                  ) : null}
-                </a>
-              </div>
-            );
-          })}
-          <div className={styles.sessionDetailsRow}>
-            <RadioTowerIcon aria-hidden="true" />
-            <span>{statusLabel ?? status}</span>
-          </div>
-          {details}
-          <div className={styles.sessionDetailsIdRow}>
-            <span
-              className="!whitespace-normal break-all"
-              data-web-shell-session-id
-              title={session.sessionId}
-            >
-              {session.sessionId}
-            </span>
-            <button
-              type="button"
-              ref={copyButtonRef}
-              tabIndex={openOnClick ? undefined : -1}
-              className={styles.sessionDetailsCopyButton}
-              data-web-shell-session-id-copy
-              aria-label={t('sidebar.copySessionId')}
-              title={t('sidebar.copySessionId')}
-              onClick={() => {
-                const copyAttempt = ++copyAttemptRef.current;
-                void writeClipboardText(session.sessionId)
-                  .then(() => {
-                    if (copyAttemptRef.current === copyAttempt) {
-                      setCopyStatus('copied');
-                      window.clearTimeout(copyResetTimerRef.current);
-                      copyResetTimerRef.current = window.setTimeout(() => {
-                        if (copyAttemptRef.current === copyAttempt) {
-                          setCopyStatus('idle');
-                        }
-                      }, 2000);
-                    }
-                  })
-                  .catch(() => {
-                    if (copyAttemptRef.current === copyAttempt) {
-                      setCopyStatus('failed');
-                    }
-                  });
-              }}
-            >
-              {copyStatus === 'copied' ? (
-                <CheckIcon aria-hidden="true" />
-              ) : (
-                <CopyIcon aria-hidden="true" />
-              )}
-            </button>
-            <span
-              className={
-                copyStatus === 'copied'
-                  ? 'sr-only'
-                  : styles.sessionDetailsCopied
-              }
-              aria-live="polite"
-            >
-              {copyStatus === 'copied'
-                ? t('sidebar.sessionIdCopied')
-                : copyStatus === 'failed'
-                  ? t('sidebar.copySessionIdFailed')
-                  : ''}
-            </span>
-          </div>
-        </div>
+        <SessionDetailsContent
+          session={session}
+          label={label}
+          time={time}
+          completedUnread={completedUnread}
+          statusLabel={statusLabel}
+          workspaceLabel={workspaceLabel}
+          details={details}
+          readOnly={readOnly}
+          actionTabIndex={openOnClick ? undefined : -1}
+          copyButtonTabIndex={openOnClick ? undefined : -1}
+          copyButtonRef={copyButtonRef}
+          resetSignal={open}
+          onActionTriggered={dismissForNavigation}
+        />
       </PopoverContent>
     </Popover>
   );

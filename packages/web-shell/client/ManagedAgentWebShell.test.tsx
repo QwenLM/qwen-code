@@ -145,6 +145,84 @@ describe('ManagedAgentWebShell', () => {
     ).toBe(`${window.location.origin}:managed:default`);
   });
 
+  it('uses the authenticated ACP conversation for a selected Session when enabled', async () => {
+    let control: ReadableStreamDefaultController<Uint8Array>;
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe(`${window.location.origin}/acp`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('X-Test-Actor')).toBe('actor');
+      if (init?.method === 'DELETE') {
+        return new Response(null, { status: 202 });
+      }
+      if (init?.method === 'GET') {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (!headers.has('Acp-Session-Id')) control = controller;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const { id, method } = JSON.parse(String(init?.body)) as {
+        id: number;
+        method: string;
+      };
+      if (method === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'connection' } },
+        );
+      }
+      expect(method).toBe('session/load');
+      const history = {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'ACP history from MA' },
+          },
+        },
+      };
+      const result = { jsonrpc: '2.0', id, result: {} };
+      control.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify(history)}\n\ndata: ${JSON.stringify(result)}\n\n`,
+        ),
+      );
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    expect(container.textContent).toContain('ACP history from MA');
+    expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+      'POST',
+      'GET',
+      'POST',
+      'GET',
+    ]);
+    expect(captured.renders).toHaveLength(0);
+  });
+
   it('clears the fallback once the config arrives (resetKeys)', async () => {
     // The boundary clears through `resetKeys`, which is the whole recovery
     // path for a host that mounts before its config resolves: without it the
@@ -404,10 +482,23 @@ describe('ManagedAgentWebShell', () => {
       expect(hostChrome.classList.contains('dark')).toBe(false);
       expect(hostChrome.style.getPropertyValue('--background')).toBe('');
       expect(wrapper.lang).toBe('zh-CN');
+      expect(wrapper.dir).toBe('ltr');
       expect(wrapper.classList.contains('dark')).toBe(true);
       expect(wrapper.style.getPropertyValue('--background')).toBe(
         'oklch(0.2 0 0)',
       );
+      await act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            language="ar"
+            style={{ ['--background' as string]: 'oklch(0.2 0 0)' }}
+          />,
+        ),
+      );
+      expect(wrapper.lang).toBe('ar');
+      expect(wrapper.dir).toBe('rtl');
     } finally {
       target.remove();
     }

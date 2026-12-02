@@ -43,6 +43,7 @@ describe('immutable generated view contract', () => {
       documentId: document.documentId,
       title: input.title,
       summary: input.summary,
+      cardId: document.cardId,
     });
     expect(result.content).toEqual([
       { type: 'text', text: `${input.title}\n${input.summary}` },
@@ -91,8 +92,14 @@ describe('immutable generated view contract', () => {
     const result = createShowResult(input);
     const document = result._meta![META_KEY] as Record<string, unknown>;
     const { cardId: _cardId, ...recorded } = document;
+    const { cardId: _publicCardId, ...publicSummary } =
+      result.structuredContent!;
     expect(
-      parseToolResult({ ...result, _meta: { [META_KEY]: recorded } }).cardId,
+      parseToolResult({
+        ...result,
+        structuredContent: publicSummary,
+        _meta: { [META_KEY]: recorded },
+      }).cardId,
     ).toBeUndefined();
     for (const cardId of ['gc_short', 'card_aaaaaaaaaaaaaaaaaaaa', 7])
       expect(() =>
@@ -101,6 +108,30 @@ describe('immutable generated view contract', () => {
           _meta: { [META_KEY]: { ...document, cardId } },
         }),
       ).toThrow();
+  });
+
+  it('names the card in structured content and parses results recorded before it did', () => {
+    const result = createShowResult(input);
+    const { cardId, ...recorded } = result.structuredContent!;
+    expect(cardId).toMatch(CARD_ID);
+    expect(
+      parseToolResult({ ...result, structuredContent: recorded }).cardId,
+    ).toBe(cardId);
+    expect(() =>
+      parseToolResult({
+        ...result,
+        structuredContent: { ...recorded, cardId: `gc_${'a'.repeat(22)}` },
+      }),
+    ).toThrow('identity');
+  });
+
+  it('records the card a call revises outside the document hash', () => {
+    const revises = `gc_${'b'.repeat(22)}`;
+    const document = parseToolResult(createShowResult({ ...input, revises }));
+    expect(document.revises).toBe(revises);
+    expect(document.documentId).toBe(hashDocument(input));
+    for (const value of ['', 'gc_short', 'card_aaaaaaaaaaaaaaaaaaaa', 7, null])
+      expect(() => createShowResult({ ...input, revises: value })).toThrow();
   });
 
   it('keeps terminal control characters out of the readable fallback', () => {

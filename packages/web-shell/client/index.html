@@ -26,6 +26,19 @@
       The manifest itself is served by the daemon's static handler at /manifest.webmanifest.
     -->
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!--
+      iOS Add-to-Home-Screen reads the apple-* tags, not the manifest (outside
+      the EU-only iOS 17.4+ install path): without the icon link the home-screen
+      icon is a page screenshot, and without the capable meta the installed app
+      opens as a browser tab. The status bar style is `black` (opaque, white
+      text) rather than black-translucent: translucent forces white text even
+      on the light theme, where it would be unreadable.
+    -->
+    <link rel="apple-touch-icon" href="/assets/icon-192.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="Qwen Code" />
     <!-- The CSS floor follows Tailwind v4, independently of the ES2021 JS target.
          Keep this guard ES5 so unsupported engines can still show the fallback. -->
     <!-- prettier-ignore -->

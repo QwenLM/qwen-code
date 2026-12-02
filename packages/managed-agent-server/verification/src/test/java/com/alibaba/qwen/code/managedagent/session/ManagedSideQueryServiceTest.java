@@ -39,7 +39,7 @@ class ManagedSideQueryServiceTest {
         properties.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
         properties.getHarness().setToken("harness-token");
         when(harness.supportsSideQueries()).thenReturn(true);
-        when(harness.prepareSideQuery()).thenReturn(target);
+        when(harness.prepareSideQuery("tenant", "session")).thenReturn(target);
         when(target.instanceId()).thenReturn("instance");
         when(target.bootId()).thenReturn("boot");
         when(target.submit(any())).thenReturn(Map.of("queryId", "query", "active", true));
@@ -76,7 +76,29 @@ class ManagedSideQueryServiceTest {
         when(queries.admit("tenant", "actor", "session", request, true))
                 .thenReturn(new Admission(query("running"), true, false));
         service.create("tenant", "actor", "session", request);
-        verify(harness, never()).prepareSideQuery();
+        verify(harness, never()).prepareSideQuery(any(), any());
+    }
+
+    @Test
+    void preparationRunsOnTheExecutorWithTheQuerysSession() {
+        doNothing().when(executor).execute(any());
+        service.create("tenant", "actor", "session", request);
+        verify(harness, never()).prepareSideQuery(any(), any());
+
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).execute(task.capture());
+        task.getValue().run();
+        verify(harness).prepareSideQuery("tenant", "session");
+        verify(target).submit(any());
+    }
+
+    @Test
+    void aSessionThatNoPollerClaimsInterruptsTheQuery() {
+        when(harness.prepareSideQuery("tenant", "session"))
+                .thenThrow(new ManagedAgentException(409, "harness_placement_released", "waiting"));
+        service.create("tenant", "actor", "session", request);
+        verify(queries, never()).claim(any(), any(), any(), any(), any());
+        verify(queries).interrupt("tenant", "session", "query", "side_query_dispatch_interrupted");
     }
 
     @Test
@@ -108,15 +130,16 @@ class ManagedSideQueryServiceTest {
                 .thenReturn(new Admission(query("completed"), true, false));
         service.create("tenant", "actor", "session", request);
         verify(queries).admit("tenant", "actor", "session", request, false);
-        verify(harness, never()).prepareSideQuery();
+        verify(harness, never()).prepareSideQuery(any(), any());
     }
 
     @Test
-    void rejectedDispatchReleasesAndRemovesItsExecution() {
+    void rejectedDispatchInterruptsWithoutPreparingATarget() {
         doThrow(new RejectedExecutionException()).when(executor).execute(any());
         service.create("tenant", "actor", "session", request);
         service.close();
-        verify(target, times(1)).close();
+        verify(harness, never()).prepareSideQuery(any(), any());
+        verify(target, never()).close();
         verify(target, never()).submit(any());
         verify(target, never()).status(any(), any());
         verify(target, never()).cancel(any(), any());
