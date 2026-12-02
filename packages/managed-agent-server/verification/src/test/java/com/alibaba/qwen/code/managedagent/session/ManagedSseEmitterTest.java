@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.api.ClientFilesController;
 import com.alibaba.qwen.code.managedagent.api.ManagedSideQueryController;
 import com.alibaba.qwen.code.managedagent.api.TenantContextArgumentResolver;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -91,6 +92,14 @@ class ManagedSseEmitterTest {
             ready.countDown();
         }
         assertThat(result.getAsyncResult(5_000)).isSameAs(failure);
+    }
+
+    @Test
+    void productionStreamEmittersGuardLateCompletions() {
+        var service = new ManagedEventStreamService(null, new SessionEventHub(), null,
+                new ManagedAgentProperties());
+
+        assertThat(service.emitter()).isInstanceOf(ManagedSseEmitter.class);
     }
 
     private static MvcResult open(StreamController controller) throws Exception {
