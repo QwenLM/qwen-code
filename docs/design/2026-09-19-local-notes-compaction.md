@@ -278,6 +278,9 @@ values.
 Standalone media strings and strings containing non-base64 media data URLs
 (such as raw SVG) are omitted as a whole: quotes, spaces, and nested markup
 make the raw payload boundary ambiguous. Other JSON fields remain available.
+Structured image, audio, and video blocks are recognized by case-insensitive
+type metadata, a provider media wrapper containing a body, or a MIME-tagged
+body. The same classifier applies to tool responses and embedded JSON.
 Untyped alphanumeric strings are not classified as media solely by alphabet
 or length, so ordinary recovery keys remain searchable.
 

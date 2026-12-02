@@ -313,6 +313,34 @@ describe('session history media continuations', () => {
     );
   }
 
+  const mediaBody = 'synthetic-provider-media';
+  const mediaBlocks = [
+    { type: 'Image', data: mediaBody },
+    { input_audio: { data: mediaBody, format: 'wav' } },
+    { type: 'input_video', video_url: mediaBody },
+  ];
+
+  it.each(mediaBlocks)(
+    'uses the same media policy for structured tool results and JSON text',
+    async (mediaBlock) => {
+      const response = { mediaBlock, evidence: 'SIBLING_EVIDENCE' };
+      expect(
+        await projectionViolations(
+          { functionResponse: { name: 'inspect_artifact', response } },
+          mediaBody,
+          ['SIBLING_EVIDENCE'],
+        ),
+      ).toEqual([]);
+      expect(
+        await projectionViolations(
+          { text: JSON.stringify(response) },
+          mediaBody,
+          ['SIBLING_EVIDENCE'],
+        ),
+      ).toEqual([]);
+    },
+  );
+
   for (const key of ['image', 'output', 'screenshot']) {
     it.each(['text', 'call', 'response', 'nested-json'] as const)(
       `R13 policy retains long untyped ${key} recovery text in %s`,

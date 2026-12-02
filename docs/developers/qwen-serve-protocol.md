@@ -690,6 +690,7 @@ nothing.
 | `session_btw_stream`                     | Every registered runtime bridge supports resumable BTW streaming. Clients must check this flag before calling `/session/:id/btw/stream`; otherwise use the existing JSON BTW interface.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scheduled_task_session_reuse`           | durable scheduled-task session management is active and every managed daemon runtime has installed the callback that lets a task explicitly bind to its current existing session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_generation`                   | workspace-scoped generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `workspace_generation_options`           | Accepts workspace selection, fast-only routing, and per-request reasoning in `POST /workspace/generate`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `rate_limit`                             | `--rate-limit` / `QWEN_SERVE_RATE_LIMIT=1` / `ServeOptions.rateLimit` is enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_reload`                       | workspace reload support is available in the embedded route configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_trust_grant`                  | Trust hot-reload is wired (same condition as `workspace_trust_hot_reload`). Both grant routes trust only the bound folder, retaining an existing `TRUST_FOLDER` or `TRUST_PARENT` rule. After persistence, `200` returns v1 status only if host policy and reported status are trusted; otherwise `409 { error, code: "trust_grant_ineffective" }` names the checked state/source in `error`, including policy-load or IDE/file refusal. Trust-file persistence failures return `500 trusted_folders_invalid` for `FatalConfigError`, otherwise `500 internal_error`. Trust-file reads accept the JSONC writer's comments and trailing commas. Routes are served without hot reload too: the daemon's own API grant updates cached v1 status immediately, but startup-bound gates require restart (`requiresDaemonRestartForChanges: true`). External terminal/file edits need a daemon restart to update that cached status.                                                                                                                                  |
@@ -2973,7 +2974,15 @@ parameters. Both transports resolve the live session owner; ACP also requires
 the connection to own the session.
 
 The path's `taskId` is resolved against the session's own shell registry;
-callers never pass a file path.
+callers never pass a file path. When a completed, failed, or cancelled shell
+has been evicted past the in-memory retention cap (32 terminal shells), the
+live session owner falls back to reading that session's on-disk terminal
+`.status` sidecar and `.output` file inside the session's `background-shells`
+directory (refusing symlinks, FIFOs, path traversal, oversized files, and
+orphaned `running` sidecars).
+
+Live running shell (in-memory registry hit; `task` is omitted and `memoryBytes`
+is sampled only while running):
 
 ```json
 {
@@ -2990,14 +2999,53 @@ callers never pass a file path.
 }
 ```
 
-`runtime` is `null` when the task is unknown, has been evicted, or is not a
-shell task. `memoryBytes` is the resident set of the shell's process tree,
-sampled only while the task is running; shared pages are counted once per
-process, and a container sandbox may expose only the wrapper process.
-`outputTail` is capped at the same 8 KiB limit used by the completion
-notification, and `outputTailTruncated` marks a tail that starts mid-file.
-`outputError` is set when the file cannot be read; fields from a part that did
-succeed may still be present.
+Evicted terminal shell (reconstructed from the session's on-disk `.status` and
+`.output` sidecars; `memoryBytes` is never present and `task` carries the
+reconstructed `ServeSessionShellTaskStatus`):
+
+```json
+{
+  "v": 1,
+  "sessionId": "<sid>",
+  "taskId": "bg_0123abcd",
+  "runtime": {
+    "outputBytes": 65536,
+    "outputModifiedAt": 1700000000000,
+    "outputTail": "ready in 120ms\n",
+    "outputTailTruncated": true
+  },
+  "task": {
+    "kind": "shell",
+    "id": "bg_0123abcd",
+    "label": "Capture review-pr completion (stage 1)",
+    "description": "Capture review-pr completion (stage 1)",
+    "status": "completed",
+    "startTime": 1700000000000,
+    "endTime": 1700000600000,
+    "runtimeMs": 600000,
+    "outputFile": "/tmp/.../shell-bg_0123abcd.output",
+    "command": "sleep 590 && gh run view ...",
+    "cwd": "/workspace",
+    "exitCode": 0,
+    "toolUseId": "call_stage1"
+  }
+}
+```
+
+When the shell is found in the in-memory registry, `runtime` is populated and
+`task` is omitted (the live snapshot already carries it). When the shell was
+evicted from memory and its terminal on-disk sidecar resolves for this live
+session, `runtime` is populated without `memoryBytes` and optional `task`
+carries the reconstructed `ServeSessionShellTaskStatus` so detail panels can
+render evicted tasks without widening `GET /session/:id/tasks`. `runtime` is
+`null` (and `task` is omitted) when the task is unknown, has no valid terminal
+sidecar on disk, or is not a shell task. `memoryBytes` is the resident set of
+the shell's process tree, sampled only while the task is running; shared pages
+are counted once per process, and a container sandbox may expose only the
+wrapper process. `outputTail` is capped at the same 8 KiB limit used by the
+completion notification, and `outputTailTruncated` marks a tail that starts
+mid-file. `outputError` is set when the file cannot be read; fields from a part
+that did succeed may still be present.
 
 ### `POST /session/:id/tasks/:taskId/workflow-action`
 
@@ -4724,6 +4772,19 @@ or more `delta` events, and `done`. The `thinking` event carries no reasoning
 content. A model failure after streaming starts produces an `error` event; it
 does not retry with another model. Prompts are limited to 32 KiB of UTF-8 text.
 Disconnecting the HTTP client cancels the generation request.
+
+### `POST /workspace/generate`
+
+The `workspace_generation` capability supports stateless generation in the
+primary workspace with a `prompt` body field. When the daemon advertises
+`workspace_generation_options`, callers can also provide `workspaceId`,
+`modelPolicy: "fast-only"`, and `reasoningEffort` for a trusted workspace.
+These capabilities are independent. If only a trusted secondary workspace
+supports generation, only the options capability is advertised and the caller
+selects that workspace by ID.
+The route uses that workspace's models, returns the same SSE envelope as
+session generation, and requires no chat session. See the full request and
+error contract in the [Workspace Generation design](../design/workspace-generation.md).
 
 ### `POST /session/:id/btw/stream`
 

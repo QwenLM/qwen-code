@@ -5,7 +5,7 @@
  */
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
-import { bracketOf } from './workflow-helpers.js';
+import { bracketOf, isAlive, processState } from './workflow-helpers.js';
 
 const workflow = readFileSync(
   '.github/workflows/qwen-code-pr-review.yml',
@@ -117,6 +117,17 @@ function neutralizedRealPins() {
 // (R11-7's rationale).
 const realPkillPath = realUtilityPath('pkill');
 const realPgrepPath = realUtilityPath('pgrep');
+
+function checkAndReapPidFile(pidFile) {
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  if (!isAlive(pid)) return false;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Best-effort cleanup of survivor in mutant arm.
+  }
+  return true;
+}
 
 describe('qwen pr review runner routing', () => {
   it('isolates the long-running review job on the schedule-sized review pool', () => {
@@ -9689,23 +9700,6 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         encoding: 'utf8',
       });
 
-      const checkAndReapPidFile = (pidFile) => {
-        const text = readFileSync(pidFile, 'utf8').trim();
-        if (!text) return false;
-        const pid = Number(text);
-        try {
-          process.kill(pid, 0);
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            // Best-effort cleanup of survivor in mutant arm.
-          }
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
       const qwenStillAlive = checkAndReapPidFile(qwenPidFile);
       const grandchildStillAlive = checkAndReapPidFile(grandchildPidFile);
 
@@ -9831,29 +9825,77 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(fgMutant.grandchildStillAlive).toBe(true);
   });
 
+  it('counts a member its parent has not reaped yet as stopped, not a survivor (R1-1)', async () => {
+    // Pins the zombie branch of isAlive. On a loaded runner the reap KILLs the
+    // inner group and the attempt group holding that member's parent a moment
+    // later, so the assert can run while the member is still in the process
+    // table — `kill(pid, 0)` says yes, `ps stat` says Z. That is a terminated
+    // task; reading it as the TERM-immune survivor reds a correct reap.
+    const dir = mkdtempSync(join(tmpdir(), 'review-reap-'));
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const cp = require('node:child_process');
+         const c = cp.spawn('bash', ['-c', 'trap "" TERM; exec /bin/sleep 60'], { detached: true, stdio: 'ignore' });
+         c.unref();
+         process.stdout.write(String(c.pid) + '\\n');
+         const until = Date.now() + 4000;
+         while (Date.now() < until) {}`,
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    let memberPid = 0;
+    try {
+      memberPid = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no pid')), 5_000);
+        parent.stdout.once('data', (data) => {
+          clearTimeout(timer);
+          resolve(Number(String(data).trim()));
+        });
+      });
+      expect(processState(process.pid, dir)).toMatch(/^[RS]$/);
+      expect(memberPid).toBeGreaterThan(0);
+      // Let the member install its TERM trap, then KILL its group exactly like
+      // the watcher's escalation does.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      process.kill(-memberPid, 'SIGKILL');
+      // The blocked parent cannot reap it, so the pid stays visible to kill(2)
+      // while the process is already gone.
+      let state = '';
+      const deadline = Date.now() + 3_000;
+      for (;;) {
+        try {
+          process.kill(memberPid, 0);
+        } catch {
+          break;
+        }
+        state = processState(memberPid);
+        if (state === 'Z' || state === 'X' || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(['Z', 'X'], `state=${state} pid=${memberPid}`).toContain(state);
+      expect(isAlive(memberPid), `state=${state} pid=${memberPid}`).toBe(false);
+      expect(processState(memberPid, dir)).toBe('Z');
+      const pidFile = join(dir, 'member.pid');
+      writeFileSync(pidFile, String(memberPid));
+      expect(checkAndReapPidFile(pidFile)).toBe(false);
+    } finally {
+      for (const pid of [parent.pid, memberPid]) {
+        if (pid > 0) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reaps a TERM-immune inner timeout process group up to 4 hops below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
     if (!realPkillPath || !realPgrepPath) return;
-    const isAlive = (pid) => {
-      if (!pid || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-      // On Linux, kill(pid, 0) still succeeds for a zombie (Z) or dead (X)
-      // process waiting on PID 1 / subreaper reap after SIGKILL.
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-        const rparen = stat.lastIndexOf(')');
-        if (rparen > -1) {
-          const state = stat.slice(rparen + 2, rparen + 3);
-          if (state === 'Z' || state === 'X') return false;
-        }
-      } catch {
-        // Non-Linux or exited between kill(0) and /proc read.
-      }
-      return true;
-    };
     const waitBuf = new Int32Array(new SharedArrayBuffer(4));
     // SIGKILL delivery and kernel teardown are asynchronous, and wait "$outer_pid"
     // returns immediately because outer_pid already died on SIGTERM 200ms earlier.

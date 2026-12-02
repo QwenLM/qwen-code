@@ -52,7 +52,7 @@ const find = (objects, kind) => objects.find((object) => object.kind === kind);
 const env = (container) =>
   Object.fromEntries(container.env.map((item) => [item.name, item]));
 
-test('renders a signed API and a private loopback Harness pool with matching probes and state', async () => {
+test('renders a signed API and pull-only loopback Harnesses with matching probes and state', async () => {
   const objects = await render();
   const deployment = find(objects, 'Deployment');
   assert.equal(deployment.spec.replicas, 1);
@@ -64,13 +64,14 @@ test('renders a signed API and a private loopback Harness pool with matching pro
   const pool = JSON.parse(serverEnv.SPRING_APPLICATION_JSON.value).qwen[
     'managed-agent'
   ].harness.pool;
-  assert.deepEqual(pool, {
-    enabled: true,
-    instances: [
-      { 'instance-id': 'harness', 'base-url': 'http://127.0.0.1:4170' },
-      { 'instance-id': 'harness-b', 'base-url': 'http://127.0.0.1:4172' },
-    ],
-  });
+  assert.deepEqual(pool, { enabled: true });
+  for (const flag of [
+    'QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED',
+    'QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED',
+    'QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED',
+  ]) {
+    assert.equal(serverEnv[flag].value, 'true', flag);
+  }
   assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED.value,
     'true',
@@ -103,18 +104,23 @@ test('renders a signed API and a private loopback Harness pool with matching pro
     serverEnv.QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED.value,
     'false',
   );
+  const origins = ['http://127.0.0.1:4170', 'http://127.0.0.1:4172'];
   assert.deepEqual(
     harnesses.map((harness) => harness.name),
-    pool.instances.map((instance) => instance['instance-id']),
+    ['harness', 'harness-b'],
   );
   for (const [index, harness] of harnesses.entries()) {
     const harnessEnv = env(harness);
     assert.equal(harnessEnv.QWEN_MANAGED_RUNTIME_BROKER_URL, undefined);
     assert.equal(harnessEnv.QWEN_MANAGED_RUNTIME_BROKER_TOKEN, undefined);
-    const url = new URL(pool.instances[index]['base-url']);
+    const url = new URL(origins[index]);
     assert.equal(
       harnessEnv.QWEN_HOSTED_HARNESS_INSTANCE_ID.value,
       harness.name,
+    );
+    assert.equal(
+      harnessEnv.QWEN_MANAGED_HARNESS_WORK_URL.value,
+      serverEnv.QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL.value,
     );
     assert.equal(
       harness.args[harness.args.indexOf('--hostname') + 1],
@@ -159,7 +165,7 @@ test('renders a signed API and a private loopback Harness pool with matching pro
   );
   assert.equal(
     serverEnv.MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE.value,
-    'readinessState,db',
+    'readinessState,db,harnessContract',
   );
   for (const container of pod.containers) {
     assert.equal(container.securityContext.runAsNonRoot, true);

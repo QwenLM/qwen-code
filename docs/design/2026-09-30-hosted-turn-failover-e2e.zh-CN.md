@@ -80,6 +80,13 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
   `durable-local-process`、把 state 目录建成属主私有，并在其他平台上以明确报错拒绝并指向
   运行它们的 Linux CI 任务（现为 Hosted failover E2E 任务）。这正是 #12766 已记录的
   边界；G1 不改变它。
+- **长回答模式（`--big-output`）没有自己的平台门禁。** 它不执行工具，因此不需要 W0e 的回收
+  能力。该支路只崩溃 Broker 进程，并持久登记它的 Runtime worker，使替换后的 Broker 能核对
+  已持久化的 Workspace 绑定，而不是反复读到空的进程登记直到 `runtime_preparation_timeout`。
+  durable local-process 在 Linux 与 macOS 上都能构建宿主身份，因此 runner 在这两个平台都开启
+  它，只有 Windows 保持关闭；崩溃方式仍被钉住，支路不能静默回退到整棵进程树的崩溃。原
+  Runtime home 会保留到 teardown，因为被接管的 worker 的 `HOME` 就在其中。接管本身由该 lane
+  的行为作证，而不是靠表里的一行：这条支路不执行工具，两轮 Turn 都不会写 `ma_runtime_session`。
 - **E2E 把 Workspace 准入当部署数据种子化**（registry 行、access 授权、Broker mount），并在
   两个 Spring owner 上都开启 `harness.workspace-files-enabled` 与可信 actor 头。物理副作用是
   固定的 `write_file`；恰好一次断言由持久执行记录、dispatch generation 与模型请求次数承载，

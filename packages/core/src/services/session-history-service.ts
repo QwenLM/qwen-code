@@ -56,10 +56,15 @@ const REDACTION_NOTICE =
   'Redaction was incomplete; some recorded text was withheld and results may omit matches.';
 const NOTICE_BUDGET_CHARS = 215;
 
-// With no escapes or tokens recognized by the redactor, malformed JSON-like
-// prose can pass through without scanning uncertain fragments.
-const POSSIBLE_RECORDED_MEDIA =
-  /\\|data:|"(?:thoughtSignature|encrypted_content|reasoning_details|providerMetadata|(?:inline|file)[_-]?data|b64_json|bytesBase64Encoded|(?:mime|media)[_-]?type|image(?:_url)?|audio|video(?:_url)?|input_audio|base64)"/iu;
+const MEDIA_KIND = '(?:(?:input_|output_)?(?:image|audio|video)(?:_url)?)';
+const RECORDED_MEDIA_KIND = new RegExp('^' + MEDIA_KIND + '$', 'iu');
+
+// Match the same media kind tokens used by the object classifier so embedded
+// JSON and structured responses enter the same redaction path.
+const POSSIBLE_RECORDED_MEDIA = new RegExp(
+  String.raw`\\|data:|"(?:thoughtSignature|encrypted_content|reasoning_details|providerMetadata|(?:inline|file)[_-]?data|b64_json|bytesBase64Encoded|(?:mime|media)[_-]?type|${MEDIA_KIND}|base64)"`,
+  'iu',
+);
 
 interface RedactionState {
   incomplete: boolean;
@@ -246,30 +251,31 @@ function redactRecordedMediaValue(
   if (/^(?:inline|file)[_-]?data$/iu.test(key)) return RECORDED_MEDIA_OMITTED;
   if (key === 'b64_json' || key === 'bytesBase64Encoded')
     return RECORDED_MEDIA_OMITTED;
-  if (
-    entry &&
-    typeof entry === 'object' &&
-    'type' in entry &&
-    [
-      'image',
-      'audio',
-      'video',
-      'image_url',
-      'video_url',
-      'input_audio',
-    ].includes(String(entry.type))
-  )
-    return RECORDED_MEDIA_OMITTED;
-  if (
-    entry &&
-    typeof entry === 'object' &&
-    ('data' in entry || 'source' in entry) &&
-    (Object.keys(entry).some((name) =>
-      /^(?:mime|media)[_-]?type$/iu.test(name),
-    ) ||
-      ('type' in entry && entry.type === 'base64'))
-  )
-    return RECORDED_MEDIA_OMITTED;
+  if (entry && typeof entry === 'object') {
+    const type =
+      'type' in entry && typeof entry.type === 'string' ? entry.type : '';
+    if (RECORDED_MEDIA_KIND.test(type)) return RECORDED_MEDIA_OMITTED;
+
+    const hasMediaBody = 'data' in entry || 'source' in entry;
+    // Protocol wrappers (input_audio, video_url, etc.) identify a media body
+    // even when it is recorded without its enclosing typed content block.
+    if (
+      key.includes('_') &&
+      RECORDED_MEDIA_KIND.test(key) &&
+      (hasMediaBody || 'url' in entry)
+    ) {
+      return RECORDED_MEDIA_OMITTED;
+    }
+    if (
+      hasMediaBody &&
+      (/^base64$/iu.test(type) ||
+        Object.keys(entry).some((name) =>
+          /^(?:mime|media)[_-]?type$/iu.test(name),
+        ))
+    ) {
+      return RECORDED_MEDIA_OMITTED;
+    }
+  }
   if (typeof entry === 'string') return redactRecordedMediaText(entry, state);
   return entry;
 }
