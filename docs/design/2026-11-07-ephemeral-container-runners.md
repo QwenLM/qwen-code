@@ -373,7 +373,8 @@ same change.
 Web-shell Visuals capture deliberately keeps the pool for every PR, including
 same-repository ones. Its capture job is pinned that way by its own tests and
 by the decision above, and it is the lane whose egress exposure is already
-accepted, so it is left out of this change.
+accepted, so it is left out of this change. (Superseded on 2026-11-29 — see the
+update below.)
 
 The pool's own capacity moved at the same time, as host configuration rather
 than a workflow change: hz4 and hz5 each run twenty slots instead of fifteen.
@@ -395,6 +396,82 @@ ARM64 labels so existing broad ARM64 selectors cannot admit unrelated jobs.
 Full PR CI on the new image still has to be verified. The recorded
 host/network and runner-authorization limitations remain open; changing labels
 does not resolve them.
+
+Update 2026-11-29: the Visuals exclusion above is reversed — the capture takes
+the same trusted-PR split as the managed lanes. The trigger is a dead pool, not
+a new capacity preference. `MAINTAINER_ECS_RUNNER_DISABLED` was set to `false`
+at 2026-11-24T07:26:20Z, and `ecs-qwen-ephemeral` now has zero registered
+runners (a live query counted 196 online runners repo-wide, none carrying the
+label). Every capture between that flip and this change queued forever: 354
+runs, zero successes, 282 of them cancelled by the next push's
+`cancel-in-progress`. The
+last green capture (run 45346315830, created 07:13:23Z, thirteen minutes before
+the flip) ran on `ubuntu-latest` — the lane had been living on the hosted
+fallback, so turning the switch off moved it onto a label nothing advertises.
+
+Trusted PRs — head in this repository, or authored by OWNER/MEMBER/COLLABORATOR
+— now join the persistent `ecs-qwen` fleet; untrusted fork PRs keep
+`ecs-qwen-ephemeral` unchanged. Both arms keep the same credential-free
+boundary (`contents: read`, no secret beyond the event token), so this is a
+capacity split, not a widened trust boundary. It does NOT repair the fork arm:
+with the pool empty, fork captures still queue, as do the fork arms of
+`ci.yml`'s `pr_test_runner`, managed-host and managed-loop. Restoring the pool
+remains separate work under #16514. The fleet-wide kill-switch is not a usable
+lever here either — it would move every other ECS lane to hosted as well.
+
+Three things follow from joining the fleet:
+
+- The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
+  bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
+  browser download the pool skips on top of the same two render passes. Both
+  self-hosted arms keep 90 and hosted keeps 45; the first fleet run confirmed
+  that pricing (measured below).
+- The capture inherits the fleet's reused workspace, so it adopts the standard
+  pre-checkout pair and joins the checkout matrix. Adding that row exposed a
+  gap in the shared guard: it pinned the heal step's NAME but not its `if`, so a
+  heal gated on `github-hosted` — never running on the fleet it exists for —
+  kept every row green. The guard now pins the gate too, which covers the
+  managed and tui-parity rows as well.
+- `RUNNER_TEMP` outlives the job as well, and both render passes write to FIXED
+  paths under it (`web-shell-visuals/`, `web-shell-before/`). Healing
+  `$GITHUB_WORKSPACE` does not cover them. Without a clear, a capture landing on
+  a runner an earlier capture used would diff this head against that run's
+  baseline and upload its screenshots, GIFs and recordings as this PR's preview:
+  the after pass is `continue-on-error`, the base pass is skipped whenever the
+  merge-base lookup or the base checkout/install fails, and the compose step has
+  no `if:`, so nothing downstream refuses an inherited set. The lane now clears
+  both dirs unconditionally before either render — the shape `serve-ab.yml`
+  already uses for the same reason. Neither arm this lane ran on before had that
+  exposure (fresh container, fresh VM), which is why no clearing step existed.
+  The routing suite derives the dir set from the captures' own
+  `WEB_SHELL_VISUALS_OUTPUT_DIR` rather than a hardcoded pair, so a renamed or
+  newly added output dir cannot escape the clear.
+
+Font metrics stay unaccepted, exactly as before — this routing neither fixes nor
+worsens that. The pool's own hosts were ARM64 too, so aarch64 rendering is not
+new to this lane; the persistent fleet's runners likewise advertise both `X64`
+and `ARM64` (the Hangzhou ecs.g8y hosts are aarch64), so an `x64`-labelled
+selector lands on aarch64 there as well. The fleet is not font-less —
+`install-qwen-font-baseline.sh` provisions DejaVu and ci.yml checks it at runtime
+— but neither that nor the lane's best-effort apt step establishes pixel parity
+with the hosted render, and the apt step can still degrade to fallback fonts
+while the job stays green.
+
+First fleet measurement — run 46266832914, job 141358577155 on
+`ecs-qwen-hz9-17`, the run this change triggered on itself: 4 seconds from run
+creation to a runner, against an unbounded queue on every run since 2026-11-24.
+`Install Playwright Chromium` took 9s, because that runner's
+`~/.cache/ms-playwright` was already warm: the fleet has no baked Chromium and
+nothing in its provisioning sets `PLAYWRIGHT_BROWSERS_PATH`, so the step takes
+its `else` branch and `playwright install --with-deps chromium` finds everything
+present. The download is therefore paid only when the required revision is
+absent — a runner that has never rendered, or any runner after a Playwright bump
+— not by every fleet capture. Head install 17m34s, after render 13m34s,
+base install 15m20s, base render 12m28s: the job finished `success` in 61m31s
+(13:19:26Z–14:20:57Z), the lane's first complete capture since 2026-11-24. That
+is well past the hosted 45-minute ceiling, so splitting the ceiling on trust
+would have cancelled this very run; 90 stays on both arms, with 28m29s of
+headroom on the measured shape.
 
 ## References
 

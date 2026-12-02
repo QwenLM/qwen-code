@@ -1803,6 +1803,31 @@ describe('SkillManager', () => {
       expect(config.hooks?.PreToolUse?.[1]?.matcher).toBe('Write');
     });
 
+    it('keeps exec-form args and skips malformed exec hooks', () => {
+      const config = parseHooks(
+        'name: exec-hook-skill\ndescription: Skill with exec-form hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js', '--strict']
+        - type: command
+          command: node
+          args: check.js
+        - type: command
+          command: [node]
+          args: ['check.js']`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({
+          command: 'node',
+          args: ['check.js', '--strict'],
+        }),
+      ]);
+    });
+
     it('should parse HTTP hooks with headers', () => {
       const config = parseHooks(
         'name: http-hook-skill\ndescription: Skill with HTTP hooks',

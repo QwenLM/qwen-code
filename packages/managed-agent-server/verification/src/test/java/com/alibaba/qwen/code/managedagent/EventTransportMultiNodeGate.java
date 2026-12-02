@@ -198,7 +198,7 @@ public class EventTransportMultiNodeGate {
 
     @BeforeEach
     public void prepareCase(TestInfo test) throws IOException {
-        tenant = "mq3-" + UUID.randomUUID();
+        tenant = UUID.randomUUID().toString();
         caseRoot = Path.of("target", "mq3-multi-node",
                 test.getTestMethod().orElseThrow().getName()).toAbsolutePath();
         deleteRecursively(caseRoot);
@@ -648,8 +648,8 @@ public class EventTransportMultiNodeGate {
      * clock), and each skewed node proves it took effect; without libfaketime the row cannot test
      * anything — the wake path reads no Clock bean — and is skipped. The node that holds the
      * Session runs with the flag off, so the skewed node is the only member of the bootstrap lane,
-     * and no Turn runs while a skewed node is up: the Turn dispatch lease is stamped with the JVM
-     * clock, which the MQ3 design records as outside this row.
+     * and no Turn runs while a skewed node is up: the row was written while the Turn dispatch lease
+     * was stamped with the JVM clock, before #14248 moved it to database time.
      */
     @Test
     @Timeout(300)
@@ -660,8 +660,8 @@ public class EventTransportMultiNodeGate {
         Node a = node("a").start(false);
         String session = createSession(a);
         turn(a, session, "MQ3_HELD_BY_A");
-        // Started after the Turn: a node this far ahead reads every Turn
-        // dispatch lease, which the JVM clock stamps, as lapsed.
+        // Started after the Turn, as the row was written before #14248 moved
+        // the Turn dispatch lease to database time.
         Node ahead = node("ahead").skewed(Duration.ofMinutes(10)).start(true);
         ManagedEventEnvelope wake = journalEnvelopes(session).getFirst();
         long generation = writerGeneration(session);
@@ -768,6 +768,7 @@ public class EventTransportMultiNodeGate {
                     URI.create("http://127.0.0.1:" + node.springPort + path))
                     .timeout(Duration.ofSeconds(20))
                     .header("X-Qwen-Tenant-Id", tenant)
+                    .header("X-Qwen-Actor-Id", "mq3-gate")
                     .header("Accept", "application/json")
                     .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofString(body));
@@ -1086,13 +1087,13 @@ public class EventTransportMultiNodeGate {
     private long stream(String session, String column) {
         return jdbc.queryForObject("SELECT " + column + " FROM ma_event_stream WHERE"
                 + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
-                + " AND stream_id = X''", Long.class, tenant, session);
+                + " AND stream_id = ''", Long.class, tenant, session);
     }
 
     private Long wakeWatermark(String session) {
         return jdbc.queryForObject("SELECT wake_covered_sequence FROM ma_event_stream"
                 + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
-                + " AND stream_id = X''", Long.class, tenant, session);
+                + " AND stream_id = ''", Long.class, tenant, session);
     }
 
     private long writerGeneration(String session) {
@@ -1366,6 +1367,8 @@ public class EventTransportMultiNodeGate {
             properties.put("qwen.managed-agent.session-store.workspace-id", WORKSPACE);
             properties.put("qwen.managed-agent.session-store.writer-lease-duration",
                     WRITER_LEASE);
+            properties.put("qwen.managed-agent.trusted-actor-header",
+                    "X-Qwen-Actor-Id");
             properties.put("qwen.managed-agent.harness.enabled", "true");
             properties.put("qwen.managed-agent.harness.base-url",
                     "http://127.0.0.1:" + harnessPort);
