@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -255,6 +256,32 @@ final class RuntimeSessionRelease {
         }
         throw conflict("runtime_session_state_conflict",
                 "Runtime Session changed while releasing");
+    }
+
+    /**
+     * A Broker that died mid-acquire or mid-release leaves the Session ACQUIRING or RELEASING;
+     * both pin a LOST generation, and neither can ever be confirmed by a Runtime that is proven gone.
+     */
+    boolean tryFinishLostSessionRelease(RuntimeSessionRecord record, RuntimeBindingRecord binding, Instant now) {
+        if (!record.isActive() || binding == null
+                || binding.getState() != RuntimeBindingRecord.State.LOST
+                || binding.getGeneration() != record.getRuntimeGeneration()
+                || !binding.hasStoppedWriters()
+                || binding.getRequest().isManagedContext()
+                || executionRepository.hasActiveByRuntimeSession(
+                        record.getBindingId(), record.getRuntimeGeneration(), record.getRuntimeSessionId())) {
+            return false;
+        }
+        RuntimeSessionRecord releasing = record;
+        if (releasing.getState() != RuntimeSessionRecord.State.RELEASING) {
+            releasing = sessionRepository.compareAndSet(
+                    releasing, releasing.withState(RuntimeSessionRecord.State.RELEASING, now));
+        }
+        if (releasing == null) {
+            return false;
+        }
+        finishSessionRelease(releasing);
+        return true;
     }
 
     void finishSessionRelease(RuntimeSessionRecord releasing) {

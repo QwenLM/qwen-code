@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -188,7 +189,7 @@ final class RuntimeObservationCoordinator {
         return bindingRegistry.persistedSession(harnessId, runtimeId)
                 .thenCompose(saved -> {
                     RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
-                    if (!observation && !isExternalFilesBinding(binding)) {
+                    if (!observation && !isExternalWorkspaceBinding(binding)) {
                         throw notFound("runtime_session_not_found",
                                 "Runtime Session is not active in this Broker process");
                     }
@@ -205,12 +206,16 @@ final class RuntimeObservationCoordinator {
                 .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
     }
 
-    static boolean isExternalFilesBinding(RuntimeBindingRecord binding) {
-        return binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+    static boolean isExternalWorkspaceBinding(RuntimeBindingRecord binding) {
+        if (binding == null || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+            return false;
+        }
+        String digest = binding.getRequest().getScope().getCapabilityDigest();
+        return WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
-    CompletionStage<SessionContext> adoptExternalFileRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+    CompletionStage<SessionContext> adoptExternalWorkspaceRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
         // The binding must be locally attested before the release path can use it.
         return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
     }
