@@ -164,7 +164,7 @@ export interface CustomProviderModelRuntime {
 
 /**
  * Secret-bearing provider configuration. This must never be projected into
- * model catalog entries, UI state, remote worker state, or log payloads.
+ * model catalog entries, UI state, remote worker state, or telemetry payloads.
  */
 export interface CustomProviderRuntime {
   providerId: string;

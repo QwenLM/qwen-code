@@ -38,6 +38,13 @@ export function getProcessResourceSnapshot():
   }
 }
 
+/**
+ * Human-readable log suffix for a resource snapshot, e.g.
+ * `, rssMB=12.3, heapUsedMB=4.5, sysFreeMB=678.9`. Returns '' when no snapshot
+ * is available. Shared by the undici + SSE stream diagnostics so the two logs
+ * never drift on which fields they surface.
+ */
+
 function bytesToRoundedMb(bytes: number): number {
   return Math.round((bytes / 1024 / 1024) * 100) / 100;
 }

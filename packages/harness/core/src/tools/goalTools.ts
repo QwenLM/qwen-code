@@ -138,6 +138,7 @@ class CreateGoalInvocation extends BaseToolInvocation<
     if (existingGoal && existingGoal.status === GoalStatus.Complete) {
       mgr.clearGoal({
         reason: 'completed',
+        triggerSource: 'create_goal_tool',
       });
     }
 
@@ -271,7 +272,10 @@ class UpdateGoalInvocation extends BaseToolInvocation<
         },
       };
     }
-    mgr.setGoal({ status: GoalStatus.Complete });
+    mgr.setGoal(
+      { status: GoalStatus.Complete },
+      { triggerSource: 'update_goal_tool', reason: 'agent' },
+    );
     const report = completionReport(goal);
     return {
       llmContent: JSON.stringify({
