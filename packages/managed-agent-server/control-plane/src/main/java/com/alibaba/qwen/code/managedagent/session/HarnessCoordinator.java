@@ -116,7 +116,6 @@ public class HarnessCoordinator {
     private final Duration batchInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    private final boolean sessionCreateWarm;
     @Value("${qwen.managed-agent.event-ingest.enabled:false}")
     private boolean eventIngestEnabled;
     private Duration claimDeadline = Duration.ofSeconds(120);
@@ -148,7 +147,6 @@ public class HarnessCoordinator {
         this.runtimeWarmer = runtimeWarmer;
         this.executor = executor;
         this.clock = clock;
-        this.sessionCreateWarm = properties.getRuntimeBroker().isSessionCreateWarm();
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch()
                 .getLeaseRenewInterval();
@@ -223,37 +221,9 @@ public class HarnessCoordinator {
                 turnId, false));
     }
 
-    public void warmSession(String tenantId, String sessionId) {
-        if (!sessionCreateWarm || !runtimeWarmer.isEnabled()
-                || !harness.isWorkspaceFilesAvailable() || !worktreeReady(tenantId, sessionId)) {
-            return;
-        }
-        executor.execute(() -> {
-            try {
-                if (!worktreeReady(tenantId, sessionId)) {
-                    return;
-                }
-                runtimeWarmer.warm(sessionId).whenComplete(
-                        (ignored, error) -> {
-                            if (error != null) {
-                                sessionWarmFailed(tenantId, sessionId, error);
-                            }
-                        });
-            } catch (RuntimeException error) {
-                sessionWarmFailed(tenantId, sessionId, error);
-            }
-        });
-    }
-
     private boolean worktreeReady(String tenantId, String sessionId) {
         var worktree = store.findSessionWorktree(tenantId, sessionId);
         return worktree == null || "ready".equals(worktree.state());
-    }
-
-    private static void sessionWarmFailed(String tenantId, String sessionId,
-            Throwable error) {
-        LOG.warn("Managed Runtime create warm failed tenant={} session={}",
-                tenantId, sessionId, error);
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =

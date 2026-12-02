@@ -144,9 +144,8 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 || externalShell && !"session".equals(runtimeBroker.getBoundSessionIsolationClass())
                 || !("session".equals(runtimeBroker.getBoundSessionIsolationClass())
                         || workspace
-                                && "workspace".equals(runtimeBroker.getBoundSessionIsolationClass()))
-                || runtimeBroker.isSessionCreateWarm()) {
-            throw new IllegalStateException("External Runtime requires session isolation without Session-create warm");
+                                && "workspace".equals(runtimeBroker.getBoundSessionIsolationClass()))) {
+            throw new IllegalStateException("External Runtime requires session isolation");
         }
         if (runtimeBroker.isTrustedLocalRebootRecovery()) {
             throw new IllegalStateException("External Runtime requires"
